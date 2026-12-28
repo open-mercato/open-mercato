@@ -114,6 +114,7 @@ export type CustomerGroupTermsFixtureInput = {
   defaultCreditLimit?: number | null;
   creditCurrencyCode?: string | null;
   approvalRequiredAbove?: number | null;
+  termsCurrencyCode?: string | null;
   minOrderValue?: number | null;
   assortmentScope?: AssortmentScope | null;
   metadata?: Record<string, unknown> | null;

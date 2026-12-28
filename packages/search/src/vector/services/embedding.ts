@@ -16,6 +16,7 @@ import type { EmbeddingProviderId, EmbeddingProviderConfig } from '../types'
 import { EMBEDDING_PROVIDERS, DEFAULT_EMBEDDING_CONFIG } from '../types'
 import {
   assertSafeOllamaBaseUrl,
+  assertTenantOllamaBaseUrl,
   safeOllamaFetch,
   UnsafeOllamaBaseUrlError,
 } from '../lib/ollama-url-safety'
@@ -24,6 +25,8 @@ export type EmbeddingServiceOptions = {
   apiKey?: string
   model?: string
   config?: EmbeddingProviderConfig
+  /** Enforce the operator tenant destination allowlist when constructing Ollama clients from config.baseUrl */
+  enforceTenantDestinationPolicy?: boolean
 }
 
 type OllamaClient = ReturnType<typeof createOllama>
@@ -113,9 +116,11 @@ const googleTaskType = (purpose: EmbeddingPurpose) => (purpose === 'query' ? 'RE
 
 export class EmbeddingService {
   private config: EmbeddingProviderConfig
+  private enforceTenantDestinationPolicy: boolean
   private clientCache: Map<EmbeddingProviderId, ProviderClient> = new Map()
 
   constructor(private readonly opts: EmbeddingServiceOptions = {}) {
+    this.enforceTenantDestinationPolicy = Boolean(opts.enforceTenantDestinationPolicy)
     if (opts.config) {
       this.config = opts.config
     } else {
@@ -128,17 +133,23 @@ export class EmbeddingService {
     }
   }
 
-  updateConfig(config: EmbeddingProviderConfig): void {
+  updateConfig(
+    config: EmbeddingProviderConfig,
+    options?: { enforceTenantDestinationPolicy?: boolean },
+  ): void {
+    const nextEnforcePolicy = options?.enforceTenantDestinationPolicy ?? this.enforceTenantDestinationPolicy
     if (
       config.providerId === this.config.providerId &&
       config.model === this.config.model &&
       config.dimension === this.config.dimension &&
       config.outputDimensionality === this.config.outputDimensionality &&
-      config.baseUrl === this.config.baseUrl
+      config.baseUrl === this.config.baseUrl &&
+      nextEnforcePolicy === this.enforceTenantDestinationPolicy
     ) {
       return
     }
     this.config = config
+    this.enforceTenantDestinationPolicy = nextEnforcePolicy
     this.clientCache.clear()
   }
 
@@ -229,8 +240,13 @@ export class EmbeddingService {
       }
       case 'ollama': {
         const baseURL = this.config.baseUrl ?? process.env.OLLAMA_BASE_URL ?? 'http://localhost:11434'
+        const tenantBaseUrl = this.enforceTenantDestinationPolicy ? this.config.baseUrl : undefined
         try {
-          assertSafeOllamaBaseUrl(baseURL)
+          if (tenantBaseUrl != null) {
+            assertTenantOllamaBaseUrl(tenantBaseUrl)
+          } else {
+            assertSafeOllamaBaseUrl(baseURL)
+          }
         } catch (err) {
           if (err instanceof UnsafeOllamaBaseUrlError) {
             throw new Error(
@@ -239,7 +255,7 @@ export class EmbeddingService {
           }
           throw err
         }
-        client = createOllama({ baseURL, fetch: safeOllamaFetch })
+        client = createOllama({ baseURL, fetch: (input, init) => safeOllamaFetch(input, init, { tenantBaseUrl }) })
         break
       }
       default:

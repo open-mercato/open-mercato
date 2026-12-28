@@ -1,6 +1,6 @@
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (key: string, fallback?: string) => key === 'customers.errors.person_not_found' ? 'Nie znaleziono osoby' : fallback ?? key,
   }),
 }))
 
@@ -29,6 +29,7 @@ import {
   CustomerPersonCompanyLink,
   CustomerPersonProfile,
 } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 
 // Real UUIDs: the delete command validates its input with zod before executing, so the
 // profile-only cases below cannot run against readable placeholder ids.
@@ -144,6 +145,7 @@ function makeFixtures(linkStates: Array<{ id: string; companyId: string } & Link
     const [, ctor, rawWhere, options] = args as [
       unknown, unknown, Record<string, unknown>, { refresh?: boolean } | undefined,
     ]
+    if (ctor === Organization) return { id: rawWhere.id }
     if (ctor === CustomerPersonCompanyLink) {
       const found = links.find((link) => {
         if (typeof rawWhere.id === 'string' && link.id !== rawWhere.id) return false
@@ -326,6 +328,15 @@ describe('customers.personCompanyLinks.create — repeated request undo (#7857)'
     const log = await handler.buildLog!({ input, ctx, result, snapshots: { ...before, after } })
     return { handler, input, ctx, log }
   }
+
+  it('translates a person disappearing before the create lock', async () => {
+    const fixtures = makeFixtures([], null)
+    fixtures.em.getKysely().executeTakeFirst.mockResolvedValueOnce(undefined)
+    const handler = commandRegistry.get('customers.personCompanyLinks.create') as CommandHandler
+    await expect(handler.execute(inputFor(COMPANY_A_ID), makeCtx(fixtures.em))).rejects.toMatchObject({
+      status: 404, body: { error: 'Nie znaleziono osoby' },
+    })
+  })
 
   it.each([true, false])('does not make an unchanged existing link undoable (primary=%s)', async (isPrimary) => {
     const fixtures = makeFixtures([

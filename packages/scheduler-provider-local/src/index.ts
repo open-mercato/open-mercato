@@ -14,9 +14,10 @@ import {
   type SchedulerTriggerProvider,
   type SchedulerTriggerProviderDefinition,
 } from '@open-mercato/scheduler/trigger-provider'
+import packageJson from '../package.json' with { type: 'json' }
 
 export const LOCAL_TRIGGER_PROVIDER_ID = 'open-mercato/local' as const
-export const LOCAL_TRIGGER_PACKAGE_VERSION = '0.11.0' as const
+export const LOCAL_TRIGGER_PACKAGE_VERSION = packageJson.version
 
 const logger = createLogger('scheduler').child({ component: 'trigger-provider-local' })
 

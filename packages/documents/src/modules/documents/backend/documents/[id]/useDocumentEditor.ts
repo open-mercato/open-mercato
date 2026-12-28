@@ -141,14 +141,15 @@ export function useDocumentEditor(input: UseDocumentEditorInput) {
       editorRef.current = null
       input.onEditorReady?.(null)
     },
-    onUpdate: ({ editor: updated }) => {
+    onUpdate: ({ editor: updated, transaction }) => {
+      if (!transaction.docChanged) return
       editorRef.current = updated
       scheduleCounts(updated)
       input.onUpdate?.(updated)
     },
   }, [input.documentId, input.editorMode, extensions])
 
-  React.useEffect(() => { editorRef.current = editor; editor?.setEditable(!input.readOnly) }, [editor, input.readOnly])
+  React.useEffect(() => { editorRef.current = editor; editor?.setEditable(!input.readOnly, false) }, [editor, input.readOnly])
   React.useEffect(() => {
     if (input.readOnly) onSuggestionCloseRef.current()
   }, [input.readOnly])

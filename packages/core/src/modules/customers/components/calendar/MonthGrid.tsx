@@ -8,7 +8,9 @@ import { isToday } from 'date-fns/isToday'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { getVisibleRange } from '../../lib/calendar/range'
+import { useDateLocaleSettings, useDisplayTimeZone, useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
+import type { FirstDayOfWeek } from '@open-mercato/shared/lib/date-locale/types'
+import { getVisibleRange, groupCalendarItemsByDay } from '../../lib/calendar/range'
 import { eventDisplayTitle } from '../../lib/calendar/labels'
 import { formatTimeRangeLabel } from '../../lib/calendar/format'
 import { readableTypeColor } from './EventBlock'
@@ -30,8 +32,8 @@ function isWeekend(date: Date): boolean {
   return weekday === 0 || weekday === 6
 }
 
-function buildWeeks(anchor: Date): Date[][] {
-  const range = getVisibleRange('month', anchor, 0)
+function buildWeeks(anchor: Date, weekStartsOn: FirstDayOfWeek): Date[][] {
+  const range = getVisibleRange('month', anchor, 0, weekStartsOn)
   const weeks: Date[][] = []
   let cursor = range.from
   while (cursor.getTime() <= range.to.getTime()) {
@@ -45,24 +47,16 @@ function buildWeeks(anchor: Date): Date[][] {
   return weeks
 }
 
-function groupItemsByDay(items: CalendarItem[]): Map<string, CalendarItem[]> {
-  const sorted = [...items].sort((first, second) => first.start.getTime() - second.start.getTime())
-  const byDay = new Map<string, CalendarItem[]>()
-  for (const item of sorted) {
-    const key = dayKeyOf(item.start)
-    const bucket = byDay.get(key)
-    if (bucket) bucket.push(item)
-    else byDay.set(key, [item])
-  }
-  return byDay
-}
-
 function MonthPill({ item, onItemClick, conflictDescription }: { item: CalendarItem; onItemClick: (item: CalendarItem) => void; conflictDescription?: string }) {
   const t = useT()
   const locale = useLocale()
+  const dateSettings = useDateLocaleSettings()
   const canceled = item.status === 'canceled'
-  const title = eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
-  const timeLabel = item.allDay ? '' : `, ${formatTimeRangeLabel(locale, item.start, item.end)}`
+  const ext = item.external ?? null
+  const title = ext && (ext.redacted || ext.kind === 'busy')
+    ? t('customers.calendar.external.busy', 'Busy')
+    : eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
+  const timeLabel = item.allDay ? '' : `, ${formatTimeRangeLabel(locale, item.start, item.end, dateSettings)}`
   const tintStyle = item.color
     ? { backgroundColor: `${item.color}${SOFT_TINT_ALPHA}`, color: readableTypeColor(item.color) }
     : undefined
@@ -75,11 +69,12 @@ function MonthPill({ item, onItemClick, conflictDescription }: { item: CalendarI
       title={conflictDescription}
       onClick={(event) => {
         event.stopPropagation()
-        onItemClick(item)
+        if (!ext) onItemClick(item)
       }}
       className={cn(
         'h-4 w-full min-w-0 justify-center gap-0 rounded-full p-0 pr-2',
         !item.color && 'bg-muted text-muted-foreground',
+        ext && !ext.busy && 'border border-dashed border-border bg-transparent',
         canceled && 'opacity-60',
         conflictDescription && 'ring-1 ring-status-warning-icon',
       )}
@@ -199,8 +194,10 @@ function MonthDayCell({
 export function MonthGrid({ anchor, items, onItemClick, onDayOpen, conflictDescriptions }: MonthGridProps) {
   const t = useT()
   const locale = useLocale()
-  const weeks = React.useMemo(() => buildWeeks(anchor), [anchor])
-  const itemsByDay = React.useMemo(() => groupItemsByDay(items), [items])
+  const timeZone = useDisplayTimeZone()
+  const weekStartsOn = useWeekStartsOn()
+  const weeks = React.useMemo(() => buildWeeks(anchor, weekStartsOn), [anchor, weekStartsOn])
+  const itemsByDay = React.useMemo(() => groupCalendarItemsByDay(items, timeZone, weeks.flat()), [items, timeZone, weeks])
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden border border-border bg-background">
       <div className="flex h-9 w-full shrink-0 border-b border-border">

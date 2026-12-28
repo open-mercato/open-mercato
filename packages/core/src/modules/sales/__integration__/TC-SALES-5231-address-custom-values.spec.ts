@@ -217,9 +217,23 @@ otherEditor('TC-SALES-5231: additional address locks independently, restores val
     const updatedRow = await readItem(request, token, path, addressId)
     expect(updatedRow?.city).toBe(postalAddress.city)
     expect(updatedRow?.customValues).toEqual({ [key]: 'Latest extra' })
+
+    const customUpdate = await apiRequest(request, 'PUT', addresses, {
+      token, data: { id: addressId, ...parent, customValues: { [key]: 'Temporary extra' } },
+    })
+    expect(customUpdate.status()).toBe(200)
+    const laterPostal = await apiRequest(request, 'PUT', addresses, {
+      token: otherToken, data: { id: addressId, ...parent, ...postalAddress, city: 'Bristol' },
+    })
+    expect(laterPostal.status()).toBe(200)
+    await expectUndoStatus(request, token, customUpdate, 200)
+    const replayed = await readItem(request, token, path, addressId)
+    expect(replayed?.city).toBe('Bristol')
+    expect(replayed?.customValues).toEqual({ [key]: 'Latest extra' })
+
     const deleted = await apiRequest(request, 'DELETE', addresses, {
       token,
-      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: String(updatedRow?.updated_at) },
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: String(replayed?.updated_at) },
       data: { id: addressId, ...parent },
     })
     expect(deleted.status()).toBe(200)

@@ -11,6 +11,11 @@ export type NotificationSeverity = 'info' | 'warning' | 'success' | 'error'
 @Index({ name: 'notifications_tenant_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'notifications_expires_idx', properties: ['expiresAt'] })
 @Index({ name: 'notifications_group_idx', properties: ['groupKey', 'recipientUserId'] })
+@Index({
+  name: 'notifications_resolved_created_at_idx',
+  expression:
+    'create index "notifications_resolved_created_at_idx" on "notifications" ("created_at") where "status" in (\'read\', \'actioned\', \'dismissed\')',
+})
 export class Notification {
   [OptionalProps]?: 'status' | 'severity' | 'createdAt'
 
@@ -91,6 +96,9 @@ export class Notification {
   // NULL = legacy/all-channels (delivered and visible everywhere) — preserves pre-Phase-7 behavior.
   @Property({ name: 'channels', type: 'json', nullable: true })
   channels?: string[] | null
+
+  @Property({ name: 'delivery_state', type: 'json', nullable: true })
+  deliveryState?: Record<string, string> | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

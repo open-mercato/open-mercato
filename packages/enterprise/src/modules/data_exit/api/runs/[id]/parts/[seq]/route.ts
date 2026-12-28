@@ -8,6 +8,7 @@ import { dataExitRunIdSchema } from '../../../../../data/validators'
 import { apiError, hasScopeFeatures, loadAccessibleRun, resolveDataExitRequest } from '../../../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../../../lib/apiSchemas'
 import { recordPartDownload } from '../../../../../lib/downloadAudit'
+import { runProfile } from '../../../../../lib/gdprReturn'
 import { createContainerPartStorage } from '../../../../../lib/runService'
 import { runScope } from '../../../../../lib/runWorker'
 
@@ -32,11 +33,12 @@ export async function GET(req: Request, route: RouteContext) {
   if (!run) return apiError('not_found', 404)
   const scope = runScope(run)
   if (!(await hasScopeFeatures(ctx, scope, ['data_exit.download']))) return apiError('forbidden', 403)
+  const profile = runProfile(run)
   if (run.kind === 'subject') {
     if (!(await hasScopeFeatures(ctx, scope, ['data_exit.subject_export']))) {
       return apiError('subject_forbidden', 403)
     }
-  } else if (run.mode === 'plain' && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) {
+  } else if ((run.mode === 'plain' || profile === 'gdpr_return') && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) {
     return apiError('plain_forbidden', 403)
   }
   const part = await ctx.em.findOne(DataExitPart, { runId: run.id, seq: seq.data })
@@ -57,6 +59,7 @@ export async function GET(req: Request, route: RouteContext) {
     organizationId: run.organizationId ?? null,
     actorSubject: ctx.auth.sub,
     mode: run.mode,
+    profile,
   })
   const fileName = `data-exit-${run.id}-part-${String(part.seq).padStart(4, '0')}.zip`
   return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, {

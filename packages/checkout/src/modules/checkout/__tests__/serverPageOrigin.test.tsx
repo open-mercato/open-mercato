@@ -16,6 +16,11 @@ const pages = [
     path: '/api/checkout/pay/example',
   },
   {
+    name: 'duplicate preview parameters follow the first browser value',
+    render: () => CheckoutPublicPayPage({ params: { slug: 'example' }, searchParams: Promise.resolve({ preview: ['false', 'true'] }) }),
+    path: '/api/checkout/pay/example',
+  },
+  {
     name: 'draft checkout preview',
     render: () => CheckoutPublicPayPage({ params: { slug: 'example' }, searchParams: { preview: 'true' } }),
     path: '/api/checkout/pay/example?preview=true',

@@ -14,6 +14,7 @@ module.exports = {
     '^#generated/(.*)$': '<rootDir>/../../packages/core/generated/$1',
     '^@open-mercato/core/generated/(.*)$': '<rootDir>/../../packages/core/generated/$1',
     '^@open-mercato/core/(.*)$': '<rootDir>/../../packages/core/src/$1',
+    '^@open-mercato/inbox-ops/(.*)$': '<rootDir>/../../packages/inbox-ops/src/$1',
     '^@open-mercato/shared/(.*)$': '<rootDir>/../../packages/shared/src/$1',
     '^@open-mercato/ui/(.*)$': '<rootDir>/../../packages/ui/src/$1',
     '^@open-mercato/enterprise$': '<rootDir>/../../packages/enterprise/src/index.ts',
@@ -46,7 +47,7 @@ module.exports = {
   ],
   setupFilesAfterEnv: ['<rootDir>/../../jest.dom.setup.ts'],
   transformIgnorePatterns: [
-    '/node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|dom-serializer|domelementtype|entities|@mikro-orm|kysely|meilisearch|ai|@ai-sdk|ai-sdk-ollama|@workflow|@standard-schema|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store)/)',
+    '/node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|css-what|dom-serializer|domelementtype|entities|@mikro-orm|kysely|meilisearch|ai|@ai-sdk|ai-sdk-ollama|@workflow|@standard-schema|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store)/)',
     '\\.pnp\\.[^\\/]+$',
   ],
   testMatch: ['<rootDir>/src/**/__tests__/**/*.test.(ts|tsx)'],

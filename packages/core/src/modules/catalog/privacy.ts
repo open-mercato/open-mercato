@@ -3,6 +3,10 @@ import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/priv
 export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [{
     id: 'catalog.staff_attribution',
+    retentionPolicy: {
+      mode: 'controller_managed',
+      reason: 'Category suggestions follow catalog review needs and can have actor attribution anonymized.',
+    },
     subjectKinds: ['auth:user'],
     identifierKinds: ['user_id'],
     tables: ['catalog_product_category_suggestions'],

@@ -93,7 +93,7 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
       setLoadState({ phase: 'ready', mode, providers: supported, enrolled })
     }
     const load = async () => {
-      const challenge = await apiCall<PendingChallengeResponse>(portalMfaPath('challenge'))
+      const challenge = await apiCall<PendingChallengeResponse>(portalMfaPath('challenge'), { cache: 'no-store' })
       if (cancelled) return
       if (challenge.ok && challenge.result) {
         if (challenge.result.step !== 'enroll') {
@@ -103,7 +103,7 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
         await loadProviders('pending', false)
         return
       }
-      if (challenge.status === 401) {
+      if (EXPIRED_STATUSES.has(challenge.status)) {
         const status = await apiCall<PortalMfaStatus>(portalMfaPath('status'))
         if (cancelled) return
         if (status.ok && status.result) {

@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
-import { act, renderHook } from '@testing-library/react'
+import * as React from 'react'
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
 
 const apiCallMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
@@ -31,6 +32,7 @@ jest.mock('next/navigation', () => ({
 }))
 
 import { useTemplateInstantiation } from '../backend/documents/components/useTemplateInstantiation'
+import { NewFromTemplateDialog } from '../backend/documents/components/NewFromTemplateDialog'
 
 const TEMPLATE_ID = '11111111-1111-4111-8111-111111111111'
 const PERSON_ID = '22222222-2222-4222-8222-222222222222'
@@ -248,6 +250,27 @@ describe('useTemplateInstantiation preview freshness', () => {
     const searchCall = apiCallMock.mock.calls.find(([url]) => url === `${TEMPLATE_LIST_URL}&search=Description+101`)
     expect(searchCall?.[1]?.signal).toBeDefined()
     expect(searchCall?.[1]?.signal.aborted).toBe(false)
+  })
+
+  it('keeps focus across a multiword search and ignores trailing whitespace after loading', async () => {
+    apiCallMock.mockResolvedValue({ ok: true, result: { items: [templateRecord(1)] } })
+    render(<NewFromTemplateDialog open onOpenChange={jest.fn()} />)
+    await act(async () => { await jest.advanceTimersByTimeAsync(0) })
+    const search = screen.getByLabelText('documents.templates.search.label')
+    search.focus()
+    for (const value of ['Template', 'Template ', 'Template 1']) {
+      fireEvent.change(search, { target: { value } })
+      expect(document.activeElement).toBe(search)
+    }
+    await act(async () => { await jest.advanceTimersByTimeAsync(200) })
+    expect(apiCallMock.mock.calls[1][0]).toBe(`${TEMPLATE_LIST_URL}&search=Template+1`)
+    expect(document.activeElement).toBe(search)
+    fireEvent.change(search, { target: { value: 'Template 1 ' } })
+    await act(async () => { await jest.advanceTimersByTimeAsync(200) })
+    expect(document.activeElement).toBe(search)
+    expect(screen.getByText('Template 1')).toBeTruthy()
+    expect(screen.queryByText('documents.templates.instantiate.loading')).toBeNull()
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
   })
 
   it('aborts and ignores a stale server search before applying the next result', async () => {

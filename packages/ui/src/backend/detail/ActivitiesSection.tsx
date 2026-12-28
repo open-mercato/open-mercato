@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 import Link from 'next/link'
 import { ArrowUpRightSquare, Pencil, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -713,6 +714,7 @@ export type ActivitiesSectionProps<C = unknown> = {
   dealLinkHref?: (dealId: string) => string
   manageHref?: string
   showManageLink?: boolean
+  readOnly?: boolean
 }
 
 function ActivitiesSectionImpl<C = unknown>({
@@ -740,7 +742,9 @@ function ActivitiesSectionImpl<C = unknown>({
   dealLinkHref,
   manageHref,
   showManageLink,
+  readOnly: readOnlyProp = false,
 }: ActivitiesSectionProps<C>) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const tHook = useT()
   const baseTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
@@ -872,13 +876,15 @@ function ActivitiesSectionImpl<C = unknown>({
   }, [dealId, entityId, loadActivities, updateVisibleCount])
 
   const openCreateDialog = React.useCallback(() => {
+    if (readOnly) return
     setDialogMode('create')
     setEditingActivityId(null)
     setInitialValues(undefined)
     setDialogOpen(true)
-  }, [])
+  }, [readOnly])
 
   const openEditDialog = React.useCallback((activity: ActivitySummary) => {
+    if (readOnly) return
     setDialogMode('edit')
     setEditingActivityId(activity.id)
     const baseValues: Partial<ActivityFormBaseValues & Record<string, unknown>> = {
@@ -896,7 +902,7 @@ function ActivitiesSectionImpl<C = unknown>({
     })
     setInitialValues(baseValues)
     setDialogOpen(true)
-  }, [])
+  }, [readOnly])
 
   const closeDialog = React.useCallback(() => {
     setDialogOpen(false)
@@ -905,19 +911,25 @@ function ActivitiesSectionImpl<C = unknown>({
     setInitialValues(undefined)
   }, [])
 
+  React.useEffect(() => {
+    if (!readOnly || !dialogOpen) return
+    closeDialog()
+  }, [closeDialog, dialogOpen, readOnly])
+
   const handleDialogOpenChange = React.useCallback(
     (next: boolean) => {
-      if (!next) {
+      if (!next || readOnly) {
         closeDialog()
       } else {
         setDialogOpen(true)
       }
     },
-    [closeDialog],
+    [closeDialog, readOnly],
   )
 
   const handleCreate = React.useCallback(
     async ({ base, custom, entityId: formEntityId }: ActivityFormSubmitPayload) => {
+      if (readOnly) return
       const submissionEntityId = resolveEntityForSubmission(formEntityId)
       if (!submissionEntityId) {
         const message = t('entityMissing', 'Select a related record before saving.')
@@ -944,11 +956,12 @@ function ActivitiesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [dataAdapter, dataContext, loadActivities, popLoading, pushLoading, resolveEntityForSubmission, t],
+    [dataAdapter, dataContext, loadActivities, popLoading, pushLoading, readOnly, resolveEntityForSubmission, t],
   )
 
   const handleUpdate = React.useCallback(
     async (activityId: string, { base, custom, entityId: formEntityId }: ActivityFormSubmitPayload) => {
+      if (readOnly) return
       const submissionEntityId = resolveEntityForSubmission(formEntityId)
       if (!submissionEntityId) {
         const message = t('entityMissing', 'Select a related record before saving.')
@@ -975,12 +988,12 @@ function ActivitiesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [dataAdapter, dataContext, loadActivities, popLoading, pushLoading, resolveEntityForSubmission, t],
+    [dataAdapter, dataContext, loadActivities, popLoading, pushLoading, readOnly, resolveEntityForSubmission, t],
   )
 
   const handleDelete = React.useCallback(
     async (activity: ActivitySummary) => {
-      if (!activity.id) return
+      if (readOnly || !activity.id) return
       const confirmed = await confirm({
         title: t('deleteConfirm', 'Delete this activity? You can restore it using version history.'),
         variant: 'destructive',
@@ -1001,11 +1014,12 @@ function ActivitiesSectionImpl<C = unknown>({
         setPendingAction(null)
       }
     },
-    [confirm, dataAdapter, dataContext, t],
+    [confirm, dataAdapter, dataContext, readOnly, t],
   )
 
   const handleDialogSubmit = React.useCallback(
     async (payload: ActivityFormSubmitPayload) => {
+      if (readOnly) return
       try {
         if (dialogMode === 'edit' && editingActivityId) {
           await handleUpdate(editingActivityId, payload)
@@ -1019,12 +1033,12 @@ function ActivitiesSectionImpl<C = unknown>({
         flash(message, 'error')
       }
     },
-    [closeDialog, dialogMode, editingActivityId, handleCreate, handleUpdate, t],
+    [closeDialog, dialogMode, editingActivityId, handleCreate, handleUpdate, readOnly, t],
   )
 
   React.useEffect(() => {
     if (!onActionChange) return
-    if (activities.length === 0) {
+    if (readOnly || activities.length === 0) {
       onActionChange(null)
       return () => {
         onActionChange(null)
@@ -1054,6 +1068,7 @@ function ActivitiesSectionImpl<C = unknown>({
     onActionChange,
     openCreateDialog,
     pendingAction,
+    readOnly,
     resolveEntityForSubmission,
   ])
 
@@ -1109,11 +1124,15 @@ function ActivitiesSectionImpl<C = unknown>({
             {!isLoading && activities.length === 0 && !dialogOpen ? (
               <TabEmptyState
                 title={emptyState.title}
-                action={{
-                  label: emptyState.actionLabel,
-                  onClick: openCreateDialog,
-                  disabled: resolveEntityForSubmission(null) === null || pendingAction !== null,
-                }}
+                action={
+                  readOnly
+                    ? undefined
+                    : {
+                        label: emptyState.actionLabel,
+                        onClick: openCreateDialog,
+                        disabled: resolveEntityForSubmission(null) === null || pendingAction !== null,
+                      }
+                }
               />
             ) : null}
             {visibleActivities.length > 0
@@ -1139,19 +1158,25 @@ function ActivitiesSectionImpl<C = unknown>({
                   const isUpdatePending = pendingAction?.kind === 'update' && pendingAction.id === activity.id
                   const isDeletePending = pendingAction?.kind === 'delete' && pendingAction.id === activity.id
 
+                  const cardInteractiveProps: React.HTMLAttributes<HTMLDivElement> = readOnly
+                    ? {}
+                    : {
+                        role: 'button',
+                        tabIndex: 0,
+                        onClick: () => openEditDialog(activity),
+                        onKeyDown: (event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault()
+                            openEditDialog(activity)
+                          }
+                        },
+                      }
+
                   return (
                     <div
                       key={activity.id}
-                      className="group space-y-3 rounded-lg border bg-card p-4 transition hover:border-border/70 cursor-pointer"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => openEditDialog(activity)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault()
-                          openEditDialog(activity)
-                        }
-                      }}
+                      className={`group space-y-3 rounded-lg border bg-card p-4 transition hover:border-border/70${readOnly ? '' : ' cursor-pointer'}`}
+                      {...cardInteractiveProps}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="space-y-1">
@@ -1179,44 +1204,48 @@ function ActivitiesSectionImpl<C = unknown>({
                             </div>
                           ) : null}
                         </div>
-                        <div className="flex items-center gap-1 opacity-100 md:opacity-0 transition-opacity md:group-hover:opacity-100 focus-within:opacity-100">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              openEditDialog(activity)
-                            }}
-                            disabled={pendingAction !== null}
-                          >
-                            {isUpdatePending ? (
-                              <span className="relative flex h-4 w-4 items-center justify-center">
-                                <span className="absolute h-4 w-4 animate-spin rounded-full border border-primary border-t-transparent" />
-                              </span>
-                            ) : (
-                              <Pencil className="h-4 w-4" />
-                            )}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              handleDelete(activity).catch(() => {})
-                            }}
-                            disabled={pendingAction !== null}
-                          >
-                            {isDeletePending ? (
-                              <span className="relative flex h-4 w-4 items-center justify-center text-destructive">
-                                <span className="absolute h-4 w-4 animate-spin rounded-full border border-destructive border-t-transparent" />
-                              </span>
-                            ) : (
-                              <Trash2 className="h-4 w-4" />
-                            )}
-                          </Button>
-                        </div>
+                        {!readOnly ? (
+                          <div className="flex items-center gap-1 opacity-100 md:opacity-0 transition-opacity md:group-hover:opacity-100 focus-within:opacity-100">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label={t('editTitle', 'Edit activity')}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                openEditDialog(activity)
+                              }}
+                              disabled={pendingAction !== null}
+                            >
+                              {isUpdatePending ? (
+                                <span className="relative flex h-4 w-4 items-center justify-center">
+                                  <span className="absolute h-4 w-4 animate-spin rounded-full border border-primary border-t-transparent" />
+                                </span>
+                              ) : (
+                                <Pencil className="h-4 w-4" />
+                              )}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label={baseTranslator('common.delete', 'Delete')}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                handleDelete(activity).catch(() => {})
+                              }}
+                              disabled={pendingAction !== null}
+                            >
+                              {isDeletePending ? (
+                                <span className="relative flex h-4 w-4 items-center justify-center text-destructive">
+                                  <span className="absolute h-4 w-4 animate-spin rounded-full border border-destructive border-t-transparent" />
+                                </span>
+                              ) : (
+                                <Trash2 className="h-4 w-4" />
+                              )}
+                            </Button>
+                          </div>
+                        ) : null}
                       </div>
                       {activity.subject ? <p className="text-sm font-medium">{activity.subject}</p> : null}
                       {activity.body ? (
@@ -1241,27 +1270,29 @@ function ActivitiesSectionImpl<C = unknown>({
         )}
       </div>
 
-      <ActivityDialog
-        open={dialogOpen}
-        mode={dialogMode}
-        onOpenChange={handleDialogOpenChange}
-        initialValues={initialValues}
-        onSubmit={async (payload) => {
-          await handleDialogSubmit(payload)
-        }}
-        isSubmitting={Boolean(isFormPending)}
-        activityTypeLabels={activityTypeLabels}
-        loadActivityOptions={loadActivityOptions}
-        createActivityOption={createActivityOption}
-        dealOptions={dealOptions}
-        entityOptions={entityOptions}
-        defaultEntityId={resolvedDefaultEntityId || undefined}
-        manageHref={manageHref}
-        showManageLink={showManageLink}
-        customFieldEntityIds={customFieldEntityIds}
-        labelPrefix={labelPrefix}
-        appearanceLabels={appearanceLabels}
-      />
+      {!readOnly ? (
+        <ActivityDialog
+          open={dialogOpen}
+          mode={dialogMode}
+          onOpenChange={handleDialogOpenChange}
+          initialValues={initialValues}
+          onSubmit={async (payload) => {
+            await handleDialogSubmit(payload)
+          }}
+          isSubmitting={Boolean(isFormPending)}
+          activityTypeLabels={activityTypeLabels}
+          loadActivityOptions={loadActivityOptions}
+          createActivityOption={createActivityOption}
+          dealOptions={dealOptions}
+          entityOptions={entityOptions}
+          defaultEntityId={resolvedDefaultEntityId || undefined}
+          manageHref={manageHref}
+          showManageLink={showManageLink}
+          customFieldEntityIds={customFieldEntityIds}
+          labelPrefix={labelPrefix}
+          appearanceLabels={appearanceLabels}
+        />
+      ) : null}
       {ConfirmDialogElement}
     </div>
   )

@@ -217,6 +217,7 @@ const BUILTIN_CATEGORIES: CategoryDef[] = [
   },
 ]
 
+const DICTIONARY_READ_CONCURRENCY = 4
 const BUILTIN_CATEGORY_KINDS = new Set(BUILTIN_CATEGORIES.map((category) => category.kind))
 
 // ---------------------------------------------------------------------------
@@ -457,9 +458,10 @@ function SortableEntryRow({
 interface ManageTagsDialogProps {
   open: boolean
   onClose: () => void
+  returnFocusRef?: React.RefObject<HTMLButtonElement | null>
 }
 
-export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
+export function ManageTagsDialog({ open, onClose, returnFocusRef }: ManageTagsDialogProps) {
   const t = useT()
   const [categories, setCategories] = React.useState<CategoryDef[]>(BUILTIN_CATEGORIES)
   const [activeTab, setActiveTab] = React.useState(BUILTIN_CATEGORIES[0].kind)
@@ -537,44 +539,51 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
   const loadData = React.useCallback(async () => {
     setLoading(true)
     try {
-      let kindSettings: KindSetting[] = []
-      try {
-        const settings = await readApiResultOrThrow<{ items?: KindSetting[] }>(
-          '/api/customers/dictionaries/kind-settings',
-          { cache: 'no-store' },
-        )
-        kindSettings = Array.isArray(settings?.items) ? settings.items : []
-      } catch {
-        kindSettings = []
-      }
-
-      const customCategories = kindSettings
-        .filter((setting) => !BUILTIN_CATEGORY_KINDS.has(setting.kind))
-        .filter((setting) => !isReservedTagCategoryKind(setting.kind))
-        .sort((left, right) => left.sortOrder - right.sortOrder || left.kind.localeCompare(right.kind))
-        .map((setting) => createCustomCategoryDef(setting.kind))
-      const resolvedCategories = [...BUILTIN_CATEGORIES, ...customCategories]
+      const categoriesPromise = readApiResultOrThrow<{ items?: KindSetting[] }>(
+        '/api/customers/dictionaries/kind-settings',
+        { cache: 'no-store' },
+      ).catch(() => null).then((settings) => {
+        const kindSettings = Array.isArray(settings?.items) ? settings.items : []
+        const customCategories = kindSettings
+          .filter((setting) => !BUILTIN_CATEGORY_KINDS.has(setting.kind))
+          .filter((setting) => !isReservedTagCategoryKind(setting.kind))
+          .sort((left, right) => left.sortOrder - right.sortOrder || left.kind.localeCompare(right.kind))
+          .map((setting) => createCustomCategoryDef(setting.kind))
+        return [...BUILTIN_CATEGORIES, ...customCategories]
+      })
 
       const loadedDrafts: Record<string, TagEntryDraft[]> = {}
       const counts: Record<string, number> = {}
 
-      for (const category of resolvedCategories) {
-        try {
-          const data = await readApiResultOrThrow<{
-            items?: Array<Record<string, unknown>>
-          }>(`/api/customers/dictionaries/${category.kind}?labels=base`, { cache: 'no-store' })
-          const entries = Array.isArray(data?.items)
-            ? data.items
-                .map(makeDraftEntry)
-                .filter((entry): entry is TagEntryDraft => entry !== null)
-            : []
-          loadedDrafts[category.kind] = entries
-          counts[category.kind] = entries.length
-        } catch {
-          loadedDrafts[category.kind] = []
-          counts[category.kind] = 0
+      // Start built-ins immediately. Workers only wait for settings when they
+      // reach the custom categories, and one slow dictionary never blocks peers.
+      let nextIndex = 0
+      const loadDictionaries = async () => {
+        while (true) {
+          const index = nextIndex++
+          const category = BUILTIN_CATEGORIES[index] ?? (await categoriesPromise)[index]
+          if (!category) return
+          try {
+            const data = await readApiResultOrThrow<{
+              items?: Array<Record<string, unknown>>
+            }>(`/api/customers/dictionaries/${category.kind}?labels=base`, { cache: 'no-store' })
+            const entries = Array.isArray(data?.items)
+              ? data.items
+                  .map(makeDraftEntry)
+                  .filter((entry): entry is TagEntryDraft => entry !== null)
+              : []
+            loadedDrafts[category.kind] = entries
+            counts[category.kind] = entries.length
+          } catch {
+            loadedDrafts[category.kind] = []
+            counts[category.kind] = 0
+          }
         }
       }
+      const [resolvedCategories] = await Promise.all([
+        categoriesPromise,
+        ...Array.from({ length: DICTIONARY_READ_CONCURRENCY }, loadDictionaries),
+      ])
 
       setCategories(resolvedCategories)
       setDraftsByKind(
@@ -616,8 +625,8 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
   // --- derived state ---
 
   const activeMeta = translatedCategories.find((category) => category.kind === activeTab) ?? null
-  const activeEntries = draftsByKind[activeTab] ?? []
   const visibleEntries = React.useMemo(() => {
+    const activeEntries = draftsByKind[activeTab] ?? []
     const query = searchValue.trim().toLowerCase()
     return activeEntries.filter((entry) => {
       if (entry.deleted) return false
@@ -626,7 +635,7 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
         entry.label.toLowerCase().includes(query) || entry.value.toLowerCase().includes(query)
       )
     })
-  }, [activeEntries, searchValue])
+  }, [activeTab, draftsByKind, searchValue])
 
   const hasChanges = React.useMemo(
     () =>
@@ -957,6 +966,11 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
       }}
     >
       <DialogContent
+        onCloseAutoFocus={(event) => {
+          if (!returnFocusRef?.current) return
+          event.preventDefault()
+          returnFocusRef.current.focus()
+        }}
         className="flex max-h-[90vh] flex-col overflow-hidden border-border p-0 shadow-[0px_20px_48px_0px_rgba(0,0,0,0.18)] sm:max-w-[820px] sm:rounded-lg [&>[data-dialog-close]]:hidden"
         aria-describedby={undefined}
       >

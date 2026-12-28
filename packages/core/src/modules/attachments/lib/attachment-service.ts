@@ -1,4 +1,5 @@
 import { LockMode, type FilterQuery } from '@mikro-orm/core'
+import { primeAttachmentParentFeatures } from './parent-entity-access'
 import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
@@ -8,25 +9,40 @@ import type { AttachmentAccessAction } from './access-types'
 import { throwAttachmentAccessError } from './access-errors'
 import { ensureAttachmentPartitionProtection } from './access-protection'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
+import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { sql } from 'kysely'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Attachment, AttachmentPartition, AttachmentPrivacyCleanup } from '../data/entities'
+import { attachmentAccessRequirementsSchema } from '../data/validators'
 import { assertAttachmentScopeInvariant, checkAttachmentAccess } from './access'
+import {
+  collectAttachmentAccessTargets,
+  getAttachmentAccessRegistry,
+  matchesAttachmentAccessSelector,
+  matchesAttachmentAccessTargets,
+} from './access-registry'
 import type { StorageDriverFactory } from './drivers'
 import { assertAttachmentStoragePartitionExists, isAttachmentStorageConfigurationError } from './drivers/storageValidation'
 import { buildAttachmentFileUrl } from './imageUrls'
+import { renderImageRendition, type ImageRenditionSize } from './imageRendition'
 import {
   isScopedAttachmentUploadError,
+  type AttachmentPersistLink,
+  type AttachmentTextExtractionMode,
   type ScopedAttachmentUploadErrorCode,
   type ScopedAttachmentUploadService,
 } from './scoped-upload-service'
 import { readAttachmentMetadata, type AttachmentAssignment } from './metadata'
+import { resolveDefaultPartitionCode } from './partitions'
 import {
   listAttachmentStorageReferences,
+  lockAttachmentStorageForRemoval,
   lockAttachmentStorageReferences,
   removeAttachmentRecord,
   resolveAttachmentStorageRelease,
@@ -35,6 +51,7 @@ import {
   buildAttachmentContentDisposition,
   canRenderInlineAttachment,
   hasDangerousExecutableExtension,
+  hasDangerousExecutableUploadName,
 } from './security'
 import {
   isMultipartRequestWithinUploadLimit,
@@ -45,6 +62,7 @@ import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from './docu
 import { deletePurgedDocumentSectionSearch, type DocumentSectionSearchEventBus } from './documentStructure/sectionSearchSync'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { attachmentCrudEvents, attachmentCrudIndexer } from './crud'
 import { clearAttachmentThumbnailCache } from './thumbnailCache'
 
@@ -105,6 +123,8 @@ const SCOPED_UPLOAD_ERROR_MESSAGES: Record<ScopedAttachmentUploadErrorCode, Atta
   },
 }
 
+const ATTACHMENT_ID_SCHEMA = z.string().uuid()
+
 const UPLOAD_FAILED_MESSAGE: AttachmentErrorMessage = {
   key: 'attachments.errors.uploadFailed',
   fallback: 'Attachment upload failed.',
@@ -138,9 +158,28 @@ export type CreateScopedAttachmentInput = AttachmentOwner & {
   /**
    * Persists a module-owned link inside the same transaction as the Attachment
    * row. The callback receives only the generated id, never an Attachment
-   * entity or storage implementation.
+   * entity or storage implementation. With `textExtraction: 'return'` it also
+   * receives the extracted text as its third argument (`{ content }`).
    */
-  persistLink?: (tx: EntityManager, attachmentId: string) => Promise<void> | void
+  persistLink?: AttachmentPersistLink
+  /**
+   * `'partition'` (default) keeps today's behavior: text is extracted only when
+   * the partition has `requiresOcr`, stored in `Attachment.content`, and LLM OCR
+   * is queued when available. `'return'` runs the pure-JS extractor whatever the
+   * partition flag, never queues LLM OCR, leaves `Attachment.content` empty, and
+   * hands the text to `persistLink` and to the result's `content`. `'none'`
+   * extracts nothing and never queues OCR.
+   *
+   * In `'return'` mode a `null` text is ambiguous: the file has no extractable
+   * text, or the extractor failed (logged, never thrown, so the upload still
+   * succeeds). Callers that need to tell them apart must not rely on `content`.
+   *
+   * `skipTextExtraction` applies only to `'partition'` mode; `'return'` and
+   * `'none'` ignore it. Unlike `skipTextExtraction`, both of them mark the row
+   * owner-managed, which keeps document-structure extraction, its OCR and
+   * section indexing off it.
+   */
+  textExtraction?: AttachmentTextExtractionMode
 }
 
 export type CreatedScopedAttachment = {
@@ -149,6 +188,11 @@ export type CreatedScopedAttachment = {
   fileName: string
   mimeType: string
   fileSize: number
+  /**
+   * Set only with `textExtraction: 'return'`: the extracted text, or `null` when there is none or
+   * extraction failed (the two are not distinguished; see `textExtraction`).
+   */
+  content?: string | null
 }
 
 export type ReadScopedAttachmentInput = {
@@ -167,6 +211,40 @@ export type ReadScopedAttachmentResult = {
   contentDisposition: string
   fileName: string
   mimeType: string
+}
+
+/**
+ * Server-side read for module code that has already decided, from its own
+ * records, that a file may be published — for example a module serving its
+ * own public logo to anonymous visitors. There is no principal: the caller's
+ * ownership record is the authorization, so the lookup is pinned to the
+ * caller's tenant and organization at the database boundary and the row must
+ * belong to `expectedOwner` in `expectedPartitionCode`. Resolve the attachment
+ * id and the owner from the module's own records, never from request input.
+ * The method refuses any row covered by an access-resolver requirement or
+ * declaration (see `.ai/specs/2026-10-06-attachments-owner-scoped-reads.md`).
+ */
+export type ReadScopedAttachmentForOwnerInput = {
+  attachmentId: string
+  tenantId: string
+  organizationId: string
+  expectedOwner: AttachmentOwner
+  expectedAssignment?: AttachmentAssignment
+  /**
+   * The partition the row must be stored in. When omitted, it is the partition
+   * `POST /api/attachments` stores the owner entity's uploads in when the
+   * upload names no partition (`resolveDefaultPartitionCode`). Pass it for
+   * files uploaded to any other partition.
+   */
+  expectedPartitionCode?: string
+  forceDownload?: boolean
+  /**
+   * Serve a resized rendition instead of the stored bytes, through the same
+   * raster pipeline as `GET /api/attachments/image/{id}` (magic-byte and
+   * dimension checks, Sharp, thumbnail cache). Only inline-safe raster images
+   * have renditions; anything else is a 404.
+   */
+  rendition?: ImageRenditionSize
 }
 
 export type OpenedScopedAttachment = {
@@ -228,6 +306,22 @@ export type ReleaseScopedAttachmentInput = {
 
 export type AttachmentProviderCleanup = () => Promise<void>
 
+export type ReleaseOwnedScopedAttachmentsInput = {
+  /** The owner whose references are removed, as primary owner or as an assignment. */
+  owner: AttachmentOwner
+  tenantId: string
+  organizationId: string
+}
+
+export type ReleaseOwnedScopedAttachmentsResult = {
+  /** Rows deleted because the owner was their primary owner and their only reference. */
+  deleted: number
+  /** Rows owned by `owner` re-pointed to their first remaining assignment. */
+  repointed: number
+  /** Rows owned by something else that only lost `owner`'s assignment. */
+  detached: number
+}
+
 export type PrivacyAttachmentScope = {
   tenantId: string
   organizationId?: string | null
@@ -236,6 +330,7 @@ export type PrivacyAttachmentScope = {
 export type AttachmentRecordOwnerRef = {
   entityType: string
   recordId: string
+  organizationId?: string | null
 }
 
 export type AttachmentSummaryForExport = {
@@ -268,6 +363,13 @@ export type AttachmentDeleteByIdsResult = {
   failedIds: string[]
 }
 
+export type AttachmentDataExitObjectRef = {
+  id: string
+  path: string
+  contentType: string | null
+  sizeBytes: number
+}
+
 export interface AttachmentService {
   validateUpload(input: {
     contentLength?: string | null
@@ -277,6 +379,7 @@ export interface AttachmentService {
   readUploadForm?(request: Request): Promise<FormData>
   createScoped(input: CreateScopedAttachmentInput): Promise<CreatedScopedAttachment>
   readScoped(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentResult>
+  readScopedForOwner?(input: ReadScopedAttachmentForOwnerInput): Promise<ReadScopedAttachmentResult>
   /** Opens an authorized attachment for repeated streaming. Release it after the last stream. */
   openScoped?(input: Omit<ReadScopedAttachmentInput, 'forceDownload'>): Promise<OpenedScopedAttachment>
   /**
@@ -303,6 +406,9 @@ export interface AttachmentService {
    * purged sections' search records, clears cached thumbnails and emits the delete event. Always
    * invoke a returned cleanup; `undefined` means there is nothing left to clean up.
    *
+   * Without `flush: false` the provider deletion runs after the row's own commit, and a failure of
+   * it is thrown although the row is already gone.
+   *
    * @deprecated Calling it with `{ flush: false }` outside a transaction. It still works for one
    * minor version but logs a warning, and its reference check is not locked, so two racing releases
    * of rows sharing the stored object keep it. Wrap the call in a transaction instead.
@@ -311,6 +417,39 @@ export interface AttachmentService {
     input: ReleaseScopedAttachmentInput,
     options?: { em?: EntityManager; flush?: boolean },
   ): Promise<AttachmentProviderCleanup | void>
+  /**
+   * Removes `owner`'s reference from every attachment row of the scope that carries it:
+   * - a row whose primary owner is `owner` and that has no other assignment is deleted (its
+   *   stored object only once no other row references it);
+   * - a row whose primary owner is `owner` but that has other assignments is re-pointed to the
+   *   first remaining assignment in stored order and loses `owner`'s assignment;
+   * - a row whose primary owner is something else only loses `owner`'s assignment.
+   *
+   * Commits its own transaction, then deletes provider bytes; it refuses an entity manager that
+   * is already inside a transaction. A retry after success finds nothing and returns zeros.
+   *
+   * Provider byte cleanup is best-effort: it runs after the commit, every deletion is attempted,
+   * and a failure is logged and reported (`attachments.release_cleanup_failed`) instead of thrown,
+   * because the rows are already gone and a retry could not find the bytes again. The result
+   * therefore always describes the committed changes. (`releaseScoped` without `flush: false`
+   * still throws such a failure after its commit.) Rows are locked together with every row sharing
+   * their stored objects, in id order, so a concurrent single-object `releaseScoped` (which locks one
+   * object's references in the same order) cannot deadlock with it. Other writers that lock these
+   * rows in another order can still abort the transaction with a deadlock (40P01) or a
+   * serialization failure; it then throws with nothing committed, and the caller must report it
+   * and retry later (inbox_ops leaves the email to its maintenance sweep).
+   *
+   * All of the owner's rows are handled in this one transaction (one statement locks them, then
+   * one storage-reference read per deleted row), so it is meant for owners with a bounded number
+   * of rows, such as an inbound email (at most its ledger's parts); an owner with an unbounded
+   * number of rows needs a batched release instead.
+   *
+   * A row created for, or assigned to, `owner` by a transaction that commits concurrently with the
+   * lock statement may be missed (the statement does not see it). Callers MUST fence new writes
+   * for the owner (commit a change that makes every later write for it fail, as inbox_ops does by
+   * clearing the email's ingest claim in the soft delete) before releasing.
+   */
+  releaseOwnedScoped?(input: ReleaseOwnedScopedAttachmentsInput): Promise<ReleaseOwnedScopedAttachmentsResult>
   listByRecordRefs?(
     scope: PrivacyAttachmentScope,
     refs: readonly AttachmentRecordOwnerRef[],
@@ -322,8 +461,16 @@ export interface AttachmentService {
   deleteByIds?(
     scope: PrivacyAttachmentScope,
     ids: readonly string[],
-    opts?: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] },
+    opts?: {
+      dryRun?: boolean
+      touchedRefs?: readonly AttachmentRecordOwnerRef[]
+      requirePrimaryOwnerInTouchedRefs?: boolean
+    },
   ): Promise<AttachmentDeleteByIdsResult>
+  enumerateForDataExit?(
+    scope: DataExitScope,
+    options?: { signal?: AbortSignal },
+  ): Promise<AttachmentDataExitObjectRef[]>
 }
 
 async function readRequestBodyWithinLimit(request: Request, maxBytes: number): Promise<Uint8Array> {
@@ -369,6 +516,104 @@ function assignmentMatches(candidate: AttachmentAssignment, expected: Attachment
   return candidate.type === expected.type && candidate.id === expected.id
 }
 
+function reportOwnedReleaseFailure(message: string, code: string, attachmentId: string, error: unknown): void {
+  logger.error(message, { attachmentId, err: error })
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'attachments',
+      code,
+      attributes: { attachmentId },
+    })
+  } catch (reportFailure) {
+    logger.warn('Failed to report an attachment cleanup failure', { err: reportFailure })
+  }
+}
+
+/**
+ * Locks, in one id-ordered statement, every row of the scope that references `owner` (as primary
+ * owner, served by `attachments_entity_record_idx`, or as an assignment, found by jsonb containment
+ * so `attachments_storage_metadata_gin_idx` serves it; both stored shapes of `assignments` are
+ * probed: the array written today and the single legacy object) together with every row, of any
+ * scope, that shares a stored object with one of them (`attachments_storage_reference_idx`).
+ *
+ * Taking the storage siblings in the same ordered lock keeps the lock order of `releaseScoped`
+ * (which locks one object's references in id order): locking owner rows first and each row's
+ * siblings later could deadlock against a concurrent release of a sibling.
+ */
+async function lockOwnedAttachmentRows(
+  em: EntityManager,
+  owner: AttachmentOwner,
+  scope: { tenantId: string; organizationId: string },
+): Promise<string[]> {
+  const assignment = { type: owner.entityId, id: owner.recordId }
+  const result = await sql<{ id: string }>`with "owned" as (
+  select "id", "partition_code", "storage_path" from "attachments"
+   where "tenant_id" = ${scope.tenantId} and "organization_id" = ${scope.organizationId}
+     and (("entity_id" = ${owner.entityId} and "record_id" = ${owner.recordId})
+       or "storage_metadata" @> ${JSON.stringify({ assignments: [assignment] })}::jsonb
+       or "storage_metadata" @> ${JSON.stringify({ assignments: assignment })}::jsonb)
+)
+select "attachments"."id" from "attachments"
+ where "attachments"."id" in (
+   select "id" from "owned"
+   union
+   select "sibling"."id" from "attachments" as "sibling"
+     join "owned" on "sibling"."partition_code" = "owned"."partition_code" and "sibling"."storage_path" = "owned"."storage_path"
+ )
+ order by "attachments"."id"
+ for update of "attachments"`.execute(em.getKysely())
+  return result.rows.map((row) => String(row.id))
+}
+
+/**
+ * The distinct partitions of the owner's rows, read without locking before the release transaction,
+ * so the storage drivers can be resolved before any row lock is held. Advisory only: the locked
+ * read inside the transaction stays authoritative, and a partition that shows up only there is
+ * resolved there.
+ */
+async function listOwnedAttachmentPartitionCodes(
+  em: EntityManager,
+  owner: AttachmentOwner,
+  scope: { tenantId: string; organizationId: string },
+): Promise<string[]> {
+  const assignment = { type: owner.entityId, id: owner.recordId }
+  const result = await sql<{ partition_code: string }>`select distinct "partition_code" from "attachments"
+ where "tenant_id" = ${scope.tenantId} and "organization_id" = ${scope.organizationId}
+   and (("entity_id" = ${owner.entityId} and "record_id" = ${owner.recordId})
+     or "storage_metadata" @> ${JSON.stringify({ assignments: [assignment] })}::jsonb
+     or "storage_metadata" @> ${JSON.stringify({ assignments: assignment })}::jsonb)`.execute(em.getKysely())
+  return result.rows.map((row) => String(row.partition_code))
+}
+
+function assertScopedAttachmentOwner(
+  attachment: Attachment,
+  input: Pick<ReadScopedAttachmentInput, 'expectedOwner' | 'expectedAssignment' | 'expectedPartitionCode'>,
+): void {
+  if (input.expectedPartitionCode && attachment.partitionCode !== input.expectedPartitionCode) {
+    throw new CrudHttpError(404, { error: 'Attachment not found' })
+  }
+  if (
+    attachment.entityId !== input.expectedOwner.entityId ||
+    attachment.recordId !== input.expectedOwner.recordId
+  ) {
+    throw new CrudHttpError(404, { error: 'Attachment not found' })
+  }
+  const { expectedAssignment } = input
+  if (expectedAssignment) {
+    const assignments = readAttachmentMetadata(attachment.storageMetadata).assignments ?? []
+    if (!assignments.some((candidate) => assignmentMatches(candidate, expectedAssignment))) {
+      throw new CrudHttpError(404, { error: 'Attachment not found' })
+    }
+  }
+}
+
+function isMissingStorageObject(error: unknown): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_not_found') return true
+  if (typeof error !== 'object' || error === null) return false
+  return ('code' in error && error.code === 'ENOENT')
+    || ('name' in error && error.name === 'NoSuchKey')
+}
+
 function partitionMatchesScope(
   partition: AttachmentPartition,
   tenantId: string | null | undefined,
@@ -379,6 +624,89 @@ function partitionMatchesScope(
   if (partitionTenantId === null && partitionOrganizationId === null) return true
   if (partitionTenantId === null || partitionOrganizationId === null) return false
   return partitionTenantId === tenantId && partitionOrganizationId === organizationId
+}
+
+const DATA_EXIT_PAGE_SIZE = 500
+const DATA_EXIT_PARTITION_CODE = 'data_exit'
+const DATA_EXIT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const DATA_EXIT_PARTITION_CODE_RE = /^[a-zA-Z0-9_-]{1,64}$/
+const DATA_EXIT_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+const DATA_EXIT_WINDOWS_DRIVE_RE = /^[A-Za-z]:/
+const DATA_EXIT_TENANT_SEGMENT_RE = /^tenant_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+const DATA_EXIT_ORG_SEGMENT_RE = /^org_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+
+function normalizeNonEmptyScopeId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function isSafeDataExitRelativePath(rawPath: unknown): rawPath is string {
+  if (typeof rawPath !== 'string' || rawPath.length === 0) return false
+  if (DATA_EXIT_CONTROL_CHARS_RE.test(rawPath)) return false
+  if (rawPath.startsWith('/') || rawPath.endsWith('/') || rawPath.includes('\\')) return false
+  if (DATA_EXIT_WINDOWS_DRIVE_RE.test(rawPath) || rawPath.includes('://')) return false
+  const segments = rawPath.split('/')
+  if (segments.length === 0) return false
+  return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+}
+
+function isStoragePathWithinScope(storagePath: string, tenantId: string, organizationId: string): boolean {
+  for (const segment of storagePath.split('/')) {
+    const tenantMatch = DATA_EXIT_TENANT_SEGMENT_RE.exec(segment)
+    if (tenantMatch && tenantMatch[1].toLowerCase() !== tenantId.toLowerCase()) {
+      return false
+    }
+    const orgMatch = DATA_EXIT_ORG_SEGMENT_RE.exec(segment)
+    if (orgMatch && orgMatch[1].toLowerCase() !== organizationId.toLowerCase()) {
+      return false
+    }
+  }
+  return true
+}
+
+function createDataExitAbortError(): Error {
+  const error = new Error('[internal] attachments_data_exit_aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+function resolveDriverForRecord(
+  factory: StorageDriverFactory,
+  record: { partitionCode: string; storageDriver?: string | null },
+  scope?: { tenantId: string; organizationId: string },
+) {
+  if (typeof factory.resolveForAttachmentRecord === 'function') {
+    return factory.resolveForAttachmentRecord(
+      { partitionCode: record.partitionCode, storageDriver: record.storageDriver ?? null },
+      scope,
+    )
+  }
+  return factory.resolveForPartition(record.partitionCode, scope)
+}
+
+/**
+ * A principal-free owner read cannot evaluate an access resolver, so a row that
+ * a resolver protects must not be served at all. Fail closed on unreadable
+ * requirement data rather than widening the read.
+ */
+function requiresOwnerAccessResolver(attachment: Attachment, partition: AttachmentPartition): boolean {
+  const parsedRequirements = attachmentAccessRequirementsSchema.safeParse(partition.accessResolverRequirements ?? [])
+  if (!parsedRequirements.success) return true
+  const registry = getAttachmentAccessRegistry()
+  if (registry.invalid) return true
+  const targets = collectAttachmentAccessTargets(attachment)
+  const requirements = [
+    ...parsedRequirements.data,
+    ...registry.protectedTargets.filter((target) => (
+      matchesAttachmentAccessSelector(target.targetPartition, partition.code)
+    )),
+  ]
+  if (requirements.some((requirement) => matchesAttachmentAccessTargets(requirement.targetEntity, targets))) return true
+  return registry.resolvers.some((resolver) => (
+    matchesAttachmentAccessSelector(resolver.targetPartition, partition.code)
+    && matchesAttachmentAccessTargets(resolver.targetEntity ?? '*', targets)
+  ))
 }
 
 export class DefaultAttachmentService implements AttachmentService {
@@ -424,13 +752,13 @@ export class DefaultAttachmentService implements AttachmentService {
     fileSize?: number
   }): void {
     if (!isMultipartRequestWithinUploadLimit(input.contentLength ?? null)) {
-      throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.' })
+      throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.', code: 'max_upload_size' })
     }
     if (input.fileName && hasDangerousExecutableExtension(input.fileName)) {
-      throw new CrudHttpError(400, { error: 'Executable file types are not allowed as attachments.' })
+      throw new CrudHttpError(400, { error: SCOPED_UPLOAD_ERROR_MESSAGES.dangerous_executable.fallback, code: 'dangerous_executable' })
     }
     if (typeof input.fileSize === 'number' && input.fileSize > resolveAttachmentMaxBytes(null)) {
-      throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.' })
+      throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.', code: 'max_upload_size' })
     }
   }
 
@@ -451,7 +779,10 @@ export class DefaultAttachmentService implements AttachmentService {
 
   async createScoped(input: CreateScopedAttachmentInput): Promise<CreatedScopedAttachment> {
     assertAttachmentScopeInvariant(input)
-    this.validateUpload({ fileName: input.fileName, fileSize: input.buffer.length })
+    if (hasDangerousExecutableUploadName(input.fileName, input.buffer)) {
+      throw new CrudHttpError(400, { error: SCOPED_UPLOAD_ERROR_MESSAGES.dangerous_executable.fallback, code: 'dangerous_executable' })
+    }
+    this.validateUpload({ fileSize: input.buffer.length })
 
     // Delegate to the platform's scoped upload service rather than repeating its
     // work. It owns the fenced quota lease (reserve → storing → stored →
@@ -475,6 +806,18 @@ export class DefaultAttachmentService implements AttachmentService {
       })
     }
 
+    // Passed through as given: the upload service applies the `'partition'` default and rejects an
+    // unknown mode (a `null` from an untyped caller included) instead of this layer coercing it.
+    const textExtraction = input.textExtraction
+    let returnedContent: string | null = null
+    // In 'return' mode the text reaches the caller only through `persistLink`'s third argument;
+    // wrapping the callback captures it for the result even when the caller passed none.
+    const persistLink: AttachmentPersistLink | undefined = textExtraction === 'return'
+      ? async (tx, attachmentId, extras) => {
+          returnedContent = extras?.content ?? null
+          await input.persistLink?.(tx, attachmentId, extras)
+        }
+      : input.persistLink
     let attachment: Attachment
     try {
       attachment = await uploadService.upload({
@@ -490,51 +833,31 @@ export class DefaultAttachmentService implements AttachmentService {
         requirePrivatePartition: true,
         requireConfiguredDriver: input.requireConfiguredDriver,
         skipTextExtraction: input.skipTextExtraction,
-        persistLink: input.persistLink,
+        persistLink,
+        textExtraction,
       })
     } catch (error) {
       if (isScopedAttachmentUploadError(error)) {
         const message = SCOPED_UPLOAD_ERROR_MESSAGES[error.code] ?? UPLOAD_FAILED_MESSAGE
-        throw new CrudHttpError(error.status, { error: await translateAttachmentError(message) })
+        throw new CrudHttpError(error.status, { error: await translateAttachmentError(message), code: error.code })
       }
       throw error
     }
 
-    return {
+    const created: CreatedScopedAttachment = {
       id: attachment.id,
       url: attachment.url ?? buildAttachmentFileUrl(attachment.id),
       fileName: attachment.fileName,
       mimeType: attachment.mimeType,
       fileSize: attachment.fileSize,
     }
+    if (textExtraction === 'return') created.content = returnedContent
+    return created
   }
 
   async readScoped(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentResult> {
     const attachment = await this.findReadableScoped(input)
-    const driver = await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, {
-      tenantId: attachment.tenantId ?? '',
-      organizationId: attachment.organizationId ?? '',
-    })
-    let result: Awaited<ReturnType<typeof driver.read>>
-    try {
-      result = await driver.read(attachment.partitionCode, attachment.storagePath)
-    } catch (error) {
-      if (isAttachmentStorageConfigurationError(error)) throw error
-      throw new CrudHttpError(404, { error: 'File not available' })
-    }
-
-    const mimeType = attachment.mimeType || 'application/octet-stream'
-    const renderInline = !input.forceDownload && canRenderInlineAttachment(mimeType)
-    return {
-      buffer: result.buffer,
-      contentType: renderInline ? result.contentType ?? mimeType : 'application/octet-stream',
-      contentDisposition: buildAttachmentContentDisposition(
-        attachment.fileName,
-        renderInline ? 'inline' : 'attachment',
-      ),
-      fileName: attachment.fileName,
-      mimeType,
-    }
+    return this.serveAttachment(attachment, { forceDownload: input.forceDownload })
   }
 
   async openScoped(input: Omit<ReadScopedAttachmentInput, 'forceDownload'>): Promise<OpenedScopedAttachment> {
@@ -554,7 +877,7 @@ export class DefaultAttachmentService implements AttachmentService {
 
     const driver = legacyLocal
       ? this.storageDriverFactory.resolveForAttachment('local')
-      : await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, scope)
+      : await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
     if (!legacyLocal && driver.key !== (attachment.storageDriver || 'local')) {
       throw new CrudHttpError(503, { error: await translateAttachmentError(UPLOAD_SERVICE_UNAVAILABLE_MESSAGE) })
     }
@@ -637,7 +960,7 @@ export class DefaultAttachmentService implements AttachmentService {
     const changes = []
     for (const attachment of attachments) {
       const partition = partitionsByCode.get(attachment.partitionCode)!
-      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true }
+      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true, requireParentEntityAccess: Boolean(context) }
       const sourceAccess = await evaluateAttachmentAccess({ ...accessInput, attachment })
       if (!sourceAccess.ok) await throwAttachmentAccessError(sourceAccess.status)
       const storageMetadata = input.moveAssignments
@@ -682,6 +1005,9 @@ export class DefaultAttachmentService implements AttachmentService {
     const partitionsByCode = indexAttachmentPartitions(partitions)
 
     const accessContext = this.resolveAccessContext?.()
+    if (accessContext?.parentFeatureCache) {
+      await primeAttachmentParentFeatures(accessContext.container, attachments, accessContext.parentFeatureCache, 'view', this.em)
+    }
     const described: DescribedScopedAttachment[] = []
     for (const item of input.items) {
       const attachment = attachmentsById.get(item.attachmentId)
@@ -733,7 +1059,7 @@ export class DefaultAttachmentService implements AttachmentService {
     for (const action of actions) {
       const access = await evaluateAttachmentAccess({
         auth: input.auth, attachment, partition, action,
-        context: accessContext, requireAuthForPublic: true,
+        context: accessContext, requireAuthForPublic: true, requireParentEntityAccess: Boolean(accessContext),
       })
       if (!access.ok) await throwAttachmentAccessError(access.status)
     }
@@ -743,20 +1069,106 @@ export class DefaultAttachmentService implements AttachmentService {
     if (input.requirePrivatePartition && partition.isPublic) {
       throw new CrudHttpError(403, { error: 'Attachment partition is not accessible for this resource' })
     }
-    if (input.expectedPartitionCode && attachment.partitionCode !== input.expectedPartitionCode) {
+    assertScopedAttachmentOwner(attachment, input)
+  }
+
+  async readScopedForOwner(input: ReadScopedAttachmentForOwnerInput): Promise<ReadScopedAttachmentResult> {
+    const tenantId = typeof input.tenantId === 'string' ? input.tenantId.trim() : ''
+    const organizationId = typeof input.organizationId === 'string' ? input.organizationId.trim() : ''
+    const partitionCode = input.expectedPartitionCode === undefined
+      ? resolveDefaultPartitionCode(input.expectedOwner?.entityId)
+      : typeof input.expectedPartitionCode === 'string' ? input.expectedPartitionCode.trim() : ''
+    if (!tenantId || !organizationId || !partitionCode || !input.expectedOwner?.entityId || !input.expectedOwner?.recordId) {
+      throw new CrudHttpError(500, {
+        error: '[internal] Owner-scoped attachment reads require a tenant, organization, partition and owner',
+      })
+    }
+    if (!ATTACHMENT_ID_SCHEMA.safeParse(input.attachmentId).success) {
       throw new CrudHttpError(404, { error: 'Attachment not found' })
     }
-    if (
-      attachment.entityId !== input.expectedOwner.entityId ||
-      attachment.recordId !== input.expectedOwner.recordId
-    ) {
+    const scope = { tenantId, organizationId }
+    const attachment = await findOneWithDecryption(
+      this.em,
+      Attachment,
+      { id: input.attachmentId, tenantId, organizationId },
+      undefined,
+      scope,
+    )
+    if (!attachment || attachment.tenantId !== tenantId || attachment.organizationId !== organizationId) {
       throw new CrudHttpError(404, { error: 'Attachment not found' })
     }
-    if (input.expectedAssignment) {
-      const assignments = readAttachmentMetadata(attachment.storageMetadata).assignments ?? []
-      if (!assignments.some((candidate) => assignmentMatches(candidate, input.expectedAssignment!))) {
-        throw new CrudHttpError(404, { error: 'Attachment not found' })
+    const partition = await resolveAttachmentPartition(this.em, attachment.partitionCode, scope, { decrypt: true })
+    if (!partition) throw new CrudHttpError(500, { error: '[internal] Attachment partition is not configured' })
+    if (!partitionMatchesScope(partition, tenantId, organizationId)) {
+      throw new CrudHttpError(404, { error: 'Attachment not found' })
+    }
+    if (requiresOwnerAccessResolver(attachment, partition)) {
+      throw new CrudHttpError(404, { error: 'Attachment not found' })
+    }
+    assertScopedAttachmentOwner(attachment, { ...input, expectedPartitionCode: partitionCode })
+    return this.serveAttachment(attachment, input)
+  }
+
+  private async serveAttachment(
+    attachment: Attachment,
+    input: { forceDownload?: boolean; rendition?: ImageRenditionSize },
+  ): Promise<ReadScopedAttachmentResult> {
+    if (input.rendition && (input.forceDownload || !canRenderInlineAttachment(attachment.mimeType))) {
+      throw new CrudHttpError(404, { error: 'Attachment not found' })
+    }
+
+    const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, {
+      tenantId: attachment.tenantId ?? '',
+      organizationId: attachment.organizationId ?? '',
+    })
+    const readStoredBytes = async () => {
+      try {
+        return await driver.read(attachment.partitionCode, attachment.storagePath)
+      } catch (error) {
+        if (isAttachmentStorageConfigurationError(error)) throw error
+        if (input.rendition && !isMissingStorageObject(error)) throw error
+        throw new CrudHttpError(404, { error: 'File not available' })
       }
+    }
+
+    if (input.rendition) {
+      const rendered = await renderImageRendition({
+        attachment,
+        readSource: async () => (await readStoredBytes()).buffer,
+        size: input.rendition,
+        strictInputErrors: true,
+      })
+      if (!rendered.ok) {
+        const error = 'reason' in rendered
+          ? await translateAttachmentError({
+              key: 'attachments.errors.imageDecodeFailed',
+              fallback: 'Image could not be rendered',
+            })
+          : rendered.error
+        throw new CrudHttpError(rendered.status, { error })
+      }
+      return {
+        buffer: rendered.buffer,
+        contentType: attachment.mimeType,
+        contentDisposition: buildAttachmentContentDisposition(attachment.fileName, 'inline'),
+        fileName: attachment.fileName,
+        mimeType: attachment.mimeType,
+      }
+    }
+
+    const result = await readStoredBytes()
+
+    const mimeType = attachment.mimeType || 'application/octet-stream'
+    const renderInline = !input.forceDownload && canRenderInlineAttachment(mimeType)
+    return {
+      buffer: result.buffer,
+      contentType: renderInline ? result.contentType ?? mimeType : 'application/octet-stream',
+      contentDisposition: buildAttachmentContentDisposition(
+        attachment.fileName,
+        renderInline ? 'inline' : 'attachment',
+      ),
+      fileName: attachment.fileName,
+      mimeType,
     }
   }
 
@@ -822,13 +1234,12 @@ export class DefaultAttachmentService implements AttachmentService {
       throw new CrudHttpError(409, { error: 'Attachment is still referenced by another record' })
     }
 
-    const driver = await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, scope)
+    const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
     const deleteProviderBytes = () => driver.delete(attachment.partitionCode, attachment.storagePath)
     if (options.flush === false) {
-      const referenceIds = deferredOutsideTransaction
-        ? await listAttachmentStorageReferences(em, attachment)
-        : await lockAttachmentStorageReferences(em, attachment)
-      const removal = resolveAttachmentStorageRelease(referenceIds, attachment.id)
+      const removal = deferredOutsideTransaction
+        ? resolveAttachmentStorageRelease(await listAttachmentStorageReferences(em, attachment), attachment.id)
+        : await lockAttachmentStorageForRemoval(em, attachment)
       if (!removal.removed) throw new CrudHttpError(404, { error: 'Attachment not found' })
       const purge = await purgeDocumentStructure(
         em,
@@ -849,6 +1260,133 @@ export class DefaultAttachmentService implements AttachmentService {
     await this.emitReleasedSideEffects(attachment)
   }
 
+  async releaseOwnedScoped(input: ReleaseOwnedScopedAttachmentsInput): Promise<ReleaseOwnedScopedAttachmentsResult> {
+    const ownerEntityId = typeof input.owner?.entityId === 'string' ? input.owner.entityId.trim() : ''
+    const ownerRecordId = typeof input.owner?.recordId === 'string' ? input.owner.recordId.trim() : ''
+    if (!ownerEntityId || !ownerRecordId || !input.tenantId || !input.organizationId) {
+      throw new CrudHttpError(500, { error: 'Owned attachment release requires an owner and a tenant and organization scope' })
+    }
+    const isInTransaction = (this.em as { isInTransaction?: () => boolean }).isInTransaction
+    if (typeof isInTransaction === 'function' && isInTransaction.call(this.em)) {
+      throw new CrudHttpError(500, {
+        error: 'Owned attachment release commits its own transaction before provider cleanup; call it outside a transaction',
+      })
+    }
+    const owner = { entityId: ownerEntityId, recordId: ownerRecordId }
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const result: ReleaseOwnedScopedAttachmentsResult = { deleted: 0, repointed: 0, detached: 0 }
+    const removedRows: Array<{ row: Attachment; indexedSectionIds: string[] }> = []
+    const providerCleanups: Array<{ attachmentId: string; run: AttachmentProviderCleanup }> = []
+
+    // One driver per partition for this call; an owner's rows usually share one partition. Drivers
+    // are resolved before the transaction (from a non-locking read of the owner's partitions), so
+    // resolution I/O does not run while the owner's rows and their storage siblings are locked; only
+    // a partition first seen under the lock is resolved inside it. A partition whose resolution
+    // fails here is retried lazily inside, so it fails the release only if a removed row needs it.
+    const drivers = new Map<string, ReturnType<StorageDriverFactory['resolveForPartition']>>()
+    const resolveDriver = (partitionCode: string) => {
+      let driver = drivers.get(partitionCode)
+      if (!driver) {
+        driver = this.storageDriverFactory.resolveForPartition(partitionCode, scope)
+        drivers.set(partitionCode, driver)
+      }
+      return driver
+    }
+    for (const partitionCode of await listOwnedAttachmentPartitionCodes(this.em, owner, scope)) {
+      try {
+        await resolveDriver(partitionCode)
+      } catch (error) {
+        logger.warn('Storage driver resolution failed before an owned attachment release; retried under the lock if needed', {
+          partitionCode,
+          err: error,
+        })
+        drivers.delete(partitionCode)
+      }
+    }
+    await this.em.transactional(async (tx) => {
+      const candidateIds = await lockOwnedAttachmentRows(tx, owner, scope)
+      if (!candidateIds.length) return
+      const rows = await findWithDecryption(
+        tx,
+        Attachment,
+        { id: { $in: candidateIds }, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        { orderBy: { id: 'asc' }, refresh: true },
+        scope,
+      )
+      // Rows removed earlier in this transaction still answer the storage-reference lock until
+      // the flush, so they are discounted here; otherwise two rows sharing one stored object,
+      // both released now, would each see the other and keep the bytes forever.
+      const removedIds = new Set<string>()
+      for (const row of rows) {
+        const metadata = readAttachmentMetadata(row.storageMetadata)
+        const assignments = metadata.assignments ?? []
+        const remaining = assignments.filter((assignment) => (
+          assignment.type !== owner.entityId || assignment.id !== owner.recordId
+        ))
+        const isPrimary = row.entityId === owner.entityId && row.recordId === owner.recordId
+        if (isPrimary && !remaining.length) {
+          // Re-read the row's storage references instead of trusting the locked set: a copy that
+          // committed after the combined lock (it inserts a new row and locks nothing of ours)
+          // shares the object, and only a fresh read sees it, so its bytes are kept. The read does
+          // not lock: taking a late sibling's lock here, after the id-ordered statement, could
+          // deadlock against a release of that sibling. Not locking it is safe, because every
+          // other release locks all references of the object, this row among them, and so waits
+          // for this commit and then sees this row gone (READ COMMITTED). One read per removed row;
+          // `releaseOwnedScoped` is meant for owners with a bounded number of rows.
+          const referenceIds = (await listAttachmentStorageReferences(tx, row)).filter((id) => !removedIds.has(id))
+          const removal = resolveAttachmentStorageRelease(referenceIds, row.id)
+          if (!removal.removed) continue
+          if (removal.releaseStorage) {
+            const driver = await resolveDriver(row.partitionCode)
+            const partitionCode = row.partitionCode
+            const storagePath = row.storagePath
+            providerCleanups.push({ attachmentId: row.id, run: () => driver.delete(partitionCode, storagePath) })
+          }
+          const purge = await purgeDocumentStructure(
+            tx,
+            { attachmentId: row.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
+            { flush: false },
+          )
+          removedIds.add(row.id)
+          removedRows.push({ row, indexedSectionIds: purge.indexedSectionIds })
+          tx.remove(row)
+          result.deleted += 1
+          continue
+        }
+        if (remaining.length === assignments.length && !isPrimary) continue
+        row.storageMetadata = { ...metadata, assignments: remaining }
+        if (isPrimary) {
+          row.entityId = remaining[0].type
+          row.recordId = remaining[0].id
+          result.repointed += 1
+        } else {
+          result.detached += 1
+        }
+      }
+      await tx.flush()
+    })
+
+    // Best-effort: the rows are committed as removed, so a failure must not misreport the release.
+    for (const removed of removedRows) {
+      if (removed.indexedSectionIds.length > 0) await enqueuePurgedSectionSearchDelete(scope, removed.indexedSectionIds)
+    }
+    for (const cleanup of providerCleanups) {
+      try {
+        await cleanup.run()
+      } catch (error) {
+        reportOwnedReleaseFailure('Owned attachment provider cleanup failed', 'attachments.release_cleanup_failed', cleanup.attachmentId, error)
+      }
+    }
+    for (const removed of removedRows) {
+      try {
+        await this.emitReleasedSideEffects(removed.row)
+      } catch (error) {
+        reportOwnedReleaseFailure('Owned attachment release side effects failed', 'attachments.release_side_effects_failed', removed.row.id, error)
+      }
+    }
+    return result
+  }
+
   async listByRecordRefs(
     scope: PrivacyAttachmentScope,
     refs: readonly AttachmentRecordOwnerRef[],
@@ -858,7 +1396,10 @@ export class DefaultAttachmentService implements AttachmentService {
       new Map(
         refs
           .filter((ref) => ref.entityType && ref.recordId)
-          .map((ref) => [`${ref.entityType}\0${ref.recordId}`, ref]),
+          .map((ref) => [
+            `${ref.entityType}\0${ref.recordId}\0${ref.organizationId === undefined ? '*' : (ref.organizationId ?? 'null')}`,
+            ref,
+          ]),
       ).values(),
     )
     if (uniqueRefs.length === 0) return []
@@ -871,7 +1412,15 @@ export class DefaultAttachmentService implements AttachmentService {
       const batch = uniqueRefs.slice(offset, offset + batchSize)
       const where: Record<string, unknown> = {
         tenantId: scope.tenantId,
-        $or: batch.map((ref) => ({ entityId: ref.entityType, recordId: ref.recordId })),
+        $or: batch.map((ref) => {
+          const base = { entityId: ref.entityType, recordId: ref.recordId }
+          if (ref.organizationId === undefined) return base
+          if (ref.organizationId === null) return { ...base, organizationId: null }
+          return {
+            ...base,
+            $or: [{ organizationId: ref.organizationId }, { organizationId: null }],
+          }
+        }),
       }
       if (scope.organizationId) {
         where.$and = [
@@ -886,6 +1435,14 @@ export class DefaultAttachmentService implements AttachmentService {
         decryptScope,
       )
       for (const row of rows) {
+        const rowOrgId = row.organizationId ?? null
+        const matchesBatchRef = batch.some((ref) => {
+          if (ref.entityType !== row.entityId || ref.recordId !== row.recordId) return false
+          if (ref.organizationId === undefined) return true
+          if (ref.organizationId === null) return rowOrgId === null
+          return rowOrgId === ref.organizationId || rowOrgId === null
+        })
+        if (!matchesBatchRef) continue
         results.push({
           attachmentId: row.id,
           fileName: row.fileName,
@@ -941,8 +1498,9 @@ export class DefaultAttachmentService implements AttachmentService {
       tenantId: row.tenantId ?? null,
       openStream: async (): Promise<Readable> => {
         const resolvedOrgId = row.organizationId ?? scope.organizationId ?? null
-        const driver = await this.storageDriverFactory.resolveForPartition(
-          row.partitionCode,
+        const driver = await resolveDriverForRecord(
+          this.storageDriverFactory,
+          row,
           resolvedOrgId ? { tenantId: scope.tenantId, organizationId: resolvedOrgId } : undefined,
         )
         if (typeof driver.readStream === 'function') {
@@ -957,7 +1515,11 @@ export class DefaultAttachmentService implements AttachmentService {
   async deleteByIds(
     scope: PrivacyAttachmentScope,
     ids: readonly string[],
-    opts: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] } = {},
+    opts: {
+      dryRun?: boolean
+      touchedRefs?: readonly AttachmentRecordOwnerRef[]
+      requirePrimaryOwnerInTouchedRefs?: boolean
+    } = {},
   ): Promise<AttachmentDeleteByIdsResult> {
     if (!scope.tenantId || ids.length === 0) {
       return { deleted: 0, skippedShared: [], failedIds: [] }
@@ -967,8 +1529,10 @@ export class DefaultAttachmentService implements AttachmentService {
       return { deleted: 0, skippedShared: [], failedIds: [] }
     }
 
+    const touchedRefs = opts.touchedRefs
+    const requirePrimaryOwner = opts.requirePrimaryOwnerInTouchedRefs === true
     const touchedSet = new Set(
-      (opts.touchedRefs ?? []).map((ref) => `${ref.entityType}\0${ref.recordId}`),
+      (touchedRefs ?? []).map((ref) => `${ref.entityType}\0${ref.recordId}`),
     )
     const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined }
     const scopeWhere = {
@@ -991,16 +1555,38 @@ export class DefaultAttachmentService implements AttachmentService {
     const failedIds: string[] = []
     let deleted = 0
 
-    const hasUntouchedAssignment = (attachment: Attachment) =>
-      touchedSet.size > 0 &&
-      (readAttachmentMetadata(attachment.storageMetadata).assignments ?? []).some((assignment) => {
+    const matchesPrimaryOwnerRef = (
+      entityType: string,
+      recordId: string,
+      attachmentOrgId: string | null | undefined,
+    ): boolean => {
+      if (!touchedRefs || touchedRefs.length === 0) return false
+      const normalizedAttachmentOrg = attachmentOrgId ?? null
+      return touchedRefs.some((ref) => {
+        if (ref.entityType !== entityType || ref.recordId !== recordId) return false
+        if (ref.organizationId === undefined) return true
+        if (ref.organizationId === null) return normalizedAttachmentOrg === null
+        return normalizedAttachmentOrg === null || ref.organizationId === normalizedAttachmentOrg
+      })
+    }
+
+    const isPreservedByOwnershipOrSharing = (attachment: Attachment): boolean => {
+      if (
+        requirePrimaryOwner &&
+        !matchesPrimaryOwnerRef(attachment.entityId, attachment.recordId, attachment.organizationId)
+      ) {
+        return true
+      }
+      if (touchedSet.size === 0) return false
+      return (readAttachmentMetadata(attachment.storageMetadata).assignments ?? []).some((assignment) => {
         const isOwner = assignment.type === attachment.entityId && assignment.id === attachment.recordId
         return !isOwner && !touchedSet.has(`${assignment.type}\0${assignment.id}`)
       })
+    }
 
     if (opts.dryRun) {
       for (const row of rows) {
-        if (hasUntouchedAssignment(row)) skippedShared.push(row.id)
+        if (isPreservedByOwnershipOrSharing(row)) skippedShared.push(row.id)
         else deleted += 1
       }
       return { deleted, skippedShared, failedIds }
@@ -1012,8 +1598,7 @@ export class DefaultAttachmentService implements AttachmentService {
         const row = rowsById.get(id)
         if (row) {
           const retained = await this.em.fork().transactional(async (tx) => {
-            const referenceIds = await lockAttachmentStorageReferences(tx, row)
-            const removal = resolveAttachmentStorageRelease(referenceIds, id)
+            const removal = await lockAttachmentStorageForRemoval(tx, row)
             if (!removal.removed) return false
             const locked = await findOneWithDecryption<Attachment>(
               tx, Attachment, { ...scopeWhere, id }, { refresh: true }, decryptScope,
@@ -1022,7 +1607,7 @@ export class DefaultAttachmentService implements AttachmentService {
             if (locked.partitionCode !== row.partitionCode || locked.storagePath !== row.storagePath) {
               throw new Error('[internal] Attachment storage changed during privacy cleanup')
             }
-            if (hasUntouchedAssignment(locked)) return true
+            if (isPreservedByOwnershipOrSharing(locked)) return true
             const organizationId = locked.organizationId ?? scope.organizationId ?? null
             const purge = organizationId ? await purgeDocumentStructure(
               tx,
@@ -1063,8 +1648,10 @@ export class DefaultAttachmentService implements AttachmentService {
           }
           await clearAttachmentThumbnailCache(partitionCode, id, { throwOnFailure: true })
           if (storagePath && (await lockAttachmentStorageReferences(tx, { partitionCode, storagePath })).length === 0) {
-            const driver = await this.storageDriverFactory.resolveForPartition(
-              partitionCode, organizationId ? { tenantId, organizationId } : undefined,
+            const driver = await resolveDriverForRecord(
+              this.storageDriverFactory,
+              { partitionCode, storageDriver: row?.storageDriver ?? null },
+              organizationId ? { tenantId, organizationId } : undefined,
             )
             if (driver.deleteStrict) await driver.deleteStrict(partitionCode, storagePath)
             else await driver.delete(partitionCode, storagePath)
@@ -1090,5 +1677,113 @@ export class DefaultAttachmentService implements AttachmentService {
     }
 
     return { deleted, skippedShared, failedIds }
+  }
+
+  async enumerateForDataExit(
+    scope: DataExitScope,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AttachmentDataExitObjectRef[]> {
+    const tenantId = normalizeNonEmptyScopeId(scope?.tenantId)
+    if (!tenantId) {
+      throw new Error('[internal] attachments_data_exit_scope_invalid')
+    }
+    if (scope.organizationId !== null && scope.organizationId !== undefined) {
+      const normalizedOrg = normalizeNonEmptyScopeId(scope.organizationId)
+      if (!normalizedOrg) {
+        throw new Error('[internal] attachments_data_exit_scope_invalid')
+      }
+    }
+    const organizationId = scope.organizationId ? scope.organizationId.trim() : null
+    const decryptScope = { tenantId, organizationId: organizationId ?? undefined }
+    const verifiedPartitions = new Set<string>()
+    const byId = new Map<string, AttachmentDataExitObjectRef>()
+    let lastId: string | null = null
+
+    while (true) {
+      if (options.signal?.aborted) {
+        throw createDataExitAbortError()
+      }
+      const where: FilterQuery<Attachment> = {
+        tenantId,
+        organizationId: organizationId ?? { $ne: null },
+        partitionCode: { $ne: DATA_EXIT_PARTITION_CODE },
+        ...(lastId ? { id: { $gt: lastId } } : {}),
+      }
+      const rows: Attachment[] = await findWithDecryption(
+        this.em,
+        Attachment,
+        where,
+        {
+          fields: ['id', 'tenantId', 'organizationId', 'partitionCode', 'mimeType', 'fileSize', 'storagePath'],
+          orderBy: { id: 'asc' },
+          limit: DATA_EXIT_PAGE_SIZE,
+        },
+        decryptScope,
+      )
+      if (rows.length === 0) break
+
+      for (const row of rows) {
+        if (options.signal?.aborted) {
+          throw createDataExitAbortError()
+        }
+        const rowTenantId = normalizeNonEmptyScopeId(row.tenantId)
+        const rowOrgId = normalizeNonEmptyScopeId(row.organizationId)
+        // Enforce strict per-row scope isolation: reject foreign, global, or partial-null rows.
+        if (rowTenantId !== tenantId || !rowOrgId) continue
+        if (organizationId !== null && rowOrgId !== organizationId) continue
+        if (row.partitionCode === DATA_EXIT_PARTITION_CODE) continue
+
+        if (
+          typeof row.id !== 'string'
+          || !DATA_EXIT_UUID_RE.test(row.id)
+          || typeof row.partitionCode !== 'string'
+          || !DATA_EXIT_PARTITION_CODE_RE.test(row.partitionCode)
+          || !isSafeDataExitRelativePath(row.storagePath)
+          || !isStoragePathWithinScope(row.storagePath, rowTenantId, rowOrgId)
+        ) {
+          throw new Error('[internal] attachments_data_exit_storage_boundary_violation')
+        }
+
+        const partitionKey = `${row.partitionCode}\0${rowOrgId}`
+        if (!verifiedPartitions.has(partitionKey)) {
+          if (!this.storageDriverFactory || typeof this.storageDriverFactory.resolveForPartition !== 'function') {
+            throw new Error('[internal] attachments_data_exit_storage_unavailable')
+          }
+          try {
+            await this.storageDriverFactory.resolveForPartition(row.partitionCode, {
+              tenantId: rowTenantId,
+              organizationId: rowOrgId,
+            })
+          } catch (error) {
+            logger.warn('Attachment storage partition unavailable during GDPR return enumeration', {
+              tenantId: rowTenantId,
+              organizationId: rowOrgId,
+            })
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'attachments',
+              code: 'attachments.data_exit_storage_unavailable',
+              attributes: { tenantId: rowTenantId, organizationId: rowOrgId },
+            })
+            throw new Error('[internal] attachments_data_exit_storage_unavailable')
+          }
+          verifiedPartitions.add(partitionKey)
+        }
+
+        const numericSize = Number(row.fileSize ?? 0)
+        byId.set(row.id, {
+          id: row.id,
+          // Logical archive-relative path only; never expose backend storagePath or credentials.
+          path: `files/${row.id}`,
+          contentType: typeof row.mimeType === 'string' && row.mimeType.trim().length > 0 ? row.mimeType : null,
+          sizeBytes: Number.isFinite(numericSize) && numericSize > 0 ? numericSize : 0,
+        })
+      }
+
+      const nextLastId = rows[rows.length - 1]?.id ?? null
+      if (rows.length < DATA_EXIT_PAGE_SIZE || !nextLastId || nextLastId === lastId) break
+      lastId = nextLastId
+    }
+
+    return Array.from(byId.values()).sort((left, right) => left.id.localeCompare(right.id))
   }
 }

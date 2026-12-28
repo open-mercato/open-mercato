@@ -10,7 +10,7 @@ export type StaffSessionIdentity = {
 }
 
 type MfaState =
-  | { stage: 'pending' }
+  | { stage: 'pending'; existingDeviceId?: string; recordsPasswordAttempt?: boolean }
   | {
       stage: 'verified'
       methods: string[]
@@ -31,7 +31,13 @@ export function issueStaffSessionToken(identity: StaffSessionIdentity, mfa?: Mfa
 
   if (!mfa) return signAudienceJwt('staff', claims)
   if (mfa.stage === 'pending') {
-    return signAudienceJwt('staff', { ...claims, mfa_pending: true, mfa_verified: false }, 10 * 60)
+    return signAudienceJwt('staff', {
+      ...claims,
+      mfa_pending: true,
+      mfa_verified: false,
+      ...(mfa.recordsPasswordAttempt ? { mfa_login_attempt: true } : {}),
+      ...(mfa.existingDeviceId ? { mfa_existing_device: mfa.existingDeviceId } : {}),
+    }, 10 * 60)
   }
 
   return signAudienceJwt('staff', {

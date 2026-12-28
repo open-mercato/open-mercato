@@ -131,7 +131,7 @@ test.describe('TC-WC-9743: feature-gated injected widgets are excluded outside b
       const orgSlug = (await readJsonSafe<{ items?: Array<{ slug?: string }> }>(organization))?.items?.[0]?.slug ?? null
       expect(orgSlug, 'org slug should resolve for portal navigation').toBeTruthy()
 
-      customerRoleId = (await createCustomerRoleFixture(request, adminToken, { features: ['portal.account.manage'] })).id
+      customerRoleId = (await createCustomerRoleFixture(request, adminToken, { features: ['portal.account.manage', 'portal.warranty_claims.view', 'portal.warranty_claims.manage', 'portal.orders.view'] })).id
       customerCompanyId = await createCustomerCompanyFixture(request, adminToken, `QA TC-WC-9743 ${stamp}`)
       const customerUser = await createCustomerUserFixture(request, adminToken, {
         roleIds: [customerRoleId],

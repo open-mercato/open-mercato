@@ -3,6 +3,7 @@
  *
  * Provides type-safe abstractions for the event bus system.
  */
+import type { EventCausation } from '@open-mercato/shared/lib/events/causation'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 
 // ============================================================================
@@ -22,6 +23,7 @@ export type SubscriberMeta = {
 
 /** Context passed to event handlers */
 export type SubscriberContext = {
+  causation?: EventCausation
   /** DI container resolve function */
   resolve: <T = unknown>(name: string) => T
   /** Event name (useful for wildcard handlers to know which event was triggered) */
@@ -46,15 +48,17 @@ export type SubscriberContext = {
    * bus (the current request or job container, never the one that ran `bootstrap`
    * unless the emit came through the global bus outside any request or job). The
    * emitter and every other inline subscriber share it, so a `.register()` made
-   * there outlives the handler for the rest of that request. Queued delivery hands
-   * the same job container to every subscriber of the event. Those subscribers run
-   * concurrently. Change a registration only if the change is safe for the entire job.
+   * there outlives the handler for the rest of that request. When multiple
+   * persistent subscribers run concurrently during queued delivery, each
+   * subscriber receives an isolated child scope (with a fresh forked `em` when
+   * available) that is disposed when that subscriber settles.
    */
   container?: ScopedResolveContainer
   /** Present when the emitter supplies tenant scope. An omitted organization can represent a tenant-wide job. */
   eventScope?: Readonly<{
     tenantId: string | null
     organizationId?: string | null
+    hasOrganizationList?: boolean
     allowAllTenants?: boolean
   }>
 }
@@ -103,6 +107,8 @@ export type QueuedDispatchResult = {
 
 /** Options for emitting events */
 export type EmitOptions = {
+  /** Internal subscriber metadata carried by queued event jobs. */
+  causation?: EventCausation
   /** Optional persistent-queue identity and publication deadline; does not change inline delivery. */
   enqueue?: { jobId?: string; timeoutMs?: number }
   /** If true, the event will be persisted to a queue for async processing */
@@ -256,7 +262,20 @@ export interface EventBus {
     options?: EmitOptions,
     resolve?: <T = unknown>(name: string) => T,
     container?: ScopedResolveContainer,
+    targetSubscriberIds?: string[],
   ): Promise<QueuedDispatchResult[]>
+
+  /**
+   * Enqueue a targeted retry job for specific failed persistent subscriber IDs so
+   * already-succeeded sibling subscribers (such as outbound webhooks or workflows)
+   * are not replayed on retry.
+   */
+  enqueueQueuedRetry?(
+    event: string,
+    payload: EventPayload,
+    options?: EmitOptions,
+    targetSubscriberIds?: string[],
+  ): Promise<void>
 
   /**
    * Clear all events from the persistent queue.

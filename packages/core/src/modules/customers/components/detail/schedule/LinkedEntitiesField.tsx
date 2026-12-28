@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import * as React from 'react'
 import { FileText, Search, X } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -11,7 +12,7 @@ import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
 import { useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
-import { resolveScheduleLinkTypes, type ScheduleLinkTypeDefinition } from './linkTypes'
+import { resolveScheduleLinkHrefs, resolveScheduleLinkTypes, type ScheduleLinkTypeDefinition } from './linkTypes'
 import type { ActivityType, ScheduleFieldId } from './fieldConfig'
 import { isVisible, getFieldLabel } from './fieldConfig'
 import type { LinkedEntity } from './useScheduleFormState'
@@ -200,6 +201,7 @@ export function LinkedEntitiesField({
   const t = useT()
   const { widgets, loading } = useInjectionWidgets(extensionPoints.hosts.scheduleLinkTypes.spotId)
   const linkTypes = React.useMemo(() => resolveScheduleLinkTypes(widgets.map((widget) => widget.module)), [widgets])
+  const linkHrefs = React.useMemo(() => resolveScheduleLinkHrefs(widgets.map((widget) => widget.module)), [widgets])
 
   if (!isVisible(activityType, 'linkedEntities')) return null
 
@@ -228,7 +230,7 @@ export function LinkedEntitiesField({
             )}
           >
             <LinkTypeIcon definition={linkTypes.find((definition) => definition.id === entity.type)} className="size-3" />
-            {entity.label}
+            {linkHrefs[entity.type] ? <Link href={linkHrefs[entity.type](entity)} className="underline">{entity.label}</Link> : entity.label}
             <IconButton type="button" variant="ghost" size="sm" onClick={() => setLinkedEntities((prev) => prev.filter((e) => e.id !== entity.id))} className="h-auto text-muted-foreground hover:text-foreground p-0" aria-label={t('customers.schedule.removeLink', 'Remove link')}>
               <X className="size-2.5" />
             </IconButton>

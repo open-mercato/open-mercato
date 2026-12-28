@@ -39,7 +39,16 @@ test.describe('TC-UNDO-001 customers.entityRoles undo', () => {
     const userId = getTokenScope(token).userId
     let personId: string | null = null
     let roleId: string | null = null
+    let roleTypeId: string | null = null
+    const roleType = `account_manager_${stamp}`
     try {
+      const roleTypeRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+        token,
+        data: { value: roleType, label: roleType },
+      })
+      expect(roleTypeRes.status(), await roleTypeRes.text()).toBe(201)
+      roleTypeId = ((await readJsonSafe<{ id?: string }>(roleTypeRes))?.id) ?? null
+
       personId = await createPersonFixture(request, token, {
         firstName: 'Undo',
         lastName: `RoleTarget ${stamp}`,
@@ -48,7 +57,7 @@ test.describe('TC-UNDO-001 customers.entityRoles undo', () => {
 
       const createRes = await apiRequest(request, 'POST', `/api/customers/people/${personId}/roles`, {
         token,
-        data: { roleType: `account_manager_${stamp}`, userId },
+        data: { roleType, userId },
       })
       expect(createRes.status(), `role create status ${createRes.status()}`).toBe(201)
       const createOp = expectOperation(createRes, 'entityRoles.create')
@@ -63,6 +72,7 @@ test.describe('TC-UNDO-001 customers.entityRoles undo', () => {
       await expectTokenConsumed(request, token, createOp.undoToken, 'entityRoles.create double-undo (I5)')
     } finally {
       if (personId && roleId) await apiRequest(request, 'DELETE', `/api/customers/people/${personId}/roles?roleId=${roleId}`, { token }).catch(() => {})
+      if (roleTypeId) await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(roleTypeId)}`, { token }).catch(() => {})
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)
     }
   })

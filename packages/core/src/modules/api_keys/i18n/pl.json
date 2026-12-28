@@ -9,6 +9,7 @@
   "api_keys.errors.organizationOutOfScope": "Organizacja poza zakresem",
   "api_keys.errors.roleNotFound": "Nie znaleziono roli {identifier}",
   "api_keys.errors.roleWrongTenant": "Rola {role} należy do innego najemcy",
+  "api_keys.errors.tenantMustMatchCreator": "Klucz API musi dotyczyć najemcy Twojego konta. Przełącz się na konto w tym najemcy, aby utworzyć działający klucz.",
   "api_keys.errors.tenantRequired": "Wymagany jest kontekst najemcy",
   "api_keys.form.description": "Opis",
   "api_keys.form.descriptionHint": "Opcjonalna notatka pomagająca zespołowi zrozumieć zastosowanie klucza.",

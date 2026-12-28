@@ -125,6 +125,57 @@ describe('maintenance gate', () => {
     expect(await page!.response.text()).toContain('method="post"')
   })
 
+  it('AC-1: stops reading an oversized bypass form body at the 4 KB cap', async () => {
+    const token = generateBypassToken()
+    await setup((state) => ({ ...state, bypass: { enabled: true, tokenSha256: hashBypassToken(token), expiresAt: null } }))
+    const chunkBytes = 64 * 1024
+    const totalChunks = 64
+    let pulledBytes = 0
+    let sentChunks = 0
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sentChunks === 0) {
+          const first = encoder.encode(`token=${encodeURIComponent(token)}&pad=`)
+          pulledBytes += first.byteLength
+          sentChunks += 1
+          controller.enqueue(first)
+          return
+        }
+        if (sentChunks >= totalChunks) {
+          controller.close()
+          return
+        }
+        pulledBytes += chunkBytes
+        sentChunks += 1
+        controller.enqueue(new Uint8Array(chunkBytes).fill(0x61))
+      },
+    })
+    const request = new Request('http://localhost/maintenance-bypass', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' })
+    const decision = await evaluateMaintenanceGate(ctx({ surface: 'page', method: 'POST', pathname: '/maintenance-bypass', request }))
+    expect(decision!.response.status).toBe(403)
+    expect(decision!.response.headers.get('Set-Cookie')).toBeNull()
+    expect(pulledBytes).toBeLessThanOrEqual(4096 + 2 * chunkBytes)
+  })
+
+  it('AC-2: rejects a bypass form whose declared Content-Length exceeds the cap without granting a session', async () => {
+    const token = generateBypassToken()
+    await setup((state) => ({ ...state, bypass: { enabled: true, tokenSha256: hashBypassToken(token), expiresAt: null } }))
+    const request = new Request('http://localhost/maintenance-bypass', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(10 * 1024 * 1024) },
+      body: `token=${encodeURIComponent(token)}`,
+    })
+    const decision = await evaluateMaintenanceGate(ctx({ surface: 'page', method: 'POST', pathname: '/maintenance-bypass', request }))
+    expect(decision!.response.status).toBe(403)
+    expect(decision!.response.headers.get('Set-Cookie')).toBeNull()
+  })
+
   it('keeps the last known active state when the store becomes unreachable (sticky)', async () => {
     const { runtime } = await setup((state) => state)
     expect(await evaluateMaintenanceGate(ctx())).not.toBeNull()

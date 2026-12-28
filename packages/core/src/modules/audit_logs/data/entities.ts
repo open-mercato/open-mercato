@@ -1,7 +1,7 @@
-import { Entity, Index, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
+import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import type { ActionLogProjectionType, ActionLogSourceKey } from '@open-mercato/core/modules/audit_logs/lib/projections'
 
-export type ActionLogExecutionState = 'done' | 'undoing' | 'undone' | 'failed' | 'redone'
+export type ActionLogExecutionState = 'done' | 'undoing' | 'undone' | 'failed' | 'redoing' | 'redone'
 
 @Entity({ tableName: 'action_logs' })
 @Index({ name: 'action_logs_tenant_idx', properties: ['tenantId', 'createdAt'] })
@@ -149,4 +149,113 @@ export class AccessLog {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt: Date | null = null
+}
+
+@Entity({ tableName: 'audit_log_recovery_namespaces' })
+@Unique({ name: 'audit_recovery_namespace_scope_realm_unique', properties: ['scopeKey', 'realm'] })
+@Index({ name: 'audit_recovery_namespace_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
+export class CommandRecoveryNamespace {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId: string | null = null
+
+  @Property({ name: 'scope_key', type: 'text' })
+  scopeKey!: string
+
+  @Property({ type: 'text' })
+  realm!: string
+
+  @Property({ type: 'text' })
+  state: 'initializing' | 'active' | 'retiring' | 'retired' = 'initializing'
+
+  @Property({ type: 'integer' })
+  generation = 1
+
+  @Property({ name: 'protected_writers', type: 'jsonb' })
+  protectedWriters: Array<{ commandId: string; mode: 'execute' | 'redo' | 'undo' }> = []
+
+  @Property({ name: 'payload_retention_hours', type: 'integer', nullable: true })
+  payloadRetentionHours: number | null = null
+
+  @Property({ name: 'admission_capacity', type: 'integer', nullable: true })
+  admissionCapacity: number | null = null
+
+  @Property({ name: 'created_at', type: Date })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+@Entity({ tableName: 'audit_log_recovery_operations' })
+@Unique({ name: 'audit_recovery_operation_identity_unique', properties: ['namespaceId', 'operationId'] })
+@Index({ name: 'audit_recovery_operation_scope_idx', properties: ['tenantId', 'organizationId', 'state'] })
+export class CommandRecoveryOperation {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId: string | null = null
+
+  @Property({ name: 'namespace_id', type: 'uuid' })
+  namespaceId!: string
+
+  @Property({ name: 'operation_id', type: 'uuid' })
+  operationId!: string
+
+  @Property({ name: 'issuance_id', type: 'uuid' })
+  issuanceId!: string
+
+  @Property({ type: 'text' })
+  state: 'issued_unattempted' | 'reserved' | 'executing' | 'outcome_unknown' | 'domain_committed' | 'effects_pending' | 'completed' | 'rolled_back_proven' = 'issued_unattempted'
+
+  @Property({ type: 'integer' })
+  generation!: number
+
+  @Property({ type: 'integer' })
+  revision = 1
+
+  @Property({ name: 'revision_token', type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  revisionToken!: string
+
+  @Property({ type: 'integer' })
+  attempt = 0
+
+  @Property({ name: 'owner_token', type: 'uuid', nullable: true })
+  ownerToken: string | null = null
+
+  @Property({ name: 'dispatch_stage_id', type: 'uuid', nullable: true })
+  dispatchStageId: string | null = null
+
+  @Property({ name: 'quiescence_proof_id', type: 'text', nullable: true })
+  quiescenceProofId: string | null = null
+
+  @Property({ name: 'key_id', type: 'text' })
+  keyId!: string
+
+  @Property({ type: 'text' })
+  fingerprint!: string
+
+  @Property({ name: 'payload_expires_at', type: Date })
+  payloadExpiresAt!: Date
+
+  @Property({ name: 'versions_json', type: 'jsonb' })
+  versionsJson!: Record<string, string>
+
+  @Property({ name: 'evidence_json', type: 'jsonb', nullable: true })
+  evidenceJson: Record<string, unknown> | null = null
+
+  @Property({ name: 'created_at', type: Date })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }

@@ -62,7 +62,10 @@ jest.mock('@open-mercato/shared/lib/commands/flush', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: async () => mockClaims[0] ?? null,
+  findOneWithDecryption: async (_em: unknown, entity: { name?: string }, where: Record<string, unknown>) =>
+    entity?.name === 'WarrantyClaimSlaSignal'
+      ? mockSignals.find((signal) => Object.entries(where).every(([key, value]) => signal[key] === value)) ?? null
+      : mockClaims[0] ?? null,
   findWithDecryption: async (_em: unknown, entity: { name?: string }) =>
     entity?.name === 'WarrantyClaimSlaSignal'
       ? mockSignals.filter((signal) => !signal.publishedAt)
@@ -346,12 +349,13 @@ describe('warranty claim SLA escalation sweep dedupe', () => {
     expect(emittedEventIds()).toEqual(['warranty_claims.claim.sla_at_risk'])
     expect(nativeUpdate).toHaveBeenCalledWith(
       expect.anything(),
-      {
+      expect.objectContaining({
         id: CLAIM_ID,
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         slaAtRiskNotifiedAt: null,
-      },
+        slaDueAt: mockClaims[0].slaDueAt,
+      }),
       { slaAtRiskNotifiedAt: expect.any(Date) },
     )
     expect(mockClaims[0].slaAtRiskNotifiedAt).toBeInstanceOf(Date)
@@ -400,12 +404,13 @@ describe('warranty claim SLA escalation sweep dedupe', () => {
     expect(emittedEventIds()).toEqual(['warranty_claims.claim.sla_breached'])
     expect(nativeUpdate).toHaveBeenCalledWith(
       expect.anything(),
-      {
+      expect.objectContaining({
         id: CLAIM_ID,
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         slaBreachedNotifiedAt: null,
-      },
+        slaDueAt: mockClaims[0].slaDueAt,
+      }),
       { slaBreachedNotifiedAt: expect.any(Date), slaAtRiskNotifiedAt: expect.any(Date) },
     )
     expect(mockClaims[0].slaBreachedNotifiedAt).toBeInstanceOf(Date)
@@ -470,6 +475,32 @@ describe('warranty claim SLA escalation sweep dedupe', () => {
     await handleSlaEscalationSweep(makeSweepJob(), ctx)
 
     expect(emittedEventIds()).toEqual([])
+  })
+
+  test('repairs a lost stamp for a published breach and runs each due tier once', async () => {
+    const claim = makeSweepClaim({
+      submittedAt: new Date(Date.now() - 10 * HOUR_MS),
+      slaDueAt: new Date(Date.now() - 2 * HOUR_MS),
+    })
+    mockClaims = [claim]
+    const { ctx } = makeSweepContext()
+    await handleSlaEscalationSweep(makeSweepJob(), ctx)
+    claim.slaBreachedNotifiedAt = null
+    resolveEffectiveWarrantyClaimSettingsMock.mockResolvedValue({
+      ...sweepSettings,
+      escalationTiers: [50, 80].map((atPct) => ({ atPct, action: 'reassign' as const, toUserId: USER_ID })),
+    })
+    const execute = jest.fn(async (_command: string, { input }: { input: { toLevel: number } }) => {
+      claim.escalationLevel = input.toLevel
+      return { result: { escalated: true } }
+    })
+    ctx.container = { resolve: <T = unknown>(name: string): T => name === 'commandBus' ? { execute } as T : ctx.resolve<T>(name) }
+    await handleSlaEscalationSweep(makeSweepJob(), ctx)
+    await handleSlaEscalationSweep(makeSweepJob(), ctx)
+    expect(mockSignals).toHaveLength(1)
+    expect(emittedEventIds()).toEqual(['warranty_claims.claim.sla_breached'])
+    expect(claim.slaBreachedNotifiedAt).toBeInstanceOf(Date)
+    expect(execute.mock.calls.map(([, { input }]) => input.toLevel)).toEqual([1, 2])
   })
 
   test('applies every crossed escalation tier in one sweep, not only the highest', async () => {
@@ -674,6 +705,8 @@ describe('warranty claim SLA resume re-arms notification stamps', () => {
       status: 'info_requested',
       slaPausedAt: new Date(Date.now() - HOUR_MS),
       slaDueAt: pastDue,
+      slaAtRiskNotifiedAt: pastDue,
+      slaBreachedNotifiedAt: pastDue,
     })
     mockClaims = [claim]
 
@@ -681,5 +714,7 @@ describe('warranty claim SLA resume re-arms notification stamps', () => {
 
     expect(claim.slaPausedAt).toBeNull()
     expect(claim.slaDueAt?.getTime()).toBe(pastDue.getTime())
+    expect(claim.slaAtRiskNotifiedAt).toEqual(pastDue)
+    expect(claim.slaBreachedNotifiedAt).toEqual(pastDue)
   })
 })

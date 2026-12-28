@@ -1,4 +1,8 @@
-import { listAiServerConversations, loadAiServerTranscript } from '../conversation-store'
+import {
+  listAiServerConversations,
+  loadAiServerTranscript,
+  updateAiServerConversation,
+} from '../conversation-store'
 
 describe('AI conversation store', () => {
   const originalFetch = global.fetch
@@ -96,6 +100,46 @@ describe('AI conversation store', () => {
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/ai_assistant/ai/conversations/conv-1?limit=25',
         expect.any(Object),
+      )
+    })
+
+    it.each(['.', '..', '%2e', '%2e%2e', '../../auth/users', 'foo/bar', '', '   '])(
+      'rejects unsafe conversationId %p without calling fetch',
+      async (badId) => {
+        const fetchMock = jest.fn()
+        global.fetch = fetchMock as unknown as typeof fetch
+
+        const result = await loadAiServerTranscript(badId)
+
+        expect(result).toEqual({ ok: false, notFound: true })
+        expect(fetchMock).not.toHaveBeenCalled()
+      },
+    )
+  })
+
+  describe('updateAiServerConversation', () => {
+    it.each(['.', '..', '%2e', '%2e%2e', '../../auth/users', 'foo/bar', '', '   '])(
+      'rejects unsafe conversationId %p without calling fetch',
+      async (badId) => {
+        const fetchMock = jest.fn()
+        global.fetch = fetchMock as unknown as typeof fetch
+
+        const result = await updateAiServerConversation(badId, { status: 'closed' })
+
+        expect(result).toBeNull()
+        expect(fetchMock).not.toHaveBeenCalled()
+      },
+    )
+
+    it('patches a valid conversationId', async () => {
+      const fetchMock = jest.fn(async () => new Response(JSON.stringify({ conversationId: 'conv-1' }), { status: 200 }))
+      global.fetch = fetchMock as unknown as typeof fetch
+
+      await updateAiServerConversation('conv-1', { status: 'closed' })
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/ai_assistant/ai/conversations/conv-1',
+        expect.objectContaining({ method: 'PATCH' }),
       )
     })
   })

@@ -1,4 +1,9 @@
-import { availabilityProviderRegistry, resolveAvailability, AVAILABILITY_CATALOG_ONLY_PROVIDER_ID } from '../registry'
+import {
+  availabilityProviderRegistry,
+  resolveAvailability,
+  resolveSelectedAvailabilityProvider,
+  AVAILABILITY_CATALOG_ONLY_PROVIDER_ID,
+} from '../registry'
 import type { AvailabilityModuleConfigReader } from '../registry'
 import type { AvailabilityProvider, AvailabilityQuery, AvailabilityResult } from '../types'
 
@@ -126,5 +131,40 @@ describe('resolveAvailability', () => {
 
   it('throws when no provider is registered at all', async () => {
     await expect(resolveAvailability(makeQuery())).rejects.toThrow()
+  })
+})
+
+describe('resolveSelectedAvailabilityProvider', () => {
+  function readerFor(selection: string): AvailabilityModuleConfigReader & { getValue: jest.Mock } {
+    return { getValue: jest.fn(async () => selection) } as unknown as AvailabilityModuleConfigReader & { getValue: jest.Mock }
+  }
+
+  beforeEach(() => {
+    availabilityProviderRegistry.reset()
+    availabilityProviderRegistry.register(makeProvider(AVAILABILITY_CATALOG_ONLY_PROVIDER_ID))
+  })
+
+  it('picks the first registered non-fallback provider for auto and reads the tenant-scoped setting', async () => {
+    availabilityProviderRegistry.register(makeProvider('wms'))
+    const moduleConfig = readerFor('auto')
+    const provider = await resolveSelectedAvailabilityProvider({ tenantId: 'tenant-1', moduleConfig })
+    expect(provider?.id).toBe('wms')
+    expect(moduleConfig.getValue).toHaveBeenCalledWith('availability', 'selectedProvider', {
+      defaultValue: 'auto',
+      scope: { tenantId: 'tenant-1' },
+    })
+  })
+
+  it('returns catalog-only when the tenant selected it although wms is registered', async () => {
+    availabilityProviderRegistry.register(makeProvider('wms'))
+    const provider = await resolveSelectedAvailabilityProvider({ tenantId: 'tenant-1', moduleConfig: readerFor('catalog-only') })
+    expect(provider?.id).toBe(AVAILABILITY_CATALOG_ONLY_PROVIDER_ID)
+  })
+
+  it('falls back to catalog-only for auto or wms when wms is not registered', async () => {
+    expect((await resolveSelectedAvailabilityProvider({ tenantId: 'tenant-1' }))?.id).toBe(AVAILABILITY_CATALOG_ONLY_PROVIDER_ID)
+    expect((await resolveSelectedAvailabilityProvider({ tenantId: 'tenant-1', moduleConfig: readerFor('wms') }))?.id).toBe(
+      AVAILABILITY_CATALOG_ONLY_PROVIDER_ID,
+    )
   })
 })

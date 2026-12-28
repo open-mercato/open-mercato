@@ -1,0 +1,18 @@
+<!--meta
+{
+  "id": "s15-edytuj", "order": 15.2, "label": "15b Waluty — edytuj kurs",
+  "task": "Księgowa zmienia kurs waluty, jego źródło i datę obowiązywania.",
+  "base": "s15", "overlay": "modal", "refs": ["Figma 14:42122"],
+  "notes": ["Ręczna zmiana kursu przełącza źródło na \"Ręczny\" i zapisuje się w dzienniku audytu (zdarzenie \"Zmieniono kurs\"). Kurs waluty bazowej jest zablokowany na 1,0000."]
+}
+meta-->
+<div class="fin-modal w-600 s-registry">
+  <div class="fin-modal-head"><div><b>Edytuj kurs</b><small>PLN, złoty polski</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s15"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Kurs PLN <span class="req">*</span></label><div class="fin-input num">1,0000</div></div>
+    <div class="fin-field"><label>Źródło <span class="req">*</span></label><button class="fin-select" type="button"><span>Waluta bazowa</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Data obowiązywania <span class="req">*</span></label><button class="fin-select" type="button"><span>25 września 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s15">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s15">Zapisz kurs</button></div>
+</div>

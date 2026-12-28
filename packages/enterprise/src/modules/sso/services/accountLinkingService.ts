@@ -1,8 +1,10 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { EntityManager, type FilterQuery, type RequiredEntityData } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { User, UserRole, Role } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
 import { SsoConfig, SsoIdentity, SsoRoleGrant, ScimToken } from '../data/entities'
 import { emitSsoEvent } from '../events'
 import { EmailNotVerifiedError, SsoRolesRevokedError, isSsoRolesRevokedError } from '../lib/errors'
@@ -58,6 +60,9 @@ export class AccountLinkingService {
       if (tenantId && tenantId !== resolvedTenantId) {
         throw new Error('[internal] SSO tenant scope does not match its organization')
       }
+      if (isReservedInternalEmail(idpPayload.email, resolvedTenantId)) {
+        throw new Error('[internal] Email address is reserved for internal system use')
+      }
       const existing = await this.findExistingLink(em, currentConfig, idpPayload.subject, resolvedTenantId)
       if (existing) {
         return this.synchronizeExistingUser(em, existing, currentConfig, resolvedTenantId, idpPayload.groups)
@@ -90,8 +95,9 @@ export class AccountLinkingService {
 
       throw new Error('[internal] No matching user found and JIT provisioning is disabled')
     })
-    for (const { eventId, ...payload } of pendingEvents) {
-      void emitSsoEvent(eventId, payload).catch((eventError) => {
+    for (const identityEvent of pendingEvents) {
+      const { eventId, ...payload } = identityEvent
+      void emitSsoEvent(eventId, payload, organizationEventScope(identityEvent)).catch((eventError) => {
         logger.error('SSO event emit failed', { err: eventError })
         try {
           getTelemetryRuntime()?.reportError(eventError, { module: 'sso', code: 'sso.event_emit_failed' })
@@ -155,6 +161,12 @@ export class AccountLinkingService {
       await em.flush()
       return null
     }
+    if (
+      (user.kind && user.kind !== 'human')
+      || (typeof user.email === 'string' && isReservedInternalEmail(user.email, tenantId))
+    ) {
+      throw new Error('[internal] Cannot authenticate into a reserved or non-human account via SSO')
+    }
 
     const authorization = await this.requireAuthorizationService().authorizeAccount(em, config, user)
     await this.requireActiveUser(user.id, config.id, tenantId, config.organizationId, em)
@@ -178,6 +190,7 @@ export class AccountLinkingService {
       {
         tenantId,
         organizationId: config.organizationId,
+        kind: 'human',
         deletedAt: null,
         $or: [
           { email: idpPayload.email },
@@ -188,6 +201,7 @@ export class AccountLinkingService {
       { tenantId, organizationId: config.organizationId },
     )
     if (!user) return null
+    if (user.kind && user.kind !== 'human') return null
 
     const authorization = await this.requireAuthorizationService().authorizeAccount(em, config, user)
     await this.requireActiveUser(user.id, config.id, tenantId, config.organizationId, em)

@@ -5,6 +5,7 @@ const layoutItemId = '66666666-6666-4666-8666-666666666666'
 
 const em = {
   fork: jest.fn(),
+  transactional: jest.fn(),
   find: jest.fn(),
   findOne: jest.fn(),
   create: jest.fn(),
@@ -33,6 +34,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
 }))
 
+jest.mock('@open-mercato/core/modules/dashboards/lib/layoutScope', () => ({
+  resolveDashboardOrganization: async () => organizationId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ sub: userId, tenantId, orgId: organizationId })),
 }))
@@ -59,6 +64,7 @@ describe('dashboards layout route mutation guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     em.fork.mockReturnValue(em)
+    em.transactional.mockImplementation(async (work: (tem: unknown) => unknown) => work(em))
     em.flush.mockResolvedValue(undefined)
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
     em.findOne.mockResolvedValue(null)

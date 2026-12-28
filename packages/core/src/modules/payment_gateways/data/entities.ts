@@ -6,8 +6,13 @@ import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 @Index({ properties: ['paymentId', 'organizationId', 'tenantId'] })
 @Index({ properties: ['providerKey', 'providerSessionId', 'organizationId'] })
 @Index({ properties: ['organizationId', 'tenantId', 'unifiedStatus'] })
+@Index({
+  name: 'gateway_transactions_retention_clear_updated_at_idx',
+  expression:
+    'create index "gateway_transactions_retention_clear_updated_at_idx" on "gateway_transactions" ("updated_at") where "unified_status" in (\'failed\', \'cancelled\', \'expired\') and ("gateway_metadata" is not null or "client_secret" is not null or "redirect_url" is not null)',
+})
 export class GatewayTransaction {
-  [OptionalProps]?: 'unifiedStatus' | 'gatewayStatus' | 'providerSessionId' | 'gatewayPaymentId' | 'gatewayRefundId' | 'redirectUrl' | 'clientSecret' | 'capturedAmount' | 'gatewayMetadata' | 'webhookLog' | 'lastWebhookAt' | 'lastPolledAt' | 'expiresAt' | 'createdAt' | 'updatedAt' | 'deletedAt'
+  [OptionalProps]?: 'unifiedStatus' | 'gatewayStatus' | 'providerSessionId' | 'gatewayPaymentId' | 'gatewayRefundId' | 'redirectUrl' | 'clientSecret' | 'capturedAmount' | 'refundedAmount' | 'gatewayMetadata' | 'webhookLog' | 'lastWebhookAt' | 'lastPolledAt' | 'expiresAt' | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -44,6 +49,9 @@ export class GatewayTransaction {
 
   @Property({ name: 'captured_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   capturedAmount: string = '0'
+
+  @Property({ name: 'refunded_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
+  refundedAmount: string = '0'
 
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string

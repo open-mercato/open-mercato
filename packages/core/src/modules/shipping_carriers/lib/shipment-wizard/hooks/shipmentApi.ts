@@ -1,5 +1,10 @@
 import { match, P } from 'ts-pattern'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import {
+  buildCarrierShipmentListUrl,
+  parseCarrierShipmentListResponse,
+  type CarrierShipmentList,
+} from '../../shipment-history'
 import type { Provider, Address, PackageDimension, ShippingRate, DocumentAddress, DropOffPoint } from '../types'
 
 export type FetchProvidersResult =
@@ -54,6 +59,23 @@ export type FetchDropOffPointsParams = {
 export type FetchDropOffPointsResult =
   | { ok: true; points: DropOffPoint[] }
   | { ok: false; error: string }
+
+export type FetchCarrierShipmentsParams = {
+  orderId: string
+  page?: number
+  pageSize?: number
+  signal?: AbortSignal
+}
+
+export type FetchCarrierShipmentsResult =
+  | ({ ok: true } & CarrierShipmentList)
+  | { ok: false; error: string; status?: number; aborted?: boolean }
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object'
+    && error !== null
+    && (error as { name?: unknown }).name === 'AbortError'
+}
 
 export const fetchProviders = async (): Promise<FetchProvidersResult> => {
   const call = await apiCall<{ providers: Provider[] }>(
@@ -152,4 +174,45 @@ export const fetchDropOffPoints = async (params: FetchDropOffPointsParams): Prom
       ok: false as const,
       error: (result as { error?: string } | null)?.error ?? 'Failed to fetch drop-off points.',
     }))
+}
+
+export const fetchCarrierShipments = async (
+  params: FetchCarrierShipmentsParams,
+): Promise<FetchCarrierShipmentsResult> => {
+  const url = buildCarrierShipmentListUrl({
+    orderId: params.orderId,
+    page: params.page,
+    pageSize: params.pageSize,
+  })
+  try {
+    const call = await apiCall<CarrierShipmentList>(
+      url,
+      params.signal ? { signal: params.signal } : undefined,
+      { fallback: null },
+    )
+    if (!call.ok) {
+      return {
+        ok: false,
+        status: call.status,
+        error: (call.result as { error?: string } | null)?.error ?? 'Could not load carrier shipments.',
+      }
+    }
+    const parsed = parseCarrierShipmentListResponse(call.result)
+    if (!parsed) {
+      return {
+        ok: false,
+        status: call.status,
+        error: 'Could not load carrier shipments.',
+      }
+    }
+    return { ok: true, ...parsed }
+  } catch (error: unknown) {
+    if (params.signal?.aborted || isAbortError(error)) {
+      return { ok: false, aborted: true, error: '' }
+    }
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Could not load carrier shipments.',
+    }
+  }
 }

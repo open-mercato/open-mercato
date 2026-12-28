@@ -27,6 +27,8 @@ module.exports = {
   moduleNameMapper: {
     '^@open-mercato/cache$': '<rootDir>/../cache/src/index.ts',
     '^@open-mercato/cache/(.*)$': '<rootDir>/../cache/src/$1',
+    '^@open-mercato/rate-limit-provider-memory$': '<rootDir>/../rate-limit-provider-memory/src/index.ts',
+    '^@open-mercato/rate-limit-provider-redis$': '<rootDir>/../rate-limit-provider-redis/src/index.ts',
     '^@open-mercato/shared/(.*)$': '<rootDir>/src/$1',
     '^@open-mercato/core/(.*)$': '<rootDir>/../core/src/$1',
   },
@@ -36,7 +38,7 @@ module.exports = {
     [SCRIPTS_CJS_PATTERN]: transformer,
   },
   transformIgnorePatterns: [
-    'node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|dom-serializer|domelementtype|entities|@mikro-orm|kysely|ai|@ai-sdk|ai-sdk-ollama|@workflow|@standard-schema|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store)/)',
+    'node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|css-what|dom-serializer|domelementtype|entities|@mikro-orm|kysely|ai|@ai-sdk|ai-sdk-ollama|@workflow|@standard-schema|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store)/)',
   ],
   testMatch: ['<rootDir>/src/**/__tests__/**/*.test.(ts|tsx)'],
   passWithNoTests: true,

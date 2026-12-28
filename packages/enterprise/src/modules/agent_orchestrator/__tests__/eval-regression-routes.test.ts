@@ -2,10 +2,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { GET as compareGET, metadata as compareMetadata } from '../api/eval-runs/compare/route'
 import { GET as trendGET, metadata as trendMetadata } from '../api/eval-runs/trend/route'
-import { AgentEvalSuiteRun } from '../data/entities'
+import { AgentEvalCaseRun, AgentEvalSuiteRun, AgentRun } from '../data/entities'
 import { compareSuiteRuns, EvalCompareError } from '../lib/eval/regression/compareSuiteRuns'
 import { buildEvalTrend } from '../lib/eval/regression/buildEvalTrend'
-import { loadSuiteAgentVersions } from '../lib/eval/regression/suiteAgentVersions'
+import { resolveSuiteAgentVersion, suiteAgentVersions } from '../lib/eval/suiteAgentVersion'
+import { SUITE_RUN_PLAIN_FIELDS } from '../lib/eval/suiteRunFields'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -133,8 +134,9 @@ describe('regression query scoping', () => {
       code: 'not_found',
       status: 404,
     })
-    expect(findOneWithDecryption).toHaveBeenCalledWith(em, AgentEvalSuiteRun, { id: BASE_ID, ...SCOPE }, undefined, SCOPE)
-    expect(findOneWithDecryption).toHaveBeenCalledWith(em, AgentEvalSuiteRun, { id: HEAD_ID, ...SCOPE }, undefined, SCOPE)
+    const plain = { fields: [...SUITE_RUN_PLAIN_FIELDS] }
+    expect(findOneWithDecryption).toHaveBeenCalledWith(em, AgentEvalSuiteRun, { id: BASE_ID, ...SCOPE }, plain, SCOPE)
+    expect(findOneWithDecryption).toHaveBeenCalledWith(em, AgentEvalSuiteRun, { id: HEAD_ID, ...SCOPE }, plain, SCOPE)
   })
 
   it('buildEvalTrend filters completed suite runs by tenant and organization', async () => {
@@ -145,33 +147,64 @@ describe('regression query scoping', () => {
       em,
       AgentEvalSuiteRun,
       { tenantId: TENANT, organizationId: ORG, agentDefinitionId: AGENT_ID, status: 'completed', evalSetVersion: 'v1' },
-      { orderBy: { createdAt: 'DESC' }, limit: 10 },
+      { fields: [...SUITE_RUN_PLAIN_FIELDS], orderBy: { createdAt: 'DESC' }, limit: 10 },
       SCOPE,
     )
   })
 
-  it('loadSuiteAgentVersions scopes both joined tables to the tenant and organization', async () => {
-    const whereCalls: Array<[string, string, unknown]> = []
-    const builder = {
-      innerJoin: () => builder,
-      select: () => builder,
-      distinct: () => builder,
-      where: (column: string, operator: string, value: unknown) => {
-        whereCalls.push([column, operator, value])
-        return builder
+  it('reads manifest hash and agent version from columns, never from the encrypted summary', async () => {
+    findWithDecryption.mockResolvedValue([
+      {
+        id: BASE_ID,
+        agentDefinitionId: AGENT_ID,
+        status: 'completed',
+        trigger: 'ci',
+        caseCount: 1,
+        errorCount: 0,
+        passScore: 1,
+        evalSetVersion: 'release-1',
+        manifestHash: 'sha256:aaa',
+        agentVersion: 'v4',
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
       },
-      execute: async () => [{ suiteRunId: BASE_ID, agentVersion: 'v1' }],
-    }
-    const kyselyEm = { getKysely: () => ({ selectFrom: () => builder }) } as unknown as EntityManager
-    const versions = await loadSuiteAgentVersions(kyselyEm, SCOPE, [BASE_ID])
-    expect(versions.get(BASE_ID)).toEqual(['v1'])
-    expect(whereCalls).toEqual(
-      expect.arrayContaining([
-        ['agent_eval_case_runs.tenant_id', '=', TENANT],
-        ['agent_eval_case_runs.organization_id', '=', ORG],
-        ['agent_runs.tenant_id', '=', TENANT],
-        ['agent_runs.organization_id', '=', ORG],
-      ]),
+    ])
+    const trend = await actualTrend.buildEvalTrend(em, SCOPE, AGENT_ID)
+    expect(trend.points[0]).toMatchObject({ suiteRunId: BASE_ID, agentVersions: ['v4'] })
+    expect(SUITE_RUN_PLAIN_FIELDS).not.toContain('summary')
+    expect(SUITE_RUN_PLAIN_FIELDS).not.toContain('mockSummary')
+  })
+
+  it('resolveSuiteAgentVersion stamps the newest versioned agent run, scoped to the tenant and organization', async () => {
+    const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === AgentEvalCaseRun) return [{ id: 'cr-1', agentRunId: 'run-1' }, { id: 'cr-2', agentRunId: 'run-1' }, { id: 'cr-3', agentRunId: 'run-2' }]
+      if (entity === AgentRun) return [{ id: 'run-2', agentVersion: 'v2' }]
+      throw new Error(`[internal] unexpected find ${String(where)}`)
+    })
+    const em = { find } as unknown as EntityManager
+
+    await expect(resolveSuiteAgentVersion(em, SCOPE, BASE_ID)).resolves.toBe('v2')
+    expect(find).toHaveBeenNthCalledWith(
+      1,
+      AgentEvalCaseRun,
+      { ...SCOPE, suiteRunId: BASE_ID, agentRunId: { $ne: null } },
+      { fields: ['id', 'agentRunId'] },
     )
+    expect(find).toHaveBeenNthCalledWith(
+      2,
+      AgentRun,
+      { ...SCOPE, id: { $in: ['run-1', 'run-2'] }, agentVersion: { $ne: null } },
+      { fields: ['id', 'agentVersion', 'createdAt'], orderBy: { createdAt: 'DESC' }, limit: 1 },
+    )
+  })
+
+  it('resolveSuiteAgentVersion is null when no case run produced an agent run', async () => {
+    const find = jest.fn(async () => [])
+    await expect(resolveSuiteAgentVersion({ find } as unknown as EntityManager, SCOPE, BASE_ID)).resolves.toBeNull()
+    expect(find).toHaveBeenCalledTimes(1)
+  })
+
+  it('exposes the stamped version as the agentVersions list', () => {
+    expect(suiteAgentVersions({ agentVersion: 'v3' })).toEqual(['v3'])
+    expect(suiteAgentVersions({ agentVersion: null })).toEqual([])
   })
 })

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { waitForOnboardingVerificationLink } from '@open-mercato/core/helpers/integration/onboardingEmailFixture'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
@@ -54,28 +55,13 @@ async function startOnboardingRuntime(emailCapturePath: string) {
   const previous = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]))
   try {
     Object.assign(process.env, overrides)
-    return await startRlsLiveRuntime({ poolMax: 3 })
+    return await startRlsLiveRuntime({ poolMax: 3, onboardingEmailWorker: true })
   } finally {
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
   }
-}
-
-async function capturedVerificationLink(capturePath: string, recipient: string): Promise<URL> {
-  const captured = await readFile(capturePath, 'utf8')
-  for (const line of captured.trim().split('\n')) {
-    const message: unknown = JSON.parse(line)
-    if (!message || typeof message !== 'object' || !('to' in message) || message.to !== recipient
-      || !('links' in message) || !Array.isArray(message.links)) continue
-    for (const link of message.links) {
-      if (typeof link !== 'string') continue
-      const url = new URL(link)
-      if (url.pathname === '/api/onboarding/onboarding/verify' && url.searchParams.has('token')) return url
-    }
-  }
-  throw new Error('[internal] Onboarding verification email was not captured')
 }
 
 test.describe('TC-RLS-008: self-service company onboarding on restricted FORCE RLS', () => {
@@ -100,8 +86,6 @@ test.describe('TC-RLS-008: self-service company onboarding on restricted FORCE R
         await page.getByLabel('First name').fill('QA')
         await page.getByLabel('Last name').fill('Operator')
         await page.getByLabel('Organization name').fill(`QA Workspace ${stamp}`)
-        await page.getByLabel('Password', { exact: true }).fill(password)
-        await page.getByLabel('Confirm password').fill(password)
         await page.locator('#terms').click()
         await page.getByRole('button', { name: 'Send verification email' }).click()
         await expect(page.getByRole('status')).toContainText('Check your inbox')
@@ -109,9 +93,14 @@ test.describe('TC-RLS-008: self-service company onboarding on restricted FORCE R
         await page.screenshot({ path: verificationScreenshot, fullPage: true })
         await testInfo.attach('Verification sent', { path: verificationScreenshot, contentType: 'image/png' })
 
-        const verifyUrl = await capturedVerificationLink(emailCapturePath, email)
+        const verifyUrl = await waitForOnboardingVerificationLink(email, emailCapturePath)
         await page.goto(verifyUrl.pathname + verifyUrl.search)
-        await expect(page).toHaveURL(/\/(?:onboarding\/preparing|login)\?tenant=[a-f0-9-]+/i)
+        await expect(page).toHaveURL(/\/onboarding\/verify\?token=/)
+        await expect(page.locator('form[data-verify-ready="1"]')).toBeVisible()
+        await page.getByLabel('Password', { exact: true }).fill(password)
+        await page.getByLabel('Confirm password').fill(password)
+        await page.getByRole('button', { name: 'Activate workspace' }).click()
+        await expect(page).toHaveURL(/\/(?:onboarding\/preparing|login)\?tenant=[a-f0-9-]+/i, { timeout: 60_000 })
         await expect.poll(() => readWorkspace(email), { timeout: 150_000 }).toMatchObject({
           status: 'completed',
           tenant_id: expect.any(String),
@@ -124,8 +113,6 @@ test.describe('TC-RLS-008: self-service company onboarding on restricted FORCE R
         await expect(page.locator('form[data-auth-ready="1"]')).toBeVisible()
         const acceptCookies = page.getByRole('button', { name: 'Accept cookies', exact: true })
         if (await acceptCookies.isVisible()) await acceptCookies.click()
-        const dismissDemoNotice = page.getByRole('button', { name: 'Dismiss demo notice', exact: true })
-        if (await dismissDemoNotice.isVisible()) await dismissDemoNotice.click()
         await page.getByLabel('Email').fill(email)
         await page.getByLabel('Password', { exact: true }).fill(password)
         await page.getByRole('button', { name: 'Sign in' }).click()

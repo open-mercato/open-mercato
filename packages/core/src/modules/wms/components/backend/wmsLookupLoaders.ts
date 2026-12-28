@@ -1,5 +1,7 @@
 import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
+import { CATALOG_VARIANT_LABELS_ENDPOINT } from './catalogVariantLookup'
 
 type PagedResponse<T> = {
   items: T[]
@@ -39,8 +41,29 @@ export function mergeLabelCacheEntries(
   return next ?? prev
 }
 
-export async function loadWarehouseOptions(query?: string): Promise<CrudFieldOption[]> {
-  const params = buildQuery({ page: 1, pageSize: 50, search: query?.trim() || undefined })
+export async function loadWarehouseOptions(query?: string, organizationId?: string | null): Promise<CrudFieldOption[]> {
+  const organizationFilter = organizationId
+    ? serializeTree({
+        root: {
+          id: 'root',
+          type: 'group',
+          combinator: 'and',
+          children: [{
+            id: 'organization',
+            type: 'rule',
+            field: 'organization_id',
+            operator: 'is',
+            value: organizationId,
+          }],
+        },
+      })
+    : {}
+  const params = buildQuery({
+    page: 1,
+    pageSize: 50,
+    search: query?.trim() || undefined,
+    ...organizationFilter,
+  })
   const call = await apiCall<PagedResponse<{ id?: string | null; name?: string | null; code?: string | null }>>(
     `/api/wms/warehouses?${params}`,
   )
@@ -61,7 +84,7 @@ export async function loadWarehouseOptions(query?: string): Promise<CrudFieldOpt
 export async function loadCatalogVariantOptions(query?: string): Promise<CatalogVariantOption[]> {
   const params = buildQuery({ page: 1, pageSize: 25, search: query?.trim() || undefined })
   const call = await apiCall<PagedResponse<{ id?: string | null; name?: string | null; sku?: string | null }>>(
-    `/api/catalog/variants?${params}`,
+    `${CATALOG_VARIANT_LABELS_ENDPOINT}?${params}`,
   )
   if (!call.ok) return []
   return (call.result?.items ?? [])

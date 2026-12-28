@@ -63,13 +63,39 @@ describe('VaultKmsClient.resolveTenantWriteDek (D72)', () => {
     expect(vault.getCachedTenantDek(TENANT_ID)?.key).toBe(created?.key)
   })
 
-  it('adopts the winner of a concurrent create', async () => {
+  it.each([vault222Responses.casConflict, vault222Responses.permissionDenied])('adopts the winner after a create returns HTTP $status', async (response) => {
+    const vault = client()
     let reads = 0
-    installFetch(
-      () => (reads++ === 0 ? recorded(vault222Responses.absent) : json(200, { data: { data: { key: KEY } } })),
-      () => recorded(vault222Responses.casConflict),
+    const calls = installFetch(
+      () => {
+        expect(vault.isHealthy()).toBe(true)
+        return reads++ === 0 ? recorded(vault222Responses.absent) : json(200, { data: { data: { key: KEY } } })
+      },
+      () => recorded(response),
     )
-    expect((await client().resolveTenantWriteDek(TENANT_ID, { createIfMissing: true }))?.key).toBe(KEY)
+    expect((await vault.resolveTenantWriteDek(TENANT_ID, { createIfMissing: true }))?.key).toBe(KEY)
+    expect(vault.isHealthy()).toBe(true)
+    expect(calls.map((call) => call.method)).toEqual(['GET', 'POST', 'GET'])
+  })
+
+  it.each([
+    ['denied', () => recorded(vault222Responses.permissionDenied), 'denied'],
+    ['absent', () => recorded(vault222Responses.absent), 'not_provisioned'],
+    ['deleted', () => recorded(vault222Responses.softDeleted), 'key_deleted'],
+    ['empty', () => json(200, { data: { data: {} } }), 'invalid_response'],
+    ['malformed', () => json(200, { data: { data: { key: 'too-short' } } }), 'invalid_response'],
+  ])('fails closed when the read after a 403 create is %s', async (_label, read, code) => {
+    let reads = 0
+    const calls = installFetch(
+      () => reads++ === 0 ? recorded(vault222Responses.absent) : read(),
+      () => recorded(vault222Responses.permissionDenied),
+    )
+    const vault = client()
+    await expect(vault.resolveTenantWriteDek(TENANT_ID, { createIfMissing: true })).rejects.toMatchObject({ code })
+    expect(vault.getCachedTenantDek(TENANT_ID)).toBeNull()
+    expect(vault.isHealthy()).toBe(false)
+    await expect(vault.resolveTenantWriteDek('other-tenant')).rejects.toMatchObject({ code: 'unavailable' })
+    expect(calls.map((call) => call.method)).toEqual(['GET', 'POST', 'GET'])
   })
 
   it.each([

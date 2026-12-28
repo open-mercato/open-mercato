@@ -1,5 +1,6 @@
 import { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { resolveDeclaredDatabaseJobContext, validateDeclaredDatabaseBinding } from '@open-mercato/shared/lib/db/declarations'
+import { runWithWorkerCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import type { JobContext, JobHandler } from '@open-mercato/queue'
 import type { ModuleWorker } from '@open-mercato/shared/modules/registry'
 import {
@@ -75,12 +76,14 @@ export function createPerJobWorkerHandler(
         await container.dispose?.()
       }
     })
-    if (!isDatabaseRuntimeEnabled()) return execute()
+    if (!isDatabaseRuntimeEnabled()) {
+      return runWithWorkerCacheTenant({ payload: job.payload, metadata: job.metadata }, execute)
+    }
     const context = await resolveDeclaredDatabaseJobContext({ queue: ctx.queueName, workerIds: workers.map((worker) => worker.id), payload: job.payload, metadata: job.metadata })
     if (context.kind === 'tenant') {
       const valid = await runWithFreshDatabaseExecutionContext({ kind: 'identity', tenantId: context.tenantId, source: 'identity', operation: 'worker-tenant-binding' }, () => validateDeclaredDatabaseBinding({ context }, { requireValidator: true }))
       if (!valid) throw new Error('[internal] Worker requires a persisted active tenant')
     }
-    return runWithFreshDatabaseExecutionContext(context, execute)
+    return runWithFreshDatabaseExecutionContext(context, () => runWithWorkerCacheTenant({ databaseContext: context }, execute))
   }
 }

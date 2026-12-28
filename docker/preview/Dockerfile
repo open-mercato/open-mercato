@@ -26,7 +26,6 @@ COPY scripts/ ./scripts/
 RUN yarn install
 
 # Copy other necessary files
-COPY newrelic.js ./
 COPY jest.config.cjs jest.setup.ts jest.dom.setup.ts ./
 COPY eslint.config.mjs ./
 
@@ -52,7 +51,6 @@ COPY apps/ ./apps/
 COPY scripts/ ./scripts/
 RUN yarn install
 
-COPY newrelic.js ./
 COPY jest.config.cjs jest.setup.ts jest.dom.setup.ts ./
 COPY eslint.config.mjs ./
 

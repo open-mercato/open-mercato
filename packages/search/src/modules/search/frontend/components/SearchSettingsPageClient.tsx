@@ -10,7 +10,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { GlobalSearchSection } from './sections/GlobalSearchSection'
-import { FulltextSearchSection } from './sections/FulltextSearchSection'
+import { FulltextSearchSection, type FulltextConfigResponse } from './sections/FulltextSearchSection'
 import { VectorSearchSection } from './sections/VectorSearchSection'
 
 // Types
@@ -34,11 +34,45 @@ type ReindexLock = {
   elapsedMinutes: number
 }
 
+type VectorStoreCapabilities = {
+  indexDocFilter: boolean
+  accessTerms: boolean
+  list: boolean
+  count: boolean
+  purge: boolean
+  removeOrphans: boolean
+  tableDimension: boolean
+  deleteForPrivacy: boolean
+}
+
+type VectorStoreActiveDescriptor = {
+  id: string
+  label: string
+  status: 'checking' | 'ready' | 'unavailable'
+  reasonCode: string | null
+  capabilities: VectorStoreCapabilities
+}
+
+type VectorStoreRegisteredDescriptor = {
+  id: string
+  label: string
+  driverId: VectorDriverId
+  packageName: string
+  configured: boolean
+  qualified: boolean
+  status: 'checking' | 'ready' | 'unavailable'
+  reasonCode: string | null
+  capabilities: VectorStoreCapabilities
+  envVars: Array<{ name: string; set: boolean; hint: string; required?: boolean }>
+}
+
 type SearchSettings = {
   strategies: StrategyStatus[]
   fulltextConfigured: boolean
   fulltextStats: FulltextStats | null
   vectorConfigured: boolean
+  vectorAvailable?: boolean
+  vectorStoreStatus?: VectorStoreActiveDescriptor | null
   tokensEnabled: boolean
   defaultStrategies: string[]
   reindexLock: ReindexLock | null
@@ -69,6 +103,7 @@ type EmbeddingSettings = {
   autoIndexingLocked: boolean
   lockReason: string | null
   embeddingConfig: EmbeddingProviderConfig | null
+  embeddingConfigSource?: 'tenant' | 'instance' | 'env'
   configuredProviders: EmbeddingProviderId[]
   indexedDimension: number | null
   reindexRequired: boolean
@@ -81,31 +116,6 @@ type EmbeddingSettingsResponse = {
 }
 
 // Full-text search config types
-type FulltextEnvVarStatus = {
-  set: boolean
-  hint: string
-}
-
-type FulltextOptionalEnvVarStatus = {
-  set: boolean
-  value?: string | boolean
-  default?: string | boolean
-  hint: string
-}
-
-type FulltextConfigResponse = {
-  driver: 'meilisearch' | null
-  configured: boolean
-  envVars: {
-    MEILISEARCH_HOST: FulltextEnvVarStatus
-    MEILISEARCH_API_KEY: FulltextEnvVarStatus
-  }
-  optionalEnvVars: {
-    MEILISEARCH_INDEX_PREFIX: FulltextOptionalEnvVarStatus
-    SEARCH_EXCLUDE_ENCRYPTED_FIELDS: FulltextOptionalEnvVarStatus
-  }
-}
-
 // Vector store driver types
 type VectorDriverId = 'pgvector' | 'qdrant' | 'chromadb'
 
@@ -129,6 +139,8 @@ type VectorStoreConfigResponse = {
   currentDriver: VectorDriverId
   configured: boolean
   drivers: VectorDriverStatus[]
+  activeStore?: VectorStoreActiveDescriptor
+  registeredStores?: VectorStoreRegisteredDescriptor[]
 }
 
 const normalizeErrorMessage = (error: unknown, fallback: string): string => {
@@ -148,6 +160,7 @@ export function SearchSettingsPageClient() {
   // Embedding settings state
   const [embeddingSettings, setEmbeddingSettings] = React.useState<EmbeddingSettings | null>(null)
   const [embeddingLoading, setEmbeddingLoading] = React.useState(true)
+  const [embeddingError, setEmbeddingError] = React.useState<string | null>(null)
 
   // Global search settings state
   const [globalSearchStrategies, setGlobalSearchStrategies] = React.useState<Set<string>>(() => new Set(['fulltext', 'vector', 'tokens']))
@@ -263,6 +276,7 @@ export function SearchSettingsPageClient() {
   // Fetch embedding settings
   const fetchEmbeddingSettings = React.useCallback(async () => {
     setEmbeddingLoading(true)
+    setEmbeddingError(null)
     try {
       const body = await readApiResultOrThrow<EmbeddingSettingsResponse>(
         '/api/search/embeddings',
@@ -272,20 +286,10 @@ export function SearchSettingsPageClient() {
       if (body?.settings) {
         setEmbeddingSettings(body.settings)
       } else {
-        setEmbeddingSettings({
-          openaiConfigured: false,
-          autoIndexingEnabled: true,
-          autoIndexingLocked: false,
-          lockReason: null,
-          embeddingConfig: null,
-          configuredProviders: [],
-          indexedDimension: null,
-          reindexRequired: false,
-          documentCount: null,
-        })
+        setEmbeddingError(t('search.settings.errors.loadFailed', 'Failed to load settings'))
       }
-    } catch {
-      // Error already handled
+    } catch (err) {
+      setEmbeddingError(normalizeErrorMessage(err, t('search.settings.errors.loadFailed', 'Failed to load settings')))
     } finally {
       setEmbeddingLoading(false)
     }
@@ -425,7 +429,9 @@ export function SearchSettingsPageClient() {
         saving={globalSearchSaving}
         strategies={globalSearchStrategies}
         fulltextConfigured={settings?.fulltextConfigured ?? false}
+        fulltextAvailable={fulltextConfig?.activeDriver ? fulltextConfig.activeDriver.status === 'ready' : undefined}
         vectorConfigured={settings?.vectorConfigured ?? false}
+        vectorAvailable={settings?.vectorAvailable}
         onToggleStrategy={toggleGlobalSearchStrategy}
       />
 
@@ -444,6 +450,7 @@ export function SearchSettingsPageClient() {
       <VectorSearchSection
         embeddingSettings={embeddingSettings}
         embeddingLoading={embeddingLoading}
+        embeddingError={embeddingError}
         vectorStoreConfig={vectorStoreConfig}
         vectorStoreConfigLoading={vectorStoreConfigLoading}
         vectorReindexLock={settings?.vectorReindexLock ?? null}
@@ -457,8 +464,8 @@ export function SearchSettingsPageClient() {
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => fetchSettings()}
-          disabled={loading}
+          onClick={() => void Promise.all([fetchSettings(), fetchEmbeddingSettings()])}
+          disabled={loading || embeddingLoading}
         >
           {loading ? (
             <>

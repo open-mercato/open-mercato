@@ -7,6 +7,7 @@ import {
   extractModuleExtensionFacts,
   getFrameworkExtensionHosts,
   renderFrameworkExtensionPointsMarkdown,
+  withModuleExtensionFactExtractionCache,
 } from '../module-extension-facts'
 import type { ModuleFactsJsonEntry } from '../module-facts'
 
@@ -860,5 +861,69 @@ describe('module extension facts', () => {
     })
 
     expect(() => assertNoUnresolvedExtensionTargets(correlated)).toThrow('alpha.typo-pattern:alpha.typo.*')
+  })
+
+  it('bounds the extraction syntax-tree cache to 256 LRU entries and preserves extracted facts', () => {
+    const totalModules = 257
+    const moduleEntries = Array.from({ length: totalModules }, (_, index) => {
+      const moduleId = `mod_${String(index).padStart(3, '0')}`
+      const root = path.join(moduleRoot, moduleId)
+      const relativeFile = 'api/item/route.ts'
+      write(root, relativeFile, `
+        export async function PUT(req: unknown) {
+          await runRouteMutationGuards({ container, req, auth, input: { resourceKind: '${moduleId}.item', operation: 'update' } })
+        }
+      `)
+      return {
+        moduleId,
+        root,
+        filePath: path.join(root, relativeFile),
+      }
+    })
+
+    const readCounts = new Map<string, number>()
+    const originalReadFileSync = fs.readFileSync.bind(fs)
+    const readFileSyncSpy = jest.spyOn(fs, 'readFileSync').mockImplementation((...args) => {
+      const target = String(args[0])
+      readCounts.set(target, (readCounts.get(target) ?? 0) + 1)
+      return originalReadFileSync(...args)
+    })
+
+    const extractOne = (entry: (typeof moduleEntries)[number]) =>
+      extractModuleExtensionFacts({
+        moduleId: entry.moduleId,
+        moduleRoot: entry.root,
+        sourceRoot: `src/modules/${entry.moduleId}`,
+        entities: [],
+        events: [],
+        apiRoutes: [],
+        searchEntities: [],
+      })
+
+    try {
+      withModuleExtensionFactExtractionCache(() => {
+        const initialFacts = moduleEntries.slice(0, 256).map((entry) => extractOne(entry))
+        expect(readCounts.get(moduleEntries[0].filePath)).toBe(1)
+        expect(readCounts.get(moduleEntries[1].filePath)).toBe(1)
+
+        // Promote entry 0 to most-recently-used so entry 1 becomes the LRU victim.
+        const promotedFacts = extractOne(moduleEntries[0])
+        expect(readCounts.get(moduleEntries[0].filePath)).toBe(1)
+        expect(promotedFacts).toEqual(initialFacts[0])
+
+        // Inserting the 257th distinct source file evicts entry 1, keeping entry 0 hot.
+        extractOne(moduleEntries[256])
+
+        const hotFactsAfterEviction = extractOne(moduleEntries[0])
+        expect(readCounts.get(moduleEntries[0].filePath)).toBe(1)
+        expect(hotFactsAfterEviction).toEqual(initialFacts[0])
+
+        const evictedFactsAfterReparse = extractOne(moduleEntries[1])
+        expect(readCounts.get(moduleEntries[1].filePath)).toBe(2)
+        expect(evictedFactsAfterReparse).toEqual(initialFacts[1])
+      })
+    } finally {
+      readFileSyncSpy.mockRestore()
+    }
   })
 })

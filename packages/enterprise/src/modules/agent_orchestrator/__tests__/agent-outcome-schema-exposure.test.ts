@@ -2,10 +2,6 @@
 import { z } from 'zod'
 import type { AgentRegistryEntry } from '../lib/sdk/defineAgent'
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(),
-}))
-
 jest.mock('../lib/sdk/defineAgent', () => ({
   ensureAgentsLoaded: jest.fn(async () => {}),
   listAgentEntries: jest.fn(() => []),
@@ -35,12 +31,12 @@ function entry(overrides: Partial<AgentRegistryEntry>): AgentRegistryEntry {
 }
 
 async function listAgents(entries: AgentRegistryEntry[]) {
-  const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { listAgentEntries } = await import('../lib/sdk/defineAgent')
-  ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1' })
   ;(listAgentEntries as jest.Mock).mockReturnValue(entries)
   const { GET } = await import('../api/agents/route')
-  const response = await GET(new Request('http://localhost/api/agent_orchestrator/agents'))
+  const response = await GET(new Request('http://localhost/api/agent_orchestrator/agents'), {
+    auth: { sub: 'user-1', tenantId: null, orgId: null, roles: [] },
+  })
   const body = (await response.json()) as { items: Array<Record<string, unknown>> }
   return body.items
 }

@@ -8,6 +8,7 @@ import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/di
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { processExecutionStartSchema } from '../../../../data/validators'
@@ -71,7 +72,15 @@ export async function POST(req: Request, ctx: RouteContext) {
   // Fail-closed single-org attribution (same rule as the playground run route):
   // an execution must land in exactly one organization's ledger/caseload.
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+  let organizationId: string | null
+  try {
+    organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status })
+    }
+    throw err
+  }
   if (!organizationId) {
     return NextResponse.json(
       { error: 'Select a single organization before starting a process.' },
@@ -177,6 +186,10 @@ export async function POST(req: Request, ctx: RouteContext) {
     result = executed.result
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
     throw err
   }
 

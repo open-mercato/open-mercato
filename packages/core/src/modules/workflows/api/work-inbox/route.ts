@@ -9,12 +9,13 @@
  * task list is still what a third party integrates against.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/core'
 import type { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -47,10 +48,10 @@ export const metadata = {
  * myWork (alias myTasks), assignedTo, workflowInstanceId, limit (max 100),
  * offset.
  */
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -128,13 +129,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(body)
   } catch (error) {
     logger.error('Error listing the work inbox', { err: error })
-    return NextResponse.json(
-      {
-        error: 'Failed to list the work inbox',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.work_inbox_list_failed',
+      body: (message) => ({ error: 'Failed to list the work inbox', details: message }),
+    })
   }
 }
 

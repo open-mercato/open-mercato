@@ -119,6 +119,20 @@ describe('page subscriptions (source invariants)', () => {
     expect(source).toContain('useCoalescedReload')
   })
 
+  it('uses the current URL for reviewed visibility even when navigation removes the parameter', () => {
+    const source = readSource('backend/traces/page.tsx')
+    expect(source).toContain('const includeReviewed = urlFilters.includeReviewed ?? false')
+  })
+
+  it('refreshes the run version after a flag change before allowing review', () => {
+    const source = readSource('backend/traces/[id]/page.tsx')
+    const toggleFlag = source.slice(source.indexOf('const toggleFlag ='), source.indexOf('const rerunAgent ='))
+    expect(toggleFlag).toContain('updatedAt: null')
+    expect(toggleFlag).toContain('setReloadToken(')
+    expect(source).toContain('!flagging && run.updatedAt != null && isRunReviewEligible(')
+    expect(source).toContain('runUpdatedAt={run.updatedAt}')
+  })
+
   it('trace detail subscribes both events filtered by the page run id', () => {
     const source = readSource('backend/traces/[id]/page.tsx')
     expect(source).toContain("useAppEvent(")

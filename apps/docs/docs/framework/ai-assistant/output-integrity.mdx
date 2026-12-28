@@ -49,13 +49,39 @@ Every rule has an `onViolation`:
 | `flag` | Keeps the item and records a `warn` with `holdsAutoApproval`, which holds auto-approval of a proposal (`auto_disposition_block = 'guardrail'`). |
 | `block` | Fails the run. Nothing is stored as the run output. |
 
-Each rule that runs writes one guardrail check row, visible in the run trace: `pass`, `warn` or `block`, with counts, item paths and reason codes. A rule that blocks ends the run, so the rules after it write no row. Quoted text and input text are never written to a check row. When rules changed the output, the model's original output is kept as an encrypted `raw_output` artifact.
+Each rule that runs writes one guardrail check row, visible in the run trace: `pass`, `warn` or `block`, with counts, item paths and reason codes. A rule that blocks ends the run, so the rules after it write no row. Quoted text and input text are never written to a check row. When rules changed the output, the model's original output is kept as an encrypted `raw_output` artifact whose key is stored on the run. The run also stores its overall integrity outcome (`clean`, `repaired`, `flagged`, `not_applicable` or `needs_review`), so the Traces list can filter by it (`GET /api/agent_orchestrator/runs?integrityOutcome=…`).
 
 ## Rule kinds
 
 ### `evidence_quote`
 
-Each quote at `items[*].<quote>` must appear in the input field named by `source.input`. Whitespace and typography are normalised by default; case is not folded. For a quote that is found, the platform recomputes the `start`/`end` offsets and writes them back (when `offsets` is declared), and replaces the quote with the exact source text (when `repairQuote` is on, the default). A quote that is not in the source, or is shorter than `minChars` (default 3), is a violation. Default `onViolation`: `drop`.
+Each quote at `items[*].<quote>` must appear in the declared `source`. Four source forms are supported:
+
+- **`{ input: path }`** — a single string at `path` inside the run input.
+- **`{ fromItem: path }`** — an item-relative path whose string value names the run-input path to quote from.
+- **`{ fromToolResult: { tools, items?, text?, match?, includeSubRuns? } }`** — successful in-memory tool results from `tools` (`a__b` ≡ `a.b`, ignoring errored calls and `{ found: false }` results). Omit `items` to read from the tool result root, or set `items` (e.g. `'items[*]'`) and `text` (e.g. `'content'`). Add `match: { itemPath, resultPath }` to bind each output item to the matching tool-result record (e.g. section id or locator); `itemPath` is validated against the output item schema at registration. Set `includeSubRuns: true` to include in-process `delegate_agent` sub-run tool calls.
+- **`{ fromCitableSources: { sourceKinds?, match? } }`** — redacted text attached in memory to the run's context-assembled `citableSources` (filtered optionally by `sourceKinds` and/or bound by `match: { itemPath, field?: 'sourceRef' | 'locator' }`).
+
+```ts
+{
+  id: 'document-quotes',
+  kind: 'evidence_quote',
+  items: 'data.findings[*].evidence[*]',
+  quote: 'quote',
+  offsets: { start: 'start', end: 'end' },
+  source: {
+    fromToolResult: {
+      tools: ['attachments.get_document_sections'],
+      items: 'items[*]',
+      text: 'content',
+      match: { itemPath: 'sectionId', resultPath: 'id' },
+    },
+  },
+  onViolation: 'drop',
+}
+```
+
+Whitespace and typography are normalised by default; case is not folded. For a quote that matches a single candidate source, the platform recomputes the `start`/`end` offsets and writes them back (when `offsets` is declared), and replaces the quote with the exact source text (when `repairQuote` is on, the default). A quote that is missing, shorter than `minChars` (default 3), absent from the source, or matches more than one distinct candidate source (`ambiguous_source`) is a violation — cross-source matches fail closed instead of guessing which section or record the quote came from. Default `onViolation`: `drop`.
 
 ### `reference_exists`
 

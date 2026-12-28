@@ -13,6 +13,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  PageHeader: ({ title }: { title: string }) => <div data-slot="page-header"><h1>{title}</h1></div>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
@@ -144,5 +145,19 @@ describe('AvailabilityCheckPage', () => {
     const result = await screen.findByTestId('availability-check-result')
     expect(result).toHaveTextContent('Stock levels are untracked for this item.')
     expect(result).not.toHaveTextContent('The requested quantity must')
+  })
+
+  it('replaces a generic 400 Invalid request with product UUID guidance when a product name is submitted (#12079)', async () => {
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/availability/check') {
+        return { ok: false, status: 400, result: { error: enDict['availability.errors.invalidCheckRequest'] } }
+      }
+      return { ok: true, status: 200, result: { items: [] } }
+    })
+    renderPage()
+    submitCheck('Wireless Mouse')
+
+    const error = await screen.findByTestId('availability-check-error')
+    expect(error).toHaveTextContent(enDict['availability.policies.form.field.productId.invalidUuid'])
   })
 })

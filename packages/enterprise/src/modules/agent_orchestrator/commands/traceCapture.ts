@@ -4,12 +4,16 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { traceCapturePolicySchema, type TraceCapturePolicy } from '../data/validators'
-import { loadInvokerAcl } from '../lib/access/agentInvokeAccess'
-import { invokerFromAuth } from '../lib/access/invokeDenial'
+import { hasTenantWideFeatures } from '../lib/access/tenantWideAuthority'
+import {
+  attachTenantConfigBeforeSnapshot,
+  readTenantConfigBeforeSnapshot,
+  readTenantConfigRow,
+  undoTenantConfigAtomically,
+  writeTenantConfigAtomically,
+} from '../lib/settings/tenantConfigStore'
 import {
   TRACE_CAPTURE_CONFIG_MODULE,
   TRACE_CAPTURE_CONFIG_NAME,
@@ -39,69 +43,27 @@ type TraceCapturePolicyUndoPayload = {
   tenantId: string
   before: unknown
   after: TraceCapturePolicy | null
-}
-
-type ModuleConfigRecordLike = {
-  value: unknown
-  source?: string
-  updatedAt?: string
-}
-
-type ModuleConfigServiceLike = {
-  getRecord(
-    moduleId: string,
-    name: string,
-    scope?: { tenantId?: string | null },
-  ): Promise<ModuleConfigRecordLike | null>
-  setValue(
-    moduleId: string,
-    name: string,
-    value: unknown,
-    scope?: { tenantId?: string | null },
-  ): Promise<ModuleConfigRecordLike | null>
-  invalidate(moduleId: string, name?: string, scope?: { tenantId?: string | null }): Promise<void>
-}
-
-function resolveModuleConfig(container: AwilixContainer): ModuleConfigServiceLike {
-  try {
-    return container.resolve('moduleConfigService') as ModuleConfigServiceLike
-  } catch {
-    throw new CrudHttpError(503, { error: '[internal] module configuration store is unavailable' })
-  }
-}
-
-/**
- * The tenant row read past the module-config cache, so the optimistic-lock
- * version and the undo snapshot always reflect the stored row.
- */
-async function readTenantRecord(
-  service: ModuleConfigServiceLike,
-  tenantId: string,
-): Promise<ModuleConfigRecordLike | null> {
-  await service.invalidate(TRACE_CAPTURE_CONFIG_MODULE, TRACE_CAPTURE_CONFIG_NAME, { tenantId })
-  const record = await service.getRecord(TRACE_CAPTURE_CONFIG_MODULE, TRACE_CAPTURE_CONFIG_NAME, {
-    tenantId,
-  })
-  if (!record || record.source === 'instance') return null
-  return record
+  afterUpdatedAt?: string | null
 }
 
 /**
  * Whether the actor may change the tenant's trace capture policy: it decides
- * whether prompts and responses are retained, so it needs both
- * `agents.manage` and `trace.view_content`. Fails closed on any ACL failure.
+ * whether prompts and responses are retained for every organization of the
+ * tenant, so it needs both `agents.manage` and `trace.view_content` across the
+ * whole tenant, not only in the selected organization. Fails closed.
  */
 export async function hasTraceCaptureWriteAccess(
   container: AwilixContainer,
   auth: CommandRuntimeContext['auth'],
-  scope: { tenantId: string | null; organizationId: string | null },
+  tenantId: string | null,
 ): Promise<boolean> {
-  if (!auth) return false
-  const acl = await loadInvokerAcl(container, invokerFromAuth(auth), scope)
-  return authorizeFeatures(TRACE_CAPTURE_WRITE_FEATURES, {
-    grantedFeatures: acl.features,
-    unrestricted: acl.isSuperAdmin,
-  })
+  return hasTenantWideFeatures(container, auth, tenantId, TRACE_CAPTURE_WRITE_FEATURES)
+}
+
+async function assertTraceCaptureWriteAccess(ctx: CommandRuntimeContext, tenantId: string): Promise<void> {
+  if (!(await hasTraceCaptureWriteAccess(ctx.container, ctx.auth, tenantId))) {
+    throw new CrudHttpError(403, { error: '[internal] trace capture policy needs tenant-wide write features' })
+  }
 }
 
 function assertTenantMatchesActor(ctx: CommandRuntimeContext, tenantId: string): void {
@@ -125,36 +87,40 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
   isUndoable: true,
   async prepare(rawInput, ctx) {
     const input = updateTraceCapturePolicySchema.parse(rawInput)
-    const service = resolveModuleConfig(ctx.container)
-    const record = await readTenantRecord(service, input.tenantId)
+    const record = await readTenantConfigRow(ctx.container, {
+      moduleId: TRACE_CAPTURE_CONFIG_MODULE,
+      name: TRACE_CAPTURE_CONFIG_NAME,
+      tenantId: input.tenantId,
+    })
     return { before: record?.value ?? null }
   },
   async execute(rawInput, ctx) {
     const input = updateTraceCapturePolicySchema.parse(rawInput)
     assertTenantMatchesActor(ctx, input.tenantId)
-    const service = resolveModuleConfig(ctx.container)
-    const current = await readTenantRecord(service, input.tenantId)
-    enforceCommandOptimisticLock({
+    await assertTraceCaptureWriteAccess(ctx, input.tenantId)
+    const saved = await writeTenantConfigAtomically({
+      container: ctx.container,
+      moduleId: TRACE_CAPTURE_CONFIG_MODULE,
+      name: TRACE_CAPTURE_CONFIG_NAME,
+      tenantId: input.tenantId,
       resourceKind: TRACE_CAPTURE_POLICY_RESOURCE_KIND,
-      resourceId: input.tenantId,
-      current: current?.updatedAt ?? null,
+      value: input.policy,
       request: ctx.request ?? null,
     })
-    const saved = await service.setValue(
-      TRACE_CAPTURE_CONFIG_MODULE,
-      TRACE_CAPTURE_CONFIG_NAME,
-      input.policy,
-      { tenantId: input.tenantId },
+    return attachTenantConfigBeforeSnapshot(
+      { policy: input.policy, source: 'tenant' as const, updatedAt: saved.updatedAt },
+      saved.before,
     )
-    return { policy: input.policy, source: 'tenant', updatedAt: saved?.updatedAt ?? null }
   },
   async buildLog({ input, result, snapshots, ctx }) {
     const parsed = updateTraceCapturePolicySchema.parse(input)
     const { translate } = await resolveTranslations()
+    const atomicBefore = readTenantConfigBeforeSnapshot(result)
     const undo: TraceCapturePolicyUndoPayload = {
       tenantId: parsed.tenantId,
-      before: snapshots.before ?? null,
+      before: atomicBefore.found ? atomicBefore.before : (snapshots.before ?? null),
       after: result.policy,
+      afterUpdatedAt: result.updatedAt,
     }
     return {
       actionLabel: translate(
@@ -176,25 +142,22 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
       throw new CrudHttpError(400, { error: '[internal] trace capture policy undo payload is missing' })
     }
     assertTenantMatchesActor(ctx, payload.tenantId)
-    const allowed = await hasTraceCaptureWriteAccess(ctx.container, ctx.auth, {
-      tenantId: payload.tenantId,
-      organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null,
-    })
-    if (!allowed) {
-      throw new CrudHttpError(403, { error: '[internal] missing trace capture write features' })
-    }
+    await assertTraceCaptureWriteAccess(ctx, payload.tenantId)
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<TraceCapturePolicyUndoPayload>(logEntry)
     if (!payload?.tenantId) return
     assertTenantMatchesActor(ctx, payload.tenantId)
-    const service = resolveModuleConfig(ctx.container)
-    await service.setValue(
-      TRACE_CAPTURE_CONFIG_MODULE,
-      TRACE_CAPTURE_CONFIG_NAME,
-      payload.before ?? null,
-      { tenantId: payload.tenantId },
-    )
+    await undoTenantConfigAtomically({
+      container: ctx.container,
+      moduleId: TRACE_CAPTURE_CONFIG_MODULE,
+      name: TRACE_CAPTURE_CONFIG_NAME,
+      tenantId: payload.tenantId,
+      resourceKind: TRACE_CAPTURE_POLICY_RESOURCE_KIND,
+      before: payload.before ?? null,
+      after: payload.after,
+      afterUpdatedAt: payload.afterUpdatedAt ?? null,
+    })
   },
 }
 

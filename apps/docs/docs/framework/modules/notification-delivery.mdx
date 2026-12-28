@@ -85,7 +85,7 @@ Declared in `packages/shared/src/modules/notifications/types.ts`.
 | `Renderer` | no | Client-side custom rendering — declared in `notifications.client.ts`, not here. |
 
 :::warning A type that omits `channels` is eligible for every registered channel
-`resolveEligibleChannels` returns `null` for such a type, allowing every registered channel. Once a tenant connects a push provider, every type without an explicit `channels` list becomes push-eligible. **2 of the 95 types currently in the registry omit it** (see the map below, where they render as `— (all registered)`).
+`resolveEligibleChannels` returns `null` for such a type, allowing every registered channel. Once a tenant connects a push provider, every type without an explicit `channels` list becomes push-eligible. **2 of the 101 types currently in the registry omit it** (see the map below, where they render as `— (all registered)`).
 
 The fallback stays as it is, so a third-party type that omits `channels` keeps working unchanged. What changed with [#5495](https://github.com/open-mercato/open-mercato/issues/5495) is that every built-in type now declares its eligibility explicitly rather than inheriting the fallback; the two that still omit it are `push_notifications`' hidden admin custom-push types, which bypass the catalogue entirely. Declare `channels` explicitly on every type you add — `packages/core/src/__tests__/notification-channel-eligibility.test.ts` enforces that for every first-party module-root catalogue.
 :::
@@ -173,12 +173,18 @@ Groups marked *(enterprise)* are declared in `packages/enterprise` and are not p
 
 | Type | Severity | Declared channels | Flags |
 |---|---|---|---|
-| `auth.account.locked` | warning | `in_app`, `email` | non-opt-out |
-| `auth.login.new_device` | info | `in_app`, `email` | non-opt-out |
-| `auth.password_reset.completed` | success | `in_app`, `email` | — |
-| `auth.password_reset.requested` | info | `in_app`, `email` | — |
+| `auth.account.locked` | warning | `in_app`, `email` | non-opt-out, hidden from settings |
+| `auth.login.new_device` | info | `in_app`, `email` | non-opt-out, hidden from settings |
+| `auth.password_reset.completed` | success | `in_app` | — |
+| `auth.password_reset.requested` | info | `in_app` | — |
 | `auth.role.assigned` | success | `in_app`, `email` | — |
 | `auth.role.revoked` | warning | `in_app`, `email` | — |
+
+#### `availability`
+
+| Type | Severity | Declared channels | Flags |
+|---|---|---|---|
+| `availability.stock_lost_after_payment` | error | `in_app` | — |
 
 #### `backups` *(enterprise)*
 
@@ -192,6 +198,13 @@ Groups marked *(enterprise)* are declared in `packages/enterprise` and are not p
 | Type | Severity | Declared channels | Flags |
 |---|---|---|---|
 | `business_rules.rule.execution_failed` | error | `in_app`, `email` | — |
+
+#### `calendar_sync`
+
+| Type | Severity | Declared channels | Flags |
+|---|---|---|---|
+| `calendar_sync.connection_failed` | warning | `in_app` | — |
+| `calendar_sync.privacy_changed_kept` | warning | `in_app` | — |
 
 #### `catalog`
 
@@ -224,6 +237,14 @@ Groups marked *(enterprise)* are declared in `packages/enterprise` and are not p
 | `customer_accounts.domain_mapping.verified` | success | `in_app`, `email` | — |
 | `customer_accounts.user.locked` | warning | `in_app`, `email` | — |
 | `customer_accounts.user.signup` | info | `in_app`, `email` | — |
+
+#### `customer_groups`
+
+| Type | Severity | Declared channels | Flags |
+|---|---|---|---|
+| `customer_groups.approval.requested` | info | `in_app` | — |
+| `customer_groups.credit.limit_exceeded` | warning | `in_app` | — |
+| `customer_groups.credit.reinstatement_refused` | warning | `in_app` | — |
 
 #### `customers`
 
@@ -279,20 +300,19 @@ Groups marked *(enterprise)* are declared in `packages/enterprise` and are not p
 |---|---|---|---|
 | `inbox_ops.proposal.created` | info | `in_app`, `email` | — |
 
-#### `marketing_automation`
-
-| Type | Severity | Declared channels | Flags |
-|---|---|---|---|
-| `marketing_automation.campaign_notice` | info | `in_app` | — |
-| `marketing_automation.deliverability_paused` | warning | `in_app` | — |
-| `marketing_automation.lead_digest` | info | `in_app` | — |
-| `marketing_automation.split_winner_applied` | info | `in_app` | — |
-
 #### `messages`
 
 | Type | Severity | Declared channels | Flags |
 |---|---|---|---|
+| `messages.delivery_failed` | warning | `in_app`, `email` | — |
 | `messages.new` | info | `in_app`, `email` | — |
+| `messages.scheduled_send_failed` | warning | `in_app`, `email` | — |
+
+#### `promotions`
+
+| Type | Severity | Declared channels | Flags |
+|---|---|---|---|
+| `promotions.usage.reinstate_blocked` | warning | `in_app` | — |
 
 #### `push_notifications`
 
@@ -333,6 +353,7 @@ Groups marked *(enterprise)* are declared in `packages/enterprise` and are not p
 | `security.mfa.reset` | warning | `in_app`, `email` | — |
 | `security.mfa.verification_locked` | warning | `in_app`, `email` | — |
 | `security.password.changed` | success | `in_app`, `email` | — |
+| `security.sign_in.new_device` | warning | `in_app` | — |
 
 #### `staff`
 

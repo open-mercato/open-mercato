@@ -3,6 +3,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { User, UserAcl, RoleAcl } from '@open-mercato/core/modules/auth/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { resolveSecurityUsersContext } from '../_shared'
 import { requireSudo } from '../../../lib/sudo-middleware'
 import { GET } from '../[id]/mfa/status/route'
@@ -33,7 +34,14 @@ const targetUserId = '11111111-1111-4111-8111-111111111111'
 const actorUserId = '22222222-2222-4222-8222-222222222222'
 const mockedResolveContext = jest.mocked(resolveSecurityUsersContext)
 
-function setup(actorIsSuperAdmin: boolean, targetGrant: 'direct' | 'role' | 'ordinary') {
+function setup(
+  actorIsSuperAdmin: boolean,
+  targetGrant: 'direct' | 'role' | 'ordinary',
+  options: { featureOrganizations?: string[] | null } = {},
+) {
+  const featureOrganizations = options.featureOrganizations === undefined
+    ? (actorIsSuperAdmin ? null : ['org-1'])
+    : options.featureOrganizations
   const em = {
     findOne: jest.fn(async (entity: unknown) =>
       (entity === UserAcl && targetGrant === 'direct') || (entity === RoleAcl && targetGrant === 'role')
@@ -43,6 +51,22 @@ function setup(actorIsSuperAdmin: boolean, targetGrant: 'direct' | 'role' | 'ord
   const rbacService = {
     isSuperAdmin: actorIsSuperAdmin,
     loadAclWithEntityManager: jest.fn(async () => ({ isSuperAdmin: actorIsSuperAdmin })),
+    resolveFeatureOrganizationAccess: jest.fn(async () => (
+      featureOrganizations === null
+        ? {
+            unrestricted: true,
+            filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+              candidates.map((candidate) => candidate.id),
+          }
+        : {
+            unrestricted: false,
+            filterOrganizationIds: (candidates: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
+              candidates
+                .filter((candidate) =>
+                  [candidate.id, ...(candidate.ancestorIds ?? [])].some((id) => featureOrganizations.includes(id)))
+                .map((candidate) => candidate.id),
+          }
+    )),
   }
   const getUserMfaStatus = jest.fn(async () => ({
     enrolled: true, methods: [], recoveryCodesRemaining: 3, compliant: true,
@@ -58,7 +82,14 @@ function setup(actorIsSuperAdmin: boolean, targetGrant: 'direct' | 'role' | 'ord
   mockedResolveContext.mockResolvedValue({
     auth, container, commandContext, mfaAdminService: dependencies.mfaAdminService,
   } as never)
-  jest.mocked(findOneWithDecryption).mockResolvedValue({ id: targetUserId, tenantId: 'tenant-1', organizationId: 'org-1' } as never)
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_manager, entity, where) => {
+    if (entity === Organization) {
+      const orgFilter = where as { id?: string; tenant?: string }
+      if (orgFilter.tenant && orgFilter.tenant !== 'tenant-1') return null
+      return orgFilter.id ? ({ id: orgFilter.id, ancestorIds: [] } as never) : null
+    }
+    return { id: targetUserId, tenantId: 'tenant-1', organizationId: 'org-1' } as never
+  })
   jest.mocked(findWithDecryption).mockResolvedValue(targetGrant === 'role' ? [{ role: { id: 'role-1' } }] as never : [])
   return { commandContext, getUserMfaStatus, resetUserMfa, execute, em, rbacService }
 }
@@ -115,7 +146,12 @@ describe('issue 9150: effective superadmin protection at MFA entrypoints', () =>
     ['missing target', 'ordinary', null],
   ] as const)('command keeps unified 404 for %s without inspecting target privileges', async (_label, grant, target) => {
     const context = setup(false, grant)
-    jest.mocked(findOneWithDecryption).mockImplementation(async (_manager, _entity, where) => {
+    jest.mocked(findOneWithDecryption).mockImplementation(async (_manager, entity, where) => {
+      if (entity === Organization) {
+        const orgFilter = where as { id?: string; tenant?: string }
+        if (orgFilter.tenant && orgFilter.tenant !== 'tenant-1') return null
+        return orgFilter.id ? ({ id: orgFilter.id, ancestorIds: [] } as never) : null
+      }
       const filter = where as { tenantId?: string; deletedAt?: null }
       if (target === null) return null
       if (filter.tenantId !== undefined && filter.tenantId !== target.tenantId) return null
@@ -127,7 +163,6 @@ describe('issue 9150: effective superadmin protection at MFA entrypoints', () =>
       { userId: targetUserId, reason: 'scope protection' }, context.commandContext as never,
     )).rejects.toMatchObject({ status: 404, body: { error: 'User not found' } })
 
-    expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
     expect(findOneWithDecryption).toHaveBeenCalledWith(
       context.em, User,
       { id: targetUserId, tenantId: 'tenant-1', deletedAt: null },
@@ -172,8 +207,36 @@ describe('issue 9150: effective superadmin protection at MFA entrypoints', () =>
     expect(context.getUserMfaStatus).toHaveBeenCalledWith(targetUserId, {
       tenantId: 'tenant-1', isSuperAdmin: actorIsSuperAdmin,
     })
-    expect(context.resetUserMfa).toHaveBeenCalledWith(actorUserId, targetUserId, 'security incident', {
-      tenantId: 'tenant-1', organizationId: 'org-1', isSuperAdmin: actorIsSuperAdmin,
+    expect(context.resetUserMfa).toHaveBeenCalledWith(
+      actorUserId,
+      targetUserId,
+      'security incident',
+      actorIsSuperAdmin
+        ? { tenantId: 'tenant-1', organizationId: 'org-1', isSuperAdmin: true }
+        : { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: false, allowedOrganizationIds: ['org-1'] },
+    )
+  })
+
+  test('allows an unrestricted non-superadmin (home org-1) to reset MFA for a user in org-other', async () => {
+    const context = setup(false, 'ordinary', { featureOrganizations: null })
+    jest.mocked(findOneWithDecryption).mockImplementation(async (_manager, entity, where) => {
+      if (entity === Organization) {
+        const orgFilter = where as { id?: string; tenant?: string }
+        if (orgFilter.tenant && orgFilter.tenant !== 'tenant-1') return null
+        return orgFilter.id ? ({ id: orgFilter.id, ancestorIds: [] } as never) : null
+      }
+      return { id: targetUserId, tenantId: 'tenant-1', organizationId: 'org-other' } as never
+    })
+
+    await expect(commandRegistry.get('security.admin.mfa.reset')!.execute(
+      { userId: targetUserId, reason: 'lost device' }, context.commandContext as never,
+    )).resolves.toEqual({ ok: true })
+
+    expect(context.resetUserMfa).toHaveBeenCalledWith(actorUserId, targetUserId, 'lost device', {
+      tenantId: 'tenant-1',
+      organizationId: null,
+      isSuperAdmin: false,
+      allowedOrganizationIds: ['org-other'],
     })
   })
 })

@@ -18,6 +18,15 @@ export type FieldSpec = {
   nullable?: boolean
 }
 
+const deliveryMethodCode: FieldSpec = {
+  key: 'deliveryMethodCode',
+  kind: 'text',
+  labelKey: 'promotions.fields.deliveryMethodCode',
+  labelFallback: 'Delivery method code',
+  hintKey: 'promotions.fields.deliveryMethodCodeHint',
+  hintFallback: 'The code of a sales shipping method, as checkout sends it.',
+}
+
 const value: FieldSpec = { key: 'value', kind: 'decimal', labelKey: 'promotions.fields.value', labelFallback: 'Value' }
 const integerValue: FieldSpec = { key: 'value', kind: 'number', labelKey: 'promotions.fields.value', labelFallback: 'Value' }
 const operator: FieldSpec = { key: 'operator', kind: 'operator', labelKey: 'promotions.fields.operator', labelFallback: 'Operator' }
@@ -73,6 +82,7 @@ export const RULE_FIELD_SPECS: Record<RuleTypeId, FieldSpec[]> = {
     },
   ],
   code: [{ key: 'codeId', kind: 'text', labelKey: 'promotions.fields.codeId', labelFallback: 'Promotion code ID' }],
+  delivery_method: [deliveryMethodCode],
 }
 
 const discountType: FieldSpec = {
@@ -166,4 +176,5 @@ export const BENEFIT_FIELD_SPECS: Record<BenefitTypeId, FieldSpec[]> = {
     },
     maxDiscount,
   ],
+  delivery_discount: [deliveryMethodCode, discountType, benefitValue],
 }

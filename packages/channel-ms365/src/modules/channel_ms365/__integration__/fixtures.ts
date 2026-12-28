@@ -86,7 +86,7 @@ export async function createMs365Sandbox(request: APIRequestContext, label: stri
       dispose: async () => {
         // Clear the sandbox row before removing the organization so no
         // credential material outlives the fixture.
-        await saveClientCredentials({ clientId: '', clientSecret: '', tenantId: '', scopes: '' }).catch(() => undefined)
+        await saveClientCredentials({ clientSecret: '', tenantId: '', scopes: '' }).catch(() => undefined)
         await dispose()
       },
     }

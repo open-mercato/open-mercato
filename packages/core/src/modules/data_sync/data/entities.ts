@@ -3,6 +3,11 @@ import { Entity, Index, PrimaryKey, Property } from '@mikro-orm/decorators/legac
 
 @Entity({ tableName: 'sync_runs' })
 @Index({ properties: ['integrationId', 'entityType', 'status', 'organizationId', 'tenantId'] })
+@Index({
+  name: 'sync_runs_terminal_updated_at_idx',
+  expression:
+    'create index "sync_runs_terminal_updated_at_idx" on "sync_runs" ("updated_at") where "status" in (\'completed\', \'failed\', \'cancelled\')',
+})
 export class SyncRun {
   [OptionalProps]?: 'status' | 'cursor' | 'initialCursor' | 'createdCount' | 'updatedCount' | 'skippedCount' | 'failedCount' | 'batchesCompleted' | 'lastError' | 'progressJobId' | 'jobId' | 'triggeredBy' | 'parameters' | 'createdAt' | 'updatedAt' | 'deletedAt'
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })

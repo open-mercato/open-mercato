@@ -1,13 +1,16 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createScopedAgentUser, deleteScopedAgentUser, type ScopedAgentUser } from './helpers/agentAccessFixtures'
+import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { login, setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
+import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createScopedAgentUser, deleteScopedAgentUser, uniqueStamp, type ScopedAgentUser } from './helpers/agentAccessFixtures'
 import {
   OTEL_RECEIVER_PORT_BUSY_REASON,
   OTEL_SETTINGS_PATH,
   OTEL_TEST_SPAN_PATH,
   englishMessage,
+  postOtelTestSpan,
   readOtelSettings,
   restoreOtelSettings,
   saveOtelSettings,
@@ -34,6 +37,8 @@ import {
  *   with rate limiting disabled (`OM_INTEGRATION_TEST`, which the ephemeral
  *   runner sets), in which case the spec records a note; the 429 path is
  *   covered by `__tests__/otel-export-settings-api.test.ts`.
+ *   A subsequent 502 leaves both health timestamps visible for the sender.
+ *   A second organization in the same tenant has no export history.
  *
  * Local-only delivery cases: they run only when the app under test is started
  * with `OM_AGENT_OTEL_EXPORT=on` and
@@ -165,7 +170,7 @@ test.describe('TC-AGENT-OTEL-001: OTel export settings and test span', () => {
     }
   })
 
-  test('the test-span endpoint reports disabled, delivers to the receiver and is rate limited', async ({ request }) => {
+  test('test-span delivery respects rate limits and keeps success and error health per organization', async ({ request, page, baseURL }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const settings = await readOtelSettings(request, adminToken)
 
@@ -177,12 +182,25 @@ test.describe('TC-AGENT-OTEL-001: OTel export settings and test span', () => {
       return
     }
 
-    const receiver: FakeOtlpReceiver | null = await startFakeOtlpReceiver()
+    test.skip(settings.settings?.destination === 'integration', 'The fake receiver requires the deployment destination')
+    test.slow()
+    const staffToken = await getAuthToken(request, 'superadmin')
+    const { tenantId } = getTokenScope(staffToken)
+    const stamp = uniqueStamp()
+    const url = baseURL ?? process.env.BASE_URL ?? 'http://localhost:3000'
+    let senderId: string | null = null
+    let otherId: string | null = null
+    let responseStatus = 200
+    const receiver: FakeOtlpReceiver | null = await startFakeOtlpReceiver({ responseStatus: () => responseStatus })
     test.skip(!receiver, OTEL_RECEIVER_PORT_BUSY_REASON)
     try {
-      const first = await apiRequest(request, 'POST', OTEL_TEST_SPAN_PATH, { token: adminToken, data: {} })
-      expect(first.status(), await first.text()).toBe(200)
-      const result = await readJsonSafe<{ ok?: boolean; httpStatus?: number | null; latencyMs?: number }>(first)
+      senderId = await createOrganizationFixture(request, staffToken, { tenantId, name: `OTel sender ${stamp}` })
+      otherId = await createOrganizationFixture(request, staffToken, { tenantId, name: `OTel other ${stamp}` })
+      await setAuthSessionCookies(page, staffToken, { baseUrl: url, locale: 'en' })
+      await page.context().addCookies([{ name: 'om_selected_org', value: senderId, url }])
+      const first = await postOtelTestSpan(page.request, staffToken)
+      expect(first.status, first.raw).toBe(200)
+      const result = first.body
       expect(result?.ok).toBe(true)
       expect(result?.httpStatus).toBe(200)
       expect(typeof result?.latencyMs).toBe('number')
@@ -192,16 +210,50 @@ test.describe('TC-AGENT-OTEL-001: OTel export settings and test span', () => {
       expect(receiver!.requests[0].contentEncoding).toBe('gzip')
       expect(spansOf(receiver!.requests[0].body).map((span) => span.name)).toEqual(['om.export.test'])
 
-      const second = await apiRequest(request, 'POST', OTEL_TEST_SPAN_PATH, { token: adminToken, data: {} })
+      responseStatus = 502
+      const second = await apiRequest(page.request, 'POST', OTEL_TEST_SPAN_PATH, { token: staffToken, data: {} })
       expect([200, 429], 'one test span per tenant per window').toContain(second.status())
       if (second.status() !== 429) {
         test.info().annotations.push({ type: 'note', description: RATE_LIMIT_DISABLED_NOTE })
       }
 
-      const health = await readOtelSettings(request, adminToken)
-      expect(typeof health.health?.lastSuccessAt).toBe('string')
+      const rejection = second.status() === 429
+        ? (await postOtelTestSpan(page.request, staffToken)).body
+        : await readJsonSafe(second)
+      expect(rejection).toMatchObject({ ok: false, httpStatus: 502, errorCode: 'http_502' })
+      const sender = await readOtelSettings(page.request, staffToken)
+      expect(sender.health).toEqual({
+        lastSuccessAt: expect.any(String),
+        lastErrorAt: expect.any(String),
+        lastErrorCode: 'http_502',
+      })
+
+      await page.goto('/backend/settings/otel-export', { waitUntil: 'domcontentloaded' })
+      const never = englishMessage('agent_orchestrator.settings.otelExport.health.never')
+      for (const key of ['lastSuccess', 'lastError']) {
+        const label = englishMessage(`agent_orchestrator.settings.otelExport.health.${key}`)
+        const badge = page.getByText(label, { exact: true }).locator('..')
+        await expect(badge).toBeVisible({ timeout: 15_000 })
+        await expect(badge).not.toContainText(never)
+        await expect(badge).toContainText(/\d/)
+      }
+
+      await page.context().addCookies([{ name: 'om_selected_org', value: otherId, url }])
+      const other = await readOtelSettings(page.request, staffToken)
+      expect(other.health).toEqual({ lastSuccessAt: null, lastErrorAt: null, lastErrorCode: null })
     } finally {
       await receiver?.close()
+      try {
+        if (senderId) {
+          await withClient((client) => client.query(
+            'delete from agent_trace_exports where tenant_id = $1 and organization_id = $2 and agent_run_id is null',
+            [tenantId, senderId],
+          ))
+        }
+      } finally {
+        await deleteOrganizationIfExists(request, staffToken, otherId)
+        await deleteOrganizationIfExists(request, staffToken, senderId)
+      }
     }
   })
 })

@@ -4,6 +4,7 @@ import * as React from 'react'
 import { z } from 'zod'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { flashMutationError } from '../../lib/flashMutationError'
+import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -71,7 +72,6 @@ export function AssignPutawayTaskDialog({
 
   const [assignedTo, setAssignedTo] = React.useState('')
   const [optionLabels, setOptionLabels] = React.useState<Record<string, string>>({})
-  const [canListUsers, setCanListUsers] = React.useState(true)
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({})
   const [submitting, setSubmitting] = React.useState(false)
   const [lockUpdatedAt, setLockUpdatedAt] = React.useState<string | null>(null)
@@ -85,6 +85,23 @@ export function AssignPutawayTaskDialog({
       label: t('wms.backend.putaway.assignee.me', 'Me'),
     }
   }, [access.userId, t])
+  const directoryScope = React.useMemo(
+    () => ({
+      open,
+      task,
+      assigneeFallback,
+      organizationId: access.organizationId,
+      tenantId: access.tenantId,
+    }),
+    [open, task, assigneeFallback, access.organizationId, access.tenantId],
+  )
+  const [directoryAccess, setDirectoryAccess] = React.useState<{
+    scope: typeof directoryScope
+    allowed: boolean
+  } | null>(null)
+  const canListUsers = directoryAccess?.scope === directoryScope ? directoryAccess.allowed : null
+  const selectedAssignee = canListUsers ? assignedTo.trim() : assigneeFallback?.userId ?? ''
+  const canSubmit = !submitting && !access.loading && access.scopeReady && canListUsers !== null && Boolean(selectedAssignee)
 
   const closeDialog = React.useCallback(() => {
     if (submitting) return
@@ -93,6 +110,7 @@ export function AssignPutawayTaskDialog({
 
   const registerOptionLabels = React.useCallback((options: Array<{ value: string; label: string }>) => {
     setOptionLabels((prev) => {
+      if (options.every((option) => prev[option.value] === option.label)) return prev
       const next = { ...prev }
       for (const option of options) {
         next[option.value] = option.label
@@ -100,6 +118,21 @@ export function AssignPutawayTaskDialog({
       return next
     })
   }, [])
+
+  const loadSuggestions = React.useCallback(
+    async (query?: string) => {
+      const result = await loadAssigneeOptions(query, assigneeFallback)
+      if (result.canListUsers) {
+        registerOptionLabels(result.options)
+      } else {
+        setDirectoryAccess((current) =>
+          current?.scope === directoryScope ? { scope: directoryScope, allowed: false } : current,
+        )
+      }
+      return result.options
+    },
+    [assigneeFallback, directoryScope, registerOptionLabels],
+  )
 
   React.useEffect(() => {
     if (!open || !task) return
@@ -110,13 +143,24 @@ export function AssignPutawayTaskDialog({
     const seed = task.updatedAt ?? null
     lockUpdatedAtRef.current = seed
     setLockUpdatedAt(seed)
-    if (assigneeFallback) {
-      void loadAssigneeOptions(undefined, assigneeFallback).then((result) => {
-        setCanListUsers(result.canListUsers)
+  }, [access.userId, open, task])
+
+  React.useEffect(() => {
+    if (!directoryScope.open || !directoryScope.task) return
+    let cancelled = false
+    async function checkDirectory() {
+      try {
+        const result = await loadAssigneeOptions(undefined, directoryScope.assigneeFallback)
+        if (cancelled) return
         registerOptionLabels(result.options)
-      })
+        setDirectoryAccess({ scope: directoryScope, allowed: result.canListUsers })
+      } catch {
+        if (!cancelled) setDirectoryAccess({ scope: directoryScope, allowed: false })
+      }
     }
-  }, [access.userId, assigneeFallback, open, registerOptionLabels, task])
+    void checkDirectory()
+    return () => { cancelled = true }
+  }, [directoryScope, registerOptionLabels])
 
   const resolveOptionLabel = React.useCallback(
     (value: string) => {
@@ -130,7 +174,7 @@ export function AssignPutawayTaskDialog({
   const handleSubmit = React.useCallback(
     async (event?: React.FormEvent) => {
       event?.preventDefault()
-      if (!task) return
+      if (!task || !canSubmit) return
       if (!access.scopeReady || !access.organizationId || !access.tenantId) {
         flash(
           t(
@@ -142,7 +186,7 @@ export function AssignPutawayTaskDialog({
         return
       }
 
-      const parsed = formSchema.safeParse({ assignedTo: assignedTo.trim() })
+      const parsed = formSchema.safeParse({ assignedTo: selectedAssignee })
       if (!parsed.success) {
         setFieldErrors({
           assignedTo: t('wms.backend.putaway.assign.errors.assignee', 'Select an assignee.'),
@@ -216,12 +260,13 @@ export function AssignPutawayTaskDialog({
       access.organizationId,
       access.scopeReady,
       access.tenantId,
-      assignedTo,
+      canSubmit,
       closeDialog,
       mutationContext,
       onConflict,
       onSuccess,
       runMutation,
+      selectedAssignee,
       t,
       task,
     ],
@@ -264,19 +309,13 @@ export function AssignPutawayTaskDialog({
               required
               error={fieldErrors.assignedTo}
             >
-              {canListUsers ? (
+              {canListUsers === null ? (
+                <LoadingMessage label={t('ui.forms.select.loadingOptions')} />
+              ) : canListUsers ? (
                 <ComboboxInput
                   value={assignedTo}
                   onChange={(next) => setAssignedTo(next.trim())}
-                  loadSuggestions={async (query) => {
-                    const result = await loadAssigneeOptions(query, assigneeFallback)
-                    setCanListUsers(result.canListUsers)
-                    registerOptionLabels(result.options)
-                    return result.options.map((option) => ({
-                      value: option.value,
-                      label: option.label,
-                    }))
-                  }}
+                  loadSuggestions={loadSuggestions}
                   resolveLabel={(value) => {
                     const known = resolveOptionLabel(value)
                     if (known && known !== value) return known
@@ -291,10 +330,10 @@ export function AssignPutawayTaskDialog({
                 />
               ) : (
                 <div className="rounded-md border bg-muted/40 px-3 py-2.5 text-sm text-foreground">
-                  {resolveOptionLabel(assignedTo) || assignedTo}
+                  {assigneeFallback?.label}
                 </div>
               )}
-              {!canListUsers ? (
+              {canListUsers === false ? (
                 <p className="mt-1 text-xs text-muted-foreground">
                   {t(
                     'wms.backend.putaway.assign.dialog.assigneeLocked',
@@ -316,7 +355,7 @@ export function AssignPutawayTaskDialog({
               <Button type="button" variant="outline" onClick={closeDialog} disabled={submitting}>
                 {t('ui.actions.cancel', 'Cancel')}
               </Button>
-              <Button type="submit" disabled={submitting || !assignedTo.trim()}>
+              <Button type="submit" disabled={!canSubmit}>
                 {t('wms.backend.putaway.actions.assign', 'Assign')}
               </Button>
             </div>

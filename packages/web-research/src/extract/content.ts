@@ -19,6 +19,7 @@ type BestRange = {
 
 type Frame = {
   readonly name: string
+  readonly previousSameNameIndex: number | undefined
   readonly startPart: number
   readonly hintScore: number
   textLength: number
@@ -49,6 +50,7 @@ function scoreOf(frame: Frame): number {
 export function extractMainContent(html: string): string {
   const parts: string[] = []
   const stack: Frame[] = []
+  const topFrameIndexByName = new Map<string, number>()
   const best: { current: BestRange | null } = { current: null }
   let linkDepth = 0
   let skipName: string | null = null
@@ -57,6 +59,11 @@ export function extractMainContent(html: string): string {
   const closeFrame = (): void => {
     const frame = stack.pop()
     if (!frame) return
+    if (frame.previousSameNameIndex === undefined) {
+      topFrameIndexByName.delete(frame.name)
+    } else {
+      topFrameIndexByName.set(frame.name, frame.previousSameNameIndex)
+    }
     const score = scoreOf(frame)
     if (frame.textLength >= MIN_CONTENT_CHARS && (best.current === null || score > best.current.score)) {
       best.current = { startPart: frame.startPart, endPart: parts.length, score }
@@ -87,8 +94,11 @@ export function extractMainContent(html: string): string {
         if (frame) frame.paragraphs += 1
       }
       if (CANDIDATE_ELEMENTS.has(token.name) && !token.selfClosing) {
+        const previousSameNameIndex = topFrameIndexByName.get(token.name)
+        topFrameIndexByName.set(token.name, stack.length)
         stack.push({
           name: token.name,
+          previousSameNameIndex,
           startPart: parts.length,
           hintScore: hintScoreOf(token.attributes),
           textLength: 0,
@@ -109,12 +119,9 @@ export function extractMainContent(html: string): string {
       }
       if (BLOCK_ELEMENTS.has(token.name)) parts.push('\n')
       if (token.name === 'a' && linkDepth > 0) linkDepth -= 1
-      if (CANDIDATE_ELEMENTS.has(token.name)) {
-        // Unbalanced markup is common; only unwind to the nearest matching frame.
-        const index = stack.findLastIndex((frame) => frame.name === token.name)
-        if (index !== -1) {
-          while (stack.length > index) closeFrame()
-        }
+      const index = topFrameIndexByName.get(token.name)
+      if (index !== undefined) {
+        while (stack.length > index) closeFrame()
       }
       continue
     }

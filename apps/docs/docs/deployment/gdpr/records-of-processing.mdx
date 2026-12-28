@@ -1,0 +1,71 @@
+---
+title: Records of processing (Art. 30)
+description: Controller and processor Record of Processing Activities (RoPA) templates and a per-module personal-data inventory for Open Mercato.
+---
+
+> **Not legal advice:** This page provides starter Record of Processing Activities (RoPA) templates and a technical inventory of personal data stored by Open Mercato modules. It is not legal advice and does not replace a controller-maintained RoPA. The controller (or processor) completes and maintains its own records.
+
+References: [GDPR Art. 30](https://eur-lex.europa.eu/eli/reg/2016/679/oj) and the [EDPB Data Protection Guide for Small Business](https://www.edpb.europa.eu/sme_en).
+
+## Controller template — GDPR Art. 30(1)
+
+Complete one row or sheet per processing activity (for example CRM & sales, customer portal, invoicing, HR/staff scheduling, support/inbox, recruitment/forms):
+
+| Art. 30(1) item | Required information | Where to source Open Mercato facts |
+|---|---|---|
+| **(a) Controller, representative, DPO** | Name and contact details of the controller (and joint controller, EU representative, and DPO where applicable) | Configured in `/backend/config/legal-entity` ([Legal Documents & Consent Versioning](../../user-guide/legal-documents-and-consent)) |
+| **(b) Purposes of processing** | Specific business purposes and corresponding Art. 6 / Art. 9 lawful bases | Controller decision |
+| **(c) Categories of data subjects & personal data** | Groups of individuals and data fields processed | [Per-module data inventory](#per-module-data-inventory) below |
+| **(d) Categories of recipients** | Internal teams and external recipients (including processors and third-country recipients) | Enabled rows in [Sub-processors](./sub-processors) |
+| **(e) International transfers & safeguards** | Third countries / international organizations and transfer tools (adequacy, DPF, SCCs + TIA) | [Sub-processors](./sub-processors) |
+| **(f) Envisaged time limits for erasure** | Retention periods per data category and backup maximum retention | [Retention](./retention) and [Backups and restore](./backups-and-restore) |
+| **(g) Technical & organizational security measures** | General description of Art. 32 measures (encryption, RBAC, TLS, MFA, backups, logging) | [Hardening](./hardening) and [Production Readiness](../production-readiness) |
+
+## Processor template (SaaS operator) — GDPR Art. 30(2)
+
+If you host Open Mercato as a SaaS processor for customer tenants, maintain a processor register covering each tenant (controller):
+
+| Art. 30(2) item | Required information | Where to source Open Mercato facts |
+|---|---|---|
+| **(a) Processor & each controller** | Name and contact details of the SaaS operator, each tenant controller (and its representative/DPO where applicable) | Operator customer directory and tenant legal-entity records |
+| **(b) Categories of processing per controller** | Modules enabled for that tenant and processing operations performed on its behalf | Enabled module list (`src/modules.ts` / tenant feature toggles) and [Per-module data inventory](#per-module-data-inventory) |
+| **(c) International transfers & safeguards** | Sub-processors enabled by the SaaS operator for that tenant and Chapter V safeguards | [Sub-processors](./sub-processors) |
+| **(d) Technical & organizational security measures** | Hosting, tenant isolation, KMS/encryption, backups, access controls, and monitoring | [Hardening](./hardening) and [Production Readiness](../production-readiness) |
+
+## Per-module data inventory
+
+Use this table to identify which enabled modules hold personal data in your deployment. For recipients and transfers see [Sub-processors](./sub-processors); for active windows and unshipped pruners see [Retention](./retention).
+
+Subject abbreviations: **S** = staff user (`auth:user`), **P** = CRM person (`customers:person`), **PU** = customer portal user (`customer_accounts:user`), **TM** = staff team member, **R** = form respondent, **X** = external party matched by email or phone.
+
+| Module | Data subjects | Personal data categories | Typical purpose | Retention setting / note |
+|---|---|---|---|---|
+| `auth` (OSS) | S | `users` (email, name, password hash), `user_consents`, `consent_events`/`consent_subjects`, sessions, ACL, sidebar prefs | Staff authentication, authorization, and consent proof | Active account lifetime; expired `sessions` and `password_resets` pruned 1 d after eligibility (`OM_AUTH_*_RETENTION_DAYS`); consent proof retained with IP cleared (`mercato auth erase-consent-subject`) |
+| `customers` (OSS) | P | `customer_entities` (person), `customer_people` (incl. `do_not_contact` / `do_not_email`), addresses, comments, activities, interactions, tags/labels, company links, deals | CRM relationship management | Controller periodic review ([Retention](./retention)); sole-trader company names are a manual limit |
+| `customer_accounts` (OSS) | PU | `customer_users` (email, name, password hash), sessions (IP, user agent), invitations, verification and reset tokens | Customer portal sign-in and account management | Active account lifetime; expired sessions/tokens/invitations pruned 1 d after eligibility (`OM_CUSTOMER_ACCOUNTS_*_RETENTION_DAYS`); ordinary admin/portal DELETE anonymizes account credentials and identifiers (see [Erasure](./data-subject-requests#oss-manual-erasure-procedure)) |
+| `sales` (OSS) | P, PU | Orders, quotes, `customer_snapshot`, billing/shipping address snapshots, `tax_info`, notes, invoices, credit memos, payments, shipments, returns | Order fulfillment, invoicing, tax compliance | VAT/accounting retention per Member State ([Retention](./retention)); Enterprise scheduled retention via `sales.retention.commercialRecordsDays` (unset keeps records) |
+| `shipping_carriers` (OSS) | P (via order) | `carrier_shipments` (`label_data`, `label_url`, `tracking_events`) | Parcel shipping and delivery proof | Follows linked sales order |
+| `checkout` (OSS) | P, X | `checkout_transactions` (email, name, phone, `customer_data`, consents, IP, user agent) | Online payment checkout links | Completed payments follow statutory period; Enterprise scheduled retention via `checkout.retention.completedPaymentsDays` (unset keeps records) |
+| `payment_gateways` (OSS) | Via checkout | `gateway_transactions` (`gateway_metadata`, `webhook_log`, `redirect_url`, `client_secret`), session initializations | Payment processing and refunds | Session initializations: 24 h; provider payload fields cleared after 90 d (`OM_PAYMENT_GATEWAYS_GATEWAY_TRANSACTIONS_RETENTION_DAYS`, preserving active/captured rows); gateway rows follow linked checkout transaction |
+| `cart` (OSS) | P, PU, X | `carts` (customer IDs, email, notes, metadata), lines, `cart_merge_logs`, `cart_idempotency_keys` | Shopping cart persistence | Resolved carts and cascaded idempotency keys swept after 90 days |
+| `warranty_claims` (OSS) | P, PU, X | Claims (`customer_name`, `contact_email`, notes, resolution, return tracking), lines, events, registrations | After-sales warranty and RMA handling | Controller period after closure |
+| `promotions` / `customer_groups` (OSS) | P | `promotion_code_reservations`, `promotion_code_usages`, `promotion_usages`, `customer_group_memberships` | Discounts and customer segmentation | Controller period / erased with person |
+| `marketing_automation` (OSS) | P | `marketing_consents`, `marketing_consent_events`, `marketing_contact_preferences`, score entries, message sends/events, product watches, referrals, survey prompts | Opt-in marketing workflows and preference tracking | Controller period; `privacy.ts` handler deletes on subject erasure |
+| `forms` (OSS) | R (PU or X), S | Form submission revisions/answers, uploads, PDFs, invitations (email, name), access-audit IP/user agent, `forms_consent_record` | Data collection forms and consent capture | Daily per-form `retention_days` submission erasure (`OM_FORMS_SUBMISSION_RETENTION_ENABLED`) and 365 d `forms_form_access_audit` pruning; consent records retained as proof |
+| `messages` (OSS) | S, P, PU, X | Message subject, body, `external_email`, `external_name`, recipients, `message_objects.entity_snapshot` | Internal and external messaging | Controller period; expired `message_access_tokens` pruned 1 d after eligibility; quoted/forwarded threads require manual free-text review |
+| `communication_channels` (OSS) | S, P, X | `external_conversations`, `external_messages` (sender identifier/name, payloads), user-owned mailbox connections | Email/Discord channel sync and replies | Controller period; dead letters pruned after 30 d and `message_channel_links.channel_payload` cleared after 90 d; staff mailbox disconnected on user delete |
+| `inbox_ops` (OSS) | P, X | `inbox_emails` (raw/HTML/cleaned email text, addresses), proposal participants, action payloads | Inbound email triage and proposal extraction | Controller period; raw/cleaned `inbox_emails` payloads cleared after 90 d (preserving pending/partial proposals); dedup message IDs/hashes kept on erasure |
+| `phone_calls` + `tillio` (OSS) | P, X | `phone_call_participants` (number, name, email), `raw_snapshot`, `provider_facts`, recording URL/attachment | Call logging and CRM matching | Controller period; external telephony recordings managed at provider |
+| `workflows` (OSS) | P, PU | `workflow_instances.context`, step input/output, `user_tasks.form_data`, `workflow_events.event_data` | Business process automation | Terminal instances deleted on erasure; running instances wait until finished |
+| `ai_assistant` (OSS) | S (and P quoted) | Conversations, messages (`content`, tool `ui_parts`), participants, pending actions, usage events, moderation flags, agent runs | Staff AI assistant and typed agents | Agent runs: 30 d; token usage: 90 d; soft-deleted chats: 30 d; resolved pending actions: 90 d; moderation flags: 365 d; live conversations bounded by Enterprise `ai_assistant.retention.conversationDays` (unset keeps indefinitely) |
+| `staff` & `planner` (OSS) | TM, S, P, PU | Member addresses, job history, comments, activities, leave requests, time/report entries, availability rules, support ticket/comment author copies | Workforce scheduling, time tracking, and HR | Employment/leave/time records kept per national labour/tax law, then deleted manually |
+| `documents` (OSS) | S, P | Favourites, watchers, user shares, `document_entity_links` labels; free-text document content | Organization knowledge base and collaboration | Work product retained; free-text mentions require manual review |
+| `eudr` (OSS) | Producers (name) | Plot and evidence `producer_name`, notes, geolocation coordinates | EU Deforestation Regulation (Reg. (EU) 2023/1115) due diligence | Statutory EUDR record-keeping period, then edit/delete manually |
+| `notifications`, `push_notifications`, `devices`, `api_keys`, `perspectives`, `dashboards`, `guided_tours`, `onboarding`, `integrations` (OSS) | S | Per-user notifications, push deliveries, device push tokens, session API keys, saved views, tour states, onboarding signups, per-user OAuth credentials | Staff UX, push alerts, onboarding, integrations | Deleted on `auth.user.deleted` and subject erasure; shipped OSS pruners clear `integration_logs` (30 d), `push_notification_deliveries` (30 d), expired pending `onboarding_requests` (7 d), and resolved/expired `notifications` (90 d) — see [Retention](./retention) |
+| `attachments`, `entities`, `audit_logs`, `query_index`, `search` (OSS) | All | Stored files & OCR text, custom field values, action/access logs, derived search/vector indexes | Storage, extensibility, auditing, and search | Cleaned on Data Exit erasure (`post_erase`); unused AI chat drafts (30 d) and `indexer_error_logs` (30 d) pruned; access logs 7 d / 8 h; action logs bounded by Enterprise `audit_logs.retention.actionLogDays` (min 90 d, unset keeps indefinitely); custom entity records follow the [classification and subject ownership policy](./data-subject-requests#classifying-custom-entities) |
+| `sso` (Enterprise) | S | `sso_identities` (IdP subject, email, name, groups), role grants, deactivations, `scim_provisioning_log` | Enterprise OIDC SSO and SCIM provisioning | Deleted on staff user delete / subject erasure; SCIM log pruning not yet automated |
+| `security` (Enterprise) | S, PU | `user_mfa_methods` (TOTP secret, email), recovery-code hashes, `mfa_challenges`, `sudo_sessions` | Multi-factor authentication and step-up auth | Deleted on staff user delete / subject erasure; expired-challenge pruner not yet automated |
+| `record_locks` (Enterprise) | S | `record_locks` (`locked_by_user_id`, `locked_by_ip`), `record_lock_conflicts` | Concurrent-edit locking | Inline soft-delete (3 d locks / 7 d resolved / 24 h pending); physical purge not yet automated |
+| `agent_orchestrator` (Enterprise) | P, S | `process_instances`, `agent_runs`, spans, tool calls, context bundles, proposals, corrections, artifacts, eval cases, delegation grants | Enterprise AI agent orchestration | Trace objects: tenant policy (default 30 d; keep `>= 183` d if AI Act Annex III high-risk); process-tree pruner not yet automated |
+| `data_exit` & `privacy` (Enterprise) | S, P, PU | `data_exit_runs` (encrypted `subject_request`), archive parts, erasure reports; `privacy_requests` (inbox cases, intake IP) | DSR intake, subject export/erasure, tenant export | Archives: 7 d / 48 h; erasure reports: 90 d; inbox IPs: 90 d; closed case subject links: 365 d |
+| Exempt / non-personal modules (OSS & Enterprise) | None (except staff actor IDs) | `catalog`, `currencies`, `dictionaries`, `directory`, `feature_toggles`, `configs`, `availability`, `translations`, `wms`, `ecommerce`, `resources`, `assisted_selling`, `business_rules`, `webhooks` (operational deliveries), `data_sync` (operational runs), `progress` | Core configuration, catalog, operations | No direct natural-person master data (watch for sole-trader names in organization/company fields) |

@@ -34,6 +34,7 @@ const DANGEROUS_EXECUTABLE_EXTENSIONS = new Set([
   'app',
   'apk',
   'bat',
+  'cjs',
   'cmd',
   'com',
   'dll',
@@ -43,6 +44,7 @@ const DANGEROUS_EXECUTABLE_EXTENSIONS = new Set([
   'js',
   'jse',
   'lnk',
+  'mjs',
   'msi',
   'pif',
   'ps1',
@@ -82,6 +84,14 @@ export function hasDangerousExecutableExtension(fileName: string | null | undefi
     if (DANGEROUS_EXECUTABLE_EXTENSIONS.has(segment)) return true
   }
   return false
+}
+
+export function hasDangerousExecutableUploadName(fileName: string, buffer: Buffer): boolean {
+  const domainPdf = /^((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+)(?:com|app)\.pdf$/i.exec(fileName)
+  if (domainPdf && domainPdf[0] === fileName && /^%PDF-[12]\.[0-9][\r\n]/.test(buffer.subarray(0, 9).toString('latin1'))) {
+    return hasDangerousExecutableExtension(`${domainPdf[1]}pdf`)
+  }
+  return hasDangerousExecutableExtension(fileName)
 }
 
 export function sanitizeUploadedFileName(input: string | null | undefined): string {

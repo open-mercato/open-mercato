@@ -1,0 +1,420 @@
+---
+title: ElevenLabs voice agents
+description: Connect hosted ElevenLabs voice agents to Open Mercato, let them call allow-listed Open Mercato tools during a call, start conversations from the API or a workflow, branch on the call outcome, and read transcripts in Phone calls.
+---
+
+The ElevenLabs integration (`@open-mercato/enterprise-elevenlabs`, module `elevenlabs`) runs real-time voice
+agents hosted by [ElevenLabs Agents](https://elevenlabs.io/docs/agents-platform/overview) as Open Mercato agents.
+Speech, the language model and the voice stay on ElevenLabs. Open Mercato decides who is called, which Open
+Mercato tools the agent may use during the call, and records every conversation: an agent run with traces, a
+call with its transcript in **Phone calls**, and the outcome a workflow can branch on.
+
+The first channel is the browser (WebRTC): the person talks to the agent from a page. Phone calls through
+Twilio or a SIP trunk are a later phase.
+
+## Enable the module
+
+The module needs the Agent Orchestrator. Set all three flags, regenerate the module registries, apply
+migrations and restart the app and the workers:
+
+```sh
+OM_ENABLE_ENTERPRISE_MODULES=true
+OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true
+OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS=true
+```
+
+Admins get the `elevenlabs.*` features by default. Other roles need them granted explicitly:
+
+| Feature | Allows |
+|---|---|
+| `elevenlabs.view` | Seeing the integration and its agents |
+| `elevenlabs.bindings.manage` | Connecting agents, choosing tools, provisioning, rotating secrets |
+| `elevenlabs.conversations.start` | Starting conversations and test calls, reissuing accept links |
+| `elevenlabs.conversations.view` | Listing conversations and their status |
+
+Transcripts are read through **Phone calls** and need `phone_calls.transcript.view`.
+
+## Connect ElevenLabs
+
+Open **Integrations → ElevenLabs** and fill in the credentials:
+
+| Field | What to enter |
+|---|---|
+| API key | An ElevenLabs API key of the workspace whose agents you want to use |
+| Region | `default`, `us`, `eu`, `in` or `sg`; must match where the workspace lives |
+| Post-call webhook secret | Leave empty and use **Create webhook** on the Agents tab (below) |
+| Tool secret | Leave empty and use **Generate** on the Agents tab |
+
+The health badge calls `GET /v1/convai/agents`. It stays **degraded** until the tool secret and the
+post-call webhook secret exist.
+
+On the **Agents** tab:
+
+1. **Generate** the tool secret. ElevenLabs sends it as the `X-OM-Tool-Secret` header on every tool call;
+   Open Mercato rejects any tool call without it. Rotating it keeps the previous secret valid for 24 hours
+   and re-provisions the tools of every agent.
+2. **Create webhook**. Open Mercato creates the post-call webhook in your ElevenLabs workspace
+   (HMAC-signed), stores its secret encrypted and shows the endpoint
+   `/api/elevenlabs/webhooks/post-call/{routeKey}`. To create the webhook by hand instead, paste its secret
+   into the credentials and point it at the URL shown in the help panel.
+
+Open Mercato must be reachable from ElevenLabs for tool calls and the webhook. Set
+`OM_ELEVENLABS_PUBLIC_BASE_URL` to the public URL of the app (for local development, a tunnel URL).
+
+Managed deployments can preconfigure a tenant from environment variables (applied during tenant setup, or
+on demand with `mercato elevenlabs configure-from-env --tenant <id> --org <id> [--force]`):
+`OM_ELEVENLABS_API_KEY`, `OM_ELEVENLABS_REGION`, `OM_ELEVENLABS_POST_CALL_WEBHOOK_SECRET`,
+`OM_ELEVENLABS_TOOL_SECRET`, `OM_ELEVENLABS_PUBLIC_BASE_URL`. Stored credentials are kept unless you pass
+`--force`.
+
+## Bind an agent
+
+A **binding** links one ElevenLabs agent to Open Mercato. Click **Connect agent** and walk through the wizard:
+
+1. **Agent** - pick an existing ElevenLabs agent.
+2. **Review** - a read-only copy of its prompt, first message, language, model, voice, tools and limits.
+   The voice and the prompt are edited in ElevenLabs; **Refresh** updates the copy, and a drift banner
+   tells you when the remote agent changed after the last refresh.
+3. **Settings** - the binding **key** (used by the API and workflows, for example `waitlist-recovery`),
+   the ring timeout (how long the invitee has to answer, default 60 s), the maximum call duration
+   (at most the agent's own limit in ElevenLabs), and **Add a call summary note to the customer** (on by
+   default, see [Call summary note](#call-summary-note-on-the-customer)).
+4. **Variables** - map the `{{variables}}` found in the prompt and first message to Open Mercato values:
+   a field of the conversation subject, a path in the start input (`input` source, for example
+   `offeredSlotLabel`), or a fixed display text. Never put secrets here; values are sent to ElevenLabs.
+5. **Tools and provisioning** - choose the Open Mercato tools the agent may call, preview the change and
+   provision. Then make a **test call**.
+
+Provisioning creates one webhook tool per allowed tool in ElevenLabs, attaches the post-call webhook to the
+agent, and changes two agent settings that ElevenLabs leaves open by default:
+
+- `platform_settings.auth.enable_auth` is turned **on**. With it off, anyone who knows the agent id can
+  start a conversation on your account. Open Mercato starts every conversation with a token minted
+  server-side, so nothing breaks.
+- Every client **override** (prompt, first message, voice, language) stays **off**, so a browser cannot
+  change what the agent says.
+
+The binding health check warns when either setting drifts back.
+
+## Allowed tools
+
+Only tools that opt in can be called by a voice agent. A tool opts in with an `external` block in its
+`defineAiTool` declaration:
+
+- `expose: true` makes it callable on the external-runtime channel;
+- `subjectArg` names the argument that addresses the conversation subject (the customer being called).
+  Open Mercato fills it from the stored conversation and refuses a call that names another record. Tools
+  that address no record declare `subjectFree: true` instead;
+- `timeoutMs` (default 3000) is the tool's budget. The remote timeout is provisioned one second above it,
+  with an ElevenLabs minimum of 5 s, because the caller is waiting on the line.
+
+Tools run as the agent's principal in the tenant and organization of the conversation, never from values in
+the arguments. Every call is audited and recorded as a tool span on the agent run.
+
+**Writes need `OM_MCP_MUTATION_MODE=direct`.** A tool that changes data (`isMutation: true`) also needs
+`external.allowMutation: true`, and it runs only when the operator set `OM_MCP_MUTATION_MODE=direct`
+explicitly. With `deny`, `approval` or the variable unset, write tools are refused during a call (a live
+call cannot wait for a human approval) and the tool picker marks them inactive. Destructive tools are never
+callable. Each conversation may make at most 30 tool calls per minute
+(`OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`).
+
+The generic agent `elevenlabs.voice_conversation` runs tools with a principal that has only
+`elevenlabs.view`, so tools needing other features are refused. Declare your own agent for real tool access
+(see [Branching on the outcome](#branch-on-the-outcome-in-a-workflow)).
+
+## Test call
+
+The binding page and the agent's **Voice** tab in the Agent Orchestrator offer a browser test call: the live
+transcript, the tool calls and an end-call button. When the microphone is blocked, the session falls back to
+text messages.
+
+## Start a conversation
+
+### From the API
+
+```http
+POST /api/elevenlabs/conversations/start
+{
+  "bindingKey": "waitlist-recovery",
+  "subject": { "entityType": "customers:person", "id": "<person id>" },
+  "variables": { "offeredSlotLabel": "Tuesday 10:00" },
+  "invitee": { "kind": "link" }
+}
+```
+
+The call needs `elevenlabs.conversations.start` (a user session or an API key). The answer carries the
+conversation id, the agent run id and, for a `link` invitee, a single-use accept token, returned once.
+
+A conversation is bound to one **invitee** who may answer it:
+
+| Invitee | Who answers | Default for |
+|---|---|---|
+| `user` | That backend user | a user caller (test calls) |
+| `api_key` | That API key (a trusted app server acting for the person) | an API key caller |
+| `link` | Whoever holds the single-use accept token | workflows |
+
+The invitee's page then calls:
+
+- `POST /api/elevenlabs/conversations/{id}/accept` - returns the ElevenLabs conversation token and the
+  display variables for the browser SDK (`@elevenlabs/client`). A link invitee sends its token in the
+  `X-OM-Conversation-Link` header (never in the URL). A second accept answers 409.
+- `POST /api/elevenlabs/conversations/{id}/decline` - ends the conversation with outcome `declined`.
+- `POST /api/elevenlabs/conversations/{id}/client-ended` - reports that the browser hung up. This is only a
+  fast path: the post-call webhook decides the outcome and the transcript.
+
+`POST /api/elevenlabs/conversations/{id}/link` issues a fresh accept token (and invalidates the old one),
+which is how an app delivers the invitation for a conversation a workflow started.
+
+Without an answer within the ring timeout the conversation ends as `missed`.
+
+### From a workflow (`INVOKE_AGENT`)
+
+Add an `INVOKE_AGENT` step with agent `elevenlabs.voice_conversation` (or your own agent) and the same input
+as the start route. The step **parks** while the call runs: the agent run waits in `waiting_external`, and
+the run page shows **Waiting for external agent** with the run id and a live call status (**Ringing**,
+**On call**, **Ending call**) that follows the conversation through `agent_orchestrator.run.progress`.
+When the conversation ends, the workflow resumes on the same code path as any agent result, so
+`outputMapping`, outcome routes and error handling behave as usual.
+
+`INVOKE_AGENT` with a voice agent works only on a sequential step. In a parallel branch it fails with
+`external_runtime_not_deferrable`, because a branch cannot stay parked for minutes.
+
+## Outcomes
+
+Every conversation ends with a result shaped `{ outcome, summary, collected }`:
+
+| `outcome` | When |
+|---|---|
+| your data-collection value | The agent's ElevenLabs **data collection** has an item named `outcome` (for example `booked`, `declined`, `callback`); its value is used |
+| `completed` | The call ended normally and no `outcome` item was collected |
+| `declined` | The invitee declined the call |
+| `missed` | Nobody answered within the ring timeout, or the phone was busy / not answered |
+
+`summary` is the ElevenLabs transcript summary and `collected` holds every data-collection value. A failed call, a
+call that never connected, or a conversation still running past its deadline (ring timeout + maximum duration +
+5 minutes, error code `external_timeout`) ends the agent run with an **error** instead.
+
+## Branch on the outcome in a workflow
+
+The agent node's outcome handles are the platform's fixed dispositions (`approved`, `researcher`, `rejected`,
+`guardrailBlocked`, `error`); a voice conversation that ends normally takes the **researcher** handle and a
+failed or timed-out one the **error** handle. To branch on the business outcome:
+
+1. Map the result into the run context on the `INVOKE_AGENT` step:
+
+   ```json
+   "outputMapping": {
+     "callOutcome": "data.outcome",
+     "callSummary": "data.summary",
+     "callData": "data.collected"
+   }
+   ```
+
+   Without a mapping the whole result lands under `<stepId>_agent` (for example
+   `call_waitlisted_agent.outcome`).
+2. Wire the **researcher** outcome to an automated "route" step and the **error** outcome to a fallback
+   (a person, a retry, the next candidate). Once a step wires any outcome route, every outcome other than
+   `approved` must be wired or it fails the run, so wire both.
+3. Give the route step one transition per outcome with a condition on the mapped key, plus an unconditional
+   lowest-priority transition for anything else:
+
+   ```json
+   {
+     "transitionId": "outcome-booked",
+     "fromStepId": "route_outcome",
+     "toStepId": "slot_filled",
+     "trigger": "auto",
+     "priority": 30,
+     "condition": { "operator": "AND", "rules": [{ "field": "callOutcome", "operator": "==", "value": "booked" }] }
+   }
+   ```
+
+A step that wires no outcome route keeps the plain behaviour: the result is merged and the step's
+conditional transitions decide directly.
+
+### Sample: waitlist recovery
+
+A visit was cancelled; the workflow calls a waitlisted customer and offers the freed slot. The package ships
+the definition as `examples/waitlist-recovery.workflow.json`: import it in the workflow
+Studio (Code view) or `POST /api/workflows/definitions`, then enable it. Its flow:
+
+```text
+start ──► call_waitlisted (INVOKE_AGENT elevenlabs.voice_conversation)
+            ├─ researcher ─► route_outcome ─┬─ callOutcome == booked   ─► slot_filled
+            │                               ├─ callOutcome == declined ─► offer_next
+            │                               ├─ callOutcome == missed   ─► offer_next
+            │                               └─ anything else           ─► follow_up (user task)
+            └─ error ──────► follow_up (user task) ─► follow_up_done
+```
+
+It expects a binding with key `waitlist-recovery` whose variable mapping sends `offeredSlotLabel` (source
+`input`) to the agent, an ElevenLabs data-collection item `outcome`, and starts with the context
+`customerId` (a person id), `offeredSlotId` and `offeredSlotLabel`.
+
+The booking itself happens **during** the call, through a tool. Open Mercato has no booking domain yet, so the
+package ships a clearly marked **stub** in `examples/booking-tool.stub.ts`. It is not
+registered anywhere and books nothing; copy it into your module's `ai-tools.ts` and replace the handler:
+
+```ts
+import { z } from 'zod'
+import { defineAiTool } from '@open-mercato/shared/lib/ai/tool-definition'
+
+export const bookOfferedSlotStubTool = defineAiTool({
+  name: 'waitlist_example.book_offered_slot',
+  description: 'EXAMPLE STUB. Books the offered slot for the customer on the call.',
+  inputSchema: z.object({ customerId: z.uuid(), slotId: z.string().min(1).max(100) }),
+  requiredFeatures: ['waitlist_example.bookings.manage'],
+  isMutation: true,
+  external: {
+    expose: true,
+    allowMutation: true,
+    subjectArg: 'customerId',
+    timeoutMs: 3000,
+    description: 'Book the slot you offered once the customer clearly accepts it.',
+  },
+  handler: async (input) => ({ booked: false, stub: true, slotId: input.slotId }),
+})
+```
+
+Because the generic voice agent's principal cannot use your booking feature, declare your own agent on the
+same runner and give its principal the features the tools need, then use its id in the `INVOKE_AGENT` step
+and as the binding's agent:
+
+```ts
+import { defineAgent } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/sdk/defineAgent'
+import { voiceConversationResultSchema } from '@open-mercato/enterprise-elevenlabs/modules/elevenlabs/data/validators'
+
+export const aiAgents = [
+  defineAgent({
+    id: 'waitlist_example.voice_booking',
+    moduleId: 'waitlist_example',
+    label: 'Waitlist booking call',
+    instructions: 'Hosted on ElevenLabs.',
+    runtime: 'external',
+    externalRunner: 'elevenlabs',
+    agentType: 'action',
+    result: { kind: 'research', schema: voiceConversationResultSchema },
+    requiredFeatures: ['elevenlabs.conversations.start'],
+    principal: { displayName: 'Waitlist voice agent', roleFeatures: ['waitlist_example.bookings.manage'] },
+  }),
+]
+```
+
+## Transcripts and call records
+
+Every finished conversation is recorded in **Phone calls** (provider `elevenlabs`, direction `web` for browser
+calls) with its participants and a transcript version, and on the customer's **Voice conversations** tab when
+the subject is a customer. The conversation detail page (`/backend/elevenlabs/conversations/{id}`) links the
+agent run (traces and tool calls), the phone call and the subject. Tool spans and turn spans never carry
+message text; the transcript lives only in Phone calls, encrypted.
+
+## Call summary note on the customer
+
+When a conversation is about a customer person or company (`subject.entityType` `customers:person` or
+`customers:company`) and its binding has **Add a call summary note to the customer** on, Open Mercato posts
+one note on that record's timeline when the post-call data is processed (from the webhook or the fallback
+fetch). The note contains:
+
+- the outcome, the talk time and the ending reason reported by ElevenLabs (or the reason a call was missed),
+- the analysis summary,
+- the data-collection items of the agent (for example an offered or chosen slot), the `outcome` item excluded,
+- a link to the conversation detail page with the transcript.
+
+The note is written once per conversation, even when the webhook is redelivered or the fallback fetch also
+runs. It is written through the Customers module's own note command, so it appears in the activity history
+and can be edited or deleted like any note; without the Customers module nothing is written. Conversations
+declined in the browser or missed before the post-call data arrives get no note. On the customer's
+**Voice conversations** tab, each recorded call expands to its transcript (loaded only when expanded, for users
+who can view call transcripts).
+
+Turn the switch off on the binding (API field `writeSubjectNote: false`) when the conversation outcome should
+not appear on the customer card, for example when a workflow already writes its own note.
+
+## Events and outbound webhooks
+
+The module declares these events. All are delivered to the backoffice live (browser event bridge) and can be
+selected as triggers in **Webhooks**, so an external system can follow every call:
+
+| Event | When |
+|---|---|
+| `elevenlabs.conversation.requested` | A conversation was opened and is ringing |
+| `elevenlabs.conversation.answered` | The invitee accepted the call |
+| `elevenlabs.conversation.declined` | The invitee declined |
+| `elevenlabs.conversation.missed` | Nobody answered before the ring timeout, or ElevenLabs reported the call as not answered |
+| `elevenlabs.conversation.ended` | The call ended (browser hang-up or post-call data) |
+| `elevenlabs.conversation.failed` | The call failed or expired |
+| `elevenlabs.conversation.summarized` | The post-call summary, data collection and transcript of a completed call were stored |
+
+Every payload carries the same fields and no personal data (no transcript, summary, collected values,
+variables or invitee):
+
+```json
+{
+  "id": "<conversation id>",
+  "conversationId": "<conversation id>",
+  "bindingId": "<binding id>",
+  "agentRunId": "<agent run id or null>",
+  "workflowInstanceId": "<workflow instance id or null>",
+  "phoneCallId": "<phone call id or null>",
+  "channel": "browser",
+  "status": "completed",
+  "outcome": "booked",
+  "subjectEntityType": "customers:person",
+  "subjectId": "<person id or null>",
+  "requestedAt": "2026-12-21T10:00:00.000Z",
+  "answeredAt": "2026-12-21T10:00:12.000Z",
+  "endedAt": "2026-12-21T10:02:30.000Z",
+  "durationSec": 138,
+  "tenantId": "<tenant id>",
+  "organizationId": "<organization id>"
+}
+```
+
+`requested` also carries `inviteeKind` (`user`, `api_key` or `link`). `summarized` adds `hasSummary`,
+`transcriptVersion` and `collectedKeys` (the names of the data-collection items, not their values); read the
+values from the agent run result or the conversation detail. `summarized` is emitted once, when the
+conversation first reaches `completed` from post-call data.
+
+## Privacy
+
+- The conversation context (subject, variables) and the agent configuration copy are encrypted at rest.
+  Transcripts are encrypted by Phone calls.
+- Only display variables reach the browser; tools never trust them. The subject and the tenant come from the
+  stored conversation.
+- Privacy requests: conversation exports include the context; erasure anonymizes conversations (or deletes
+  them) and leaves conversations still in progress untouched. Calls and transcripts are erased by Phone calls
+  through the participant's person id.
+- The call summary note is a regular customer note: it holds the analysis summary and data-collection values,
+  and follows the Customers module's privacy handling for notes.
+- ElevenLabs keeps its own copy of transcripts and audio according to the agent's retention settings in
+  ElevenLabs. Configure them there to match your policy.
+
+## Limits and environment variables
+
+| Variable | Default | Effect |
+|---|---|---|
+| `OM_ELEVENLABS_PUBLIC_BASE_URL` | app URL | Public URL used for tool and webhook endpoints |
+| `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` | 5 | Active conversations (ringing, on a call, ending) per tenant; more answer 429 `concurrency_limit` |
+| `OM_ELEVENLABS_POST_CALL_CONCURRENCY` | 2 (max 10) | Post-call worker concurrency |
+| `OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE` | 30 | Tool calls per conversation per minute |
+| `OM_MCP_MUTATION_MODE` | unset | Must be `direct` for write tools to run during a call |
+| `OM_ELEVENLABS_API_KEY`, `OM_ELEVENLABS_REGION`, `OM_ELEVENLABS_POST_CALL_WEBHOOK_SECRET`, `OM_ELEVENLABS_TOOL_SECRET` | - | Credential preset for managed deployments |
+
+Other limits: ring timeout 10-600 s, maximum duration 30-7200 s per binding, tool timeout up to 30 s. A
+post-call webhook older than 30 minutes, or more than 5 minutes in the future, is rejected.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Health badge degraded | Tool secret or post-call webhook missing: generate / create them on the Agents tab |
+| Health check warns about `enable_auth` or overrides | Someone changed the agent in ElevenLabs. Re-run **Provision**; leaving `enable_auth` off lets anyone with the agent id start calls on your account, and an enabled override lets the browser rewrite the prompt |
+| The agent says a tool is unavailable | The tool answered `{ ok: false, error }`: `not_allowed` (not on the binding's allow-list, missing feature on the agent principal, or a write tool without `OM_MCP_MUTATION_MODE=direct`), `expired` (call already ended), `invalid_arguments`, `conflict`, `unavailable` (timeout or rate limit). Check the tool span on the agent run |
+| Tool calls answer 401 | The tool secret in ElevenLabs does not match: re-provision after rotating, or wait for the remote tools to update |
+| Tools time out in ElevenLabs | A tool took longer than its remote `response_timeout_secs`; ElevenLabs does not retry. Speed the tool up or raise its `timeoutMs` |
+| The browser connection closes with code 1008 | The client sent a `system__*` variable or an override the agent does not allow; ElevenLabs closes such sessions by design |
+| The workflow stays on "Waiting for external agent" | The post-call webhook did not arrive. Check that the webhook exists in ElevenLabs and reaches `OM_ELEVENLABS_PUBLIC_BASE_URL`. After a browser hang-up Open Mercato fetches the conversation itself after 2 minutes; at the latest the run fails with `external_timeout` at its deadline and the workflow takes its `error` route |
+| The run ended `missed` although the person wanted to talk | The accept came after the ring timeout. Raise the binding's ring timeout |
+| Every outcome is `completed` | The ElevenLabs agent has no data-collection item named `outcome` |
+| `INVOKE_AGENT` fails with `external_runtime_not_deferrable` | The step runs inside a parallel branch; move the call to a sequential step |
+| Every route answers `integration_disabled` | The integration is disabled for the tenant in the Integration Marketplace |

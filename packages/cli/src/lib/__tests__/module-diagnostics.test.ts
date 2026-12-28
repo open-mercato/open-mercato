@@ -100,6 +100,38 @@ it('checks import, route and DI ownership, optional guards, and integration decl
   ])
 })
 
+it('recognizes only the matching server-gated API prop and keeps absence probes optional', () => {
+  register('directory', 'attachments', 'reader')
+  descriptor('reader')
+  descriptor('directory')
+  descriptor('attachments')
+  moduleSource('attachments', 'api/route.ts', 'export const GET = () => null')
+  const registry = "import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'"
+  const gated = "<Editor uploadUrl={isModuleEnabled('attachments') ? '/api/attachments' : null} />"
+  moduleSource('reader', 'editor.tsx', `${registry}\nconst editor = ${gated}`)
+  moduleSource('directory', 'page.tsx', [
+    registry,
+    `const guarded = ${gated}`,
+    "const unguarded = <Editor uploadUrl='/api/attachments' />",
+    "const wrongPeer = <Editor uploadUrl={isModuleEnabled('other') ? '/api/attachments' : null} />",
+    "const inverted = <Editor uploadUrl={isModuleEnabled('attachments') ? null : '/api/attachments'} />",
+  ].join('\n'))
+  moduleSource('directory', 'client.tsx', `'use client'\n${registry}\nconst client = ${gated}`)
+  const probe = "const response = await apiRequest(request, 'GET', '/api/attachments'); expect(response.status()).toBe(404)"
+  moduleSource('directory', '__integration__/absence.spec.ts', `export const integrationMeta = { optionalModules: ['attachments'] }\n${probe}`)
+  moduleSource('directory', '__integration__/undeclared.spec.ts', probe)
+
+  const report = analyzeModuleCoupling(buildModuleIndex(createResolver(root)))
+  expect(report.findings.map(({ rule, file, line }) => [rule, path.basename(file), line])).toEqual([
+    ['R4', 'undeclared.spec.ts', 1],
+    ['R1', 'client.tsx', 3],
+    ['R1', 'page.tsx', 3],
+    ['R1', 'page.tsx', 4],
+    ['R1', 'page.tsx', 5],
+    ['R1', 'editor.tsx', 2],
+  ])
+})
+
 it('exempts kernel references from declaration rules but detects reverse edges from non-kernel modules', () => {
   register('auth', 'directory', 'plugin')
   descriptor('auth', "requires: ['directory', 'plugin']")

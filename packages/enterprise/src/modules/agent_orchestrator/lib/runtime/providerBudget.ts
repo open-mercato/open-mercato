@@ -36,8 +36,9 @@ export class AgentProviderCapacityError extends AgentCapacityError {
 
 type ProviderWaiter = {
   admit: () => void
-  reject: (err: AgentProviderCapacityError) => void
+  reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout>
+  cleanup?: () => void
 }
 
 type ProviderState = {
@@ -93,12 +94,33 @@ function releaseSlot(providerId: string): void {
   const next = state.queue.shift()
   if (next) {
     clearTimeout(next.timer)
+    next.cleanup?.()
     state.active += 1
     next.admit()
   }
 }
 
-function acquireSlot(providerId: string, deadlineAtMs: number): Promise<void> {
+function toAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  const err = new Error(
+    typeof signal.reason === 'string' && signal.reason.trim().length > 0
+      ? signal.reason.trim()
+      : '[internal] provider budget wait aborted',
+  )
+  err.name = 'AbortError'
+  return err
+}
+
+function isAbortLikeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const candidate = err as { name?: unknown; code?: unknown }
+  return candidate.name === 'AbortError' || candidate.code === 'ABORT_ERR' || candidate.code === 'agent_run_cancelled'
+}
+
+function acquireSlot(providerId: string, deadlineAtMs: number, abortSignal?: AbortSignal): Promise<void> {
+  if (abortSignal?.aborted) {
+    return Promise.reject(toAbortError(abortSignal))
+  }
   const state = stateFor(providerId)
   const cap = resolveProviderMaxConcurrent(providerId)
   if (state.active < cap) {
@@ -118,6 +140,7 @@ function acquireSlot(providerId: string, deadlineAtMs: number): Promise<void> {
       timer: setTimeout(() => {
         const position = state.queue.indexOf(waiter)
         if (position >= 0) state.queue.splice(position, 1)
+        waiter.cleanup?.()
         reject(
           new AgentProviderCapacityError(
             providerId,
@@ -125,6 +148,20 @@ function acquireSlot(providerId: string, deadlineAtMs: number): Promise<void> {
           ),
         )
       }, waitMs),
+    }
+    if (abortSignal) {
+      const onAbort = () => {
+        const position = state.queue.indexOf(waiter)
+        if (position >= 0) state.queue.splice(position, 1)
+        clearTimeout(waiter.timer)
+        waiter.cleanup = undefined
+        reject(toAbortError(abortSignal))
+      }
+      waiter.cleanup = () => {
+        abortSignal.removeEventListener('abort', onAbort)
+        waiter.cleanup = undefined
+      }
+      abortSignal.addEventListener('abort', onAbort, { once: true })
     }
     unrefTimer(waiter.timer)
     state.queue.push(waiter)
@@ -162,9 +199,22 @@ function backoffDelayMs(attempt: number, baseMs: number): number {
   return Math.floor(Math.random() * baseMs * 2 ** attempt)
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
+function sleep(ms: number, abortSignal?: AbortSignal): Promise<void> {
+  if (abortSignal?.aborted) {
+    return Promise.reject(toAbortError(abortSignal))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(toAbortError(abortSignal!))
+    }
+    const timer = setTimeout(() => {
+      abortSignal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    if (abortSignal) {
+      abortSignal.addEventListener('abort', onAbort, { once: true })
+    }
     unrefTimer(timer)
   })
 }
@@ -174,27 +224,31 @@ export type ProviderBudgetOptions = {
   providerId: string
   /** Absolute epoch-ms deadline (the run's wall-clock deadline). Waits and backoffs never exceed it. */
   deadlineAtMs: number
+  /** Optional cancellation signal; aborts queued slot waits and retry backoffs immediately. */
+  abortSignal?: AbortSignal
 }
 
 /**
  * Run `fn` under the provider's budget slot, retrying throttling failures with
  * jittered exponential backoff while the run deadline allows. Non-throttling
- * errors rethrow untouched on the first occurrence.
+ * errors and aborts rethrow untouched on the first occurrence.
  */
 export async function runWithProviderBudget<T>(
   options: ProviderBudgetOptions,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const { providerId, deadlineAtMs } = options
-  await acquireSlot(providerId, deadlineAtMs)
+  const { providerId, deadlineAtMs, abortSignal } = options
+  await acquireSlot(providerId, deadlineAtMs, abortSignal)
   try {
     const retryMax = resolveRetryMax()
     const baseMs = resolveRetryBaseMs()
     let attempt = 0
     for (;;) {
+      if (abortSignal?.aborted) throw toAbortError(abortSignal)
       try {
         return await fn()
       } catch (err) {
+        if (abortSignal?.aborted || isAbortLikeError(err)) throw err
         if (!isRetryableProviderError(err)) throw err
         if (attempt >= retryMax) {
           throw new AgentProviderCapacityError(
@@ -209,7 +263,7 @@ export async function runWithProviderBudget<T>(
             `throttled and the remaining run deadline cannot absorb the ${delayMs}ms backoff`,
           )
         }
-        await sleep(delayMs)
+        await sleep(delayMs, abortSignal)
         attempt += 1
       }
     }
@@ -223,6 +277,7 @@ export function resetProviderBudgetForTests(): void {
   for (const [providerId, state] of providerStates) {
     for (const waiter of state.queue.splice(0)) {
       clearTimeout(waiter.timer)
+      waiter.cleanup?.()
       waiter.reject(new AgentProviderCapacityError(providerId, 'budget state reset'))
     }
   }

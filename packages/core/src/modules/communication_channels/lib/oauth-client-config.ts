@@ -45,13 +45,21 @@ export type OAuthClientCredentialsScope = {
  * actionable "provider not configured" error instead of handing an empty
  * object to the adapter.
  */
-export async function resolveOAuthClientCredentials(
-  credentialsService: CredentialsResolver | null | undefined,
+export type ResolveOAuthClientCredentialsOptions = {
+  failOnReadError?: boolean
+  requireComplete?: boolean
+  /** Fallback provider keys tried in order after `providerKey` when own row is missing. */
+  fallbackProviderKeys?: readonly string[]
+  /** When set, prefer the client row whose `clientId` matches this issuing client id. */
+  matchClientId?: string
+}
+
+async function resolveSingleProviderOAuthClientCredentials(
+  credentialsService: CredentialsResolver,
   providerKey: string,
   scope: OAuthClientCredentialsScope,
-  options?: { failOnReadError?: boolean; requireComplete?: boolean },
+  options?: Pick<ResolveOAuthClientCredentialsOptions, 'failOnReadError' | 'requireComplete'>,
 ): Promise<Record<string, unknown> | null> {
-  if (!credentialsService) return null
   const integrationId = `channel_${providerKey}`
   const organizations: Array<string | null> = [scope.organizationId, null]
   const tried = new Set<string | null>()
@@ -70,9 +78,6 @@ export async function resolveOAuthClientCredentials(
       })
     } catch (resolveErr) {
       if (options?.failOnReadError) readFailure ??= { error: resolveErr }
-      // A resolve error (e.g. a transient DB issue) for this org scope shouldn't
-      // abort the lookup — fall through to the next scope — but surface it so a
-      // real misconfiguration isn't silently swallowed.
       logger.warn(
         'resolveOAuthClientCredentials credential resolve failed for an org scope',
         { err: resolveErr },
@@ -92,5 +97,38 @@ export async function resolveOAuthClientCredentials(
     }
   }
   if (readFailure) throw readFailure.error
+  return null
+}
+
+export async function resolveOAuthClientCredentials(
+  credentialsService: CredentialsResolver | null | undefined,
+  providerKey: string,
+  scope: OAuthClientCredentialsScope,
+  options?: ResolveOAuthClientCredentialsOptions,
+): Promise<Record<string, unknown> | null> {
+  if (!credentialsService) return null
+  const providerKeys = [providerKey, ...(options?.fallbackProviderKeys ?? [])]
+  const seenProviders = new Set<string>()
+  let firstResolved: Record<string, unknown> | null = null
+  let firstError: { error: unknown } | undefined
+
+  for (const key of providerKeys) {
+    if (!key || seenProviders.has(key)) continue
+    seenProviders.add(key)
+    let candidate: Record<string, unknown> | null = null
+    try {
+      candidate = await resolveSingleProviderOAuthClientCredentials(credentialsService, key, scope, options)
+    } catch (err) {
+      firstError ??= { error: err }
+      continue
+    }
+    if (!candidate) continue
+    if (!options?.matchClientId) return candidate
+    if (candidate.clientId === options.matchClientId) return candidate
+    firstResolved ??= candidate
+  }
+
+  if (firstResolved) return firstResolved
+  if (firstError) throw firstError.error
   return null
 }

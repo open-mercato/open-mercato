@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { SCAFFOLD_INCLUDED_TEST_FILES } from '../index.js'
 
 const TEMPLATE_DIR = new URL('../../template/', import.meta.url)
 const PACKAGE_JSON_TEMPLATE = new URL('package.json.template', TEMPLATE_DIR)
@@ -111,6 +112,46 @@ test('lint does not use `next lint` (removed in Next 16) and a flat config ships
     eslintConfig,
     /['"]\.ai\/framework-context\/\*\*['"]/,
     'materialized read-only framework source must stay outside the app lint scope',
+  )
+  const playwrightConfig = fs.readFileSync(
+    new URL('.ai/qa/tests/playwright.config.ts', TEMPLATE_DIR),
+    'utf8',
+  )
+  assert.match(
+    playwrightConfig,
+    /['"]\.ai['"],\s*['"]qa['"],\s*['"]test-results['"]/,
+    'the template Playwright config writes its report under .ai/qa/test-results',
+  )
+  assert.match(
+    eslintConfig,
+    /['"]\.ai\/qa\/test-results\/\*\*['"]/,
+    'the generated Playwright report (trace viewer bundles) must stay outside the app lint scope',
+  )
+})
+
+// #12449: `core-web-vitals` omits `eslint:recommended`, so a duplicated `case`
+// or a self-comparison passed `yarn lint` and `yarn typecheck` in a scaffolded app.
+test('the app lint config enables ESLint core correctness rules as errors', () => {
+  const eslintConfig = fs.readFileSync(new URL('eslint.config.mjs', TEMPLATE_DIR), 'utf8')
+  const correctnessRules = [
+    'no-duplicate-case',
+    'no-dupe-else-if',
+    'no-self-assign',
+    'no-self-compare',
+    'no-unsafe-finally',
+  ]
+
+  for (const rule of correctnessRules) {
+    assert.match(
+      eslintConfig,
+      new RegExp(`['"]${rule}['"]\\s*:\\s*['"]error['"]`),
+      `template eslint.config.mjs must set ${rule} to "error"`,
+    )
+  }
+  assert.match(
+    eslintConfig,
+    /rules:\s*correctnessRules\b/,
+    'the correctness rule block must be registered in the exported flat config',
   )
 })
 
@@ -291,21 +332,32 @@ test('the standalone integration lane uses the configured Verdaccio registry', (
   )
 })
 
-test('`yarn test` succeeds on a scaffold that ships no test files', () => {
-  const scaffoldedTestFiles = listScaffoldedTestFiles(fileURLToPath(new URL('src/', TEMPLATE_DIR)))
+test('`yarn test` ships only the allowlisted standalone privacy coverage guard and keeps passWithNoTests', () => {
+  const unexpectedTestFiles = listScaffoldedTestFiles(fileURLToPath(new URL('src/', TEMPLATE_DIR)))
   const jestConfig = createRequire(import.meta.url)(
     fileURLToPath(new URL('jest.config.cjs', TEMPLATE_DIR)),
   ) as { passWithNoTests?: boolean }
 
   assert.equal(
-    scaffoldedTestFiles.length,
+    unexpectedTestFiles.length,
     0,
-    'template test files live in __tests__/__integration__, which create-mercato-app skips',
+    'unrelated template test files live in __tests__/__integration__, which create-mercato-app skips',
   )
+  assert.deepEqual(
+    [...SCAFFOLD_INCLUDED_TEST_FILES],
+    ['src/__tests__/privacy-coverage.test.ts'],
+    'only the standalone privacy coverage test is allowlisted for scaffold copy',
+  )
+  for (const relativePath of SCAFFOLD_INCLUDED_TEST_FILES) {
+    assert.ok(
+      fs.existsSync(new URL(relativePath, TEMPLATE_DIR)),
+      `allowlisted scaffold test ${relativePath} must exist in template/`,
+    )
+  }
   assert.equal(
     jestConfig.passWithNoTests,
     true,
-    'the scaffold copies no test files, so `yarn test` needs passWithNoTests to avoid exiting 1 on a clean app',
+    'keep passWithNoTests so filtered or minimal Jest runs do not exit 1 on zero matches',
   )
 })
 

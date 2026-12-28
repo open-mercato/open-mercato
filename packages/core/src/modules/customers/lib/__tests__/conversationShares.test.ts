@@ -9,8 +9,10 @@
 import {
   canShareConversation,
   listGrantsForViewer,
+  loadConversationVisibilityForViewers,
   listGrantsForViewerOnPerson,
   listSharedChannelIds,
+  resolveSharedChannelRelation,
   loadLiveInteractionAuthority,
   LIVE_INTERACTION_ARM_MAX,
   SHARE_ARM_MAX,
@@ -83,6 +85,49 @@ describe('malformed and hostile query results fail closed', () => {
       }),
     })
     await expect(listSharedChannelIds(manager, SCOPE, 'me')).resolves.toEqual([])
+  })
+})
+
+describe('resolveSharedChannelRelation', () => {
+  const properties = {
+    id: { fieldNames: ['mailbox_id'] },
+    tenantId: { fieldNames: ['tenant_key'] },
+    organizationId: { fieldNames: ['org_key'] },
+    visibility: { fieldNames: ['sharing'] },
+    deletedAt: { fieldNames: ['removed_at'] },
+    userId: { fieldNames: ['owner_id', 'unused'] },
+  }
+
+  it('uses the registered table and first physical field of each property', () => {
+    const getByClassName = jest.fn(() => ({ tableName: 'crm.mailboxes', properties }))
+    expect(resolveSharedChannelRelation(em({ getMetadata: () => ({ getByClassName }) }))).toEqual({
+      table: 'crm.mailboxes',
+      columns: {
+        id: 'mailbox_id',
+        tenantId: 'tenant_key',
+        organizationId: 'org_key',
+        visibility: 'sharing',
+        deletedAt: 'removed_at',
+        userId: 'owner_id',
+      },
+    })
+    expect(getByClassName).toHaveBeenCalledWith('CommunicationChannel', false)
+  })
+
+  it('returns null when the channel module is absent', () => {
+    expect(resolveSharedChannelRelation(em({ getMetadata: () => ({ getByClassName: () => undefined }) }))).toBeNull()
+  })
+
+  it.each([
+    { tableName: undefined, properties },
+    { tableName: 'mailboxes', properties: { ...properties, organizationId: undefined } },
+    { tableName: 'mailboxes', properties: { ...properties, visibility: { fieldNames: [] } } },
+    { tableName: 'mailboxes', properties: { ...properties, userId: { fieldNames: [' '] } } },
+  ])('rejects incomplete metadata %#', (metadata) => {
+    const manager = em({ getMetadata: () => ({ getByClassName: () => metadata }) })
+    expect(() => resolveSharedChannelRelation(manager)).toThrow(
+      '[internal] communication channel metadata is missing an expected property',
+    )
   })
 })
 
@@ -255,5 +300,37 @@ describe('loadLiveInteractionAuthority', () => {
       .mockRejectedValueOnce(new Error('[internal] authority lookup failed'))
     await expect(loadLiveInteractionAuthority(em({ find }), SCOPE, ids)).resolves.toEqual(new Map())
     expect(find).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+describe('batched conversation visibility', () => {
+  it('uses two scoped queries and applies each viewer cap independently before shared-channel own exclusion', async () => {
+    const execute = jest.fn(async () => [
+      ...Array.from({ length: SHARE_ARM_MAX + 1 }, (_, index) => ({ viewer_id: 'a', person_entity_id: `a-${index}`, owner_user_id: 'b' })),
+      { viewer_id: 'b', person_entity_id: 'b-first-after-own-exclusion', owner_user_id: 'a' },
+    ])
+    const find = jest.fn(async () => [{ id: 'a-own', userId: 'a' }, { id: 'b-own', userId: 'b' }])
+    const result = await loadConversationVisibilityForViewers(em({ getConnection: () => ({ execute }), find }), SCOPE, ['a', 'b', 'a', 'api_key:x'])
+    expect(result.get('a')!.sharedConversations).toHaveLength(SHARE_ARM_MAX)
+    expect(result.get('b')!.sharedConversations).toEqual([{ personEntityId: 'b-first-after-own-exclusion', ownerUserId: 'a' }])
+    expect(result.get('a')!.sharedChannelIds).toEqual(['b-own'])
+    expect(result.get('b')!.sharedChannelIds).toEqual(['a-own'])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledTimes(1)
+    const [query, parameters] = execute.mock.calls[0] as unknown as [string, unknown[]]
+    expect(query).toContain('cross join lateral')
+    expect(query.indexOf('share.owner_user_id::text <> viewer.value')).toBeLessThan(query.indexOf('limit ?'))
+    expect(parameters).toEqual([JSON.stringify(['a', 'b']), SCOPE.tenantId, SCOPE.organizationId, SHARE_ARM_MAX + 1])
+  })
+
+  it('propagates required grant failures to the canonical fail-closed boundary and retains empty organization scoping', async () => {
+    const execute = jest.fn().mockRejectedValue(new Error('offline'))
+    const find = jest.fn().mockRejectedValue(new Error('offline'))
+    await expect(loadConversationVisibilityForViewers(em({ getConnection: () => ({ execute }), find }), {
+      tenantId: SCOPE.tenantId, organizationId: null, organizationIds: [],
+    }, ['viewer'])).rejects.toThrow('offline')
+    expect(execute.mock.calls[0][1]).toEqual([JSON.stringify(['viewer']), SCOPE.tenantId, '[]', SHARE_ARM_MAX + 1])
+    expect(find).not.toHaveBeenCalled()
   })
 })

@@ -21,6 +21,7 @@ import {
 } from './promptInjection'
 import { checkGrounding } from './grounding'
 import { withRuntimeAuditWrite } from '../identity/agentWriteScope'
+import { splitGuardrailCheckColumns } from './checkColumns'
 
 /**
  * The versioned guardrail set that produced a verdict. Phase 1 stamps a constant
@@ -292,6 +293,7 @@ export async function persistVerdict(
   const proposalId = args.proposalId ?? null
 
   for (const check of args.verdict.checks) {
+    const { columns, evidence } = splitGuardrailCheckColumns(check)
     const row = em.create(AgentGuardrailCheck, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
@@ -302,7 +304,8 @@ export async function persistVerdict(
       phase: args.phase,
       kind: check.kind,
       result: check.result,
-      evidence: check.evidence ?? null,
+      ...columns,
+      evidence,
     })
     em.persist(row)
   }

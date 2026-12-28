@@ -4,7 +4,7 @@
 import { flash } from '../FlashMessages'
 import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { pushOperation } from '../operations/store'
+import { getOperationStorageKey, pushOperation } from '../operations/store'
 import { pushPartialIndexWarning } from '../indexes/store'
 import { createScopedHeaderStack } from './scopedHeaderStack'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -98,6 +98,10 @@ function mergeHeaders(base: HeadersInit | undefined, scoped: Record<string, stri
 
 function readRedirectOverride(headers: Headers, headerName: string): boolean {
   return headers.get(headerName) === '0'
+}
+
+function isBrowserWithHost(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.location?.host)
 }
 
 function isSameOriginRequest(input: RequestInfo | URL): boolean {
@@ -278,9 +282,10 @@ export async function apiFetch(
       { status: 503, headers: { 'content-type': 'application/json' } },
     )
   }
+  const sameOrigin = isSameOriginRequest(input)
   const scoped = composeRequestHeaders(
     options?.inheritScopedHeaders === false ? {} : scopedHeaders.resolveScopedHeaders(),
-    isSameOriginRequest(input) ? resolveProvidedHeaders({ input, init }) : {},
+    sameOrigin ? resolveProvidedHeaders({ input, init }) : {},
   )
   const baseInit: RequestInit = Object.keys(scoped).length
     ? { ...(init ?? {}), headers: mergeHeaders(init?.headers, scoped) }
@@ -290,7 +295,7 @@ export async function apiFetch(
   // without leaking session cookies to third-party hosts.
   const mergedInit: RequestInit = baseInit.credentials
     ? baseInit
-    : isSameOriginRequest(input)
+    : sameOrigin
       ? { ...baseInit, credentials: 'include' }
       : baseInit
   const requestHeaders = new Headers(mergedInit?.headers)
@@ -302,7 +307,12 @@ export async function apiFetch(
   // pre-auth 401 raises a bogus "Session expired" banner right after signing in.
   const requestPathname = readPathname()
   const requestScopeVersion = getCurrentOrganizationScopeVersion()
+  const operationOwner = getOperationStorageKey()
   const res = await baseFetch(input, mergedInit)
+  // The session cookie is bound to this host, so a cross-origin 401/403 says
+  // nothing about the staff session. Global `window.fetch` is routed through
+  // here (QueryProvider), so hand third-party responses back untouched.
+  if (!sameOrigin && isBrowserWithHost()) return res
   const responsePathname = readPathname()
   const onLoginPage = isLoginPathname(requestPathname) || isLoginPathname(responsePathname)
   const onPortalRoute = isPortalPathname(requestPathname) || isPortalPathname(responsePathname)
@@ -375,7 +385,7 @@ export async function apiFetch(
   try {
     const header = res.headers.get('x-om-operation')
     const metadata = deserializeOperationMetadata(header)
-    if (metadata) pushOperation(metadata)
+    if (metadata && operationOwner && operationOwner === getOperationStorageKey()) pushOperation(metadata)
   } catch {
     // ignore malformed headers
   }

@@ -290,4 +290,119 @@ describe('order lifecycle events from payment and shipment status writes', () =>
     expect(order.status).toBe('confirmed')
     expect(emitSalesEventMock).not.toHaveBeenCalled()
   })
+
+  describe('transition state on the payment and shipment status writes', () => {
+    const createdTypeDef = jest
+      .requireActual<typeof import('../../notifications')>('../../notifications')
+      .notificationTypes.find((type) => type.type === 'sales.order.created')!
+    const mockedNotifications = jest.requireMock('../../notifications') as { notificationTypes: unknown[] }
+    const notificationService = jest.requireMock('../../../notifications/lib/notificationService') as {
+      resolveNotificationService: jest.Mock
+    }
+    let createForFeature: jest.Mock
+
+    beforeEach(() => {
+      mockedNotifications.notificationTypes.splice(0, mockedNotifications.notificationTypes.length, createdTypeDef)
+      createForFeature = jest.fn().mockResolvedValue(undefined)
+      notificationService.resolveNotificationService.mockReturnValue({ createForFeature })
+    })
+
+    afterAll(() => {
+      mockedNotifications.notificationTypes.splice(0, mockedNotifications.notificationTypes.length)
+    })
+
+    it('sales.payments.create that cancels the order mints a transition id and carries it on the event', async () => {
+      const order: Record<string, unknown> = { ...makeOrder('confirmed'), cancellationTransitionId: null }
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValue(order)
+
+      await run(
+        'sales.payments.create',
+        { ...scope, orderId: ORDER_ID, amount: 40, currencyCode: 'USD', documentStatusEntryId: CANCELED_ENTRY_ID },
+        [],
+      )
+
+      expect(order.cancellationTransitionId).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/))
+      expect(emitSalesEventMock).toHaveBeenCalledWith(
+        'sales.order.cancelled',
+        expect.objectContaining({ transitionId: order.cancellationTransitionId }),
+        TRUSTED_OPTIONS,
+      )
+      expect(createForFeature).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['sales.payments.update'],
+      ['sales.shipments.update'],
+    ])('%s that cancels the order mints a transition id and carries it on the event', async (commandId) => {
+      const order: Record<string, unknown> = { ...makeOrder('confirmed'), cancellationTransitionId: null }
+      const payment = { id: PAYMENT_ID, ...scope, order, status: 'received', amount: '40', capturedAmount: '0', refundedAmount: '0' }
+      const shipment = { id: SHIPMENT_ID, ...scope, order, status: 'shipped', deletedAt: null }
+      ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: string }) => {
+        if (where?.id === PAYMENT_ID) return payment
+        if (where?.id === SHIPMENT_ID) return shipment
+        return order
+      })
+      const id = commandId === 'sales.payments.update' ? PAYMENT_ID : SHIPMENT_ID
+
+      await run(commandId, { ...scope, id, documentStatusEntryId: CANCELED_ENTRY_ID }, [])
+
+      expect(order.status).toBe('canceled')
+      expect(order.cancellationTransitionId).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/))
+      expect(emitSalesEventMock).toHaveBeenCalledWith(
+        'sales.order.cancelled',
+        expect.objectContaining({ transitionId: order.cancellationTransitionId }),
+        TRUSTED_OPTIONS,
+      )
+    })
+
+    it('sales.shipments.create that confirms a deferred draft sends the owed staff notification once', async () => {
+      const order: Record<string, unknown> = { ...makeOrder('draft'), staffNotificationDeferred: true }
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValue(order)
+      const line = { id: LINE_ID, lineNumber: 1, quantity: '2', serviceId: null, order }
+      ;(findWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) =>
+        entity === SalesOrderLine ? [line] : [],
+      )
+      const timeline: string[] = []
+
+      await run(
+        'sales.shipments.create',
+        { ...scope, orderId: ORDER_ID, documentStatusEntryId: CONFIRMED_ENTRY_ID, items: [{ orderLineId: LINE_ID, quantity: 1 }] },
+        timeline,
+      )
+
+      expect(order.staffNotificationDeferred).toBe(false)
+      expect(createForFeature).toHaveBeenCalledTimes(1)
+      expect(createForFeature).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'sales.order.created', sourceEntityId: ORDER_ID }),
+        { tenantId: TENANT_ID, organizationId: ORG_ID },
+      )
+    })
+
+    it('sales.payments.update that revives a deferred cancelled order to confirmed notifies once', async () => {
+      const order: Record<string, unknown> = { ...makeOrder('canceled'), staffNotificationDeferred: true }
+      const payment = { id: PAYMENT_ID, ...scope, order, status: 'received', amount: '40', capturedAmount: '0', refundedAmount: '0' }
+      ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: string }) =>
+        where?.id === PAYMENT_ID ? payment : order,
+      )
+
+      await run('sales.payments.update', { ...scope, id: PAYMENT_ID, documentStatusEntryId: CONFIRMED_ENTRY_ID }, [])
+
+      expect(order.staffNotificationDeferred).toBe(false)
+      expect(createForFeature).toHaveBeenCalledTimes(1)
+    })
+
+    it('notifies nothing when the transaction fails after a confirming status write', async () => {
+      const order: Record<string, unknown> = { ...makeOrder('draft'), staffNotificationDeferred: true }
+      const shipment = { id: SHIPMENT_ID, ...scope, order, status: 'shipped', deletedAt: null }
+      ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: string }) =>
+        where?.id === SHIPMENT_ID ? shipment : order,
+      )
+
+      await expect(
+        run('sales.shipments.update', { ...scope, id: SHIPMENT_ID, documentStatusEntryId: CONFIRMED_ENTRY_ID }, [], { failCommit: true }),
+      ).rejects.toThrow('[internal] commit failed')
+
+      expect(createForFeature).not.toHaveBeenCalled()
+    })
+  })
 })

@@ -15,6 +15,7 @@ import * as React from 'react'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 
 export type WebSearchProgressEvent = {
   runId?: string | null
@@ -82,7 +83,12 @@ const DEFAULT_MAX_STEPS = 40
 
 export function WebSearchActivity({ runId, maxSteps = DEFAULT_MAX_STEPS, className }: WebSearchActivityProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const [state, setState] = React.useState<ActivityState>(EMPTY_STATE)
+
+  React.useEffect(() => {
+    setState(EMPTY_STATE)
+  }, [scopeVersion])
 
   useAppEvent('agent_orchestrator.web_search.progress', (event) => {
     const payload = event.payload as WebSearchProgressEvent | undefined

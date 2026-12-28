@@ -8,10 +8,12 @@ const em = {
   findAndCount: jest.fn(),
 } as { find: jest.Mock; findOne: jest.Mock; findAndCount: jest.Mock }
 
+const loadAcl = jest.fn()
+
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
-    if (name === 'rbacService') return { loadAcl: jest.fn(async () => ({ isSuperAdmin: false })) }
+    if (name === 'rbacService') return { loadAcl }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -41,6 +43,7 @@ import { GET } from '../route'
 describe('GET /api/directory/tenants superadmin guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    loadAcl.mockResolvedValue({ isSuperAdmin: false })
   })
 
   it('denies GET to a non-superadmin', async () => {
@@ -54,8 +57,19 @@ describe('GET /api/directory/tenants superadmin guard', () => {
     expect(em.findAndCount).not.toHaveBeenCalled()
   })
 
+  it('denies a raw superadmin claim when the scoped ACL denies it', async () => {
+    getAuthFromRequest.mockResolvedValue({ sub: 'user-a', tenantId: actorTenantId, orgId: null, isSuperAdmin: true })
+
+    const res = await GET(new Request('http://localhost/api/directory/tenants'))
+
+    expect(res.status).toBe(403)
+    expect(loadAcl).toHaveBeenCalledWith('user-a', { tenantId: actorTenantId, organizationId: null })
+    expect(em.findAndCount).not.toHaveBeenCalled()
+  })
+
   it('allows GET to a superadmin', async () => {
     getAuthFromRequest.mockResolvedValue({ sub: 'super-1', tenantId: actorTenantId, orgId: null, isSuperAdmin: true })
+    loadAcl.mockResolvedValue({ isSuperAdmin: true })
     em.findAndCount.mockResolvedValue([[], 0])
 
     const res = await GET(new Request('http://localhost/api/directory/tenants'))
