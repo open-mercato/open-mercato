@@ -281,6 +281,33 @@ describe('executeInvokeAgent (enqueue + park)', () => {
     expect(args.ctx.organizationId).toBe(organizationId)
   })
 
+  it('forwards selectedOptionId on auto_approved in the inline parallel-branch path', async () => {
+    const invokeAgentForWorkflow = jest.fn().mockResolvedValue({
+      kind: 'auto_approved',
+      proposalId: 'prop-branch-1',
+      selectedOptionId: 'opt_2',
+      payload: { options: [{ id: 'opt_2', actions: [{ type: 'set_stage', payload: { stage: 'hold' } }] }] },
+    })
+    const container = {
+      resolve: jest.fn((name: string) => (name === 'agentWorkflowBridge' ? { invokeAgentForWorkflow } : {})),
+    } as unknown as AwilixContainer
+
+    const result = await executeInvokeAgent(
+      { agentId: 'custom.agent', input: {}, onResult: { autoApproveThreshold: 0.8 } },
+      { ...makeContext(), branchInstanceId: 'branch-1' },
+      container,
+    )
+
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(result).toEqual({
+      kind: 'auto_approved',
+      agentId: 'custom.agent',
+      proposalId: 'prop-branch-1',
+      selectedOptionId: 'opt_2',
+      proposalPayload: { options: [{ id: 'opt_2', actions: [{ type: 'set_stage', payload: { stage: 'hold' } }] }] },
+    })
+  })
+
   it.each([
     ['providerOptions', { providerOptions: { openai: { store: true } } }],
     ['an unknown key', { notASetting: 1 }],

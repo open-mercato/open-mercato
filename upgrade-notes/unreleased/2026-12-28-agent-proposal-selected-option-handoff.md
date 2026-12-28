@@ -1,4 +1,8 @@
-## Agent proposal workflow handoff narrows to the approved option (#14659)
+---
+pr: 14711
+---
+
+## Agent proposal workflow handoff narrows to the approved option (#14711 / #14659)
 
 No database migration.
 

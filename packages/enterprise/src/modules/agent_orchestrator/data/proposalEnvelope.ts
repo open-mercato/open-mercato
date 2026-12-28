@@ -236,9 +236,17 @@ export function selectProposalPayloadOption(
   if (!match) {
     return { ...record, options: [] }
   }
+  const {
+    id: _rawId,
+    label: _rawLabel,
+    actions: _rawActions,
+    rationale: _rawRationale,
+    confidence: _rawConfidence,
+    ...rawExtras
+  } = match.raw
   return {
     ...record,
-    options: [{ ...match.raw, ...match.normalized }],
+    options: [{ ...rawExtras, ...match.normalized }],
   }
 }
 

@@ -306,6 +306,35 @@ describe('selectProposalPayloadOption — workflow handoff narrowing', () => {
     expect(narrowed.options[0].actions[0].payload).toEqual({ stage: 'second' })
   })
 
+  test('strips invalid raw rationale/confidence fields while keeping custom option extras', () => {
+    const raw = {
+      options: [
+        {
+          id: 'opt_1',
+          label: 'Option 1',
+          actions: [ACTION],
+          rationale: '   ',
+          confidence: 'not-a-number',
+          customFlag: true,
+        },
+      ],
+    }
+
+    const narrowed = selectProposalPayloadOption(raw, 'opt_1') as {
+      options: Array<Record<string, unknown>>
+    }
+
+    expect(narrowed.options).toHaveLength(1)
+    expect(narrowed.options[0]).toEqual({
+      id: 'opt_1',
+      label: 'Option 1',
+      actions: [ACTION],
+      customFlag: true,
+    })
+    expect(narrowed.options[0]).not.toHaveProperty('rationale')
+    expect(narrowed.options[0]).not.toHaveProperty('confidence')
+  })
+
   test('leaves rejected/null selection untouched and fails closed when a non-empty selectedOptionId is missing', () => {
     const raw = {
       options: [
