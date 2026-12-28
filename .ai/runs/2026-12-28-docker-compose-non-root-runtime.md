@@ -44,8 +44,8 @@ Stop production Docker Compose stacks from overriding the `open-mercato/app` run
 
 ### Phase 1: Production Dockerfile mount-point and cache ownership
 
-- [ ] 1.1 Prepare non-root mount directories and cache ownership in root `Dockerfile`
-- [ ] 1.2 Prepare non-root mount directories in `packages/create-app/template/Dockerfile`
+- [x] 1.1 Prepare non-root mount directories and cache ownership in root `Dockerfile` — c3a6fd6420e
+- [x] 1.2 Prepare non-root mount directories in `packages/create-app/template/Dockerfile` — c3a6fd6420e
 
 ### Phase 2: Production Compose non-root services and upgrade note
 
