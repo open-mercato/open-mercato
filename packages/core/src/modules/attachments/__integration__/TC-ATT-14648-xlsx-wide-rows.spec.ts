@@ -4,6 +4,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   deleteAttachmentIfExists,
+  deleteAttachmentPartitionIfExists,
   uploadAttachmentFixture,
 } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 
@@ -234,9 +235,7 @@ test.describe('TC-ATT-14648: XLSX wide-row uploads enforce cell budget before de
         await deleteAttachmentIfExists(request, token, attachmentId)
       }
       if (partition?.createdId) {
-        await apiRequest(request, 'DELETE', `/api/attachments/partitions?id=${encodeURIComponent(partition.createdId)}`, {
-          token,
-        })
+        await deleteAttachmentPartitionIfExists(request, token, partition.createdId)
       }
     }
   })

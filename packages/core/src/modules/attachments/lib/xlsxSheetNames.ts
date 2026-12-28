@@ -326,8 +326,7 @@ function readAttributes(source: string): Map<string, string> {
   return attributes
 }
 
-function parseLooseXmlAttributes(source: string): Map<string, string> {
-  const attributes = new Map<string, string>()
+function forEachLooseXmlAttribute(source: string, visitor: (name: string, value: string) => void): void {
   let cursor = 0
   const length = source.length
   while (cursor < length) {
@@ -341,7 +340,7 @@ function parseLooseXmlAttributes(source: string): Map<string, string> {
     if (!name) break
     while (cursor < length && isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
     if (cursor >= length || source.charCodeAt(cursor) !== 61) {
-      attributes.set(name, '')
+      visitor(name, '')
       continue
     }
     cursor += 1
@@ -360,47 +359,23 @@ function parseLooseXmlAttributes(source: string): Map<string, string> {
       while (cursor < length && !isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
       rawValue = source.slice(valueStart, cursor)
     }
-    attributes.set(name, decodeXmlText(rawValue))
+    visitor(name, decodeXmlText(rawValue))
   }
+}
+
+function parseLooseXmlAttributes(source: string): Map<string, string> {
+  const attributes = new Map<string, string>()
+  forEachLooseXmlAttribute(source, (name, value) => {
+    attributes.set(name, value)
+  })
   return attributes
 }
 
 function readCellRefAttribute(source: string): string | undefined {
-  let cursor = 0
-  const length = source.length
   let cellRef: string | undefined
-  while (cursor < length) {
-    while (cursor < length && isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
-    if (cursor >= length) break
-    const nameStart = cursor
-    while (cursor < length && source.charCodeAt(cursor) !== 61 && !isXmlWhitespace(source.charCodeAt(cursor))) {
-      cursor += 1
-    }
-    const name = source.slice(nameStart, cursor)
-    if (!name) break
-    while (cursor < length && isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
-    if (cursor >= length || source.charCodeAt(cursor) !== 61) {
-      if (name === 'r') cellRef = ''
-      continue
-    }
-    cursor += 1
-    while (cursor < length && isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
-    if (cursor >= length) break
-    const quoteCode = source.charCodeAt(cursor)
-    let rawValue: string
-    if (quoteCode === 34 || quoteCode === 39) {
-      cursor += 1
-      const valueStart = cursor
-      while (cursor < length && source.charCodeAt(cursor) !== quoteCode) cursor += 1
-      rawValue = source.slice(valueStart, cursor)
-      cursor += 1
-    } else {
-      const valueStart = cursor
-      while (cursor < length && !isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
-      rawValue = source.slice(valueStart, cursor)
-    }
-    if (name === 'r') cellRef = decodeXmlText(rawValue)
-  }
+  forEachLooseXmlAttribute(source, (name, value) => {
+    if (name === 'r') cellRef = value
+  })
   return cellRef
 }
 
@@ -459,11 +434,22 @@ export function readXlsxSheetNames(archive: Buffer, maxBytes: number): string[] 
   const workbook = readEntryText(archive, workbookPath, maxBytes)
   if (workbook === null) throw new Error('[internal] spreadsheet archive has no workbook part')
   const names: string[] = []
+  let depth = 0
+  let inSheets = false
   forEachXmlTag(workbook, ({ kind, localName, rawAttributes }) => {
-    if (kind !== 'open' || localName !== 'sheet') return true
-    const attributes = readAttributes(rawAttributes)
-    const name = attributes.get('name') ?? ''
-    if (name && readRelationshipId(attributes)) names.push(name)
+    if (kind === 'open') {
+      depth += 1
+      if (depth === 2 && localName === 'sheets') {
+        inSheets = true
+      } else if (depth === 3 && inSheets && localName === 'sheet') {
+        const attributes = readAttributes(rawAttributes)
+        const name = attributes.get('name') ?? ''
+        if (name && readRelationshipId(attributes)) names.push(name)
+      }
+      return true
+    }
+    if (depth === 2 && localName === 'sheets') inSheets = false
+    depth = Math.max(0, depth - 1)
     return true
   })
   return names
