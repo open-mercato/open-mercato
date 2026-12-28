@@ -135,6 +135,7 @@ describe('warranty vendor policy recovery', () => {
       'warranty_claims.claim.create_vendor_recovery',
       expect.objectContaining({
         input: {
+          automatic: true,
           claimId: CLAIM_ID,
           organizationId: ORG_ID,
           tenantId: TENANT_ID,
@@ -144,6 +145,26 @@ describe('warranty vendor policy recovery', () => {
         },
       }),
     )
+  })
+
+  test('a delayed resolution still recovers closed lines once, excluding rejection closures', async () => {
+    const execute = jest.fn<Promise<CommandExecuteResult>, [string, unknown]>()
+      .mockResolvedValue({ result: { claimId: '66666666-6666-4666-8666-666666666666' }, logEntry: null })
+    const ctx = makeContext(execute)
+    const resolved = statusChangedPayload()
+    const closed = { ...resolved, toStatus: 'closed' }
+    const claim = makeClaim('defective', { status: 'closed', resolvedAt: new Date() })
+    mockDecryptedReads(claim, [makeLine()], [makePolicy()])
+    await handleAutoVendorRecovery(resolved, ctx)
+    expect(execute).toHaveBeenCalledTimes(1)
+    mockDecryptedReads(claim, [makeLine({ vendorClaimLineId: LINE_ID })], [makePolicy()])
+    await handleAutoVendorRecovery(closed, ctx)
+    await handleAutoVendorRecovery(resolved, ctx)
+    await handleAutoVendorRecovery(closed, ctx)
+    mockDecryptedReads(makeClaim('defective', { status: 'closed', resolvedAt: null }), [makeLine()], [makePolicy()])
+    await handleAutoVendorRecovery(resolved, ctx)
+    await handleAutoVendorRecovery(closed, ctx)
+    expect(execute).toHaveBeenCalledTimes(1)
   })
 
   test('does not generate a second request when the line already has a vendor recovery link', async () => {

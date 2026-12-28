@@ -5,6 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   getTelemetryRuntime,
   isTelemetryBackendEnabled,
+  startWorkerTelemetryObservers,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { notifyWorkerRunnerStarted, withWorkerGate } from '@open-mercato/shared/lib/runtime/worker-gate'
 import {
@@ -192,6 +193,10 @@ export async function runWorker<T = unknown>(
   if (!getTelemetryRuntime() && isTelemetryBackendEnabled()) {
     const { initTelemetry } = await import('@open-mercato/telemetry')
     await initTelemetry()
+  }
+
+  if (typeof startWorkerTelemetryObservers === 'function') {
+    await startWorkerTelemetryObservers()
   }
 
   if (strategyOption === undefined && isExternalQueueSelected(queueName)) {

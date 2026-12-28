@@ -11,6 +11,10 @@ import {
   normalizeMimeType,
   resolveMaxDocumentStructureBytes,
 } from './text'
+import {
+  fitsDocxExpansionBudget,
+  type DocxExpansionBudgetOptions,
+} from '../../docxExpansionBudget'
 
 const DOCX_ENGINE_VERSION = 1
 const DOCX_MIME_TYPES = new Set(['application/vnd.openxmlformats-officedocument.wordprocessingml.document'])
@@ -222,12 +226,13 @@ export function parseMammothHtmlBlocks(html: string): DocumentBlock[] {
 export type DocxStructureEngineOptions = {
   maxBytes?: () => number
   convertToHtml?: (filePath: string) => Promise<string>
+  expansionBudget?: DocxExpansionBudgetOptions
 }
 
-async function convertDocxToHtml(filePath: string): Promise<string> {
+async function convertDocxBufferToHtml(buffer: Buffer): Promise<string> {
   const mammoth = await import('mammoth')
   const result = await mammoth.convertToHtml(
-    { path: filePath },
+    { buffer },
     {
       externalFileAccess: false,
       convertImage: mammoth.images.imgElement(async () => ({ src: '' })),
@@ -238,7 +243,6 @@ async function convertDocxToHtml(filePath: string): Promise<string> {
 
 export function createDocxStructureEngine(options: DocxStructureEngineOptions = {}): DocumentStructureEngine {
   const resolveMaxBytes = options.maxBytes ?? resolveMaxDocumentStructureBytes
-  const convertToHtml = options.convertToHtml ?? convertDocxToHtml
   return {
     id: 'docx',
     version: DOCX_ENGINE_VERSION,
@@ -251,7 +255,16 @@ export function createDocxStructureEngine(options: DocxStructureEngineOptions = 
       const maxBytes = resolveMaxBytes()
       const stats = await fs.stat(input.filePath)
       if (stats.size > maxBytes) throw new DocumentStructureFileTooLargeError(stats.size, maxBytes)
-      const html = await convertToHtml(input.filePath)
+      const buffer = await fs.readFile(input.filePath)
+      if (
+        buffer.length > maxBytes
+        || !(await fitsDocxExpansionBudget(buffer, maxBytes, options.expansionBudget))
+      ) {
+        throw new DocumentStructureFileTooLargeError(Math.max(stats.size, buffer.length), maxBytes)
+      }
+      const html = options.convertToHtml
+        ? await options.convertToHtml(input.filePath)
+        : await convertDocxBufferToHtml(buffer)
       return {
         blocks: parseMammothHtmlBlocks(html),
         pageCount: null,

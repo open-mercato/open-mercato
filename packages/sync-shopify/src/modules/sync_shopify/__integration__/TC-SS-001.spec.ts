@@ -442,4 +442,178 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       await closeDbClient()
     }
   })
+
+  test('masks legacy accessToken in credentials API and preserves save/permission boundaries (#8892)', async ({ request }) => {
+    const MASKED_SECRET_VALUE = '__om_secret_unchanged__'
+    const legacyToken = 'shpat_synthetic_legacy_8892_token'
+    const replacementToken = 'shpat_synthetic_replacement_8892_token'
+    const token = await getAuthToken(request, 'admin')
+    const employeeToken = await getAuthToken(request, 'employee')
+
+    const previousCredentialsResponse = await apiRequest(
+      request,
+      'GET',
+      `/api/integrations/${INTEGRATION_ID}/credentials`,
+      { token },
+    )
+    expect(previousCredentialsResponse.status()).toBe(200)
+    const previousCredentialsBody = await readJson(previousCredentialsResponse)
+    const previousCredentials =
+      previousCredentialsBody.credentials && typeof previousCredentialsBody.credentials === 'object'
+        ? previousCredentialsBody.credentials as JsonRecord
+        : {}
+
+    const detailBefore = await apiRequest(request, 'GET', `/api/integrations/${INTEGRATION_ID}`, { token })
+    expect(detailBefore.status()).toBe(200)
+    const detailBeforeBody = await readJson(detailBefore)
+    const baselineState = detailBeforeBody.state && typeof detailBeforeBody.state === 'object'
+      ? detailBeforeBody.state as JsonRecord
+      : {}
+
+    try {
+      // 1. Legacy accessToken stored alone is masked on GET and works for health checks.
+      const saveLegacy = await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
+        token,
+        data: {
+          credentials: {
+            shopDomain: FAKE_SHOPIFY_SHOP_DOMAIN,
+            accessToken: legacyToken,
+            apiVersion: '2026-07',
+          },
+        },
+      })
+      expect(saveLegacy.status()).toBe(200)
+
+      const readLegacyResponse = await apiRequest(request, 'GET', `/api/integrations/${INTEGRATION_ID}/credentials`, { token })
+      expect(readLegacyResponse.status()).toBe(200)
+      const readLegacyText = await readLegacyResponse.text()
+      expect(readLegacyText).not.toContain(legacyToken)
+      const readLegacyBody = JSON.parse(readLegacyText) as JsonRecord
+      expect((readLegacyBody.credentials as JsonRecord)?.accessToken).toBe(MASKED_SECRET_VALUE)
+      expect((readLegacyBody.secretFieldsConfigured as JsonRecord)?.accessToken).toBe(true)
+
+      const enable = await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/state`, {
+        token,
+        data: { isEnabled: true, reauthRequired: false },
+      })
+      expect(enable.status()).toBe(200)
+
+      const legacyHealth = await apiRequest(request, 'POST', `/api/integrations/${INTEGRATION_ID}/health`, { token })
+      expect(legacyHealth.status()).toBe(200)
+      const legacyHealthBody = await readJson(legacyHealth)
+      expect(
+        legacyHealthBody.status === 'healthy'
+          || legacyHealthBody.lastHealthStatus === 'healthy'
+          || String(legacyHealthBody.message ?? '').includes('QA Shopify'),
+      ).toBe(true)
+
+      // 2. Permission boundary: employee without integrations.credentials.manage is denied.
+      const employeeRead = await apiRequest(request, 'GET', `/api/integrations/${INTEGRATION_ID}/credentials`, { token: employeeToken })
+      expect(employeeRead.status()).toBe(403)
+      expect(await employeeRead.text()).not.toContain(legacyToken)
+
+      // 3. Unchanged save via unchangedSecretFields preserves the stored token.
+      const saveUnchangedList = await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
+        token,
+        data: {
+          credentials: {
+            shopDomain: FAKE_SHOPIFY_SHOP_DOMAIN,
+            apiVersion: '2026-07',
+          },
+          unchangedSecretFields: ['accessToken'],
+        },
+      })
+      expect(saveUnchangedList.status()).toBe(200)
+      const readAfterList = await readJson(await apiRequest(request, 'GET', `/api/integrations/${INTEGRATION_ID}/credentials`, { token }))
+      expect((readAfterList.credentials as JsonRecord)?.accessToken).toBe(MASKED_SECRET_VALUE)
+      expect((readAfterList.secretFieldsConfigured as JsonRecord)?.accessToken).toBe(true)
+
+      // 4. Unchanged save via sentinel round-trip preserves the stored token.
+      const saveSentinel = await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
+        token,
+        data: {
+          credentials: {
+            shopDomain: FAKE_SHOPIFY_SHOP_DOMAIN,
+            accessToken: MASKED_SECRET_VALUE,
+            apiVersion: '2026-07',
+          },
+        },
+      })
+      expect(saveSentinel.status()).toBe(200)
+      const readAfterSentinel = await readJson(await apiRequest(request, 'GET', `/api/integrations/${INTEGRATION_ID}/credentials`, { token }))
+      expect((readAfterSentinel.credentials as JsonRecord)?.accessToken).toBe(MASKED_SECRET_VALUE)
+      expect((readAfterSentinel.secretFieldsConfigured as JsonRecord)?.accessToken).toBe(true)
+
+      // 5. Coexisting client credentials and legacy accessToken are both masked.
+      const saveCoexisting = await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
+        token,
+        data: {
+          credentials: {
+            shopDomain: FAKE_SHOPIFY_SHOP_DOMAIN,
+            clientId: FAKE_SHOPIFY_CLIENT_ID,
+            clientSecret: FAKE_SHOPIFY_CLIENT_SECRET,
+            accessToken: legacyToken,
+            apiVersion: '2026-07',
+          },
+        },
+      })
+      expect(saveCoexisting.status()).toBe(200)
+      const readCoexistingResponse = await apiRequest(request, 'GET', `/api/integrations/${INTEGRATION_ID}/credentials`, { token })
+      expect(readCoexistingResponse.status()).toBe(200)
+      const readCoexistingText = await readCoexistingResponse.text()
+      expect(readCoexistingText).not.toContain(legacyToken)
+      expect(readCoexistingText).not.toContain(FAKE_SHOPIFY_CLIENT_SECRET)
+      const readCoexistingBody = JSON.parse(readCoexistingText) as JsonRecord
+      expect((readCoexistingBody.credentials as JsonRecord)?.clientSecret).toBe(MASKED_SECRET_VALUE)
+      expect((readCoexistingBody.credentials as JsonRecord)?.accessToken).toBe(MASKED_SECRET_VALUE)
+      expect((readCoexistingBody.secretFieldsConfigured as JsonRecord)?.clientSecret).toBe(true)
+      expect((readCoexistingBody.secretFieldsConfigured as JsonRecord)?.accessToken).toBe(true)
+
+      // 6. Replacement save updates and masks the new token.
+      const saveReplacement = await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
+        token,
+        data: {
+          credentials: {
+            shopDomain: FAKE_SHOPIFY_SHOP_DOMAIN,
+            accessToken: replacementToken,
+            apiVersion: '2026-07',
+          },
+        },
+      })
+      expect(saveReplacement.status()).toBe(200)
+      const readReplacementText = await (await apiRequest(request, 'GET', `/api/integrations/${INTEGRATION_ID}/credentials`, { token })).text()
+      expect(readReplacementText).not.toContain(legacyToken)
+      expect(readReplacementText).not.toContain(replacementToken)
+      const readReplacementBody = JSON.parse(readReplacementText) as JsonRecord
+      expect((readReplacementBody.credentials as JsonRecord)?.accessToken).toBe(MASKED_SECRET_VALUE)
+      expect((readReplacementBody.secretFieldsConfigured as JsonRecord)?.accessToken).toBe(true)
+
+      // 7. Clearing save omits accessToken from stored credentials.
+      const saveClear = await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
+        token,
+        data: {
+          credentials: {
+            shopDomain: FAKE_SHOPIFY_SHOP_DOMAIN,
+            apiVersion: '2026-07',
+          },
+        },
+      })
+      expect(saveClear.status()).toBe(200)
+      const readClearedBody = await readJson(await apiRequest(request, 'GET', `/api/integrations/${INTEGRATION_ID}/credentials`, { token }))
+      expect((readClearedBody.credentials as JsonRecord)?.accessToken).toBeUndefined()
+      expect((readClearedBody.secretFieldsConfigured as JsonRecord)?.accessToken).toBe(false)
+    } finally {
+      await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
+        token,
+        data: { credentials: previousCredentials },
+      }).catch(() => undefined)
+      await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/state`, {
+        token,
+        data: {
+          isEnabled: typeof baselineState.isEnabled === 'boolean' ? baselineState.isEnabled : true,
+          reauthRequired: typeof baselineState.reauthRequired === 'boolean' ? baselineState.reauthRequired : false,
+        },
+      }).catch(() => undefined)
+    }
+  })
 })

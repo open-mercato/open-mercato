@@ -2,6 +2,7 @@ import { type Page, expect, test } from '@playwright/test';
 import { login } from '@open-mercato/core/helpers/integration/auth';
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { deleteCodeIfExists, uniqueStamp } from './helpers';
+import { openSelectUntilExpanded } from './helpers/selectOption';
 
 // `CrudForm` field labels are plain sibling text nodes next to the control, never a
 // semantic `<label for>`/`aria-labelledby` association — `getByLabel` hangs forever
@@ -11,6 +12,21 @@ import { deleteCodeIfExists, uniqueStamp } from './helpers';
 // text/number field through that instead.
 function crudTextField(page: Page, fieldId: string) {
   return page.locator(`[data-crud-field-id="${fieldId}"]`).locator('input, textarea').first();
+}
+
+async function gotoCodesAndSearch(page: Page, term: string): Promise<void> {
+  const initialList = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/promotions/codes')
+      && response.request().method() === 'GET'
+      && response.ok(),
+  );
+  await page.goto('/backend/codes', { waitUntil: 'domcontentloaded' });
+  await initialList;
+  const searchInput = page.getByPlaceholder('Search promotional codes...');
+  await expect(searchInput).toBeVisible();
+  await searchInput.fill(term);
+  await expect(searchInput).toHaveValue(term);
 }
 
 /**
@@ -63,9 +79,9 @@ test.describe('TC-PROM-083: codes backend pages', () => {
       expect(staticCodeId, 'detail page URL must carry the new code id').toBeTruthy();
 
       // --- It shows up in the list, searchable by name -----------------------
-      await page.goto('/backend/codes', { waitUntil: 'domcontentloaded' });
-      await page.getByPlaceholder('Search promotional codes...').fill(staticName);
+      await gotoCodesAndSearch(page, staticName);
       await expect(page.getByRole('link', { name: staticName })).toBeVisible();
+      await expect(page).toHaveURL((url) => url.pathname === '/backend/codes' && url.searchParams.get('search') === staticName);
 
       // --- Edit it from the detail page ---------------------------------------
       await page.getByRole('link', { name: staticName }).click();
@@ -83,9 +99,16 @@ test.describe('TC-PROM-083: codes backend pages', () => {
       // the type FIRST — selecting it swaps the visible static/dynamic-only fields
       // (`code` vs `prefix`/`suffix`/`length`/`amount`), so filling text fields afterward
       // avoids racing that layout change.
-      const typeField = page.locator('[data-crud-field-id="type"]');
-      await typeField.getByRole('combobox').click();
-      await page.getByRole('option', { name: 'Dynamic — a generated pool of codes' }).click();
+      // Use a CSS selector rather than getByRole('combobox'): once Radix modal Select opens
+      // its portal listbox it sets aria-hidden="true" on the background tree, hiding the
+      // trigger from role-based locators while polling aria-expanded.
+      const typeTrigger = page.locator('[data-crud-field-id="type"] [role="combobox"]');
+      await openSelectUntilExpanded(typeTrigger, 'Dynamic — a generated pool of codes', {
+        waitForVisible: () => expect(typeTrigger).toBeVisible({ timeout: 15_000 }),
+      });
+      const dynamicOption = page.getByRole('option', { name: 'Dynamic — a generated pool of codes' });
+      await expect(dynamicOption).toBeVisible({ timeout: 10_000 });
+      await dynamicOption.click({ timeout: 10_000 });
       await crudTextField(page, 'amount').fill('3');
       await crudTextField(page, 'name').fill(dynamicName);
       await expect(crudTextField(page, 'name')).toHaveValue(dynamicName);
@@ -170,8 +193,7 @@ test.describe('TC-PROM-083: codes backend pages', () => {
       await page.keyboard.press('Escape');
 
       // --- Delete the static code from the list row action -------------------
-      await page.goto('/backend/codes', { waitUntil: 'domcontentloaded' });
-      await page.getByPlaceholder('Search promotional codes...').fill(renamedStaticName);
+      await gotoCodesAndSearch(page, renamedStaticName);
       const staticRow = page.getByRole('row', { name: renamedStaticName });
       await expect(staticRow).toBeVisible();
       await staticRow.getByRole('button', { name: 'Open actions' }).click();

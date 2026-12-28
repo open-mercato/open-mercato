@@ -1,3 +1,4 @@
+import { QueryOrder } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { BackupRun } from '../../../data/entities'
@@ -9,8 +10,7 @@ import {
   backupsJsonResponse,
   runBackupsMutationGuards,
 } from '../../../lib/authorization'
-import { resolveBackupConfig } from '../../../lib/config'
-import { backupTargetFingerprint, getBackupTargetProviderId } from '../../../lib/storageTarget'
+import { closeBackupConfigDrivers, resolveBackupConfig } from '../../../lib/config'
 import { claimBackupDeletion, executeBackupDeletion, reportBackupDeletionError } from '../../../lib/deletionService'
 import {
   enqueueBackupRun,
@@ -38,35 +38,53 @@ export async function GET(
     return backupsApiError('not_found', 404)
   }
 
-  const config = await resolveBackupConfig()
-  await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
+  try {
+    await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
 
-  const fork = ctx.em.fork()
-  const [run, newestCompleted] = await Promise.all([
-    fork.findOne(BackupRun, { id: parsedId.data.id }),
-    ctx.em.fork().findOne(
-      BackupRun,
-      { status: 'completed' },
-      { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }] },
-    ),
-  ])
+    // Fork once to read the run detail and newest-completed check outside any request-scoped identity map.
+    const fork = ctx.em.fork()
+    const run = await fork.findOne(BackupRun, { id: parsedId.data.id })
+    if (!run) {
+      return backupsApiError('not_found', 404)
+    }
 
-  if (!run) {
-    return backupsApiError('not_found', 404)
+    let isNewestCompleted = false
+    if (run.status === 'completed') {
+      const newestWhere: Record<string, unknown> =
+        run.storageTargetFingerprint && config.multiDestination
+          ? { status: 'completed', storageTargetFingerprint: run.storageTargetFingerprint }
+          : run.storageTargetFingerprint
+            ? {
+                status: 'completed',
+                $or: [
+                  { storageTargetFingerprint: run.storageTargetFingerprint },
+                  { storageTargetFingerprint: null },
+                ],
+              }
+            : { status: 'completed', storageTargetFingerprint: null }
+      const newestCompleted = await fork.findOne(
+        BackupRun,
+        newestWhere,
+        { orderBy: [{ finishedAt: QueryOrder.DESC_NULLS_LAST }, { createdAt: 'desc' }, { id: 'desc' }] },
+      )
+      isNewestCompleted = newestCompleted?.id === run.id
+    }
+
+    const workspace = run.resumable
+      ? await getResumeWorkspaceHint(config, run)
+      : { available: false, mode: 'none' as const }
+
+    return backupsJsonResponse({
+      run: serializeBackupRun(run, {
+        canResume: workspace.available,
+        isNewestCompleted,
+        config,
+      }),
+    })
+  } finally {
+    await closeBackupConfigDrivers(config)
   }
-
-  const workspace = run.resumable
-    ? await getResumeWorkspaceHint(config, run)
-    : { available: false, mode: 'none' as const }
-
-  return backupsJsonResponse({
-    run: serializeBackupRun(run, {
-      canResume: workspace.available,
-      isNewestCompleted: newestCompleted?.id === run.id,
-      activeTargetFingerprint: config.target ? backupTargetFingerprint(config.target) : null,
-      activeProviderId: getBackupTargetProviderId(config.target),
-    }),
-  })
 }
 
 export async function DELETE(
@@ -91,49 +109,53 @@ export async function DELETE(
   if (!guarded.ok) return guarded.response
 
   const config = await resolveBackupConfig()
-  const runId = parsedId.data.id
-  const deletion = await claimBackupDeletion(ctx.em, runId, config)
-  if (deletion.kind === 'not_found') {
-    return backupsApiError('not_found', 404)
-  }
-  if (deletion.kind === 'running') {
-    return backupsApiError('backup_running', 409, { activeRunId: runId })
-  }
-  if (deletion.kind === 'newest') {
-    return backupsApiError('cannot_delete_newest_completed', 409)
-  }
-  if (deletion.kind === 'verifying') {
-    return backupsApiError('verify_already_running', 409)
-  }
-  if (deletion.kind === 'target_unavailable') {
-    return backupsApiError('backup_not_configured', 412)
-  }
-  if (deletion.kind !== 'claimed') {
-    return backupsJsonResponse({ id: runId, status: 'deleted' })
-  }
-  const job = {
-    runId,
-    deletionId: deletion.claim.id,
-    tenantId: ctx.tenantId,
-    userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
-  }
-  if (deletion.claim.workerOwned) {
+  try {
+    const runId = parsedId.data.id
+    const deletion = await claimBackupDeletion(ctx.em, runId, config)
+    if (deletion.kind === 'not_found') {
+      return backupsApiError('not_found', 404)
+    }
+    if (deletion.kind === 'running') {
+      return backupsApiError('backup_running', 409, { activeRunId: runId })
+    }
+    if (deletion.kind === 'newest') {
+      return backupsApiError('cannot_delete_newest_completed', 409)
+    }
+    if (deletion.kind === 'verifying') {
+      return backupsApiError('verify_already_running', 409)
+    }
+    if (deletion.kind === 'target_unavailable') {
+      return backupsApiError('backup_not_configured', 412)
+    }
+    if (deletion.kind !== 'claimed') {
+      return backupsJsonResponse({ id: runId, status: 'deleted' })
+    }
+    const job = {
+      runId,
+      deletionId: deletion.claim.id,
+      tenantId: ctx.tenantId,
+      userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+    }
+    if (deletion.claim.workerOwned) {
+      try {
+        await enqueueBackupRun(job)
+      } catch (error) {
+        reportBackupDeletionError(error, runId, 'backups.delete_enqueue_failed')
+        return backupsApiError('enqueue_failed', 503)
+      }
+      await guarded.afterSuccess()
+      return backupsJsonResponse({ id: runId, status: 'deletion_queued' }, { status: 202 })
+    }
     try {
-      await enqueueBackupRun(job)
-    } catch (error) {
-      reportBackupDeletionError(error, runId, 'backups.delete_enqueue_failed')
-      return backupsApiError('enqueue_failed', 503)
+      await executeBackupDeletion(ctx.em, job, config, { workerOwned: false })
+    } catch {
+      return backupsApiError('artifact_delete_failed', 502)
     }
     await guarded.afterSuccess()
-    return backupsJsonResponse({ id: runId, status: 'deletion_queued' }, { status: 202 })
+    return backupsJsonResponse({ id: runId, status: 'deleted' })
+  } finally {
+    await closeBackupConfigDrivers(config)
   }
-  try {
-    await executeBackupDeletion(ctx.em, job, config, { workerOwned: false })
-  } catch {
-    return backupsApiError('artifact_delete_failed', 502)
-  }
-  await guarded.afterSuccess()
-  return backupsJsonResponse({ id: runId, status: 'deleted' })
 }
 
 export const openApi: OpenApiRouteDoc = {

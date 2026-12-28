@@ -7,6 +7,11 @@ import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds
 
 const mockReadApiResultOrThrow = jest.fn()
 const mockUseCustomFieldDefs = jest.fn()
+const mockUseBackendChrome = jest.fn()
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => mockUseBackendChrome(),
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
@@ -79,7 +84,15 @@ jest.mock('@open-mercato/core/modules/entities/components/useRecordsEntityGuard'
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ columns, data }: { columns: any[]; data: any[] }) => (
+  DataTable: ({ actions, rowActions, columns, data }: {
+    actions?: React.ReactNode
+    rowActions?: (row: unknown) => React.ReactNode
+    columns: any[]
+    data: any[]
+  }) => (
+    <>
+    {actions}
+    {rowActions && <span>Record management actions</span>}
     <table>
       <tbody>
         {data.map((row, rowIndex) => (
@@ -96,6 +109,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
         ))}
       </tbody>
     </table>
+    </>
   ),
 }))
 
@@ -122,6 +136,7 @@ describe('user entity records page — relation cells', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: [] } })
     mockUseCustomFieldDefs.mockReturnValue({ data: [RELATION_DEFINITION] })
     mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
       if (String(url).includes('/api/entities/records')) {
@@ -135,6 +150,21 @@ describe('user entity records page — relation cells', () => {
       }
       return { items: [{ value: 'order-1', label: 'Order #1001' }] }
     })
+  })
+
+  it.each([
+    [['entities.records.view'], false, false],
+    [['entities.records.manage'], true, false],
+    [['entities.definitions.manage'], false, true],
+    [['entities.*'], true, true],
+  ] as const)('shows available management actions for %j', async (features, records, definitions) => {
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: features } })
+    render(<RecordsPage params={{ entityId: 'custom%3Astock_in' }} />)
+
+    await screen.findByRole('link', { name: 'Order #1001' })
+    expect(Boolean(screen.queryByRole('link', { name: 'Create' }))).toBe(records)
+    expect(Boolean(screen.queryByText('Record management actions'))).toBe(records)
+    expect(Boolean(screen.queryByRole('link', { name: 'Edit Entity Definition' }))).toBe(definitions)
   })
 
   it('renders the resolved relation label as a link to the target record', async () => {

@@ -124,6 +124,12 @@ describe('@open-mercato/enterprise-backup-storage-gcs', () => {
       OM_BACKUP_GCS_TIMEOUT_MS: stop === 'timeout' ? '20' : '10000',
     }))
     const driver = createGcsDriverFromClient(settings, { bucket: () => bucket })
+    const staticDescriptor = gcsBackupStorageDriver.resolveStaticDescriptor!({
+      ...settings,
+      keyFilename: '/unused/test-key-file',
+    })
+    expect(staticDescriptor).toEqual(driver.descriptor)
+    expect(staticDescriptor.fingerprint).toBe(computeGcsFingerprint(settings))
 
     await expect(driver.probe('read', controller.signal)).resolves.toMatchObject(
       stop === 'timeout' ? { ok: false, code: 'timeout' } : { ok: false, detail: expect.stringContaining(reason.message) },

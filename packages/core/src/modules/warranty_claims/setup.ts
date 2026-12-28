@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { CLAIM_TYPES } from './data/validators'
 import { WarrantyClaimSequence } from './data/entities'
@@ -68,11 +68,6 @@ const ownerFeatures = [
   ...connectedIntakeFeatures,
 ]
 
-function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
-
 function stableSlaSweepScheduleId(organizationId: string): string {
   return stableScheduleUuid(`warranty_claims:sla-sweep:${organizationId}`)
 }
@@ -114,6 +109,10 @@ async function ensureSlaSweepSchedule(ctx: {
 }
 
 export const setup: ModuleSetupConfig = {
+  defaultCustomerRoleFeatures: {
+    buyer: ['portal.warranty_claims.view', 'portal.warranty_claims.manage'],
+    viewer: ['portal.warranty_claims.view'],
+  },
   defaultRoleFeatures: {
     admin: adminFeatures,
     owner: ownerFeatures,

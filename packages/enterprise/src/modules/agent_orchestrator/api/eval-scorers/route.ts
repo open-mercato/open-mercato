@@ -97,8 +97,7 @@ export const openApi: OpenApiRouteDoc = {
         'Returns every registered scorer as { scorerKey, labelKey, group, kind, fields[] }. `fields[]` is UI ' +
         'metadata (kind, label key, bounds, options) from which the assertion form is generated, so a new ' +
         'scorer becomes configurable without a UI change. `kind` maps to the assertion `type` column: only ' +
-        '`deterministic` scorers may back a `gate`-severity assertion. Deprecated aliases are included and ' +
-        'flagged with `deprecated: true` plus `deprecatedInFavourOf`. `rubrics` is the judge rubric library as ' +
+        '`deterministic` scorers may back a `gate`-severity assertion. `rubrics` is the judge rubric library as ' +
         '{ key, title, titleKey?, source: builtin|agent, rubric? }: the keys an llm_judge `{ rubricRef }` config may name ' +
         '(agent rubrics shadow built-ins of the same key). `rubric` is the full judge rubric (promptTemplate, ' +
         'evaluationSteps, scoring, sampling and threshold settings) so the library can be browsed; it is omitted from ' +

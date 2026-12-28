@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useRouter } from 'next/navigation'
+import { flushSync } from 'react-dom'
 import type { Editor } from '@tiptap/core'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -10,6 +10,8 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DOCUMENTS_ENTITY_IDS } from '../../../lib/constants'
+import { useDocumentNavigationGuard } from './useDocumentNavigationGuard'
+import { readRecord, type DocumentContent } from '../documentUi'
 
 export const FALLBACK_AUTOSAVE_DELAY_MS = 1200
 
@@ -18,20 +20,6 @@ export type FallbackSaveStatus = 'saved' | 'unsaved' | 'saving' | 'error'
 type ContentSnapshot = {
   contentHtml: string
   contentText: string
-}
-
-function resolveInternalNavigationTarget(target: string | URL | null | undefined): string | null {
-  if (typeof window === 'undefined' || target == null) return null
-  try {
-    const url = target instanceof URL ? target : new URL(target, window.location.origin)
-    if (url.origin !== window.location.origin) return null
-    const currentPath = `${window.location.pathname}${window.location.search}`
-    const nextPath = `${url.pathname}${url.search}`
-    if (nextPath === currentPath) return null
-    return `${url.pathname}${url.search}${url.hash}`
-  } catch {
-    return null
-  }
 }
 
 function readUpdatedAt(payload: unknown): string | null {
@@ -48,18 +36,18 @@ export function useFallbackContentPersistence(input: {
   onConflictRefresh?: () => void
 }) {
   const t = useT()
-  const router = useRouter()
   const [status, setStatus] = React.useState<FallbackSaveStatus>('saved')
   const timerRef = React.useRef<number | null>(null)
   const latestSnapshotRef = React.useRef<ContentSnapshot | null>(null)
   const updatedAtRef = React.useRef<string | null>(input.initialUpdatedAt)
   const inFlightSaveRef = React.useRef<Promise<boolean> | null>(null)
   const conflictRef = React.useRef(false)
+  const retryRef = React.useRef<AbortController | null>(null)
+  const [retrying, setRetrying] = React.useState(false)
+  const [conflictDraft, setConflictDraft] = React.useState<ContentSnapshot | null>(null)
   const mountedRef = React.useRef(true)
   const enabledRef = React.useRef(input.enabled)
   const persistRef = React.useRef<() => Promise<boolean>>(async () => true)
-  const navigationPendingRef = React.useRef(false)
-  const popStateRollbackRef = React.useRef(false)
   const mutationContextId = `documents-editor:${input.documentId}`
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -136,7 +124,10 @@ export function useFallbackContentPersistence(input: {
         })
         if (isConflict) {
           conflictRef.current = true
-          latestSnapshotRef.current = null
+          clearTimer()
+          // A second edit may already be queued behind the rejected request.
+          latestSnapshotRef.current ??= snapshot
+          if (mountedRef.current) setConflictDraft(latestSnapshotRef.current)
         } else {
           latestSnapshotRef.current ??= snapshot
           flash(error instanceof Error ? error.message : t('documents.editor.error.save'), 'error')
@@ -160,6 +151,7 @@ export function useFallbackContentPersistence(input: {
 
   const onEditorUpdate = React.useCallback((editor: Editor) => {
     if (!input.enabled || conflictRef.current) return
+    retryRef.current?.abort()
     latestSnapshotRef.current = {
       contentHtml: editor.getHTML(),
       contentText: editor.getText(),
@@ -176,6 +168,7 @@ export function useFallbackContentPersistence(input: {
   React.useEffect(() => {
     updatedAtRef.current = input.initialUpdatedAt
     conflictRef.current = false
+    setConflictDraft(null)
     latestSnapshotRef.current = null
     setStatus('saved')
   }, [input.documentId, input.initialUpdatedAt])
@@ -187,78 +180,59 @@ export function useFallbackContentPersistence(input: {
     setStatus('saved')
   }, [clearTimer, input.enabled])
 
-  React.useEffect(() => {
-    if (!input.enabled) return
+  const hasUnsavedContent = React.useCallback(() => (
+    conflictRef.current
+    || latestSnapshotRef.current !== null
+    || inFlightSaveRef.current !== null
+  ), [])
+  const saveBeforeNavigation = React.useCallback(async () => {
+    retryRef.current?.abort()
+    return await saveNow() && !hasUnsavedContent()
+  }, [hasUnsavedContent, saveNow])
+  useDocumentNavigationGuard(input.enabled, hasUnsavedContent, saveBeforeNavigation)
 
-    const hasUnsavedContent = () => (
-      conflictRef.current
-      || latestSnapshotRef.current !== null
-      || inFlightSaveRef.current !== null
-    )
-    const flushBeforeNavigation = (navigate: () => void) => {
-      if (navigationPendingRef.current) return
-      navigationPendingRef.current = true
-      clearTimer()
-      void persistRef.current()
-        .then((saved) => {
-          if (saved && !hasUnsavedContent()) navigate()
-        })
-        .finally(() => {
-          navigationPendingRef.current = false
-        })
+  const cancelRetry = React.useCallback(() => retryRef.current?.abort(), [])
+  React.useLayoutEffect(() => cancelRetry, [cancelRetry, input.documentId, input.enabled, input.initialUpdatedAt])
+
+  const retryCollaboration = async (
+    restart: (content: DocumentContent) => void,
+    hasPendingInsertions: () => boolean,
+  ) => {
+    if (retryRef.current || conflictRef.current) return
+    const controller = new AbortController()
+    retryRef.current = controller
+    const location = window.location.href
+    const stillCurrent = () => !controller.signal.aborted && window.location.href === location && !hasUnsavedContent()
+    const insertionPending = () => {
+      if (!hasPendingInsertions()) return false
+      flash(t('documents.editor.error.insertionPending'), 'warning')
+      return true
     }
-    const beforeUnloadHandler = (event: BeforeUnloadEvent) => {
-      if (!hasUnsavedContent()) return
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    const clickHandler = (event: MouseEvent) => {
-      if (event.defaultPrevented || !hasUnsavedContent()) return
-      const anchor = (event.target as HTMLElement)?.closest?.('a[href]') as HTMLAnchorElement | null
-      if (!anchor) return
-      const href = anchor.getAttribute('href')
-      if (!href || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:')) return
-      if (anchor.target === '_blank' || anchor.hasAttribute('download') || event.metaKey || event.ctrlKey || event.shiftKey) return
-      const target = resolveInternalNavigationTarget(href)
-      if (!target) return
-      event.preventDefault()
-      event.stopPropagation()
-      flushBeforeNavigation(() => router.push(target))
-    }
-    const originalPushState = window.history.pushState.bind(window.history)
-    const originalReplaceState = window.history.replaceState.bind(window.history)
-    const createHistoryInterceptor = (original: History['pushState']): History['pushState'] => (
-      (data: unknown, unused: string, url?: string | URL | null) => {
-        const target = resolveInternalNavigationTarget(url ?? null)
-        if (!target || !hasUnsavedContent()) return original(data, unused, url)
-        flushBeforeNavigation(() => original(data, unused, url))
-        return undefined
-      }
-    ) as History['pushState']
-    const popStateHandler = () => {
-      if (popStateRollbackRef.current) {
-        popStateRollbackRef.current = false
+    setRetrying(true)
+    try {
+      if (insertionPending() || !await saveNow() || !stillCurrent()) return
+      const call = await apiCall<unknown>(`/api/documents/${encodeURIComponent(input.documentId)}/content`, {
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' },
+      })
+      if (!stillCurrent() || insertionPending()) return
+      const content = readRecord(call.result)
+      const html = content?.contentHtml
+      const revision = content?.updatedAt
+      const emptyDocument = html === '' && revision === null && updatedAtRef.current === null
+      if (!call.ok || typeof html !== 'string' || (!emptyDocument && (typeof revision !== 'string' || !Number.isFinite(Date.parse(revision))))) {
+        flash(t('documents.editor.error.loadContent'), 'error')
         return
       }
-      if (!hasUnsavedContent()) return
-      popStateRollbackRef.current = true
-      window.history.go(1)
-      flushBeforeNavigation(() => window.history.back())
+      flushSync(() => restart({ contentHtml: html, updatedAt: revision }))
+    } catch {
+      if (stillCurrent()) flash(t('documents.editor.error.loadContent'), 'error')
+    } finally {
+      retryRef.current = null
+      if (mountedRef.current) setRetrying(false)
     }
-
-    window.addEventListener('beforeunload', beforeUnloadHandler)
-    document.addEventListener('click', clickHandler, true)
-    window.history.pushState = createHistoryInterceptor(originalPushState)
-    window.history.replaceState = createHistoryInterceptor(originalReplaceState)
-    window.addEventListener('popstate', popStateHandler)
-    return () => {
-      window.removeEventListener('beforeunload', beforeUnloadHandler)
-      document.removeEventListener('click', clickHandler, true)
-      window.removeEventListener('popstate', popStateHandler)
-      window.history.pushState = originalPushState
-      window.history.replaceState = originalReplaceState
-    }
-  }, [clearTimer, input.enabled, router])
+  }
 
   React.useEffect(() => {
     mountedRef.current = true
@@ -273,5 +247,5 @@ export function useFallbackContentPersistence(input: {
     }
   }, [clearTimer])
 
-  return { status, onEditorUpdate, saveNow }
+  return { status, conflictDraft, onEditorUpdate, saveNow, retryCollaboration, retrying, cancelRetry }
 }

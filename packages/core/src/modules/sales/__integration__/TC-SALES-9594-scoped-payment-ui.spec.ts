@@ -10,6 +10,7 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectConflictBody, putWithLock } from '@open-mercato/core/helpers/integration/optimisticLockUi'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 
 export const integrationMeta = {
   dependsOnModules: ['customers'],
@@ -106,7 +107,7 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
         'currencies.view',
       ],
     })
-    await setRoleAclFeatures(request, bootstrap, { roleId: deniedRoleId, organizations: [organizationId], features: [] })
+    await setRoleAclFeatures(request, bootstrap, { roleId: deniedRoleId, organizations: [organizationId], features: ['sales.orders.view'] })
 
     const [actorEmail, editorEmail, deniedEmail] = ['actor', 'editor', 'denied'].map((name) => `${marker}-${name}@example.com`)
     for (const [email, roleId] of [[actorEmail, salesRoleId], [editorEmail, salesRoleId], [deniedEmail, deniedRoleId]]) {
@@ -160,6 +161,14 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
     const paymentEdit = { id: paymentId, paymentReference: `${marker}-edited` }
     const deniedWrite = await putWithLock(request, denied, PAYMENTS, paymentEdit, initialVersion)
     expect(deniedWrite.status()).toBe(403)
+    const deniedCreate = await apiRequest(request, 'POST', PAYMENTS, {
+      token: denied, data: { orderId, amount: 25, currencyCode: 'PLN' },
+    })
+    expect(deniedCreate.status()).toBe(403)
+    const deniedDelete = await apiRequest(request, 'DELETE', PAYMENTS, {
+      token: denied, data: { id: paymentId },
+    })
+    expect(deniedDelete.status()).toBe(403)
     expect(await readState()).toEqual(before)
 
     const customerReference = `${marker}-second-actor`
@@ -219,5 +228,38 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
       await expect(actions).toBeFocused()
       await testInfo.attach(`payments-${locale}`, { body: await table.screenshot(), contentType: 'image/png' })
     }
+
+    await setAuthSessionCookies(page, denied, { locale: 'en' })
+    await page.goto(`/backend/sales/orders/${orderId}`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: 'Payments', exact: true }).click()
+    const readOnlyReference = page.getByRole('cell', { name: paymentEdit.paymentReference, exact: true })
+    await expect(readOnlyReference).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Add payment', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('table').filter({ has: readOnlyReference }).getByRole('button', { name: 'Open actions' })).toHaveCount(0)
+    await readOnlyReference.click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+
+    const billingAddressSnapshot = { addressLine1: '12 Browser Street', city: 'London', country: 'GB' }
+    const addressSeed = await putWithLock(request, actor, ORDERS, { id: orderId, billingAddressSnapshot }, after.order.updatedAt)
+    expect(addressSeed.status()).toBe(200)
+    const addressedOrder = (await readState()).order
+    const customer = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/companies', {
+      token: bootstrap, selectedOrgId: organizationId, data: { displayName: `${marker} Customer` },
+    })
+    expect(customer.status()).toBe(201)
+    const customerId = expectId((await readJsonSafe<{ id?: string }>(customer))?.id, 'Created customer ID')
+    deleteOnExit('/api/customers/companies', bootstrap, { id: customerId }, organizationId)
+
+    const lockAddresses = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/settings/order-editing', {
+      token: bootstrap, selectedOrgId: organizationId,
+      data: { orderCustomerEditableStatuses: null, orderAddressEditableStatuses: [] },
+    })
+    expect(lockAddresses.status()).toBe(200)
+    const reassignment = await putWithLock(request, actor, ORDERS, {
+      id: orderId, customerEntityId: customerId,
+    }, addressedOrder.updatedAt)
+    expect(reassignment.status()).toBe(400)
+    expect(await readJsonSafe(reassignment)).toMatchObject({ error: 'Addresses cannot be changed for the current status.' })
+    expect((await readState()).order).toEqual(addressedOrder)
   })
 })

@@ -1,12 +1,14 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
+import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { resolveCustomerPortalRoot } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 
 export const metadata = {}
@@ -24,11 +26,18 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
   }
 
-  const customerUserService = container.resolve('customerUserService') as CustomerUserService
-  const user = await customerUserService.findById(params.id, auth.tenantId!, auth.orgId)
-  if (!user) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
+  const em = container.resolve('em') as EntityManager
+  const lookup = await findAdminScopedCustomerUser({
+    container,
+    auth,
+    request: req,
+    em,
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.manage'],
+    mutation: true,
+  })
+  if (!lookup.ok) return lookup.response
+  const user = lookup.user
 
   const portalRoot = await resolveCustomerPortalRoot(user.organizationId, { container, allowRelative: true })
   const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
@@ -46,7 +55,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     tenantId: user.tenantId,
     organizationId: user.organizationId,
     resetBy: auth.sub,
-  }).catch(() => undefined)
+  }, organizationEventScope(user)).catch(() => undefined)
 
   return NextResponse.json({ ok: true, resetLink, resolvedResetLink })
 }

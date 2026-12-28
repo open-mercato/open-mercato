@@ -1,11 +1,11 @@
 ---
-title: "Keep create-app template files in lockstep with app shell/layout changes"
+title: "Keep create-app template mirrors in sync, including canonical example tests"
 modules: ["create_app","ui","example"]
 areas: ["architecture","backend-ui","testing"]
 topics: ["template-sync","ui-components","testing"]
 ---
 
-# Keep create-app template files in lockstep with app shell/layout changes
+# Keep create-app template mirrors in sync, including canonical example tests
 
 **Context**: Core app layout behavior was updated in `apps/mercato/src/app/(backend)/backend/layout.tsx`, but equivalent files in `packages/create-app/template/src/app/` were not updated in the same change.
 
@@ -18,3 +18,5 @@ topics: ["template-sync","ui-components","testing"]
 **Applies to**: Root layout, backend layout, global providers, header/sidebar wiring, and related template-only wrapper components, and every file in the canonical example module, including integration and unit tests.
 
 **CI correction (2026-10-27)**: Locator repairs in `apps/mercato/src/modules/example/__integration__/` must also reach `packages/create-app/template/src/modules/example/__integration__/`. Run the existing template example parity test before publishing; a passing Playwright discovery check alone does not verify the scaffold copy.
+
+**CI correction (2026-12-17)**: PR #12854 fixed the calendar booking fixture in TC-EXAMPLE-018 but omitted its template mirror. The required create-app test failed with only that file mismatched, despite native Playwright collection and calendar unit tests passing. The existing sync generator changed exactly the mirror, and the focused four-case parity suite then passed. Always run template parity for example test-only changes, before a CI fix is published.

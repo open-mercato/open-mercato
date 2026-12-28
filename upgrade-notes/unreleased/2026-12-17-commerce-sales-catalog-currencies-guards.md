@@ -1,0 +1,14 @@
+---
+pr: 13021
+---
+
+## Commerce guards for sales credit memos, canceled quotes, catalog UoM conversions, and currency codes (#13021)
+
+No database migration.
+
+- **Sales — Credit memo optimistic lock re-check under row lock (`PUT` / `DELETE /api/sales/credit-memos`):** `sales.credit_memos.update` and `sales.credit_memos.delete` now lock the row (`PESSIMISTIC_WRITE`) inside a transaction and re-verify `x-om-ext-optimistic-lock-expected-updated-at` using resource kind `sales.credit.memo`. Concurrent writes that interleave after the route guard now answer `409 optimistic_lock_conflict` instead of overwriting or deleting the concurrent edit; missing or already-deleted credit memos answer `404` (`sales.documents.detail.notFound`) instead of `500`. Requests without the optimistic-lock header keep existing behavior while serializing concurrent writes to the same row.
+- **Sales — Deprecate converting canceled quotes (`POST /api/sales/quotes/convert`, `sales.quotes.convert_to_order`):** The quote detail page no longer offers `Convert to order` on canceled quotes. The command keeps accepting canceled quotes during the deprecation window while logging `[deprecated] sales.quotes.convert_to_order is converting a canceled quote; this will be refused with 409 in the next minor release` (`earliest-removal=0.13.0`). Update API callers to avoid converting canceled quotes before the next minor release switches this path to `409`.
+- **Catalog — Default sales unit conversion guard on `unitCode` change (`PUT /api/catalog/product-unit-conversions`):** Updating a conversion's `unitCode` now returns `409 uom.default_sales_unit_conversion_required` both when moving a conversion onto the product's `defaultSalesUnit` while leaving it inactive and when moving the product's `defaultSalesUnit` conversion off that unit. API callers moving a conversion onto `defaultSalesUnit` should pass `isActive: true` in the same request, or change the product's `defaultSalesUnit` first.
+- **Currencies — Refuse changing a currency code used by active exchange rates (`PUT /api/currencies/currencies`, `PUT /api/currencies/exchange-rates`):**
+  - Changing a currency's `code` while active, non-deleted exchange rates reference the current code now returns `400` (`currencies.errors.codeChangeHasRates`); undoing a code change onto a code with active rates returns `409` (`currencies.errors.undoHasRates`). Deactivate or delete those rates first.
+  - Reactivating an exchange rate (`isActive: true`), undoing an update/delete back to active, or redoing an undone active rate creation now validates that both currency codes still exist (`400`) under the scope advisory lock (`lockBaseCurrencyScope`). Background rate persistence (`RateFetchingService.storeRates`) also takes the same advisory lock and skips pairs whose currency code was retired while the fetch was in flight.

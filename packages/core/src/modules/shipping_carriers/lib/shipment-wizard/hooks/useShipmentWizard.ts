@@ -9,6 +9,7 @@ import {
   fetchRates,
   createShipment,
   fetchDropOffPoints,
+  fetchCarrierShipments,
 } from './shipmentApi'
 import type { CreateShipmentParams } from './shipmentApi'
 import type {
@@ -50,9 +51,12 @@ const PHONE_REGEX = /^[+\d][\d\s\-().]{6,}$/
 const isEmailValid = (email: string) => email === '' || EMAIL_REGEX.test(email)
 const isPhoneValid = (phone: string) => phone === '' || PHONE_REGEX.test(phone)
 
+export type ExistingShipmentsStatus = 'idle' | 'loading' | 'loaded' | 'error'
+
 export type ShipmentWizard = {
   step: WizardStep
   backHref: string
+  hasOrderId: boolean
 
   // Provider step
   providers: Provider[]
@@ -84,6 +88,11 @@ export type ShipmentWizard = {
   rates: ShippingRate[]
   ratesError: string | null
   selectedRate: ShippingRate | null
+  historyStatus: ExistingShipmentsStatus
+  existingShipmentCount: number | null
+  historyError: string | null
+  repeatAcknowledged: boolean
+  historyChangedNotice: boolean
   isSubmitting: boolean
 
   // Actions
@@ -91,6 +100,8 @@ export type ShipmentWizard = {
   handleProviderSelect: (providerKey: string) => void
   handleConfigureNext: () => void
   handleSubmit: () => void
+  setRepeatAcknowledged: (acknowledged: boolean) => void
+  retryExistingShipments: () => void
   setOrigin: (address: Address) => void
   setDestination: (address: Address) => void
   setPackages: (packages: PackageDimension[]) => void
@@ -137,9 +148,63 @@ export const useShipmentWizard = (): ShipmentWizard => {
   const [ratesError, setRatesError] = React.useState<string | null>(null)
   const [selectedRate, setSelectedRate] = React.useState<ShippingRate | null>(null)
 
+  const [historyStatus, setHistoryStatus] = React.useState<ExistingShipmentsStatus>('idle')
+  const [existingShipmentCount, setExistingShipmentCount] = React.useState<number | null>(null)
+  const [historyError, setHistoryError] = React.useState<string | null>(null)
+  const [repeatAcknowledged, setRepeatAcknowledgedState] = React.useState(false)
+  const [historyChangedNotice, setHistoryChangedNotice] = React.useState(false)
+
   const [isSubmitting, setIsSubmitting] = React.useState(false)
 
+  const historyRequestIdRef = React.useRef(0)
+  const historyAbortRef = React.useRef<AbortController | null>(null)
+  const currentOrderIdRef = React.useRef<string | null>(orderId)
+  const translateRef = React.useRef(t)
+  translateRef.current = t
+
   const backHref = orderId ? `/backend/sales/orders/${orderId}` : '/backend/sales/orders'
+
+  const setRepeatAcknowledged = React.useCallback((acknowledged: boolean) => {
+    setRepeatAcknowledgedState(acknowledged)
+    if (acknowledged) setHistoryChangedNotice(false)
+  }, [])
+
+  const loadExistingShipments = React.useCallback(async (targetOrderId: string) => {
+    historyAbortRef.current?.abort()
+    const controller = new AbortController()
+    historyAbortRef.current = controller
+    const requestId = ++historyRequestIdRef.current
+
+    setHistoryStatus('loading')
+    setHistoryError(null)
+    setHistoryChangedNotice(false)
+    setRepeatAcknowledgedState(false)
+
+    const result = await fetchCarrierShipments({
+      orderId: targetOrderId,
+      page: 1,
+      pageSize: 1,
+      signal: controller.signal,
+    })
+
+    if (
+      controller.signal.aborted
+      || requestId !== historyRequestIdRef.current
+      || currentOrderIdRef.current !== targetOrderId
+    ) {
+      return
+    }
+
+    if (result.ok) {
+      setExistingShipmentCount(result.total)
+      setHistoryStatus('loaded')
+      setHistoryError(null)
+    } else if (!result.aborted) {
+      setExistingShipmentCount(null)
+      setHistoryStatus('error')
+      setHistoryError(translateRef.current('shipping_carriers.history.loadFailed', 'Could not load carrier shipments.'))
+    }
+  }, [])
 
   React.useEffect(() => {
     const loadProviders = async () => {
@@ -197,34 +262,102 @@ export const useShipmentWizard = (): ShipmentWizard => {
   const idempotencyKeyRef = React.useRef<string | null>(null)
   const idempotencySignatureRef = React.useRef<string | null>(null)
 
+  React.useEffect(() => {
+    currentOrderIdRef.current = orderId
+    historyAbortRef.current?.abort()
+    historyAbortRef.current = null
+    historyRequestIdRef.current += 1
+    setHistoryStatus('idle')
+    setExistingShipmentCount(null)
+    setHistoryError(null)
+    setRepeatAcknowledgedState(false)
+    setHistoryChangedNotice(false)
+    idempotencyKeyRef.current = null
+    idempotencySignatureRef.current = null
+  }, [orderId])
+
+  React.useEffect(() => {
+    if (step !== 'confirm' || !orderId) return
+    void loadExistingShipments(orderId)
+    return () => {
+      historyAbortRef.current?.abort()
+    }
+  }, [step, orderId, loadExistingShipments])
+
+  const retryExistingShipments = React.useCallback(() => {
+    if (!orderId) return
+    void loadExistingShipments(orderId)
+  }, [orderId, loadExistingShipments])
+
   const handleSubmit = async () => {
     if (!selectedProvider || !selectedRate || !orderId) return
+    if (historyStatus !== 'loaded' || existingShipmentCount === null) return
+    if (existingShipmentCount > 0 && !repeatAcknowledged) return
     setIsSubmitting(true)
-    const payload: CreateShipmentParams = {
-      providerKey: selectedProvider,
-      orderId,
-      origin,
-      destination,
-      packages,
-      serviceCode: selectedRate.serviceCode,
-      labelFormat,
-      ...(senderContact.phone ? { senderPhone: senderContact.phone } : {}),
-      ...(senderContact.email ? { senderEmail: senderContact.email } : {}),
-      ...(receiverContact.phone ? { receiverPhone: receiverContact.phone } : {}),
-      ...(receiverContact.email ? { receiverEmail: receiverContact.email } : {}),
-      ...(targetPoint ? { targetPoint } : {}),
-      ...(c2cSendingMethod ? { c2cSendingMethod } : {}),
-    }
-    // Reuse one idempotency key per confirmed payload so a double-submit or a
-    // network-timeout retry de-duplicates server-side; regenerate it when the
-    // payload changes so an edited shipment is not rejected as a conflict.
-    const signature = JSON.stringify(payload)
-    if (idempotencyKeyRef.current === null || idempotencySignatureRef.current !== signature) {
-      idempotencyKeyRef.current = crypto.randomUUID()
-      idempotencySignatureRef.current = signature
-    }
-    const submitPayload: CreateShipmentParams = { ...payload, idempotencyKey: idempotencyKeyRef.current }
     try {
+      historyAbortRef.current?.abort()
+      const controller = new AbortController()
+      historyAbortRef.current = controller
+      const recheckRequestId = ++historyRequestIdRef.current
+
+      const recheck = await fetchCarrierShipments({
+        orderId,
+        page: 1,
+        pageSize: 1,
+        signal: controller.signal,
+      })
+
+      if (
+        controller.signal.aborted
+        || recheckRequestId !== historyRequestIdRef.current
+        || currentOrderIdRef.current !== orderId
+      ) {
+        return
+      }
+
+      if (!recheck.ok) {
+        setExistingShipmentCount(null)
+        setHistoryStatus('error')
+        setHistoryError(t('shipping_carriers.history.loadFailed', 'Could not load carrier shipments.'))
+        setRepeatAcknowledgedState(false)
+        setHistoryChangedNotice(false)
+        return
+      }
+
+      if (recheck.total !== existingShipmentCount) {
+        setExistingShipmentCount(recheck.total)
+        setHistoryStatus('loaded')
+        setHistoryError(null)
+        setRepeatAcknowledgedState(false)
+        setHistoryChangedNotice(true)
+        return
+      }
+
+      const payload: CreateShipmentParams = {
+        providerKey: selectedProvider,
+        orderId,
+        origin,
+        destination,
+        packages,
+        serviceCode: selectedRate.serviceCode,
+        labelFormat,
+        ...(senderContact.phone ? { senderPhone: senderContact.phone } : {}),
+        ...(senderContact.email ? { senderEmail: senderContact.email } : {}),
+        ...(receiverContact.phone ? { receiverPhone: receiverContact.phone } : {}),
+        ...(receiverContact.email ? { receiverEmail: receiverContact.email } : {}),
+        ...(targetPoint ? { targetPoint } : {}),
+        ...(c2cSendingMethod ? { c2cSendingMethod } : {}),
+      }
+      // Reuse one idempotency key per confirmed payload so a double-submit or a
+      // network-timeout retry de-duplicates server-side; regenerate it when the
+      // payload changes so an edited shipment is not rejected as a conflict.
+      const signature = JSON.stringify(payload)
+      if (idempotencyKeyRef.current === null || idempotencySignatureRef.current !== signature) {
+        idempotencyKeyRef.current = crypto.randomUUID()
+        idempotencySignatureRef.current = signature
+      }
+      const submitPayload: CreateShipmentParams = { ...payload, idempotencyKey: idempotencyKeyRef.current }
+
       const result = await runMutation({
         operation: () => createShipment(submitPayload),
         context: {
@@ -313,6 +446,7 @@ export const useShipmentWizard = (): ShipmentWizard => {
   return {
     step,
     backHref,
+    hasOrderId: Boolean(orderId),
     providers,
     isLoadingProviders,
     providerError,
@@ -336,11 +470,18 @@ export const useShipmentWizard = (): ShipmentWizard => {
     rates,
     ratesError,
     selectedRate,
+    historyStatus,
+    existingShipmentCount,
+    historyError,
+    repeatAcknowledged,
+    historyChangedNotice,
     isSubmitting,
     goToStep,
     handleProviderSelect,
     handleConfigureNext,
     handleSubmit: () => void handleSubmit(),
+    setRepeatAcknowledged,
+    retryExistingShipments,
     setOrigin,
     setDestination,
     setPackages,

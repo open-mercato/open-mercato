@@ -4,7 +4,11 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
-import { collectCrudCacheStats, purgeCrudCacheSegment } from '@open-mercato/shared/lib/crud/cache-stats'
+import {
+  collectCrudCacheStats,
+  purgeCrudCacheSegment,
+  redactCrudCacheStatsKeys,
+} from '@open-mercato/shared/lib/crud/cache-stats'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   configsTag,
@@ -43,7 +47,7 @@ export async function GET(req: Request) {
       )
     }
     const stats = await runWithCacheTenant(auth.tenantId ?? null, () => collectCrudCacheStats(cache))
-    return NextResponse.json(stats)
+    return NextResponse.json(redactCrudCacheStatsKeys(stats))
   } catch (error) {
     logger.error('failed to resolve cache stats', { component: 'cache', err: error })
     return NextResponse.json(
@@ -121,11 +125,11 @@ export async function POST(req: Request) {
     if (action === 'purgeSegment') {
       const result = await runWithCacheTenant(tenantScope, () => purgeCrudCacheSegment(cache, segment!))
       const stats = await runWithCacheTenant(tenantScope, () => collectCrudCacheStats(cache))
-      responseBody = { action: 'purgeSegment', segment, deleted: result.deleted, stats }
+      responseBody = { action: 'purgeSegment', segment, deleted: result.deleted, stats: redactCrudCacheStatsKeys(stats) }
     } else {
       await runWithCacheTenant(tenantScope, () => cache.clear())
       const stats = await runWithCacheTenant(tenantScope, () => collectCrudCacheStats(cache))
-      responseBody = { action: 'purgeAll', stats }
+      responseBody = { action: 'purgeAll', stats: redactCrudCacheStatsKeys(stats) }
     }
 
     await guardResult.runAfterSuccess()
@@ -146,7 +150,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Get cache statistics',
-      description: 'Returns detailed cache statistics including total entries and breakdown by cache segments. Requires cache service to be available.',
+      description: 'Returns cache statistics including total entries and a per-segment breakdown with key counts. Raw cache keys are never returned (segment `keys` is always empty) because they embed request queries and caller identifiers. Requires cache service to be available.',
       responses: [
         { status: 200, description: 'Cache statistics', schema: cacheStatsResponseSchema },
       ],

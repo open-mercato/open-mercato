@@ -508,7 +508,9 @@ describe('SalesDocumentForm lines error ownership (#5126)', () => {
     }
 
     expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getAllByText(message)).toHaveLength(1)
     await clickCreate()
+    expect(screen.getAllByText(message)).toHaveLength(1)
     expect(screen.getByRole('alert')).toHaveTextContent(message)
     expect(screen.getByRole('alert')).toHaveFocus()
 

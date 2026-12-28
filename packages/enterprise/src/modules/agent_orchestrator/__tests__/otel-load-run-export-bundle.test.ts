@@ -15,8 +15,17 @@ import {
   loadRunExportBundle,
 } from '../lib/trace/otel/loadRunExportBundle'
 
+const mockEnsureAgentsLoaded = jest.fn(async () => undefined)
+const mockGetAgentEntry = jest.fn((id: string) => (id === 'deals.health_check' ? { id, label: 'Deal health check' } : undefined))
+const mockReportError = jest.fn()
+
 jest.mock('../lib/sdk/defineAgent', () => ({
-  getAgentEntry: jest.fn((id: string) => (id === 'deals.health_check' ? { id, label: 'Deal health check' } : undefined)),
+  ensureAgentsLoaded: () => mockEnsureAgentsLoaded(),
+  getAgentEntry: (id: string) => mockGetAgentEntry(id),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
 }))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -31,6 +40,8 @@ const WORKFLOW_INSTANCE_ID = '99999999-9999-4999-8999-999999999999'
 const PROPOSAL_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const RULE_PROPOSAL_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const SECRET = 'customer@example.com secret body'
+const INVOKER_USER_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const DEFINITION_HASH = `sha256:${'ab'.repeat(32)}`
 
 type Row = Record<string, unknown>
 type EntityClass = abstract new (...args: never[]) => unknown
@@ -104,6 +115,13 @@ function baseRun(overrides: Row = {}): Row {
     latencyMs: 5000,
     resultKind: 'proposal',
     agentType: 'proposer',
+    invokerKind: 'workflow',
+    invokerUserId: INVOKER_USER_ID,
+    entryPoint: 'workflow',
+    channel: null,
+    correlationId: 'corr-otel-1',
+    definitionHash: DEFINITION_HASH,
+    captureLevel: 'metadata',
     input: { prompt: SECRET },
     output: { answer: SECRET },
     errorMessage: SECRET,
@@ -201,7 +219,8 @@ function buildTables(runOverrides: Row = {}): Map<EntityClass, Row[]> {
           runId: RUN_ID,
           payload: { body: SECRET },
           disposition: 'approved',
-          dispositionBy: 'user-1',
+          dispositionByUserId: 'user-1',
+          dispositionRule: null,
           dispositionReason: SECRET,
           selectedOptionId: 'opt-1',
           autoDispositionBlock: null,
@@ -214,7 +233,8 @@ function buildTables(runOverrides: Row = {}): Map<EntityClass, Row[]> {
           runId: RUN_ID,
           payload: { body: SECRET },
           disposition: 'auto_approved',
-          dispositionBy: 'rule:threshold',
+          dispositionByUserId: null,
+          dispositionRule: 'threshold',
           dispositionReason: SECRET,
           selectedOptionId: null,
           autoDispositionBlock: null,
@@ -279,6 +299,12 @@ function buildTables(runOverrides: Row = {}): Map<EntityClass, Row[]> {
 }
 
 describe('loadRunExportBundle', () => {
+  beforeEach(() => {
+    mockEnsureAgentsLoaded.mockReset().mockResolvedValue(undefined)
+    mockGetAgentEntry.mockReset().mockImplementation((id: string) => (id === 'deals.health_check' ? { id, label: 'Deal health check' } : undefined))
+    mockReportError.mockReset()
+  })
+
   it('returns null for an unknown, malformed or still-running run', async () => {
     const { em } = createFakeEm(buildTables({ status: 'running' }))
     await expect(loadRunExportBundle(em, RUN_ID)).resolves.toBeNull()
@@ -318,13 +344,22 @@ describe('loadRunExportBundle', () => {
     const { em } = createFakeEm(buildTables())
     const bundle = await loadRunExportBundle(em, RUN_ID)
     expect(bundle?.run).toMatchObject({ id: RUN_ID, tenantId: TENANT, organizationId: ORG, status: 'ok', parentRunId: PARENT_RUN_ID })
+    expect(bundle?.run).toMatchObject({
+      invokerKind: 'workflow',
+      invokerUserId: INVOKER_USER_ID,
+      entryPoint: 'workflow',
+      channel: null,
+      correlationId: 'corr-otel-1',
+      definitionHash: DEFINITION_HASH,
+      captureLevel: 'metadata',
+    })
     expect(bundle?.rootRunId).toBe(ROOT_RUN_ID)
     expect(bundle?.agentLabel).toBe('Deal health check')
     expect(bundle?.manifest).toMatchObject({
       'om.runtime': 'native',
-      'om.entry_point': 'workflow',
       'om.platform_trace': { traceparent: '00-abc-def-01' },
     })
+    expect(bundle?.manifest).not.toHaveProperty(['om.entry_point'])
     expect(bundle?.spans.map((item) => item.id)).toEqual(['span-llm', 'span-tool'])
     expect(bundle?.spans[1]).toMatchObject({ parentSpanId: 'span-llm', kind: 'tool' })
     expect(bundle?.toolCalls).toEqual([
@@ -405,5 +440,64 @@ describe('loadRunExportBundle', () => {
     expect(container.resolve).toHaveBeenCalledWith('em')
     expect(fork).toHaveBeenCalled()
     expect(bundle?.run.id).toBe(RUN_ID)
+  })
+
+  it('exports the bundle with agentId fallback and reports the error when agentRegistry.get rejects', async () => {
+    const { em } = createFakeEm(buildTables())
+    const lookupError = new Error('registry lookup failed')
+    const agentRegistry = {
+      get: jest.fn(async () => {
+        throw lookupError
+      }),
+      getDraft: jest.fn(async () => undefined),
+      list: jest.fn(async () => []),
+      invalidate: jest.fn(async () => undefined),
+    }
+    const container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'em') return { fork: () => em }
+        if (name === 'agentRegistry') return agentRegistry
+        return undefined
+      }),
+    }
+
+    const bundle = await loadRunExportBundle(container, RUN_ID)
+    expect(bundle).not.toBeNull()
+    expect(bundle?.run.id).toBe(RUN_ID)
+    expect(bundle?.agentLabel).toBe('deals.health_check')
+    expect(bundle?.spans.map((item) => item.id)).toEqual(['span-llm', 'span-tool'])
+    expect(agentRegistry.get).toHaveBeenCalledWith('deals.health_check', { tenantId: TENANT, organizationId: ORG })
+    expect(mockReportError).toHaveBeenCalledWith(lookupError, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.otel_export_agent_label_failed',
+      attributes: {
+        runId: RUN_ID,
+        agentId: 'deals.health_check',
+        tenantId: TENANT,
+        organizationId: ORG,
+      },
+    })
+  })
+
+  it('exports the bundle with agentId fallback when default registry bootstrap rejects', async () => {
+    const { em } = createFakeEm(buildTables())
+    const bootstrapError = new Error('ensureAgentsLoaded failed')
+    mockEnsureAgentsLoaded.mockRejectedValueOnce(bootstrapError)
+
+    const bundle = await loadRunExportBundle(em, RUN_ID)
+    expect(bundle).not.toBeNull()
+    expect(bundle?.run.id).toBe(RUN_ID)
+    expect(bundle?.agentLabel).toBe('deals.health_check')
+    expect(bundle?.spans.map((item) => item.id)).toEqual(['span-llm', 'span-tool'])
+    expect(mockReportError).toHaveBeenCalledWith(bootstrapError, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.otel_export_agent_label_failed',
+      attributes: {
+        runId: RUN_ID,
+        agentId: 'deals.health_check',
+        tenantId: TENANT,
+        organizationId: ORG,
+      },
+    })
   })
 })

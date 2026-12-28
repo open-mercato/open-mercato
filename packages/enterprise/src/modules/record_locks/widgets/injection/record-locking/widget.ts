@@ -1,5 +1,6 @@
 import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
 import RecordLockingWidget, {
+  RECORD_LOCK_RECORD_NOT_FOUND_CODE,
   RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE,
   resolveLockAfterValidate,
   resolveValidationUnavailableMessage,
@@ -37,7 +38,9 @@ type CrudInjectionContext = {
 type RecordLockAcquireResponse = Pick<
   RecordLockFormState,
   'acquired' | 'allowForceUnlock' | 'currentUserId' | 'heartbeatSeconds' | 'latestActionLogId' | 'lock'
->
+> & {
+  code?: string
+}
 
 function isSameLockSession(leftLock: RecordLockFormState['lock'], rightLock: RecordLockFormState['lock']): boolean {
   return leftLock?.id === rightLock?.id
@@ -110,6 +113,9 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
           message: resolveValidationUnavailableMessage(),
           details: { code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE },
         }
+      }
+      if (!validation.ok && validation.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+        return { ok: true }
       }
       if (!context.formId) {
         if (!validation.ok) {
@@ -231,6 +237,10 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ resourceKind: state.resourceKind, resourceId: state.resourceId }),
       })
+      if (acquire.status === 404 && acquire.result?.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+        clearSavedRecordLockState(context.formId)
+        return
+      }
       if (!acquire.ok || !acquire.result) throw new Error('[internal] Failed to refresh the saved record lock')
       const payload = acquire.result
       const current = getRecordLockFormState(context.formId)

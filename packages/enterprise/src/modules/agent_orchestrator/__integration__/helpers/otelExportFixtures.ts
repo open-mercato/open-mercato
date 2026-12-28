@@ -285,7 +285,7 @@ function stringHeaders(headers: Record<string, string | string[] | undefined>): 
  * Starts the receiver (default port 4319, the deployment endpoint), or returns
  * `null` when the port is already taken.
  */
-export async function startFakeOtlpReceiver(options: { port?: number } = {}): Promise<FakeOtlpReceiver | null> {
+export async function startFakeOtlpReceiver(options: { port?: number; responseStatus?: () => number } = {}): Promise<FakeOtlpReceiver | null> {
   const requests: ReceivedOtlpRequest[] = []
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = []
@@ -308,7 +308,7 @@ export async function startFakeOtlpReceiver(options: { port?: number } = {}): Pr
           raw,
           body,
         })
-        res.writeHead(200, { 'content-type': contentType ?? OTLP_JSON_CONTENT_TYPE })
+        res.writeHead(options.responseStatus?.() ?? 200, { 'content-type': contentType ?? OTLP_JSON_CONTENT_TYPE })
         res.end(contentType === OTLP_PROTOBUF_CONTENT_TYPE ? '' : '{}')
       } catch {
         res.writeHead(400, { 'content-type': OTLP_JSON_CONTENT_TYPE })

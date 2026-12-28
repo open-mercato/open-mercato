@@ -255,7 +255,11 @@ function affixTransform(name: string, combine: (text: string, affix: string) => 
   }
 }
 
-const transformTable: Record<string, TransformImpl> = {
+const FORBIDDEN_PICK_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const transformTable: Record<string, TransformImpl> = Object.assign<Record<string, TransformImpl>, Record<string, TransformImpl>>(
+  Object.create(null) as Record<string, TransformImpl>,
+  {
   date: (value, args) => {
     if (args.length > 1 || (args.length === 1 && typeof args[0] !== 'string')) {
       return invalidArgs('date', 'expects an optional format string')
@@ -316,14 +320,21 @@ const transformTable: Record<string, TransformImpl> = {
     const key = args[0]
     if (Array.isArray(value)) {
       const index = typeof key === 'number' ? key : Number(key)
-      return { ok: true, value: Number.isInteger(index) ? value[index] : undefined }
+      return {
+        ok: true,
+        value: Number.isInteger(index) && index >= 0 && index < value.length ? value[index] : undefined,
+      }
     }
     if (value !== null && typeof value === 'object') {
-      return { ok: true, value: (value as Record<string, unknown>)[String(key)] }
+      const keyName = String(key)
+      if (FORBIDDEN_PICK_KEYS.has(keyName) || !Object.prototype.hasOwnProperty.call(value, keyName)) {
+        return { ok: true, value: undefined }
+      }
+      return { ok: true, value: (value as Record<string, unknown>)[keyName] }
     }
     return invalidInput('pick', 'value is not an object or array')
   },
-}
+})
 
 export const interpolationTransformNames: readonly string[] = Object.freeze(
   Object.keys(transformTable),
@@ -332,7 +343,9 @@ export const interpolationTransformNames: readonly string[] = Object.freeze(
 export function applyTransforms(value: unknown, transforms: ParsedTransform[]): TransformApplyResult {
   let current: unknown = value
   for (const transform of transforms) {
-    const impl = transformTable[transform.name]
+    const impl = Object.prototype.hasOwnProperty.call(transformTable, transform.name)
+      ? transformTable[transform.name]
+      : undefined
     if (!impl) {
       return {
         ok: false,

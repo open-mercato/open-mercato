@@ -10,7 +10,9 @@ import type { SortingState } from '@tanstack/react-table'
 import { Pencil, Trash2 } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
@@ -52,6 +54,8 @@ function renderTargetLabel(policy: EnforcementPolicyDto, allTenantsLabel: string
 export default function SecurityEnforcementPage() {
   const router = useRouter()
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = useUrlSearchState()
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'deadline', desc: true }])
@@ -260,9 +264,8 @@ export default function SecurityEnforcementPage() {
     {
       id: 'deadline',
       header: t('security.admin.enforcement.list.deadline', 'Deadline'),
-      cell: ({ row }) => row.original.enforcementDeadline
-        ? new Date(row.original.enforcementDeadline).toLocaleString()
-        : t('security.admin.enforcement.deadline.none', 'No deadline'),
+      cell: ({ row }) => formatDisplayDateTime(row.original.enforcementDeadline, locale, dateLocaleSettings)
+        ?? t('security.admin.enforcement.deadline.none', 'No deadline'),
     },
     {
       id: 'methods',
@@ -278,7 +281,7 @@ export default function SecurityEnforcementPage() {
         ? t('security.admin.enforcement.status.enforced', 'Enforced')
         : t('security.admin.enforcement.status.disabled', 'Disabled'),
     },
-  ], [t])
+  ], [t, locale, dateLocaleSettings])
 
   const handleDelete = React.useCallback(async (policy: EnforcementPolicyDto) => {
     const accepted = await confirm({

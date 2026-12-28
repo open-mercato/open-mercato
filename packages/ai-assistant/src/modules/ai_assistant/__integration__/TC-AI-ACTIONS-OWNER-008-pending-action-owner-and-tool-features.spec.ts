@@ -16,6 +16,7 @@ import {
   deletePendingActionInDb,
   readPendingActionStateInDb,
   readCatalogProductTitleInDb,
+  readProductApprovalSnapshot,
 } from './helpers/aiAssistantFixtures';
 
 export const integrationMeta = { dependsOnModules: ['catalog'] };
@@ -209,6 +210,9 @@ test.describe('TC-AI-ACTIONS-OWNER-008: pending action owner scope and tool feat
         agentId: AGENT_ID,
         toolName: TOOL_NAME,
         normalizedInput: { productId, title: managerTitle },
+        recordVersion: (await readProductApprovalSnapshot(productId, tenantId, organizationId)).recordVersion,
+        targetRecordId: productId,
+        fieldDiff: [{ field: 'title', before: originalTitle, after: managerTitle }],
       });
       cleanups.push(() => deletePendingActionInDb(managerRow.id));
 

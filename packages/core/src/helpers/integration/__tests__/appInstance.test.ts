@@ -19,6 +19,7 @@ http.createServer((request, response) => {
     return
   }
   if (request.url === '/env') {
+    console.log('fake next environment request')
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(JSON.stringify({
       allowList: process.env.OM_INTEGRATION_RESTRICT_LOCALES ?? null,
@@ -65,7 +66,9 @@ describe('isolated app instance', () => {
   })
 
   it('serves its own environment on its own port until stopped', async () => {
+    const output: string[] = []
     const instance = await startIsolatedAppInstance({
+      onOutput: (chunk) => output.push(chunk),
       env: { OM_INTEGRATION_RESTRICT_LOCALES: 'en,pl' },
       appRoot,
       readyPath: '/ready',
@@ -84,6 +87,7 @@ describe('isolated app instance', () => {
       await instance.stop()
     }
 
+    expect(output.join('')).toContain('fake next environment request')
     await expect(fetch(`${instance.baseUrl}/ready`)).rejects.toThrow()
   })
 

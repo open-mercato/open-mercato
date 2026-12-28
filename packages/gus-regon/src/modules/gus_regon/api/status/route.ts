@@ -2,11 +2,12 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -31,11 +32,10 @@ export async function GET(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth || !auth.tenantId) throw new CrudHttpError(401, { error: translate('gus_regon.errors.unauthorized', 'Unauthorized') })
-    const organizationId = resolveActiveOrganizationId(auth)
+    const container = await createRequestContainer()
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
     if (!organizationId) return organizationScopeRequiredResponse()
     const scope = { organizationId, tenantId: auth.tenantId }
-
-    const container = await createRequestContainer()
     const stateService = container.resolve<IntegrationStateService>('integrationStateService')
     const enabled = await stateService.isEnabled(GUS_REGON_INTEGRATION_ID, scope)
     const credentialsService = container.resolve<CredentialsService>('integrationCredentialsService')
@@ -43,7 +43,12 @@ export async function GET(req: Request) {
 
     return NextResponse.json(resolveGusStatus(enabled, credentials))
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(
+        err.body,
+        { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+      )
+    }
     getTelemetryRuntime()?.reportError(err, { module: 'gus_regon', code: 'gus_regon.status_failed' })
     logger.error('[internal] gus_regon.status errored', { err })
     return NextResponse.json({ error: translate('gus_regon.errors.internal', 'Internal server error') }, { status: 500 })

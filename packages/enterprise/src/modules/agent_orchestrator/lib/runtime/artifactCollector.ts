@@ -7,12 +7,9 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { putArtifactBytesResult, type MinimalContainer } from './artifactFileStore'
 import type { CaptureArtifactsInput } from '../../commands/artifacts'
-import { AgentSpan } from '../../data/entities'
+import { AgentRun } from '../../data/entities'
 import { withAuditedCommand, withRuntimeAuditWrite } from '../identity/agentWriteScope'
 import {
-  ARTIFACT_CAPTURE_SPAN_NAME,
-  artifactCaptureExternalSpanId,
-  buildArtifactCaptureAttributes,
   summarizeArtifactCaptureFailures,
   type ArtifactCaptureFailure,
   type ArtifactCaptureFailureReason,
@@ -35,9 +32,9 @@ export type CollectArtifactsResult = {
 }
 
 /**
- * Persist the run's not-stored count + reason as one idempotent `artifact.capture`
- * system span, so the run's Files card can say why files are missing. Best-effort:
- * a failure here is reported and never fails the run.
+ * Persist the run's not-stored count + reason on the run row, so the run's Files
+ * card can say why files are missing. Best-effort: a failure here is reported
+ * and never fails the run.
  */
 async function recordCaptureFailure(
   container: MinimalContainer,
@@ -46,25 +43,15 @@ async function recordCaptureFailure(
 ): Promise<void> {
   try {
     const em = container.resolve<EntityManager>('em').fork()
-    const spanScope = { agentRunId: scope.runId, tenantId: scope.tenantId, organizationId: scope.organizationId }
-    const externalSpanId = artifactCaptureExternalSpanId(scope.runId)
-    if ((await em.count(AgentSpan, { ...spanScope, externalSpanId })) > 0) return
-    const sequence = await em.count(AgentSpan, spanScope)
-    const now = new Date()
-    em.persist(
-      em.create(AgentSpan, {
-        ...spanScope,
-        externalSpanId,
-        sequence,
-        name: ARTIFACT_CAPTURE_SPAN_NAME,
-        kind: 'system',
-        startedAt: now,
-        endedAt: now,
-        durationMs: 0,
-        status: 'error',
-        attributes: buildArtifactCaptureAttributes(failure),
-      }),
-    )
+    const run = await em.findOne(AgentRun, {
+      id: scope.runId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    if (!run) return
+    run.artifactCaptureFailedCount = failure.count
+    run.artifactCaptureFailureReason = failure.reason
+    run.updatedAt = new Date()
     await withRuntimeAuditWrite(() => em.flush())
   } catch (error) {
     logger.warn('failed to record agent artifact capture failure', {

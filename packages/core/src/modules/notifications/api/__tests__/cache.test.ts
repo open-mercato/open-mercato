@@ -104,7 +104,7 @@ describe('GET /api/notifications caching', () => {
     expect(cache.get).toHaveBeenCalledTimes(1)
     expect(cache.set).toHaveBeenCalledTimes(1)
     const [key, value, options] = cache.set.mock.calls[0]
-    expect(key).toContain(`notifications:list:v2:u=${firstUserId}:org=${orgId}:scope=`)
+    expect(key).toContain(`notifications:list:v3:u=${firstUserId}:org=${orgId}:scope=`)
     expect(value).toEqual({
       items: [],
       total: 7,
@@ -140,6 +140,30 @@ describe('GET /api/notifications caching', () => {
     expect(find).not.toHaveBeenCalled()
     expect(count).not.toHaveBeenCalled()
     expect(cache.set).not.toHaveBeenCalled()
+  })
+
+  it('stops caching a page when its first notification expires', async () => {
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    const { GET } = await loadRoute()
+    cache.get.mockResolvedValue(null)
+    const now = new Date('2026-01-01T00:00:00Z')
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now.getTime())
+    find.mockResolvedValue([
+      { createdAt: now, expiresAt: new Date(now.getTime() + 1_000) },
+      { createdAt: now, expiresAt: new Date(now.getTime() + 5_000) },
+    ])
+
+    try {
+      await GET(new Request('http://localhost/api/notifications'))
+
+      expect(cache.set).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Object),
+        expect.objectContaining({ ttl: 1_000 }),
+      )
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 
   it('uses distinct cache keys for different users', async () => {

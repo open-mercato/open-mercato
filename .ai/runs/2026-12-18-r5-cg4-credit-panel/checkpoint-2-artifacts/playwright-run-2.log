@@ -1,0 +1,5 @@
+  ✓  1 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:96:3 › TC-CGRP-037: credit panel on customer pages › company: create, adjust with un
+  ✓  2 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:245:3 › TC-CGRP-037: credit panel on customer pages › ledger release entry shows its
+  ✓  3 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:294:3 › TC-CGRP-037: credit panel on customer pages › person pages: a person with a 
+  ✓  4 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:342:3 › TC-CGRP-037: credit panel on customer pages › scoped operators: credit.view 
+  4 passed (9.2m)

@@ -43,9 +43,14 @@ try {
   fs.symlinkSync(nodeModulesDir, path.join(dir, 'node_modules'), 'junction')
   fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n')
   const hasHead = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD']).status === 0
+  const mergeHeads = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], { encoding: 'utf8' })
+  const baseRefs = [
+    ...(hasHead ? ['HEAD'] : []),
+    ...(mergeHeads.status === 0 ? mergeHeads.stdout.trim().split(/\s+/) : []),
+  ]
   for (const args of [
     [path.join(dir, 'scripts/i18n-check-sync.ts')],
-    [path.join(dir, 'scripts/i18n-check-values.mjs'), '--baseline', ...(hasHead ? ['--base-ref', 'HEAD'] : [])],
+    [path.join(dir, 'scripts/i18n-check-values.mjs'), '--baseline', ...baseRefs.flatMap((ref) => ['--base-ref', ref])],
   ]) {
     const check = spawnSync(process.execPath, args, { stdio: 'inherit' })
     if (check.status !== 0) {

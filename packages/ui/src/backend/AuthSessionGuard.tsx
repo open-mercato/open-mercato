@@ -1,5 +1,7 @@
 'use client'
 import * as React from 'react'
+import { emitOrganizationScopeChanged, subscribeOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { setOperationOwner } from './operations/store'
 import { apiCall } from './utils/apiCall'
 import { clearAllPerspectiveState } from './perspectiveState'
 
@@ -50,6 +52,15 @@ export const __reload = {
 }
 
 export function AuthSessionGuard({ serverUserId }: AuthSessionGuardProps) {
+  React.useLayoutEffect(() => {
+    setOperationOwner(serverUserId)
+    const unsubscribe = subscribeOrganizationScopeChanged((scope) => setOperationOwner(serverUserId, scope))
+    return () => {
+      unsubscribe()
+      setOperationOwner(null)
+    }
+  }, [serverUserId])
+
   React.useEffect(() => {
     if (typeof window === 'undefined') return
     purgePerspectiveStateOnIdentityChange(serverUserId)
@@ -59,6 +70,7 @@ export function AuthSessionGuard({ serverUserId }: AuthSessionGuardProps) {
     const triggerReload = () => {
       if (reloadScheduled) return
       reloadScheduled = true
+      setOperationOwner(null)
       __reload.fn()
     }
 
@@ -126,6 +138,7 @@ export function AuthSessionGuard({ serverUserId }: AuthSessionGuardProps) {
 
 export function notifyAuthIdentityChange(): void {
   if (typeof window === 'undefined') return
+  emitOrganizationScopeChanged({ tenantId: null, organizationId: null })
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const channel = new BroadcastChannel(AUTH_IDENTITY_BROADCAST_CHANNEL)

@@ -7,14 +7,13 @@ import { resolveRequestOrganizationId } from '../../../../lib/requestOrganizatio
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { AgentContextBundle, AgentGuardrailCheck, AgentRun, AgentSpan, AgentToolCall } from '../../../../data/entities'
+import { AgentContextBundle, AgentRun, AgentSpan, AgentToolCall } from '../../../../data/entities'
 import {
   ARTIFACT_REFS,
   getArtifact,
   type ArtifactEncryptionRef,
   type ArtifactScope,
 } from '../../../../lib/trace/artifactStore'
-import { readRawOutputKey } from '../../../../lib/guardrails/integrity/summary'
 import { OM_LLM_ATTRIBUTES } from '../../../../lib/trace/genAiAttributes'
 import { readTraceCapturePolicy } from '../../../../lib/trace/capturePolicy'
 import {
@@ -29,9 +28,9 @@ import { agentOrchestratorTag } from '../../../openapi'
  * tool request/response payloads are stored encrypted in `storage-s3` with only
  * a redacted summary + key on the row; the inspector calls this to retrieve the
  * full value. The requested key MUST belong to the addressed run (validated
- * against the run's own artifact-key columns, or — for `raw_output`, the
- * pre-repair model output — against `evidence.rawOutput.key` on the run's
- * guardrail check rows) so no arbitrary key can be read,
+ * against the run's own artifact-key columns — `output_artifact_key`, or
+ * `raw_output_key` for `raw_output`, the pre-repair model output) so no
+ * arbitrary key can be read,
  * and the storage scope is the run's own tenant/org — matching the upload scope.
  *
  * The content kinds (`llm_request`, `llm_response`, `context_payload`) carry
@@ -167,15 +166,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     if (run.outputArtifactKey !== key) return NextResponse.json({ error: 'Artifact not found' }, { status: 404 })
     ref = ARTIFACT_REFS.runOutput
   } else if (kind === 'raw_output') {
-    const checkScope = { tenantId: run.tenantId, organizationId: run.organizationId }
-    const checks = await findWithDecryption(
-      em,
-      AgentGuardrailCheck,
-      { agentRunId: run.id, ...checkScope },
-      undefined,
-      checkScope,
-    )
-    if (!checks.some((check) => readRawOutputKey(check.evidence) === key)) {
+    if (!run.rawOutputKey || run.rawOutputKey !== key) {
       return NextResponse.json({ error: 'Artifact not found' }, { status: 404 })
     }
     ref = ARTIFACT_REFS.runRawOutput
@@ -207,7 +198,7 @@ export const openApi = {
       summary:
         'Retrieve the full (decrypted) offloaded output, pre-repair raw model output, tool payload or captured LLM/context content for a run by storage key',
       description:
-        '`kind=raw_output` returns the model output before integrity repair; its key must be referenced by `evidence.rawOutput.key` on one of this run\'s guardrail check rows. `kind=llm_request|llm_response|context_payload` return full-fidelity captured content: they additionally require `agent_orchestrator.trace.view_content`, the key must be referenced by `om.content.request.key` / `om.content.response.key` on an `llm` span of this run or by its context bundle `payloadRef`, content older than the tenant retention window returns 410, and every successful read is recorded in the access log.',
+        '`kind=raw_output` returns the model output before integrity repair; its key must equal the run\'s own `raw_output_key` column. `kind=llm_request|llm_response|context_payload` return full-fidelity captured content: they additionally require `agent_orchestrator.trace.view_content`, the key must be referenced by `om.content.request.key` / `om.content.response.key` on an `llm` span of this run or by its context bundle `payloadRef`, content older than the tenant retention window returns 410, and every successful read is recorded in the access log.',
       query: querySchema,
       tags: [agentOrchestratorTag],
       responses: [

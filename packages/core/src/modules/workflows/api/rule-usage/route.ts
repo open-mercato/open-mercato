@@ -8,12 +8,12 @@
  * upstream module never learns about its consumers.
  */
 
+import { reportErrorSafely } from '../../lib/report-error-safely'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { countReferencingWorkflows, findBusinessRuleUsage } from '../../lib/business-rule-usage'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -29,9 +29,9 @@ const querySchema = z.object({
   ruleId: z.string().min(1).max(50),
 })
 
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
@@ -46,7 +46,7 @@ export async function GET(request: NextRequest) {
     const em = container.resolve('em')
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Missing tenant or organization context' }, { status: 400 })
@@ -66,6 +66,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Failed to resolve business rule usage', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.rule_usage.get' })
     return NextResponse.json({ error: 'Failed to resolve business rule usage' }, { status: 500 })
   }
 }

@@ -1,0 +1,89 @@
+<!--meta
+{
+  "id": "s19", "order": 19, "label": "19 Różnica ponad tolerancję",
+  "title": "Kontrola faktury",
+  "task": "Cena na fakturze przekracza limit odchylenia od zamówienia; księgowa przekazuje decyzję kierownikowi z uzasadnieniem albo prosi dostawcę o korektę.",
+  "nav": "payables", "crumb": "Kontrola faktury", "url": "/backend/finance/payables/FV-88-09-2026/control",
+  "refs": ["SPEC-024 §Three-way match / tolerance", "Figma 14:35103"],
+  "notes": [
+    "Ten sam ekran co 07, w stanie Poza limitem: różnica 1 000 zł przy limicie 565 zł (5% wartości zamówienia 11 300 zł). Przycisk \"Potwierdź zgodność\" jest zastąpiony przez \"Przekaż do akceptacji\" (dialog 19a).",
+    "Uzasadnienie dla kierownika jest wymagane przed przekazaniem. \"Poproś o korektę\" przygotowuje prośbę do dostawcy (dialog 19b), nie zmieniając stanu faktury."
+  ],
+  "height": 964
+}
+meta-->
+<div class="s07-control fin-stack">
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Kontrola faktury</h1><p>FV/88/09/2026, TechNova sp. z o.o.</p></div></div>
+  <div class="fin-head-actions">
+    <span class="fin-pill warn"><svg><use href="#ic-triangle-alert"/></svg>Wymaga decyzji</span>
+    <button class="btn btn-primary" type="button" data-goto="s19-przekaz">Przekaż do akceptacji</button>
+  </div>
+</div>
+
+<div class="fin-banner">
+  <div class="tx"><b>Różnica przekracza limit</b><span>Przekaż kierownikowi albo poproś dostawcę o korektę</span></div>
+  <div class="r"><b class="num">1 000 zł</b><small>limit 565 zł</small></div>
+</div>
+
+<section class="fin-section">
+  <div class="fin-section-head"><h2 class="s07-h2">Dokumenty do porównania</h2><span class="fin-note">3 dokumenty</span></div>
+  <div class="fin-doc-tiles">
+    <div class="fin-doc-tile"><div><div class="l">Faktura</div><div class="v">FV/88/09/2026</div><div class="s">TechNova, 12 300 zł</div></div><a class="btn btn-outline" href="#s03" data-goto="s03">Otwórz</a></div>
+    <div class="fin-doc-tile"><div><div class="l">Zamówienie</div><div class="v">PO-2026-1094</div><div class="s">10 h, 11 300 zł</div></div><button class="btn btn-outline" type="button">Zmień</button></div>
+    <div class="fin-doc-tile"><div><div class="l">Odbiór usługi</div><div class="v">OU-2026-0187</div><div class="s">10 h, 23 września</div></div><button class="btn btn-outline" type="button" data-goto="s07-wybierz-odbior">Zmień</button></div>
+  </div>
+</section>
+
+<div class="fin-grid-main-aside s07-grid">
+  <section class="fin-section">
+    <div class="fin-section-head"><h2 class="s07-h2">Pozycje faktury</h2><span class="fin-pill err"><svg><use href="#ic-circle-alert"/></svg>2 różnice</span></div>
+    <table class="fin-table s07-lines">
+      <thead><tr>
+        <th><span class="sort">Pozycja <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+        <th><span class="sort">Faktura <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+        <th><span class="sort">Zamówienie <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+        <th><span class="sort">Odbiór <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+        <th><span class="sort">Różnica <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <td><b>Prace wdrożeniowe</b><span class="sub">8 h</span></td>
+          <td class="num"><b>8 × 1 230 zł</b><span class="sub">9 840 zł</span></td>
+          <td class="num"><b>8 × 1 130 zł</b><span class="sub">9 040 zł</span></td>
+          <td class="num"><b>8 h</b><span class="sub">Potwierdzone</span></td>
+          <td class="num"><b>+800 zł</b><span class="sub">Cena</span></td>
+        </tr>
+        <tr>
+          <td><b>Wsparcie techniczne</b><span class="sub">2 h</span></td>
+          <td class="num"><b>2 × 1 230 zł</b><span class="sub">2 460 zł</span></td>
+          <td class="num"><b>2 × 1 130 zł</b><span class="sub">2 260 zł</span></td>
+          <td class="num"><b>2 h</b><span class="sub">Potwierdzone</span></td>
+          <td class="num"><b>+200 zł</b><span class="sub">Cena</span></td>
+        </tr>
+        <tr class="tot"><td>Razem</td><td class="num">12 300 zł</td><td class="num">11 300 zł</td><td class="num">10 h</td><td class="num">1 000 zł</td></tr>
+      </tbody>
+    </table>
+    <h3 class="s07-h3">Kontrole</h3>
+    <div class="s07-checks">
+      <div><div><b>Cena</b><small>1 000 zł różnicy, limit 565 zł</small></div><span class="fin-pill err"><svg><use href="#ic-circle-alert"/></svg>Poza limitem</span></div>
+      <div><div><b>Ilość</b><small>10 h na fakturze i w odbiorze</small></div><span class="fin-pill ok"><svg><use href="#ic-circle-check"/></svg>Zgodne</span></div>
+    </div>
+  </section>
+
+  <aside class="fin-section s07-aside">
+    <div class="fin-result">
+      <div class="fin-between"><b class="s07-result-title">Wynik kontroli</b><span class="fin-pill err"><svg><use href="#ic-circle-alert"/></svg>Poza limitem</span></div>
+      <div class="big num">1 000 zł</div>
+      <div>Różnica ceny względem zamówienia</div>
+      <div>Limit 565 zł, przekroczenie 435 zł</div>
+    </div>
+    <div class="s07-minis">
+      <div class="fin-result"><span class="l">Ilość</span><b class="num">10 z 10 h</b></div>
+      <div class="fin-result"><span class="l">Dokumenty</span><b class="num">3 z 3</b></div>
+    </div>
+    <div class="fin-field"><label>Uzasadnienie dla kierownika *</label><div class="fin-input">Cena faktury wyższa niż w PO</div></div>
+    <div><button class="btn btn-outline" type="button" data-goto="s19-korekta">Poproś o korektę</button></div>
+  </aside>
+</div>
+</div>

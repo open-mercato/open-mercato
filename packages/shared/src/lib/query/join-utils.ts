@@ -2,12 +2,13 @@ import type { Kysely } from 'kysely'
 import { sql, type RawBuilder } from 'kysely'
 import type { QueryOptions, QueryJoinEdge } from './types'
 import type { FilterOp } from './types'
+import { validateAccentSearchPredicate } from './accent-search'
 
 type AnyBuilder = any
 
 export type NormalizedFilter = { field: string; op: FilterOp; value?: unknown; orGroup?: string; qualified?: string | null }
 
-const VALID_OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'like', 'ilike', 'not_ilike', 'exists', 'overlap', 'noverlap'] as const
+const VALID_OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'like', 'ilike', 'not_ilike', 'exists', 'overlap', 'noverlap', 'accent_search'] as const
 
 const normalizeField = (key: string) => (key.startsWith('cf_') ? `cf:${key.slice(3)}` : key)
 
@@ -60,6 +61,11 @@ function compileToDnf(filter: unknown): LeafClause[][] {
 
   for (const [rawKey, rawVal] of Object.entries(obj)) {
     if (rawKey === '$not') throw new TypeError('[internal] QueryEngine: top-level filter negation is unsupported')
+    if (rawKey === '$accentSearch') {
+      const validated = validateAccentSearchPredicate(rawVal)
+      partialDnfs.push([[{ field: '$accentSearch', op: 'accent_search', value: validated }]])
+      continue
+    }
     if (rawKey === '$and' && Array.isArray(rawVal)) {
       partialDnfs.push(cartesianAnd((rawVal as unknown[]).map(compileToDnf)))
       continue
@@ -94,6 +100,9 @@ function compileToDnf(filter: unknown): LeafClause[][] {
           throw new TypeError('[internal] QueryEngine: text negation requires a string pattern')
         }
         const op = validateFilterOp(opKey.startsWith('$') ? opKey.slice(1) : opKey)
+        if (op === 'accent_search') {
+          throw new TypeError('[internal] QueryEngine: use top-level $accentSearch instead of a field-scoped accent_search operator')
+        }
         clauses.push({ field, op, value: opVal })
       }
       if (clauses.length > 0) partialDnfs.push([clauses])
@@ -175,28 +184,35 @@ export function normalizeFilters(filters?: QueryOptions['filters']): NormalizedF
       if (filter.op === 'not_ilike' && typeof filter.value !== 'string') {
         throw new TypeError('[internal] QueryEngine: text negation requires a string pattern')
       }
+      if (filter.op === 'accent_search') {
+        return {
+          ...filter,
+          field: '$accentSearch',
+          op: 'accent_search',
+          value: validateAccentSearchPredicate(filter.value),
+        }
+      }
       return { ...filter, field: normalizeField(String(filter.field)), op: validateFilterOp(filter.op) }
     })
   }
   const dnf = compileToDnf(filters)
   if (dnf.length === 0) return []
-  const nonEmpty = dnf.filter((disjunct) => disjunct.length > 0)
-  if (nonEmpty.length === 0) return []
-  if (nonEmpty.length === 1) {
-    return nonEmpty[0].map((c) => ({ field: c.field, op: c.op, value: c.value }))
+  if (dnf.length === 1) {
+    return dnf[0].map((c) => ({ field: c.field, op: c.op, value: c.value }))
   }
-  const { common, remaining } = liftCommonClauses(nonEmpty)
+  const { common, remaining } = liftCommonClauses(dnf)
   const out: NormalizedFilter[] = []
   for (const c of common) out.push({ field: c.field, op: c.op, value: c.value })
-  // Drop disjuncts that became empty after lifting (they're already represented in `common`).
-  const remainingNonEmpty = remaining.filter((d) => d.length > 0)
-  if (remainingNonEmpty.length === 0) return out
-  if (remainingNonEmpty.length === 1) {
-    for (const c of remainingNonEmpty[0]) out.push({ field: c.field, op: c.op, value: c.value })
+  // If any residual alternative is empty after lifting `common`, that branch is
+  // wholly satisfied whenever `common` holds (evaluating to TRUE), so
+  // `common AND (TRUE OR ...)` simplifies to `common` alone (Boolean absorption).
+  if (remaining.some((d) => d.length === 0)) return out
+  if (remaining.length === 1) {
+    for (const c of remaining[0]) out.push({ field: c.field, op: c.op, value: c.value })
     return out
   }
-  for (let i = 0; i < remainingNonEmpty.length; i++) {
-    for (const c of remainingNonEmpty[i]) {
+  for (let i = 0; i < remaining.length; i++) {
+    for (const c of remaining[i]) {
       out.push({ field: c.field, op: c.op, value: c.value, orGroup: `or_${i}` })
     }
   }
@@ -286,6 +302,10 @@ export function partitionFilters(
   const joinFilters = new Map<string, JoinFilter[]>()
   const groupedJoinFilters = new Map<string, Map<string, JoinFilter[]>>()
   for (const filter of filters) {
+    if (filter.op === 'accent_search') {
+      baseFilters.push({ ...filter })
+      continue
+    }
     const field = String(filter.field)
     if (field.startsWith('cf:')) continue
     const parts = field.split('.')
@@ -336,81 +356,123 @@ type ApplyJoinFiltersOptions = {
   columnExists?: (table: string, column: string) => Promise<boolean> | boolean
 }
 
-export type CorrelatedJoinChainOptions = Pick<ApplyJoinFiltersOptions, 'db' | 'baseTable' | 'qualifyBase' | 'applyAliasScope'>
+export type JoinChainOptions = Pick<ApplyJoinFiltersOptions, 'db' | 'baseTable' | 'qualifyBase' | 'applyAliasScope'>
 
-/** Scoped `FROM` over a join chain, correlated to the base row. The caller adds the selection. */
-export async function buildCorrelatedJoinChain(
+function resolveJoinParentRef(cfg: ResolvedJoin, { baseTable, qualifyBase }: Pick<JoinChainOptions, 'baseTable' | 'qualifyBase'>): string {
+  return isJoinedToBase(cfg, baseTable) ? qualifyBase(cfg.fromField) : `${cfg.fromAlias}.${cfg.fromField}`
+}
+
+function isJoinedToBase(cfg: ResolvedJoin, baseTable: string): boolean {
+  return !cfg.fromAlias || cfg.fromAlias === 'base' || cfg.fromAlias === baseTable
+}
+
+/**
+ * Scoped `FROM` over a join chain. The caller adds the selection. Unless `correlated`
+ * is false, the first edge is tied to the current base row.
+ */
+export async function buildScopedJoinChain(
   chain: ResolvedJoin[],
-  { db, baseTable, qualifyBase, applyAliasScope }: CorrelatedJoinChainOptions,
+  options: JoinChainOptions,
+  correlated = true,
 ): Promise<AnyBuilder> {
-  const parentRef = (cfg: ResolvedJoin) => (!cfg.fromAlias || cfg.fromAlias === 'base' || cfg.fromAlias === baseTable)
-    ? qualifyBase(cfg.fromField)
-    : `${cfg.fromAlias}.${cfg.fromField}`
+  const { db, applyAliasScope } = options
   const [first, ...rest] = chain
   let sub: AnyBuilder = db.selectFrom(`${first.table} as ${first.alias}` as any)
   sub = await applyAliasScope(sub, first.alias, first.table)
-  sub = sub.whereRef(`${first.alias}.${first.toField}`, '=', parentRef(first))
+  if (correlated) {
+    sub = sub.whereRef(`${first.alias}.${first.toField}`, '=', resolveJoinParentRef(first, options))
+  }
   for (const cfg of rest) {
     const joinFn = cfg.type === 'inner' ? 'innerJoin' : 'leftJoin'
     sub = (sub as any)[joinFn](`${cfg.table} as ${cfg.alias}`, (jb: any) =>
-      jb.onRef(`${cfg.alias}.${cfg.toField}`, '=', parentRef(cfg)))
+      jb.onRef(`${cfg.alias}.${cfg.toField}`, '=', resolveJoinParentRef(cfg, options)))
     sub = await applyAliasScope(sub, cfg.alias, cfg.table)
   }
   return sub
 }
 
+type JoinFilterBuildOptions = Omit<ApplyJoinFiltersOptions, 'builder' | 'joinFilters'>
+
+type BuiltJoinAliasFilter = {
+  sub: AnyBuilder
+  existsDirective: boolean | null
+  parentRef: string
+  decorrelated: boolean
+}
+
+async function buildJoinAliasSubquery(
+  options: JoinFilterBuildOptions,
+  alias: string,
+  filtersForAlias: JoinFilter[],
+  mode: 'correlated' | 'decorrelate-positive',
+): Promise<BuiltJoinAliasFilter | null> {
+  const {
+    baseTable,
+    joinMap,
+    aliasTables,
+    applyFilterOp,
+    applyJoinFilterOp,
+    columnExists,
+  } = options
+
+  const chain = buildJoinChain(alias, joinMap, baseTable)
+  if (!chain.length) return null
+
+  let existsDirective: boolean | null = null
+  for (const filter of filtersForAlias) {
+    if (filter.op === 'exists') {
+      if (filter.value === false) existsDirective = false
+      else if (existsDirective === null) existsDirective = true
+    }
+  }
+
+  const first = chain[0]
+  const decorrelated = mode === 'decorrelate-positive' && existsDirective !== false && isJoinedToBase(first, baseTable)
+  const chainQuery = await buildScopedJoinChain(chain, options, !decorrelated)
+  let sub: AnyBuilder = decorrelated
+    ? chainQuery.select(`${first.alias}.${first.toField}`)
+    : chainQuery.select(sql`1`.as('one'))
+
+  for (const filter of filtersForAlias) {
+    if (filter.op === 'exists') continue
+    const join = joinMap.get(filter.alias)
+    if (!join) continue
+    const targetTable = aliasTables.get(filter.alias)
+    if (!targetTable) continue
+    if (columnExists) {
+      const exists = await columnExists(targetTable, filter.column)
+      if (!exists) continue
+    }
+    const qualified = `${filter.alias}.${filter.column}`
+    if (applyJoinFilterOp) {
+      const result = await applyJoinFilterOp(sub, filter, qualified, join, targetTable)
+      if (result && result.applied) {
+        sub = result.builder
+        continue
+      }
+      if (result && result.builder) {
+        sub = result.builder
+      }
+    }
+    sub = applyFilterOp(sub, qualified, filter.op, filter.value)
+  }
+
+  return { sub, existsDirective, parentRef: resolveJoinParentRef(first, options), decorrelated }
+}
+
 export async function applyJoinFilters({
-  db,
-  baseTable,
   builder,
-  joinMap,
   joinFilters,
-  aliasTables,
-  qualifyBase,
-  applyAliasScope,
-  applyFilterOp,
-  applyJoinFilterOp,
-  columnExists,
+  ...joinOptions
 }: ApplyJoinFiltersOptions): Promise<AnyBuilder> {
   let nextBuilder = builder
   for (const [alias, filtersForAlias] of joinFilters.entries()) {
-    const chain = buildJoinChain(alias, joinMap, baseTable)
-    if (!chain.length) continue
-    let sub: AnyBuilder = (await buildCorrelatedJoinChain(chain, { db, baseTable, qualifyBase, applyAliasScope }))
-      .select(sql`1`.as('one'))
-    let existsDirective: boolean | null = null
-    for (const filter of filtersForAlias) {
-      if (filter.op === 'exists') {
-        if (filter.value === false) existsDirective = false
-        else if (existsDirective === null) existsDirective = true
-        continue
-      }
-      const join = joinMap.get(filter.alias)
-      if (!join) continue
-      const targetTable = aliasTables.get(filter.alias)
-      if (!targetTable) continue
-      if (columnExists) {
-        const exists = await columnExists(targetTable, filter.column)
-        if (!exists) continue
-      }
-      const qualified = `${filter.alias}.${filter.column}`
-      if (applyJoinFilterOp) {
-        const result = await applyJoinFilterOp(sub, filter, qualified, join, targetTable)
-        if (result && result.applied) {
-          sub = result.builder
-          continue
-        }
-        if (result && result.builder) {
-          sub = result.builder
-        }
-      }
-      sub = applyFilterOp(sub, qualified, filter.op, filter.value)
-    }
-    if (existsDirective === false) {
-      const capturedSub = sub
+    const built = await buildJoinAliasSubquery(joinOptions, alias, filtersForAlias, 'correlated')
+    if (!built) continue
+    const capturedSub = built.sub
+    if (built.existsDirective === false) {
       nextBuilder = nextBuilder.where((eb: any) => eb.not(eb.exists(capturedSub)))
     } else {
-      const capturedSub = sub
       nextBuilder = nextBuilder.where((eb: any) => eb.exists(capturedSub))
     }
   }
@@ -434,9 +496,23 @@ export async function buildGroupedJoinFilterPredicates(
         }
       }
     }
-    const seed = options.db.selectFrom(sql`(select 1)`.as('om_grouped_join')).select(sql<number>`1`.as('one'))
-    const query = await applyJoinFilters({ ...joinOptions, builder: seed, joinFilters })
-    predicates.set(groupId, sql<boolean>`exists (${query})`)
+    const aliasPredicates: RawBuilder<boolean>[] = []
+    for (const [alias, filtersForAlias] of joinFilters.entries()) {
+      const built = await buildJoinAliasSubquery(joinOptions, alias, filtersForAlias, 'decorrelate-positive')
+      if (!built) continue
+      if (built.existsDirective === false) {
+        aliasPredicates.push(sql<boolean>`not exists ${built.sub}`)
+      } else if (built.decorrelated) {
+        aliasPredicates.push(sql<boolean>`${sql.ref(built.parentRef)} in ${built.sub}`)
+      } else {
+        aliasPredicates.push(sql<boolean>`exists ${built.sub}`)
+      }
+    }
+    if (aliasPredicates.length === 1) {
+      predicates.set(groupId, aliasPredicates[0])
+    } else if (aliasPredicates.length > 1) {
+      predicates.set(groupId, sql<boolean>`(${sql.join(aliasPredicates, sql` and `)})`)
+    }
   }
   return predicates
 }

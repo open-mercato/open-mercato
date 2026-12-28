@@ -1,6 +1,5 @@
 import {
   expect,
-  type APIRequestContext,
   type BrowserContext,
   type Page,
   test,
@@ -8,17 +7,14 @@ import {
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
-  createRoleFixture,
-  createUserFixture,
   deleteRoleIfExists,
   deleteUserIfExists,
-  setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
   createCompanyFixture,
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
-import { expectId, getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { DOCUMENTS_REALTIME_SETUP_GUIDE_URL } from '../lib/constants'
 import {
@@ -27,58 +23,19 @@ import {
   startManagedCollabSidecar,
   type ManagedCollabSidecar,
 } from './helpers/collabSidecar'
+import {
+  appendEditorText,
+  authenticateContext,
+  BASE_URL,
+  createCollaborator,
+  createDocument,
+  deleteDocument,
+  type CreatedDocument,
+  type TestUser,
+} from './helpers/collaboration'
 
 export const integrationMeta = {
   dependsOnModules: ['documents', 'customers'],
-}
-
-type CreatedDocument = { id: string; updatedAt: string }
-type TestUser = { id: string; roleId: string; email: string; name: string; token: string }
-const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
-const PASSWORD = 'DocsRecovery1!Pass'
-
-// The sidecar starter used to be duplicated here, byte-for-byte apart from taking
-// its base URL from the module constant. The copy kept the monorepo-only entry path
-// that the shared helper has since dropped, so it would have loaded a second copy of
-// @open-mercato/shared if this spec ever ran against a scaffolded app. Use the shared
-// helper instead of maintaining two.
-async function createCollaborator(
-  request: APIRequestContext,
-  adminToken: string,
-  stamp: number,
-): Promise<TestUser> {
-  const scope = getTokenContext(adminToken)
-  const roleId = await createRoleFixture(request, adminToken, {
-    name: `TC-DOCUMENTS-017 collaborator ${stamp}`,
-    tenantId: scope.tenantId,
-  })
-  await setRoleAclFeatures(request, adminToken, {
-    roleId,
-    features: ['documents.view', 'documents.edit'],
-    organizations: null,
-  })
-  const email = `tc-documents-017-${stamp}@example.com`
-  const name = `Documents collaborator ${stamp}`
-  const id = await createUserFixture(request, adminToken, {
-    email,
-    password: PASSWORD,
-    organizationId: scope.organizationId,
-    roles: [roleId],
-    name,
-  })
-  return { id, roleId, email, name, token: await getAuthToken(request, email, PASSWORD) }
-}
-
-async function authenticateContext(context: BrowserContext, user: TestUser): Promise<void> {
-  const scope = getTokenContext(user.token)
-  await context.addCookies([
-    { name: 'auth_token', value: user.token, url: BASE_URL, sameSite: 'Lax' },
-    { name: 'om_selected_tenant', value: scope.tenantId, url: BASE_URL, sameSite: 'Lax' },
-    { name: 'om_selected_org', value: scope.organizationId, url: BASE_URL, sameSite: 'Lax' },
-    { name: 'om_demo_notice_ack', value: 'ack', url: BASE_URL, sameSite: 'Lax' },
-    { name: 'om_cookie_notice_ack', value: 'ack', url: BASE_URL, sameSite: 'Lax' },
-    { name: 'om_feedback_suppress', value: '1', url: BASE_URL, sameSite: 'Lax' },
-  ])
 }
 
 async function installRealtimeStatusRecorder(page: Page): Promise<void> {
@@ -118,56 +75,6 @@ async function readRealtimeStatuses(page: Page): Promise<string[]> {
   })
 }
 
-async function appendEditorText(page: Page, value: string): Promise<void> {
-  const editor = page.locator('.ProseMirror:visible').first()
-  await editor.focus()
-  await editor.evaluate((root) => {
-    const range = root.ownerDocument.createRange()
-    range.selectNodeContents(root)
-    range.collapse(false)
-    const selection = root.ownerDocument.defaultView?.getSelection()
-    if (!selection) throw new Error('Browser selection is unavailable')
-    selection.removeAllRanges()
-    selection.addRange(range)
-    root.ownerDocument.dispatchEvent(new Event('selectionchange'))
-  })
-  await page.keyboard.type(value)
-}
-
-async function createDocument(
-  request: APIRequestContext,
-  token: string,
-  title: string,
-): Promise<CreatedDocument> {
-  const response = await apiRequest(request, 'POST', '/api/documents', {
-    token,
-    data: { title, folderId: null },
-  })
-  const body = await readJsonSafe<{ id?: string; updatedAt?: string }>(response)
-  expect(response.status()).toBe(201)
-  return {
-    id: expectId(body?.id, 'document id'),
-    updatedAt: expectId(body?.updatedAt, 'document updatedAt'),
-  }
-}
-
-async function deleteDocument(
-  request: APIRequestContext,
-  token: string | null,
-  document: CreatedDocument | null,
-): Promise<void> {
-  if (!token || !document) return
-  const detail = await apiRequest(request, 'GET', `/api/documents/${document.id}`, { token }).catch(() => null)
-  const body = detail ? await readJsonSafe<{ updatedAt?: string }>(detail) : null
-  await request.fetch(`/api/documents/${document.id}`, {
-    method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      [OPTIMISTIC_LOCK_HEADER_NAME]: body?.updatedAt ?? document.updatedAt,
-    },
-  }).catch(() => undefined)
-}
-
 async function forceSingleUserFallback(page: Page, documentId: string): Promise<void> {
   const collabTokenPath = `/api/documents/${documentId}/collab-token`
   await page.route(`**${collabTokenPath}`, async (route) => {
@@ -175,7 +82,7 @@ async function forceSingleUserFallback(page: Page, documentId: string): Promise<
     const payload = await response.json() as Record<string, unknown>
     await route.fulfill({
       response,
-      json: { ...payload, token: '', url: null },
+      json: { ...payload, token: '', url: null, collaborationStatus: 'disabled' },
     })
   })
 }
@@ -193,7 +100,7 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
       await forceSingleUserFallback(page, document.id)
       await page.goto(`/backend/documents/${document.id}`, { waitUntil: 'domcontentloaded' })
 
-      await expect(page.getByText('Realtime unavailable', { exact: true })).toBeVisible()
+      await expect(page.getByText('Collaboration disabled', { exact: true })).toBeVisible()
       await expect(page.getByText('Realtime is unavailable — changes are saved in single-user mode.')).toBeVisible()
       await expect(page.getByRole('link', { name: 'Realtime setup guide', exact: true })).toHaveAttribute(
         'href',
@@ -257,6 +164,17 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
       await page.getByRole('button', { name: 'Save', exact: true }).click()
       expect((await rejectedSave).status()).toBe(409)
       await expect(page.getByTestId('record-conflict-banner')).toBeVisible()
+      await expect(editor).toHaveAttribute('contenteditable', 'false')
+      await expect(editor).toContainText(rejectedMarker.trim())
+      await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+      const [draft] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByRole('button', { name: 'Download draft text', exact: true }).click(),
+      ])
+      const stream = await draft.createReadStream()
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk))
+      expect(Buffer.concat(chunks).toString('utf8')).toContain(rejectedMarker.trim())
 
       const afterConflictResponse = await apiRequest(
         request,
@@ -440,6 +358,21 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
       await expect(secondPage.getByRole('button', { name: 'Bold' })).toHaveCount(0)
       await expect(editor).not.toContainText(forbiddenQueuedEdit)
       expect((await firstDowngradeRenewal).status()).toBe(200)
+
+      // The detail page still has its original editor capabilities. A newly
+      // read-only session must never send a local pagination snapshot.
+      for (const [format, name] of [['docx', 'Word (.docx)'], ['pdf', 'PDF']] as const) {
+        await secondPage.getByRole('button', { name: 'Export', exact: true }).click()
+        const [viewerExport] = await Promise.all([
+          secondPage.waitForResponse((response) => {
+            const url = new URL(response.url())
+            return url.pathname === `/api/documents/${document!.id}/export` && url.searchParams.get('format') === format
+          }),
+          secondPage.getByRole('menuitem', { name, exact: true }).click(),
+        ])
+        expect(viewerExport.request().method()).toBe('GET')
+        expect(viewerExport.status()).toBe(200)
+      }
 
       const pdfResponse = await apiRequest(
         request,

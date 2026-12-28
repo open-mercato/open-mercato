@@ -1,6 +1,14 @@
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { finalizeAbandonedRun, markRetrying } from '../lib/runStore'
-import { DATA_EXIT_LOST_JOB_AFTER_MS, dispatchDueRuns, expireRuns, type DispatchPorts, type ExpirePorts, type SweepRun } from '../lib/sweeps'
+import {
+  DATA_EXIT_LOST_JOB_AFTER_MS,
+  dispatchDueRuns,
+  expireRuns,
+  runErasureMaintenanceSweep,
+  type DispatchPorts,
+  type ExpirePorts,
+  type SweepRun,
+} from '../lib/sweeps'
 import { registerDataExitSchedules } from '../setup'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -138,6 +146,31 @@ describe('expireRuns', () => {
     expect(ports.onError).toHaveBeenCalledWith(expect.any(Error), 'r1')
     expect(result).toEqual({ expired: 0, partsDeleted: 1, failed: 1 })
   })
+
+  it('characterizes scoped and subject export expiry including pending upload cleanup', async () => {
+    const removePendingUploads = jest.fn(async () => undefined)
+    const ports = expirePorts({
+      listExpired: jest.fn(async () => [
+        run('scope-run', { status: 'completed' }),
+        run('subject-run', { status: 'completed', organizationId: '22222222-2222-4222-8222-222222222222' }),
+      ]),
+      listLiveParts: jest.fn(async (runId: string) =>
+        runId === 'scope-run'
+          ? [{ id: 'sp1', storageKey: 'scope-k1' }]
+          : [{ id: 'subp1', storageKey: 'subject-k1' }],
+      ),
+      removePendingUploads,
+    })
+
+    const result = await expireRuns(ports, NOW)
+    expect(result).toEqual({ expired: 2, partsDeleted: 2, failed: 0 })
+    expect(ports.removeStored).toHaveBeenCalledWith({ tenantId: TENANT, organizationId: null }, 'scope-k1')
+    expect(ports.removeStored).toHaveBeenCalledWith(
+      { tenantId: TENANT, organizationId: '22222222-2222-4222-8222-222222222222' },
+      'subject-k1',
+    )
+    expect(removePendingUploads).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('registerDataExitSchedules', () => {
@@ -155,5 +188,27 @@ describe('registerDataExitSchedules', () => {
     const resolve = jest.fn()
     await expect(registerDataExitSchedules({ hasRegistration: () => false, resolve })).resolves.toBe(false)
     expect(resolve).not.toHaveBeenCalled()
+  })
+})
+
+describe('runErasureMaintenanceSweep', () => {
+  it('expires overdue approvals, scrubs 30-day abandoned incomplete runs, and purges expired reports', async () => {
+    const ports = {
+      expireOverdueApprovals: jest.fn(async () => 2),
+      scrubAbandonedIncompleteErasures: jest.fn(async () => 1),
+      purgeExpiredErasureReports: jest.fn(async () => 3),
+    }
+    const result = await runErasureMaintenanceSweep(ports, NOW)
+    expect(ports.expireOverdueApprovals).toHaveBeenCalledWith(NOW)
+    expect(ports.scrubAbandonedIncompleteErasures).toHaveBeenCalledWith(
+      new Date(NOW.getTime() - 30 * 86_400_000),
+      NOW,
+    )
+    expect(ports.purgeExpiredErasureReports).toHaveBeenCalledWith(NOW)
+    expect(result).toEqual({
+      approvalsExpired: 2,
+      incompleteScrubbed: 1,
+      reportsPurged: 3,
+    })
   })
 })

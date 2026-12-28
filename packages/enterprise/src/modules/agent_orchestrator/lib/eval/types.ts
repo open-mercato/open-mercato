@@ -18,7 +18,7 @@ export type Json = string | number | boolean | null | Json[] | { [key: string]: 
 export type ScorerRunView = {
   input: Json | null
   output: Json | null
-  resultKind: 'research' | 'proposal' | null
+  resultKind: 'research' | 'proposal' | 'artifact' | null
   /**
    * The agent's DECLARED type on this run (`agent_runs.agent_type`). Null for runs that
    * predate the declaration and for agents that never made one — an assertion narrowed
@@ -124,6 +124,8 @@ export type ScorerField =
       labelKey: string
       hintKey?: string
       required?: boolean
+      /** Longest value accepted on write, in UTF-16 code units; the form checks it before submitting. */
+      maxLength?: number
       /** Shown in the empty control — an EXAMPLE, not an instruction. */
       placeholderKey?: string
       /**
@@ -166,20 +168,11 @@ export type ScorerDefinition<TConfig = unknown> = {
   group: ScorerGroup
   kind: ScorerKind
   /**
-   * EVALUATION-time schema. MUST be at least as permissive as whatever the scorer
-   * previously accepted: a stored config that used to produce a real verdict must
-   * keep producing one. Parse failure here yields a SKIPPED result, which is
-   * excluded from aggregation — so tightening this schema can silently REMOVE an
-   * existing gate failure and flip `evalPassed` from false to true. Use `.catch()`
-   * for coercible fields rather than rejecting.
+   * The one config schema: a 422 at the write boundary, a SKIPPED verdict at
+   * evaluation time. A skip is excluded from aggregation, so tightening this schema
+   * removes a stored assertion that no longer parses from the gate.
    */
   configSchema: z.ZodType<TConfig>
-  /**
-   * Optional stricter schema applied only at the WRITE boundary (422). This is
-   * where range and shape constraints belong: rejecting there cannot move the
-   * verdict of an already-stored assertion.
-   */
-  writeConfigSchema?: z.ZodType<TConfig>
   fields: ReadonlyArray<ScorerField>
   /**
    * Derived from config, NOT a static flag: a comparison scorer configured with
@@ -197,6 +190,4 @@ export type ScorerDescriptor = {
   group: ScorerGroup
   kind: ScorerKind
   fields: ReadonlyArray<ScorerField>
-  deprecated?: boolean
-  deprecatedInFavourOf?: string
 }

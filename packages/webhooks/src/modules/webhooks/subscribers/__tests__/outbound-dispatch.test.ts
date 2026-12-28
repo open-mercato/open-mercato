@@ -21,8 +21,14 @@ jest.mock('@open-mercato/shared/modules/events', () => ({
   getDeclaredEvents: jest.fn(),
 }))
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 jest.mock('../../lib/delivery', () => ({
   createWebhookDelivery: jest.fn(),
+  emitWebhookDeliveryEnqueued: jest.fn(async () => undefined),
 }))
 jest.mock('../../lib/queue', () => ({
   enqueueWebhookDelivery: jest.fn(),
@@ -37,7 +43,7 @@ import { getDeclaredEvents } from '@open-mercato/shared/modules/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const dispatchLoggerError = createLogger('webhooks').error as jest.Mock
-import { createWebhookDelivery } from '../../lib/delivery'
+import { createWebhookDelivery, emitWebhookDeliveryEnqueued } from '../../lib/delivery'
 import { enqueueWebhookDelivery } from '../../lib/queue'
 import { isWebhookIntegrationEnabled } from '../../lib/integration-state'
 
@@ -56,6 +62,81 @@ function createDispatchEntityManagers() {
 
   return { rootEm, handlerEm, webhookEm }
 }
+
+describe('staff sign-in webhooks', () => {
+  const attemptId = 'fbcf2f20-e9af-463e-aaf2-5df93274fb41'
+  const tenantId = 'tenant'
+  const organizationId = 'org'
+  const payload = { tenantId, organizationId, attemptId }
+  const eventName = 'auth.login.success'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    jest.mocked(getDeclaredEvents).mockReturnValue([])
+  })
+
+  test('requires trusted organization scope before resolving subscriptions', async () => {
+    const resolve = jest.fn()
+    await handler(payload, { resolve, eventName, tenantId, organizationId: null })
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  test.each([{ tenantId: 'other-tenant' }, { organizationId: 'other-org' }])(
+    'rejects a sign-in attempt when its scope differs from the event context (%j)',
+    async (mismatch) => {
+      const resolve = jest.fn()
+      await handler({ ...payload, ...mismatch }, { resolve, eventName, tenantId, organizationId })
+      expect(resolve).not.toHaveBeenCalled()
+    },
+  )
+
+  test('reuses the same scoped delivery when a durable event is replayed', async () => {
+    const webhook = { id: 'webhook', tenantId, organizationId, subscribedEvents: [eventName] }
+    const transaction = { execute: jest.fn() }
+    const webhookEm = { transactional: async (work: (em: typeof transaction) => Promise<unknown>) => work(transaction) }
+    const em = { fork: () => ({ fork: () => webhookEm }) }
+    const context = { eventName, tenantId, organizationId, resolve: <Result,>() => em as unknown as Result }
+    const delivery = { id: 'delivery', tenantId, organizationId, status: 'pending' } as Awaited<ReturnType<typeof createWebhookDelivery>>
+    jest.mocked(getDeclaredEvents).mockReturnValue([])
+    jest.mocked(findWithDecryption).mockResolvedValue([webhook])
+    jest.mocked(isWebhookIntegrationEnabled).mockResolvedValue(true)
+    jest.mocked(createWebhookDelivery).mockResolvedValue(delivery)
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null).mockResolvedValueOnce({ ...delivery, status: 'sent' })
+
+    await handler(payload, context)
+    await handler(payload, context)
+
+    expect(createWebhookDelivery).toHaveBeenCalledTimes(1)
+    expect(createWebhookDelivery).toHaveBeenCalledWith(expect.objectContaining({ messageId: `msg_sign_in_${attemptId}`, emitEvent: false }))
+    expect(emitWebhookDeliveryEnqueued).toHaveBeenCalledTimes(1)
+    expect(emitWebhookDeliveryEnqueued).toHaveBeenCalledWith(delivery)
+    expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(1)
+    expect(enqueueWebhookDelivery).toHaveBeenCalledWith({ deliveryId: 'delivery', tenantId, organizationId })
+  })
+
+  test('does not emit webhooks.delivery.enqueued when the sign-in transaction rolls back (WHK-18)', async () => {
+    const webhook = { id: 'webhook', tenantId, organizationId, subscribedEvents: [eventName] }
+    const transaction = { execute: jest.fn() }
+    const webhookEm = {
+      transactional: async (work: (em: typeof transaction) => Promise<unknown>) => {
+        await work(transaction)
+        throw new Error('commit failed')
+      },
+    }
+    const em = { fork: () => ({ fork: () => webhookEm }) }
+    const context = { eventName, tenantId, organizationId, resolve: <Result,>() => em as unknown as Result }
+    jest.mocked(getDeclaredEvents).mockReturnValue([])
+    jest.mocked(findWithDecryption).mockResolvedValue([webhook])
+    jest.mocked(isWebhookIntegrationEnabled).mockResolvedValue(true)
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null)
+    jest.mocked(createWebhookDelivery).mockResolvedValueOnce({ id: 'delivery', tenantId, organizationId, status: 'pending' } as never)
+
+    await expect(handler(payload, context)).rejects.toThrow('Failed to queue a sign-in webhook delivery')
+
+    expect(emitWebhookDeliveryEnqueued).not.toHaveBeenCalled()
+    expect(enqueueWebhookDelivery).not.toHaveBeenCalled()
+  })
+})
 
 describe('webhooks outbound dispatch subscriber', () => {
   afterEach(() => {
@@ -93,6 +174,8 @@ describe('webhooks outbound dispatch subscriber', () => {
       },
       {
         eventName: 'catalog.product.deleted',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
         resolve: <T,>(name: string): T => {
           if (name === 'em') return rootEm as T
           throw new Error(`Unexpected dependency: ${name}`)
@@ -129,6 +212,7 @@ describe('webhooks outbound dispatch subscriber', () => {
       },
       {
         eventName: 'catalog.product.deleted',
+        tenantId: 'tenant-1',
         resolve: <T,>(name: string): T => {
           if (name === 'em') return rootEm as T
           throw new Error(`Unexpected dependency: ${name}`)
@@ -187,6 +271,8 @@ describe('webhooks outbound dispatch subscriber', () => {
       },
       {
         eventName: 'catalog.product.deleted',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
         resolve: <T,>(name: string): T => {
           if (name === 'em') return rootEm as T
           throw new Error(`Unexpected dependency: ${name}`)
@@ -234,6 +320,8 @@ describe('webhooks outbound dispatch subscriber', () => {
         { id: 'product-2', tenantId: 'tenant-1', organizationId: 'org-1' },
         {
           eventName: 'catalog.product.created',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
           resolve: <T,>(name: string): T => {
             if (name === 'em') return rootEm as T
             throw new Error(`Unexpected dependency: ${name}`)
@@ -259,9 +347,98 @@ describe('webhooks outbound dispatch subscriber', () => {
           err: expect.objectContaining({ message: 'Queue unavailable' }),
         }),
       )
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Queue unavailable' }),
+        expect.objectContaining({
+          module: 'webhooks',
+          code: 'webhooks.outbound_enqueue_failed',
+          attributes: expect.objectContaining({ webhookId: 'webhook-1', deliveryId: 'delivery-1' }),
+        }),
+      )
     } finally {
       dispatchLoggerError.mockClear()
     }
+  })
+
+  it('isolates cleanup flush failures during enqueue errors so sibling webhooks still dispatch (WHK-15)', async () => {
+    const webhookEm1 = { flush: jest.fn(async () => { throw new Error('db gone') }) }
+    const webhookEm2 = { flush: jest.fn(async () => undefined) }
+    const handlerEm = {
+      fork: jest.fn().mockReturnValueOnce(webhookEm1).mockReturnValueOnce(webhookEm2),
+    }
+    const rootEm = { fork: jest.fn(() => handlerEm) }
+
+    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+      { id: 'webhook-1', organizationId: 'org-1', tenantId: 'tenant-1', subscribedEvents: ['catalog.product.created'] },
+      { id: 'webhook-2', organizationId: 'org-1', tenantId: 'tenant-1', subscribedEvents: ['catalog.product.created'] },
+    ])
+    ;(isWebhookIntegrationEnabled as jest.Mock).mockResolvedValue(true)
+    ;(createWebhookDelivery as jest.Mock)
+      .mockResolvedValueOnce({ id: 'delivery-1', tenantId: 'tenant-1', organizationId: 'org-1' })
+      .mockResolvedValueOnce({ id: 'delivery-2', tenantId: 'tenant-1', organizationId: 'org-1' })
+    ;(enqueueWebhookDelivery as jest.Mock)
+      .mockRejectedValueOnce(new Error('Queue down for 1'))
+      .mockResolvedValueOnce('job-2')
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({ id: 'delivery-1', status: 'pending' })
+
+    await expect(handler(
+      { id: 'product-3', tenantId: 'tenant-1', organizationId: 'org-1' },
+      {
+        eventName: 'catalog.product.created',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        resolve: <T,>(name: string): T => {
+          if (name === 'em') return rootEm as T
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+    )).resolves.toBeUndefined()
+
+    expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'db gone' }),
+      expect.objectContaining({ code: 'webhooks.outbound_enqueue_cleanup_failed' }),
+    )
+  })
+
+  it('checks integration state sequentially across distinct organizations before concurrent webhook dispatch (WHK-18)', async () => {
+    const { rootEm } = createDispatchEntityManagers()
+    let activeChecks = 0
+    let maxConcurrentChecks = 0
+
+    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+      { id: 'w-1', organizationId: 'org-1', tenantId: 'tenant-1', subscribedEvents: ['catalog.product.created'] },
+      { id: 'w-2', organizationId: 'org-2', tenantId: 'tenant-1', subscribedEvents: ['catalog.product.created'] },
+    ])
+    ;(isWebhookIntegrationEnabled as jest.Mock).mockImplementation(async () => {
+      activeChecks += 1
+      maxConcurrentChecks = Math.max(maxConcurrentChecks, activeChecks)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      activeChecks -= 1
+      return true
+    })
+    ;(createWebhookDelivery as jest.Mock).mockImplementation(async ({ webhook }) => ({
+      id: `d-${webhook.id}`,
+      tenantId: webhook.tenantId,
+      organizationId: webhook.organizationId,
+    }))
+    ;(enqueueWebhookDelivery as jest.Mock).mockResolvedValue('job-ok')
+
+    await handler(
+      { id: 'p-multi', tenantId: 'tenant-1' },
+      {
+        eventName: 'catalog.product.created',
+        tenantId: 'tenant-1',
+        resolve: <T,>(name: string): T => {
+          if (name === 'em') return rootEm as T
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+    )
+
+    expect(isWebhookIntegrationEnabled).toHaveBeenCalledTimes(2)
+    expect(maxConcurrentChecks).toBe(1)
+    expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(2)
   })
 
   it('does not crash when the event bus provides only ctx.resolve', async () => {
@@ -283,6 +460,8 @@ describe('webhooks outbound dispatch subscriber', () => {
       },
       {
         eventName: 'catalog.product.updated',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
         resolve: <T,>(name: string): T => {
           if (name === 'em') return em as T
           throw new Error(`Unexpected dependency: ${name}`)
@@ -337,6 +516,88 @@ describe('webhooks outbound dispatch subscriber', () => {
     expect(findWithDecryption).not.toHaveBeenCalled()
   })
 
+  it('trusted scope (#2440): forwards ctx.tenantId/organizationId to the webhook lookup, not the payload copy', async () => {
+    const { rootEm } = createDispatchEntityManagers()
+    ;(findWithDecryption as jest.Mock).mockResolvedValue([])
+
+    await handler(
+      // Payload carries a different tenant than the trusted context — if the fix ever
+      // regressed to reading payload again, this would scope the lookup to tenant-forged.
+      { id: 'product-1', tenantId: 'tenant-forged', organizationId: 'org-forged' },
+      {
+        eventName: 'catalog.product.deleted',
+        tenantId: 'tenant-trusted',
+        organizationId: 'org-trusted',
+        resolve: <T,>(name: string): T => {
+          if (name === 'em') return rootEm as T
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+    )
+
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ tenantId: 'tenant-trusted', organizationId: 'org-trusted' }),
+      expect.anything(),
+      { tenantId: 'tenant-trusted', organizationId: 'org-trusted' },
+    )
+  })
+
+  it('trusted scope (#2440): ignores payload-provided tenantId/organizationId when trusted scope is omitted', async () => {
+    dispatchLoggerError.mockClear()
+    const warn = (createLogger('webhooks').warn as jest.Mock)
+    warn.mockClear()
+
+    await handler(
+      { id: 'product-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      {
+        eventName: 'catalog.product.deleted',
+        // No tenantId/organizationId on ctx: the event bus did not supply trusted scope
+        // for this emission (e.g. an emitter that forgot to pass EmitOptions.tenantId).
+        resolve: <T,>(_name: string): T => { throw new Error('should not be called') },
+      },
+    )
+
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith(
+      'Skipping outbound webhook dispatch: event carries a payload tenantId but no trusted scope',
+      expect.objectContaining({ eventId: 'catalog.product.deleted' }),
+    )
+  })
+
+  it('withholds dispatch when the trusted context contains a blank organization', async () => {
+    const { rootEm } = createDispatchEntityManagers()
+    const resolve = jest.fn(<T,>(): T => rootEm as T)
+    const context = {
+      eventName: 'catalog.product.deleted',
+      tenantId: 'tenant-1',
+      organizationId: '   ',
+      resolve,
+    }
+
+    await handler({ id: 'product-1' }, context)
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(findWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('trusted scope (#2440): skips silently when neither trusted scope nor a payload tenantId is present', async () => {
+    const warn = (createLogger('webhooks').warn as jest.Mock)
+    warn.mockClear()
+
+    await handler(
+      { id: 'product-1' },
+      {
+        eventName: 'catalog.product.deleted',
+        resolve: <T,>(_name: string): T => { throw new Error('should not be called') },
+      },
+    )
+
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(warn).not.toHaveBeenCalled()
+  })
+
   it('skips processing for internal query_index events', async () => {
     ;(findWithDecryption as jest.Mock).mockResolvedValue([])
 
@@ -344,6 +605,8 @@ describe('webhooks outbound dispatch subscriber', () => {
       { id: 'record-1', tenantId: 'tenant-1', organizationId: 'org-1' },
       {
         eventName: 'query_index.coverage.refresh',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
         resolve: <T,>(_name: string): T => { throw new Error('should not be called') },
       },
     )).resolves.toBeUndefined()

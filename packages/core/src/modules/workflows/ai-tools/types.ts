@@ -11,6 +11,7 @@
  */
 import type { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
+import type { AiToolLoadBeforeSingleRecord } from '@open-mercato/shared/lib/ai/tool-types'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { DefinitionValidationIssue } from '../lib/definition-error-body'
 
@@ -34,6 +35,10 @@ export interface WorkflowsAiToolDefinition<TInput = unknown, TOutput = unknown> 
   tags?: string[]
   isMutation?: boolean
   isDestructive?: boolean | ((input: TInput) => boolean)
+  loadBeforeRecord?: (
+    input: TInput,
+    context: WorkflowsToolContext,
+  ) => Promise<AiToolLoadBeforeSingleRecord | null>
   handler: (input: TInput, context: WorkflowsToolContext) => Promise<TOutput>
 }
 
@@ -62,6 +67,7 @@ export function failure(...issues: DefinitionValidationIssue[]): WorkflowsToolEn
 }
 
 export interface WorkflowsToolScope {
+  isSuperAdmin?: boolean
   tenantId: string
   organizationId: string | null
 }
@@ -72,8 +78,8 @@ export interface WorkflowsToolScope {
  * tool refuses rather than reading across tenants.
  */
 export function resolveScope(ctx: WorkflowsToolContext): WorkflowsToolScope | null {
-  if (!ctx.tenantId) return null
-  return { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+  if (!ctx.tenantId || (!ctx.organizationId && !ctx.isSuperAdmin)) return null
+  return { tenantId: ctx.tenantId, organizationId: ctx.organizationId, isSuperAdmin: ctx.isSuperAdmin }
 }
 
 export const MISSING_TENANT_ISSUE = issue(
@@ -113,5 +119,6 @@ export function featureRefusal(missing: readonly string[]): WorkflowsToolEnvelop
  * caller's scope spans every organization.
  */
 export function organizationWhere(scope: WorkflowsToolScope): Record<string, unknown> {
-  return scope.organizationId ? { organizationId: scope.organizationId } : {}
+  if (scope.organizationId) return { organizationId: scope.organizationId }
+  return scope.isSuperAdmin ? {} : { organizationId: { $in: [] } }
 }

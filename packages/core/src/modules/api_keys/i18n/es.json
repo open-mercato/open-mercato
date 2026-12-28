@@ -9,6 +9,7 @@
   "api_keys.errors.organizationOutOfScope": "Organización fuera del ámbito",
   "api_keys.errors.roleNotFound": "Rol {identifier} no encontrado",
   "api_keys.errors.roleWrongTenant": "El rol {role} pertenece a otro inquilino",
+  "api_keys.errors.tenantMustMatchCreator": "Una clave API debe pertenecer al inquilino de tu cuenta. Cambia a una cuenta de ese inquilino para crear una clave utilizable.",
   "api_keys.errors.tenantRequired": "Se requiere contexto de inquilino",
   "api_keys.form.description": "Descripción",
   "api_keys.form.descriptionHint": "Nota opcional para ayudar al equipo a entender dónde se usa esta clave.",

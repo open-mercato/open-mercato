@@ -8,7 +8,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { formatBytes, formatNumber } from './format'
-import type { DataExitEstimate } from './types'
+import type { DataExitEstimate, DataExitProfileUi } from './types'
 
 export type DryRunRequest = {
   tenantId?: string
@@ -16,6 +16,7 @@ export type DryRunRequest = {
   moduleIds: string[] | null
   includeFiles: boolean
   partSizeBytes: number
+  profile?: DataExitProfileUi
 }
 
 export function DryRunCard({ request, ready }: { request: DryRunRequest; ready: boolean }) {
@@ -110,6 +111,49 @@ export function DryRunCard({ request, ready }: { request: DryRunRequest; ready: 
       ) : null}
       {estimate && estimate.modules.some((entry) => !entry.exact) ? (
         <p className="text-xs text-muted-foreground">{t('data_exit.form.dryRun.approximate', '~ marks modules whose count took too long; their numbers are not exact.')}</p>
+      ) : null}
+      {estimate?.profile === 'gdpr_return' ? (
+        <div className="flex flex-col gap-2" data-testid="data-exit-dry-run-gdpr-summary">
+          <p className="text-xs text-muted-foreground">
+            {t(
+              'data_exit.form.dryRun.gdprSummary',
+              'GDPR tenant return: {exemptions} policy exemption(s) · {externalSources} external object source(s) · {unresolved} unresolved source(s)',
+              {
+                exemptions: formatNumber(estimate.policyExemptions?.length ?? 0),
+                externalSources: formatNumber(estimate.externalObjectSources?.length ?? 0),
+                unresolved: formatNumber(estimate.unresolvedSources?.length ?? 0),
+              },
+            )}
+          </p>
+          {(estimate.unresolvedSources?.length ?? 0) > 0 ? (
+            <Alert status="warning" size="sm" data-testid="data-exit-dry-run-unresolved">
+              <AlertDescription>
+                <div className="flex flex-col gap-1">
+                  <span>
+                    {t(
+                      'data_exit.form.dryRun.gdprIncompleteNotice',
+                      'Missing projections or unavailable required sources will mark this GDPR tenant return incomplete:',
+                    )}
+                  </span>
+                  <ul className="list-disc pl-5 text-xs">
+                    {estimate.unresolvedSources!.slice(0, 10).map((entry) => (
+                      <li key={`${entry.kind}:${entry.moduleId}:${entry.target}:${entry.reason}`}>
+                        {entry.moduleId} · {entry.target} ({entry.reason})
+                      </li>
+                    ))}
+                    {estimate.unresolvedSources!.length > 10 ? (
+                      <li>
+                        {t('data_exit.form.dryRun.gdprUnresolvedMore', '+ {count} more unresolved source(s)', {
+                          count: formatNumber(estimate.unresolvedSources!.length - 10),
+                        })}
+                      </li>
+                    ) : null}
+                  </ul>
+                </div>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+        </div>
       ) : null}
     </div>
   )

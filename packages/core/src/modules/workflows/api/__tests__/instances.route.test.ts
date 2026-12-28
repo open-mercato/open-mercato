@@ -15,6 +15,8 @@ import { POST as retryInstance } from '../instances/[id]/retry/route'
 import { GET as getInstanceEvents } from '../instances/[id]/events/route'
 import { WorkflowInstance, WorkflowDefinition, WorkflowEvent } from '../../data/entities'
 import * as workflowExecutor from '../../lib/workflow-executor'
+import { interpolateVariables } from '../../lib/activity-executor'
+import { resolveTaskAssignment } from '../../lib/task-resolution'
 import {
   expectListHandlerOmitsOrganizationForWildcardScope,
   expectListHandlerScopesToFilterIds,
@@ -77,7 +79,7 @@ describe('Workflow Instances API', () => {
   const testTenantId = 'test-tenant-id'
   const testOrgId = 'test-org-id'
   const testUserId = 'test-user-id'
-  const testInstanceId = 'test-instance-id'
+  const testInstanceId = '12222222-2222-4222-8222-222222222220'
   const testDefinitionId = 'test-definition-id'
 
   beforeEach(() => {
@@ -98,8 +100,7 @@ describe('Workflow Instances API', () => {
       findAndCount: jest.fn(),
       count: jest.fn(),
       create: jest.fn(),
-      persist: jest.fn(function persist(this: any) { return this }),
-      flush: jest.fn(),
+      nativeUpdate: jest.fn().mockResolvedValue(1),
       persist: jest.fn(function persist(this: any) { return this }),
       flush: jest.fn(),
       refresh: jest.fn(),
@@ -109,6 +110,7 @@ describe('Workflow Instances API', () => {
     mockContainer = {
       dispose: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn((name: string) => {
+        if (name === 'workflowExecutor') return workflowExecutor
         if (name === 'em') return mockEm
         if (name === 'authContext') return mockAuthContext
         if (name === 'rbacService') return mockRbacService
@@ -537,6 +539,7 @@ describe('Workflow Instances API', () => {
         const caller = createContainer()
         caller.register({
           em: asValue(em),
+          workflowExecutor: asValue(workflowExecutor),
           rbacService: asValue(mockRbacService),
           resource: asFunction(() => ({})).scoped().disposer(index === 0 ? requestDisposed : backgroundDisposed),
         })
@@ -805,6 +808,12 @@ describe('Workflow Instances API', () => {
         }),
         mockContainer,
       )
+      const startedOptions = (workflowExecutor.startWorkflow as jest.Mock).mock.calls[0][1]
+      const instance = { ...mockInstance, metadata: startedOptions.metadata }
+      const assignment = resolveTaskAssignment({
+        assignedTo: '{{workflow.initiatedBy}}', assignedToRoles: ['reviewers'],
+      }, (value) => interpolateVariables(value, { initiatedBy: 'spoofed-user' }, instance))
+      expect(assignment).toMatchObject({ assignedTo: testUserId, assignedToRoles: ['reviewers'], fellBackToRoles: false })
     })
 
     test('should ignore client-supplied initiatedBy metadata', async () => {
@@ -846,6 +855,67 @@ describe('Workflow Instances API', () => {
       )
     })
 
+    test('should strip reserved sub-workflow parent labels from client metadata while keeping custom labels (#13906)', async () => {
+      (workflowExecutor.startWorkflow as jest.Mock).mockResolvedValue(mockInstance);
+      (workflowExecutor.executeWorkflow as jest.Mock).mockResolvedValue(mockExecutionResult)
+
+      const request = new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({
+          workflowId: 'checkout',
+          initialContext: { approved: true },
+          metadata: {
+            entityType: 'order',
+            labels: {
+              parentInstanceId: '00000000-0000-4000-8000-000000000010',
+              parentStepId: 'approval',
+              parentStepInstanceId: '00000000-0000-4000-8000-000000000011',
+              customTag: 'keep-me',
+            },
+          },
+        }),
+      })
+
+      const response = await startInstance(request)
+      expect(response.status).toBe(201)
+
+      const startedOptions = (workflowExecutor.startWorkflow as jest.Mock).mock.calls[0][1]
+      expect(startedOptions.metadata).toEqual({
+        entityType: 'order',
+        labels: { customTag: 'keep-me' },
+        initiatedBy: testUserId,
+      })
+    })
+
+    test('should omit metadata.labels when client only sends reserved sub-workflow parent labels (#13906)', async () => {
+      (workflowExecutor.startWorkflow as jest.Mock).mockResolvedValue(mockInstance);
+      (workflowExecutor.executeWorkflow as jest.Mock).mockResolvedValue(mockExecutionResult)
+
+      const request = new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({
+          workflowId: 'checkout',
+          initialContext: { approved: true },
+          metadata: {
+            labels: {
+              parentInstanceId: '00000000-0000-4000-8000-000000000010',
+              parentStepId: 'approval',
+              parentStepInstanceId: '00000000-0000-4000-8000-000000000011',
+            },
+          },
+        }),
+      })
+
+      const response = await startInstance(request)
+      expect(response.status).toBe(201)
+
+      const startedOptions = (workflowExecutor.startWorkflow as jest.Mock).mock.calls[0][1]
+      expect(startedOptions.metadata).toEqual({
+        initiatedBy: testUserId,
+      })
+      expect(startedOptions.metadata).not.toHaveProperty('labels')
+    })
+
     test('should require create permission', async () => {
       mockRbacService.userHasAllFeatures.mockResolvedValue(false)
 
@@ -881,6 +951,52 @@ describe('Workflow Instances API', () => {
       expect(response.status).toBe(400)
       expect(data.error).toBe('Validation failed')
       expect(data.details).toBeDefined()
+    })
+
+    test('uses the injected executor error type for a refused start', async () => {
+      // The app container and route can be bundled separately.
+      class InjectedExecutionError extends Error {
+        readonly code = 'START_PRE_CONDITIONS_FAILED'
+        readonly details = {
+          workflowId: 'checkout',
+          errors: [{ ruleId: 'check-stock', code: 'RULE_NOT_FOUND', message: 'Rule missing' }],
+          validatedRules: [],
+          internal: 'not public',
+        }
+      }
+      const error = new InjectedExecutionError('Cannot start workflow')
+      mockContainer.resolve.mockReturnValueOnce({
+        WorkflowExecutionError: InjectedExecutionError,
+        startOrReuseWorkflow: jest.fn().mockRejectedValue(error),
+      })
+
+      const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout' }),
+      }))
+
+      expect(response.status).toBe(422)
+      expect(await response.json()).toEqual({
+        error: 'Cannot start workflow',
+        code: 'START_PRE_CONDITIONS_FAILED',
+        details: { workflowId: 'checkout', errors: error.details.errors, validatedRules: [] },
+      })
+    })
+
+    test('does not expose errors merely sharing an executor error name and code', async () => {
+      const error = Object.assign(new Error('Internal failure'), {
+        name: 'WorkflowExecutionError',
+        code: 'DEFINITION_NOT_FOUND',
+      })
+      jest.mocked(workflowExecutor.startOrReuseWorkflow).mockRejectedValueOnce(error)
+
+      const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout' }),
+      }))
+
+      expect(response.status).toBe(500)
+      expect(await response.json()).toEqual({ error: 'Failed to start workflow' })
     })
 
     test('should handle workflow definition not found', async () => {
@@ -1000,7 +1116,7 @@ describe('Workflow Instances API', () => {
           id: testInstanceId,
           tenantId: testTenantId,
           organizationId: { $in: [testOrgId] },
-        })
+        }), undefined
       )
     })
 
@@ -1024,7 +1140,7 @@ describe('Workflow Instances API', () => {
         expect.objectContaining({
           tenantId: testTenantId,
           organizationId: { $in: [testOrgId] },
-        })
+        }), undefined
       )
     })
 
@@ -1151,7 +1267,7 @@ describe('Workflow Instances API', () => {
 
       expect(response.status).toBe(400)
       expect(await response.json()).toEqual({
-        error: 'Cannot cancel workflow in COMPLETED status. Only RUNNING or PAUSED workflows can be cancelled.',
+        error: 'Cannot cancel workflow in COMPLETED status. Only RUNNING, PAUSED, WAITING_FOR_ACTIVITIES or FORKED workflows can be cancelled.',
       })
       expect(mockEm.refresh).not.toHaveBeenCalled()
     })
@@ -1221,7 +1337,7 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.retryCount).toBe(1)
       expect(mockInstance.errorMessage).toBeNull()
       expect(mockEm.flush).toHaveBeenCalled()
-      expect(workflowExecutor.executeWorkflow).toHaveBeenCalledWith(mockEm, mockContainer, testInstanceId)
+      expect(workflowExecutor.executeWorkflow).toHaveBeenCalledWith(mockEm, mockContainer, testInstanceId, { userId: testUserId })
     })
 
     test('should require retry permission', async () => {
@@ -1354,7 +1470,12 @@ describe('Workflow Instances API', () => {
         updatedAt: new Date(),
       }
 
-      mockEm.findOne.mockResolvedValue(mockInstance);
+      mockEm.findOne.mockResolvedValue(mockInstance)
+      mockEm.nativeUpdate.mockImplementation(async (_entity: unknown, where: { status: string }, update: object) => {
+        if (where.status !== mockInstance.status) return 0
+        Object.assign(mockInstance, update)
+        return 1
+      });
       (workflowExecutor.executeWorkflow as jest.Mock).mockRejectedValue(
         new workflowExecutor.WorkflowExecutionError('Retry execution failed', 'EXECUTION_ERROR'),
       )
@@ -1367,7 +1488,110 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.status).toBe('FAILED')
       expect(mockInstance.errorMessage).toBe(originalError)
       expect(mockInstance.errorDetails).toBe(originalDetails)
-      expect(mockEm.flush).toHaveBeenCalledTimes(2)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
+      expect(mockEm.flush).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenLastCalledWith(
+        WorkflowInstance,
+        expect.objectContaining({
+          id: testInstanceId,
+          tenantId: testTenantId,
+          organizationId: testOrgId,
+          status: 'RUNNING',
+          deletedAt: null,
+          retryCount: 2,
+        }),
+        expect.objectContaining({
+          status: 'FAILED',
+          errorMessage: originalError,
+          errorDetails: originalDetails,
+        }),
+      )
+    })
+
+    test('surfaces original executionError even if the fallback revert write fails (#13993)', async () => {
+      const mockInstance = {
+        id: testInstanceId,
+        status: 'FAILED',
+        retryCount: 0,
+        waitVersion: 1,
+        deletedAt: null,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        errorMessage: 'Original error',
+        errorDetails: { step: 'payment' },
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockResolvedValue(mockInstance)
+      mockEm.nativeUpdate.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('db connection dropped'))
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockRejectedValue(
+        new workflowExecutor.WorkflowExecutionError('Definition disabled', 'DEFINITION_DISABLED'),
+      )
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, {
+        method: 'POST',
+      })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+      const data = await response.json()
+
+      expect(response.status).toBe(400)
+      expect(data.error).toBe('Definition disabled')
+    })
+
+    test('does not resurrect a concurrently CANCELLED run when execution throws (#13993)', async () => {
+      const mockInstance = {
+        id: testInstanceId,
+        status: 'FAILED',
+        retryCount: 0,
+        waitVersion: 1,
+        deletedAt: null,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        errorMessage: 'Original error',
+        errorDetails: { step: 'payment' },
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockResolvedValue(mockInstance)
+      // 1st nativeUpdate claims FAILED -> RUNNING; 2nd (revert) matches 0 rows because run was CANCELLED.
+      mockEm.nativeUpdate.mockResolvedValueOnce(1).mockResolvedValueOnce(0)
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockRejectedValue(
+        new workflowExecutor.WorkflowExecutionError('Cannot execute cancelled workflow', 'WORKFLOW_CANCELLED'),
+      )
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, {
+        method: 'POST',
+      })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+
+      expect(response.status).toBe(400)
+      expect(mockInstance.status).toBe('RUNNING')
+      expect(mockEm.flush).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
+    })
+
+    test('a refreshed instance cannot redirect a failed retry rollback to a later attempt', async () => {
+      const instance = {
+        id: testInstanceId, tenantId: testTenantId, organizationId: testOrgId,
+        status: 'FAILED', retryCount: 0, waitVersion: 1, deletedAt: null,
+      }
+      mockEm.findOne.mockResolvedValue(instance)
+      mockEm.nativeUpdate.mockResolvedValueOnce(1).mockResolvedValueOnce(0)
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockImplementationOnce(async () => {
+        // The execution manager has observed the next caller's new invocation.
+        instance.retryCount = 2
+        throw new workflowExecutor.WorkflowExecutionError('First attempt failed', 'EXECUTION_ERROR')
+      })
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+
+      expect(response.status).toBe(400)
+      expect(mockEm.nativeUpdate).toHaveBeenLastCalledWith(
+        WorkflowInstance,
+        expect.objectContaining({ status: 'RUNNING', retryCount: 1 }),
+        expect.objectContaining({ status: 'FAILED' }),
+      )
+      expect(instance.status).toBe('RUNNING')
+      expect(instance.retryCount).toBe(2)
     })
 
     test('409s with the holder while a newer run holds the business key open', async () => {
@@ -1396,6 +1620,64 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.retryCount).toBe(1)
       expect(mockEm.flush).not.toHaveBeenCalled()
       expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
+    })
+
+    test('returns 409 WORKFLOW_INSTANCE_STATUS_CHANGED when a parallel retry already claimed the FAILED run (#13993)', async () => {
+      const row = {
+        id: testInstanceId,
+        status: 'FAILED',
+        retryCount: 0,
+        waitVersion: 1,
+        deletedAt: null,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        errorMessage: 'Transient error',
+        errorDetails: null,
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockImplementation(async () => ({ ...row }))
+      mockEm.nativeUpdate.mockImplementation(
+        async (_entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+          const matches = Object.entries(where).every(([key, value]) => (row as Record<string, unknown>)[key] === value)
+          if (!matches) return 0
+          row.status = String(data.status)
+          row.waitVersion += 1
+          return 1
+        },
+      )
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockResolvedValue({
+        status: 'COMPLETED',
+        currentStep: 'end',
+        context: {},
+        events: [],
+        executionTime: 1,
+      })
+
+      const responses = await Promise.all([
+        retryInstance(
+          new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' }),
+          { params: Promise.resolve({ id: testInstanceId }) },
+        ),
+        retryInstance(
+          new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' }),
+          { params: Promise.resolve({ id: testInstanceId }) },
+        ),
+        retryInstance(
+          new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' }),
+          { params: Promise.resolve({ id: testInstanceId }) },
+        ),
+      ])
+
+      const statuses = responses.map((res) => res.status).sort()
+      expect(statuses).toEqual([200, 409, 409])
+      expect(workflowExecutor.executeWorkflow).toHaveBeenCalledTimes(1)
+
+      const rejected = responses.filter((res) => res.status === 409)
+      for (const res of rejected) {
+        const body = await res.json()
+        expect(body.code).toBe('WORKFLOW_INSTANCE_STATUS_CHANGED')
+        expect(body.error).toBeTruthy()
+      }
     })
   })
 
@@ -1512,7 +1794,7 @@ describe('Workflow Instances API', () => {
         expect.objectContaining({
           tenantId: testTenantId,
           organizationId: { $in: [testOrgId] },
-        })
+        }), undefined
       )
 
       // Verify events query uses tenant context

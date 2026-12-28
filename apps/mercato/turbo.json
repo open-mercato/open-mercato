@@ -5,7 +5,7 @@
     "build": {
       "cache": true,
       "inputs": ["$TURBO_DEFAULT$", ".mercato/generated/**"],
-      "outputs": [".mercato/next/**", "!.mercato/next/cache/**"]
+      "outputs": [".mercato/next/**", "!.mercato/next/cache/**", "!.mercato/next/dev/**"]
     }
   }
 }

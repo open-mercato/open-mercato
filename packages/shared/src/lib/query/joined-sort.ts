@@ -1,9 +1,9 @@
 import { sql, type RawBuilder } from 'kysely'
 import type { Sort } from './types'
 import {
-  buildCorrelatedJoinChain,
   buildJoinChain,
-  type CorrelatedJoinChainOptions,
+  buildScopedJoinChain,
+  type JoinChainOptions,
   type ResolvedJoin,
 } from './join-utils'
 
@@ -77,11 +77,11 @@ export async function resolveJoinedSorts(
  */
 export async function buildJoinedSortExpressions(
   joinedSorts: ReadonlyMap<string, JoinedSort>,
-  options: CorrelatedJoinChainOptions,
+  options: JoinChainOptions,
 ): Promise<Map<string, RawBuilder<unknown>>> {
   const expressions = new Map<string, RawBuilder<unknown>>()
   for (const [field, joined] of joinedSorts) {
-    const sub = (await buildCorrelatedJoinChain(joined.chain, options))
+    const sub = (await buildScopedJoinChain(joined.chain, options))
       .select(sql.ref(`${joined.alias}.${joined.column}`).as('sort_value'))
       .limit(1)
     // Kysely parenthesizes a subquery embedded in raw SQL.

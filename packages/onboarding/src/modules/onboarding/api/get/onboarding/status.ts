@@ -15,6 +15,7 @@ import {
 import { isPreparationClaimActive } from '@open-mercato/onboarding/modules/onboarding/lib/preparation-claim'
 import { isProvisioningLeaseActive } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { ONBOARDING_STATUS_COOKIE, resolveAuthorizedOnboardingRequestId } from '../../../lib/status-authorization'
 
 const logger = createLogger('onboarding').child({ component: 'status' })
 
@@ -24,8 +25,6 @@ export const metadata = {
     requireAuth: false,
   },
 }
-
-const ONBOARDING_LOGIN_TENANT_COOKIE = 'om_login_tenant'
 
 const onboardingStatusQuerySchema = z.object({
   tenantId: z.string().uuid(),
@@ -65,8 +64,9 @@ async function handleGet(req: Request) {
   }
 
   const requestedTenantId = parsed.data.tenantId
-  const loginTenantCookie = readCookie(req, ONBOARDING_LOGIN_TENANT_COOKIE)
-  if (!loginTenantCookie || loginTenantCookie !== requestedTenantId) {
+  const statusCookie = readCookie(req, ONBOARDING_STATUS_COOKIE)
+  const requestId = statusCookie ? resolveAuthorizedOnboardingRequestId(statusCookie, requestedTenantId) : null
+  if (!requestId) {
     return NextResponse.json({ ok: false, error: 'Not authorized for this tenant.' }, { status: 403 })
   }
 
@@ -84,12 +84,8 @@ async function handleGet(req: Request) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const service = new OnboardingService(em)
-  const request = await service.findLatestByTenantId(requestedTenantId)
-  if (!request) {
-    return NextResponse.json({ ok: false, error: 'Onboarding request not found.' }, { status: 404 })
-  }
-
-  if (request.tenantId !== requestedTenantId || !await hasPersistedWorkspace(em, request)) {
+  const request = await service.findById(requestId)
+  if (!request || request.tenantId !== requestedTenantId || !await hasPersistedWorkspace(em, request)) {
     return NextResponse.json({ ok: false, error: 'Onboarding request not found.' }, { status: 404 })
   }
   return runOnboardingTenant(request.tenantId!, async (container) => {
@@ -175,7 +171,7 @@ const onboardingStatusErrorSchema = z.object({
 
 const onboardingStatusDoc: OpenApiMethodDoc = {
   summary: 'Get onboarding preparation status',
-  description: 'Resolves whether a tenant workspace finished deferred onboarding preparation and can be opened.',
+  description: 'Resolves whether a verified onboarding request has finished preparing its workspace. Requires the status cookie issued by verification.',
   tags: [onboardingTag],
   query: onboardingStatusQuerySchema,
   responses: [

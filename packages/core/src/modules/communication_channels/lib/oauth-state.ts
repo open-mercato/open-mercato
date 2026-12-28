@@ -89,6 +89,10 @@ export interface OAuthStatePayload {
   providerKey: string
   /** Where to redirect on success. Defaults to the profile page in the route. */
   returnUrl?: string
+  /** Optional channel id bound server-side for reconnect flows. */
+  reconnectChannelId?: string
+  /** Optional expected provider subject bound server-side for reconnect flows. */
+  expectedSubject?: string
   /** Wall-clock expiry (ms since epoch). */
   expiresAt: number
   /** Provider-specific extras (PKCE code_verifier, scopes, login_hint, …). */
@@ -276,6 +280,8 @@ export function createOAuthState(params: {
   organizationId?: string | null
   providerKey: string
   returnUrl?: string
+  reconnectChannelId?: string
+  expectedSubject?: string
   extra?: Record<string, unknown>
 }): { payload: OAuthStatePayload; cookie: string; stateParam: string } {
   const state = crypto.randomBytes(32).toString('base64url')
@@ -288,6 +294,8 @@ export function createOAuthState(params: {
     organizationId: params.organizationId ?? null,
     providerKey: params.providerKey,
     returnUrl: params.returnUrl,
+    ...(params.reconnectChannelId ? { reconnectChannelId: params.reconnectChannelId } : {}),
+    ...(params.expectedSubject ? { expectedSubject: params.expectedSubject } : {}),
     extra: params.extra,
     expiresAt: Date.now() + COMMUNICATION_CHANNELS_OAUTH_STATE_TTL_MS,
   }

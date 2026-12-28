@@ -90,7 +90,7 @@ describe('@open-mercato/enterprise-backup-storage-cloudflare-r2', () => {
     process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS = prevBackups
   })
 
-  it('builds jurisdiction-aware endpoints and includes endpointHost in fingerprint', () => {
+  it('builds jurisdiction-aware endpoints and includes endpointHost in fingerprint', async () => {
     const base = {
       accountId: 'Acct123',
       bucket: 'om-backups',
@@ -108,6 +108,13 @@ describe('@open-mercato/enterprise-backup-storage-cloudflare-r2', () => {
       endpoint: 'https://r2-proxy.internal:8443',
     })
     expect(fpDefault).not.toBe(fpOverride)
+    const settings = { ...base, jurisdiction: 'eu' as const }
+    const driver = await cloudflareR2BackupStorageDriver.create(settings, {
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+    })
+    const descriptor = cloudflareR2BackupStorageDriver.resolveStaticDescriptor!(settings)
+    expect(descriptor).toEqual(driver.descriptor)
+    expect(descriptor.fingerprint).toBe(computeCloudflareR2Fingerprint(settings))
   })
 
   it('reads env vars cleanly and enforces enterprise gate', () => {

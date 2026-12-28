@@ -3,6 +3,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { secretEqual } from '@open-mercato/shared/lib/auth/secretCompare'
 import { MAINTENANCE_MODE_ERROR_CODE, type MaintenanceProcessKind } from '@open-mercato/shared/lib/maintenance/types'
 import type { RequestGate, RequestGateContext, RequestGateDecision } from '@open-mercato/shared/lib/runtime/request-gate'
+import { readBoundedRequestBody } from '@open-mercato/shared/lib/webhooks/body'
 import type { WorkerGate, WorkerGateInfo } from '@open-mercato/shared/lib/runtime/worker-gate'
 import { resolveMaintenanceConfig, type MaintenanceConfig } from './config'
 import { createInitialState, type MaintenanceProcessRecord, type MaintenanceStateV1 } from './state'
@@ -26,6 +27,7 @@ export const MAINTENANCE_STATUS_PATH = '/api/maintenance/status'
 const DOMAIN_RESOLVE_PATH = '/api/customer_accounts/domain-resolve'
 const BYPASS_ATTEMPT_WINDOW_MS = 60_000
 const BYPASS_ATTEMPT_LIMIT = 10
+const BYPASS_FORM_MAX_BYTES = 4096
 const BYPASS_ATTEMPT_KEYS_MAX = 10_000
 
 export type DecisionStateSource = 'store' | 'env' | 'sticky' | 'failsafe'
@@ -266,8 +268,7 @@ async function readBypassFormToken(request: Request | undefined): Promise<string
   const contentType = request.headers.get('content-type') ?? ''
   if (!contentType.toLowerCase().startsWith('application/x-www-form-urlencoded')) return null
   try {
-    const text = await request.clone().text()
-    if (text.length > 4096) return null
+    const text = await readBoundedRequestBody(request, { maxBytes: BYPASS_FORM_MAX_BYTES })
     const token = new URLSearchParams(text).get('token')
     return token ? token.trim() : null
   } catch {

@@ -1,8 +1,7 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   aiChatConversationCreateSchema,
@@ -13,6 +12,7 @@ import {
   createConversationStorage,
   serializeAiChatConversation,
 } from '../../../lib/conversation-storage'
+import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -102,9 +102,9 @@ async function loadCallerContext(req: NextRequest): Promise<
       canManageConversations: boolean
     }
 > {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) return { kind: 'unauthorized' }
-  const container = await createRequestContainer()
+  const container = await getAiRequestContainer(req)
   const rbacService = container.resolve<RbacService>('rbacService')
   const acl = await rbacService.loadAcl(auth.sub, {
     tenantId: auth.tenantId,
@@ -155,7 +155,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const repo = createConversationStorage(container)
     const result = await repo.list(
       {
@@ -172,17 +172,16 @@ export async function GET(req: NextRequest): Promise<Response> {
       },
     )
     return NextResponse.json({
-      items: result.items.map((row) => serializeAiChatConversation(row)),
+      items: result.items.map((row) =>
+        serializeAiChatConversation(row, { callerUserId: callerCtx.userId }),
+      ),
       nextCursor: result.nextCursor,
       nextPageToken: result.nextPageToken,
     })
   } catch (error) {
     logger.error('AI Conversations GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to list conversations.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_list_failed')
+    return jsonError(500, 'Failed to list conversations.', 'internal_error')
   }
 }
 
@@ -211,7 +210,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const repo = createConversationStorage(container)
     const ctx = {
       tenantId: callerCtx.tenantId,
@@ -241,10 +240,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       return jsonError(404, error.message, 'conversation_not_found')
     }
     logger.error('AI Conversations POST — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to create conversation.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_create_failed')
+    return jsonError(500, 'Failed to create conversation.', 'internal_error')
   }
 }

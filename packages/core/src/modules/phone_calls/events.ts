@@ -9,6 +9,20 @@ const events = [
   { id: 'phone_calls.call.ingested', label: 'Phone Call Ingested', entity: 'call', category: 'crud' },
   { id: 'phone_calls.call.updated', label: 'Phone Call Updated', entity: 'call', category: 'crud' },
   { id: 'phone_calls.call.ingest_failed', label: 'Phone Call Ingest Failed', entity: 'call', category: 'crud' },
+  {
+    id: 'phone_calls.transcript.recorded',
+    label: 'Phone Call Transcript Recorded',
+    entity: 'transcript',
+    category: 'crud',
+    clientBroadcast: true,
+  },
+  {
+    id: 'phone_calls.transcript.erased',
+    label: 'Phone Call Transcripts Erased',
+    entity: 'transcript',
+    category: 'crud',
+    clientBroadcast: true,
+  },
 ] as const
 
 export const eventsConfig = createModuleEvents({

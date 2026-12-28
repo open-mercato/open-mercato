@@ -74,7 +74,7 @@ function plannedTitle(page: Page) {
 }
 
 function historyTitle(page: Page) {
-  return page.getByText(/Interaction history/).first()
+  return page.getByRole('heading', { name: /^Interaction history/ }).first()
 }
 
 function sortControl(page: Page) {
@@ -107,7 +107,7 @@ async function expectSharedActivityLayout(page: Page, plannedActivityTitle: stri
   expect(plannedBox!.y).toBeLessThan(historyBox!.y)
 
   await expect(page.getByRole('button', { name: /^Add new$/ })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: /^Save activity$/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Log call now$/ })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Date and time', exact: true })).toHaveText('Now')
   await expect(page.getByRole('button', { name: /^Schedule$/ }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: /^Call$/ }).first()).toHaveAttribute('aria-pressed', 'true')
@@ -249,7 +249,7 @@ test.describe('TC-CRM-7494: shared activity layout on person and company pages',
       const createdPromise = page.waitForResponse((response) =>
         response.url().includes('/api/customers/interactions') && response.request().method() === 'POST')
       await page.getByRole('textbox', { name: 'Description' }).fill(loggedText)
-      await page.getByRole('button', { name: /^Save activity$/ }).click()
+      await page.getByRole('button', { name: /^Log call now$/ }).click()
       const created = await createdPromise
       expect(created.status(), await created.text()).toBe(201)
       const createdBody = await created.json().catch(() => null) as { id?: string } | null

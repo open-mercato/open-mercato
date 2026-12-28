@@ -57,6 +57,10 @@ function createFakeEm() {
     )
   const em = {
     fork: () => em,
+    async execute() {},
+    async transactional<Result>(work: (transaction: typeof em) => Promise<Result>): Promise<Result> {
+      return work(em)
+    },
     create(entity: unknown, data: Record<string, unknown>): Row {
       return { ...data, __entity: entity }
     },
@@ -137,6 +141,7 @@ describe('syncAgentPrincipals', () => {
       namePrefix: 'agent',
       mergeFeatures: false,
       features: ['customers.deals.view'],
+      transactionalEm: em,
     })
     const principals = em.rows(AgentPrincipal)
     expect(principals).toHaveLength(1)

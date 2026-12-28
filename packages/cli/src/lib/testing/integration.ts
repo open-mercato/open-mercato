@@ -11,6 +11,10 @@ import { stdin as input, stdout as output } from 'node:process'
 import spawn from 'cross-spawn'
 import { fetchWithTimeout, type FetchWithTimeoutInit } from '@open-mercato/shared/lib/http/fetchWithTimeout'
 import { isUnsafeJwtSecret } from '@open-mercato/shared/lib/auth/jwt'
+import {
+  inspectTenantEncryptionSecret,
+  isPublishedFormsMasterKey,
+} from '@open-mercato/shared/lib/encryption/keyPolicy'
 import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveEnvironment } from '../resolver'
 import { resolveInitSuperadminCredentials } from '../init-secrets'
@@ -23,6 +27,7 @@ import {
   isAppOwnedIntegrationSpecPath,
 } from './integration-discovery'
 import { resolveDockerHostFromContext, runCommandAndCapture } from './runtime-utils'
+import { assertStrictNativeLifecycleUnavailable, createNativeLifecycle, cleanupNativeEnvironment, finalizeNativeSetup, executeEphemeralBootPipeline, NativeLifecycleError, type NativeLifecycle, type NativeLifecycleSnapshot } from './native-lifecycle'
 
 type EphemeralRuntimeOptions = {
   verbose: boolean
@@ -34,6 +39,9 @@ type EphemeralRuntimeOptions = {
   loopbackHost?: '127.0.0.1' | '[::1]'
   environmentOverrides?: NodeJS.ProcessEnv
   log?: (message: string) => void
+  databaseStartAttempts?: 1 | 3
+  nativeLifecycle?: NativeLifecycle
+  strictNativeLifecycle?: true
 }
 
 const TEST_EMAIL_CAPTURE_ACCESS_TOKEN =
@@ -48,6 +56,7 @@ export type EphemeralEnvironmentHandle = {
   commandEnvironment: NodeJS.ProcessEnv
   ownedByCurrentProcess: boolean
   stop: () => Promise<void>
+  getNativeLifecycleSnapshot?: () => NativeLifecycleSnapshot
 }
 
 type IntegrationOptions = {
@@ -235,6 +244,11 @@ export function shouldUseIsolatedPortForFreshEnvironment(options: {
   return options.reuseExisting === false || options.existingStateBeforeReuseAttempt !== null
 }
 
+export type EphemeralEncryptionKeys = {
+  tenantEncryptionKey: string
+  formsEncryptionMasterKey: string
+}
+
 type EphemeralEnvironmentState = {
   crudApiCache: string
   status: 'running'
@@ -245,8 +259,12 @@ type EphemeralEnvironmentState = {
   source: string
   captureScreenshots: boolean
   startedAt: string
+  tenantEncryptionKey?: string
+  formsEncryptionMasterKey?: string
   ownerPid?: number
   logPath?: string
+  superadminPassword?: string
+  jwtSecret?: string
 }
 
 type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'captureScreenshots' | 'workers' | 'retries'> & {
@@ -271,6 +289,7 @@ const DETACHED_EPHEMERAL_RESULT_PATH_ENV_VAR = 'OM_EPHEMERAL_DETACHED_RESULT_PAT
 const DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR = 'OM_EPHEMERAL_DETACHED_LOG_PATH'
 const BUILD_CACHE_TTL_ENV_VAR = 'OM_INTEGRATION_BUILD_CACHE_TTL_SECONDS'
 export const PREBUILT_ARTIFACTS_ENV_VAR = 'OM_INTEGRATION_PREBUILT_ARTIFACTS'
+export const CONCURRENT_BOOT_ENV_VAR = 'OM_INTEGRATION_CONCURRENT_BOOT'
 const EPHEMERAL_POSTGRES_IMAGE_ENV_VAR = 'OM_INTEGRATION_POSTGRES_IMAGE'
 // Dev/prod and the dev container run pgvector-enabled Postgres (see docker-compose*.yml,
 // docker/postgres-init.sh, .devcontainer/docker-compose.yml). The ephemeral integration DB
@@ -288,6 +307,10 @@ CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 `
 
+export function resolveConcurrentBootEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanWithDefault(env[CONCURRENT_BOOT_ENV_VAR], true)
+}
+
 export function resolveEphemeralPostgresImage(env: NodeJS.ProcessEnv = process.env): string {
   const override = env[EPHEMERAL_POSTGRES_IMAGE_ENV_VAR]?.trim()
   return override && override.length > 0 ? override : DEFAULT_EPHEMERAL_POSTGRES_IMAGE
@@ -298,19 +321,73 @@ export function ephemeralPostgresInitSql(): string {
 }
 
 export function buildEphemeralInitializationEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const isPreview = isPreviewDeploymentEnvironment(environment)
   return {
     ...environment,
+    DEMO_MODE: 'true',
+    OM_INIT_SUPERADMIN_EMAIL: environment.OM_INIT_SUPERADMIN_EMAIL?.trim() || 'superadmin@acme.com',
     OM_PASSWORD_MIN_LENGTH: '6',
     OM_PASSWORD_REQUIRE_DIGIT: 'false',
     OM_PASSWORD_REQUIRE_UPPERCASE: 'false',
     OM_PASSWORD_REQUIRE_SPECIAL: 'false',
+    // Keep seeded integration fixture accounts (admin@/employee@) active during
+    // `yarn initialize` while leaving `yarn build` and `yarn start` with
+    // SELF_SERVICE_ONBOARDING_ENABLED=true so onboarding E2E specs still run.
+    // Preview deployments preserve the caller's flag so fail-closed onboarding holds.
+    ...(isPreview ? {} : { SELF_SERVICE_ONBOARDING_ENABLED: 'false' }),
+    OM_MODULE_RESOURCE_USAGE_DIR: environment.OM_MODULE_RESOURCE_USAGE_DIR?.trim()
+      || path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-initialize-module-resource-usage'),
+  }
+}
+
+export const RESEND_STUB_TEST_API_KEY = 're_stub_open-mercato-integration'
+export const RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET = 'whsec_b3Blbi1tZXJjYXRvLWludGVncmF0aW9uLXJlc2VuZC13ZWJob29rLXNlY3JldA=='
+
+/**
+ * Test-only Resend settings (spec `2026-10-25-inbox-ops-inbound-attachments.md`): every Resend SDK
+ * client of the app, its workers and the Playwright process talks to the `example` module's stub
+ * at `<baseUrl>/api/example/resend-stub` instead of api.resend.com. The values are fixed, never
+ * inherited, so a developer's real `RESEND_API_KEY` can never reach an ephemeral environment.
+ * `INBOX_OPS_ATTACHMENTS_ALLOW_UNGUARDED_READERS` is the D19 opt-out, honored only next to
+ * `OM_ENABLE_RESEND_STUB`, because enterprise CI enables `agent_orchestrator`.
+ * A preview deployment (`OM_PREVIEW_DEPLOYMENT`) gets none of them, like every other test-only
+ * flag: the stub key and signing secret are published, and the operator's `RESEND_*` must win.
+ */
+export function buildResendStubEnvironment(baseUrl: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (isPreviewDeploymentEnvironment(env)) return {}
+  return {
+    OM_ENABLE_RESEND_STUB: 'true',
+    INBOX_OPS_ATTACHMENTS_ALLOW_UNGUARDED_READERS: 'true',
+    RESEND_BASE_URL: `${baseUrl.replace(/\/+$/, '')}/api/example/resend-stub`,
+    RESEND_API_KEY: RESEND_STUB_TEST_API_KEY,
+    RESEND_WEBHOOK_SIGNING_SECRET: RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET,
   }
 }
 
 const DEFAULT_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
+const PUBLISHED_PREVIEW_JWT_SECRETS = new Set([
+  DEFAULT_EPHEMERAL_JWT_SECRET,
+  'ci-ephemeral-test-jwt-secret-32-chars-min',
+])
+const PUBLISHED_EPHEMERAL_SUPERADMIN_PASSWORD = 'Om-Ephemeral-Superadmin-2026!'
+const DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD = `${randomBytes(34).toString('hex')}Aa1!`
+const PREVIEW_GENERATED_SECRETS = new Map<string, string>()
+
+export function isPreviewDeploymentEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanToken(env.OM_PREVIEW_DEPLOYMENT ?? '') === true
+}
 
 export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env): string {
-  const inherited = env.JWT_SECRET
+  const inherited = env.JWT_SECRET?.trim()
+  const isPreview = isPreviewDeploymentEnvironment(env)
+  if (isPreview) {
+    if (!inherited || isUnsafeJwtSecret(inherited) || PUBLISHED_PREVIEW_JWT_SECRETS.has(inherited.toLowerCase())) {
+      throw new Error(
+        '[preview] Refusing to start without a unique per-environment JWT_SECRET (at least 32 high-entropy bytes; published defaults are forbidden).',
+      )
+    }
+    return inherited
+  }
   if (inherited && !isUnsafeJwtSecret(inherited)) return inherited
   if (inherited !== undefined) {
     console.warn(
@@ -319,21 +396,220 @@ export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env):
   }
   return DEFAULT_EPHEMERAL_JWT_SECRET
 }
-const DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD = 'Om-Ephemeral-Superadmin-2026!'
 
 export function resolveEphemeralSuperadminPassword(env: NodeJS.ProcessEnv = process.env): string {
-  const inherited = env.OM_INIT_SUPERADMIN_PASSWORD
-  if (inherited !== undefined && inherited.trim().length > 0) {
+  const inherited = env.OM_INIT_SUPERADMIN_PASSWORD?.trim()
+  const isPreview = isPreviewDeploymentEnvironment(env)
+  if (isPreview) {
+    if (!inherited || inherited.toLowerCase() === PUBLISHED_EPHEMERAL_SUPERADMIN_PASSWORD.toLowerCase()) {
+      throw new Error(
+        '[preview] Refusing to start without a unique per-environment OM_INIT_SUPERADMIN_PASSWORD (published defaults are forbidden).',
+      )
+    }
+    try {
+      resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production', OM_INIT_SUPERADMIN_PASSWORD: inherited })
+      return inherited
+    } catch {
+      throw new Error(
+        '[preview] Refusing to start: OM_INIT_SUPERADMIN_PASSWORD fails the production password policy.',
+      )
+    }
+  }
+  if (inherited !== undefined && inherited.length > 0) {
     try {
       resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production', OM_INIT_SUPERADMIN_PASSWORD: inherited })
       return inherited
     } catch {
       console.warn(
-        '[integration] Ignoring the inherited OM_INIT_SUPERADMIN_PASSWORD: it is a placeholder or fails the password policy and the ephemeral app initializes with NODE_ENV=production. Using the ephemeral default instead.',
+        '[integration] Ignoring the inherited OM_INIT_SUPERADMIN_PASSWORD: it is a placeholder or fails the password policy and the ephemeral app initializes with NODE_ENV=production. Using a generated ephemeral credential instead.',
       )
     }
   }
+  resolveInitSuperadminCredentials([], {
+    ...env,
+    NODE_ENV: 'production',
+    OM_INIT_SUPERADMIN_PASSWORD: DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD,
+  })
   return DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD
+}
+
+export function resolveEphemeralDerivedPassword(
+  envKey: 'OM_INIT_ADMIN_PASSWORD' | 'OM_INIT_EMPLOYEE_PASSWORD',
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const inherited = env[envKey]?.trim()
+  if (!isPreviewDeploymentEnvironment(env)) {
+    return inherited && inherited.length > 0 ? inherited : 'secret'
+  }
+  if (!inherited || inherited.toLowerCase() === PUBLISHED_EPHEMERAL_SUPERADMIN_PASSWORD.toLowerCase()) {
+    throw new Error(
+      `[preview] Refusing to start without a unique per-environment ${envKey} (published defaults are forbidden).`,
+    )
+  }
+  try {
+    resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production', OM_INIT_SUPERADMIN_PASSWORD: inherited })
+    return inherited
+  } catch {
+    throw new Error(
+      `[preview] Refusing to start: ${envKey} fails the production password policy.`,
+    )
+  }
+}
+
+export function resolveEphemeralSecretValue(
+  envKey: string,
+  defaultValue: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const inherited = env[envKey]?.trim()
+  if (!isPreviewDeploymentEnvironment(env)) {
+    return inherited && inherited.length > 0 ? inherited : defaultValue
+  }
+  if (inherited && inherited.length > 0) {
+    if (inherited.toLowerCase() === defaultValue.toLowerCase()) {
+      throw new Error(
+        `[preview] Refusing to start: ${envKey} must not use the published ephemeral default.`,
+      )
+    }
+    return inherited
+  }
+  const existing = PREVIEW_GENERATED_SECRETS.get(envKey)
+  if (existing) return existing
+  const generated = randomBytes(32).toString('hex')
+  PREVIEW_GENERATED_SECRETS.set(envKey, generated)
+  return generated
+}
+
+const EPHEMERAL_FORMS_MASTER_KEY_BYTES = 32
+
+function decodeEphemeralFormsMasterKey(encoded: string): Buffer | null {
+  const trimmed = encoded.trim()
+  if (!trimmed) return null
+  if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length % 2 === 0) {
+    const hex = Buffer.from(trimmed, 'hex')
+    if (hex.length === trimmed.length / 2) return hex
+  }
+  if (/^[A-Za-z0-9+/=_-]+$/.test(trimmed)) {
+    const base64 = Buffer.from(trimmed, 'base64')
+    if (base64.length > 0) return base64
+  }
+  return null
+}
+
+function isValidEphemeralTenantKey(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  return inspectTenantEncryptionSecret({ TENANT_DATA_ENCRYPTION_FALLBACK_KEY: trimmed }) === 'ok'
+}
+
+function isValidEphemeralFormsMasterKey(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  const decoded = decodeEphemeralFormsMasterKey(trimmed)
+  if (!decoded || decoded.length !== EPHEMERAL_FORMS_MASTER_KEY_BYTES) return false
+  return !isPublishedFormsMasterKey(trimmed)
+}
+
+function generateValidEphemeralTenantKey(): string {
+  let candidate = randomBytes(32).toString('hex')
+  while (!isValidEphemeralTenantKey(candidate)) {
+    candidate = randomBytes(32).toString('hex')
+  }
+  return candidate
+}
+
+function generateValidEphemeralFormsMasterKey(): string {
+  let candidate = randomBytes(32).toString('hex')
+  while (!isValidEphemeralFormsMasterKey(candidate)) {
+    candidate = randomBytes(32).toString('hex')
+  }
+  return candidate
+}
+
+export function generateEphemeralEncryptionKeys(): EphemeralEncryptionKeys {
+  return {
+    tenantEncryptionKey: generateValidEphemeralTenantKey(),
+    formsEncryptionMasterKey: generateValidEphemeralFormsMasterKey(),
+  }
+}
+
+export function resolveEphemeralEncryptionKeys(
+  env: NodeJS.ProcessEnv = process.env,
+): EphemeralEncryptionKeys {
+  if (isPreviewDeploymentEnvironment(env)) {
+    const inheritedTenant = env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY?.trim()
+    let tenantEncryptionKey: string
+    if (inheritedTenant && inheritedTenant.length > 0) {
+      if (!isValidEphemeralTenantKey(inheritedTenant)) {
+        throw new Error(
+          '[preview] Refusing to start: TENANT_DATA_ENCRYPTION_FALLBACK_KEY must be a unique non-published high-entropy key.',
+        )
+      }
+      tenantEncryptionKey = inheritedTenant
+    } else {
+      tenantEncryptionKey = generateValidEphemeralTenantKey()
+    }
+
+    const inheritedForms = env.FORMS_ENCRYPTION_MASTER_KEY?.trim()
+    let formsEncryptionMasterKey: string
+    if (inheritedForms && inheritedForms.length > 0) {
+      if (!isValidEphemeralFormsMasterKey(inheritedForms)) {
+        throw new Error(
+          '[preview] Refusing to start: FORMS_ENCRYPTION_MASTER_KEY must be a unique non-published 32-byte key.',
+        )
+      }
+      formsEncryptionMasterKey = inheritedForms
+    } else {
+      formsEncryptionMasterKey = generateValidEphemeralFormsMasterKey()
+    }
+
+    return { tenantEncryptionKey, formsEncryptionMasterKey }
+  }
+
+  // Disposable integration environments generate their own per-environment fixture keys
+  // rather than reusing host credentials or published defaults.
+  return generateEphemeralEncryptionKeys()
+}
+
+function resolveStoredEphemeralEncryptionKeys(
+  state: Pick<EphemeralEnvironmentState, 'tenantEncryptionKey' | 'formsEncryptionMasterKey'>,
+): EphemeralEncryptionKeys | null {
+  if (
+    !isValidEphemeralTenantKey(state.tenantEncryptionKey)
+    || !isValidEphemeralFormsMasterKey(state.formsEncryptionMasterKey)
+  ) {
+    return null
+  }
+  return {
+    tenantEncryptionKey: state.tenantEncryptionKey.trim(),
+    formsEncryptionMasterKey: state.formsEncryptionMasterKey.trim(),
+  }
+}
+
+export function applyEphemeralEncryptionKeysToEnvironment(
+  environment: NodeJS.ProcessEnv,
+  keys: EphemeralEncryptionKeys,
+  options?: { preserveLegacyTenantKey?: boolean },
+): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = {
+    ...environment,
+    TENANT_DATA_ENCRYPTION_FALLBACK_KEY: keys.tenantEncryptionKey,
+    FORMS_ENCRYPTION_MASTER_KEY: keys.formsEncryptionMasterKey,
+  }
+  if (!options?.preserveLegacyTenantKey) {
+    delete result.TENANT_DATA_ENCRYPTION_KEY
+  }
+  return result
+}
+
+function resolveEphemeralProbeAdminCredentials(env: NodeJS.ProcessEnv = process.env): { email: string; password: string } {
+  const superadminEmail = env.OM_INIT_SUPERADMIN_EMAIL?.trim() || 'superadmin@acme.com'
+  const domain = superadminEmail.split('@')[1] || 'acme.com'
+  const email = env.OM_INIT_ADMIN_EMAIL?.trim() || `admin@${domain}`
+  const password = resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', env)
+  return { email, password }
 }
 
 const PLAYWRIGHT_ENV_UNAVAILABLE_PATTERNS: RegExp[] = [
@@ -447,13 +723,16 @@ const NEXT_BUILD_OUTPUT_DIRECTORIES = [
   path.join(appDirectory, '.mercato', 'next'),
   path.join(appDirectory, '.next'),
 ]
-const APP_BUILD_ARTIFACTS = collectExistingPaths([
-  path.join(appDirectory, '.mercato', 'next', 'BUILD_ID'),
-  path.join(appDirectory, '.next', 'BUILD_ID'),
-  path.join(appDirectory, '.mercato', 'generated', 'modules.generated.ts'),
-  path.join(corePackageRootDirectory, 'dist', 'index.js'),
-  path.join(uiPackageRootDirectory, 'dist', 'index.js'),
-])
+function collectExistingAppBuildArtifacts(): string[] {
+  return collectExistingPaths([
+    path.join(appDirectory, '.mercato', 'next', 'BUILD_ID'),
+    path.join(appDirectory, '.next', 'BUILD_ID'),
+    path.join(appDirectory, '.mercato', 'generated', 'modules.generated.ts'),
+    path.join(corePackageRootDirectory, 'dist', 'index.js'),
+    path.join(corePackageRootDirectory, 'dist', 'generated', 'entities.ids.generated.js'),
+    path.join(uiPackageRootDirectory, 'dist', 'index.js'),
+  ])
+}
 const APP_BUILD_INPUT_PATHS = collectExistingPaths([
   path.join(appDirectory, 'src'),
   path.join(appDirectory, 'package.json'),
@@ -490,7 +769,9 @@ const BUILD_SHAPING_ENV_KEYS = [
   'OM_ENABLE_ENTERPRISE_MODULES_SECURITY',
   'OM_ENABLE_ENTERPRISE_MODULES_AGENTS',
   'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
+  'OM_ENABLE_ENTERPRISE_MODULES_APM',
   'OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT',
+  'OM_ENABLE_MARKETING_AUTOMATION',
   'OM_ENABLE_STORAGE_S3',
   'OM_INTEGRATION_TEST',
   'SELF_SERVICE_ONBOARDING_ENABLED',
@@ -521,6 +802,7 @@ type BuildCacheState = {
 
 type BuildCacheOptions = {
   artifactPaths?: string[]
+  artifactRequirements?: PrebuiltArtifactRequirement[]
   inputPaths?: string[]
   cacheStatePath?: string
   projectRoot?: string
@@ -586,10 +868,14 @@ type PlaywrightFailureHealthCheckOptions = {
   minProbeIntervalMs?: number
 }
 
-type TimedStepOptions = {
+export type TimedStepOptions = {
   expectedSeconds: number
   updateIntervalSeconds?: number
+  isTTY?: boolean
 }
+
+const DEFAULT_TIMED_STEP_TTY_INTERVAL_SECONDS = 2
+const DEFAULT_TIMED_STEP_NON_TTY_INTERVAL_SECONDS = 30
 
 function resolveYarnBinary(): string {
   return process.platform === 'win32' ? 'yarn.cmd' : 'yarn'
@@ -609,7 +895,7 @@ export function withoutCoverageEnvironment(environment: NodeJS.ProcessEnv): Node
   return result
 }
 
-function buildEnvironmentFingerprint(environment: NodeJS.ProcessEnv): string {
+export function buildEnvironmentFingerprint(environment: NodeJS.ProcessEnv): string {
   const publicKeys = Object.keys(environment)
     .filter((key) => key.startsWith('NEXT_PUBLIC_'))
     .sort((left, right) => left.localeCompare(right))
@@ -628,27 +914,41 @@ async function resetNextBuildOutputDirectories(logPrefix: string): Promise<void>
   }
 }
 
+type YarnCommandOptions = {
+  silent?: boolean
+  signal?: AbortSignal
+  onSpawn?: (child: ChildProcess) => void
+  onExit?: (child: ChildProcess) => void
+}
+
 function runYarnCommand(
   args: string[],
   environment: NodeJS.ProcessEnv,
-  opts: { silent?: boolean } = {},
+  opts: YarnCommandOptions = {},
   cwd: string = projectRootDirectory,
 ): Promise<void> {
   return runYarnRawCommand(['run', ...args], environment, opts, cwd)
 }
 
-async function runTimedStep<T>(
+export async function runTimedStep<T>(
   logPrefix: string,
   label: string,
   options: TimedStepOptions,
   task: () => Promise<T>,
 ): Promise<T> {
   const startedAt = Date.now()
-  const intervalMs = Math.max(1, options.updateIntervalSeconds ?? 2) * 1000
+  const isTTY = options.isTTY ?? Boolean(process.stdout.isTTY)
+  const defaultIntervalSeconds = isTTY
+    ? DEFAULT_TIMED_STEP_TTY_INTERVAL_SECONDS
+    : DEFAULT_TIMED_STEP_NON_TTY_INTERVAL_SECONDS
+  const intervalMs = Math.max(1, options.updateIntervalSeconds ?? defaultIntervalSeconds) * 1000
   const timer = setInterval(() => {
     const elapsedSeconds = Math.max(1, Math.floor((Date.now() - startedAt) / 1000))
-    const remainingSeconds = Math.max(0, options.expectedSeconds - elapsedSeconds)
-    console.log(`[${logPrefix}] ${label}... ${elapsedSeconds}s elapsed, ~${remainingSeconds}s left`)
+    const remainingSeconds = options.expectedSeconds - elapsedSeconds
+    const progressDetail = remainingSeconds > 0
+      ? `${elapsedSeconds}s elapsed, ~${remainingSeconds}s left`
+      : `${elapsedSeconds}s elapsed`
+    console.log(`[${logPrefix}] ${label}... ${progressDetail}`)
   }, intervalMs)
 
   try {
@@ -882,19 +1182,30 @@ async function runNpxCommandWithOutputMonitoring(
 function runYarnRawCommand(
   commandArgs: string[],
   environment: NodeJS.ProcessEnv,
-  opts: { silent?: boolean } = {},
+  opts: YarnCommandOptions = {},
   cwd: string = projectRootDirectory,
 ): Promise<void> {
+  const createAbortedError = () => {
+    const error = new Error(`Command aborted: yarn ${commandArgs.join(' ')}`)
+    error.name = 'AbortError'
+    return error
+  }
+  if (opts.signal?.aborted) {
+    return Promise.reject(createAbortedError())
+  }
   return new Promise((resolve, reject) => {
     const outputMode: StdioOptions = opts.silent ? ['ignore', 'pipe', 'pipe'] : 'inherit'
-    const resolvedSpawn = resolveSpawnCommand(resolveYarnBinary(), commandArgs)
+    const detached = Boolean(opts.signal || opts.onSpawn)
+    const resolvedSpawn = resolveSpawnCommand(resolveYarnBinary(), commandArgs, { detached })
     const command: ChildProcess = spawn(resolvedSpawn.command, resolvedSpawn.args, {
       cwd,
       env: environment,
       stdio: outputMode,
       ...resolvedSpawn.spawnOptions,
     })
+    opts.onSpawn?.(command)
     let bufferedOutput = ''
+    let aborted = false
     if (opts.silent) {
       command.stdout?.on('data', (chunk: Buffer | string) => {
         bufferedOutput += chunk.toString()
@@ -903,8 +1214,25 @@ function runYarnRawCommand(
         bufferedOutput += chunk.toString()
       })
     }
-    command.on('error', reject)
+    const handleAbort = () => {
+      aborted = true
+      void terminateProcessTree(command).catch(() => undefined)
+    }
+    opts.signal?.addEventListener('abort', handleAbort, { once: true })
+    const cleanup = () => {
+      opts.signal?.removeEventListener('abort', handleAbort)
+      opts.onExit?.(command)
+    }
+    command.on('error', (error) => {
+      cleanup()
+      reject(aborted ? createAbortedError() : error)
+    })
     command.on('exit', (code: number | null) => {
+      cleanup()
+      if (aborted) {
+        reject(createAbortedError())
+        return
+      }
       if (code === 0) {
         resolve()
         return
@@ -1114,7 +1442,7 @@ function buildCacheDefaults(overrides: BuildCacheOptions = {}): {
   projectRoot: string
 } {
   return {
-    artifactPaths: overrides.artifactPaths ?? APP_BUILD_ARTIFACTS,
+    artifactPaths: overrides.artifactPaths ?? collectExistingAppBuildArtifacts(),
     inputPaths: overrides.inputPaths ?? APP_BUILD_INPUT_PATHS,
     cacheStatePath: overrides.cacheStatePath ?? EPHEMERAL_BUILD_CACHE_STATE_PATH,
     projectRoot: overrides.projectRoot ?? projectRootDirectory,
@@ -1386,9 +1714,22 @@ export async function shouldReuseBuildArtifacts(
     return false
   }
 
-  for (const artifactPath of defaults.artifactPaths) {
-    if (await isBuildArtifactMissing(artifactPath)) {
-      console.log(`[${logPrefix}] Build cache disabled: missing build artifact ${artifactPath}.`)
+  if (options.artifactPaths) {
+    for (const artifactPath of defaults.artifactPaths) {
+      if (await isBuildArtifactMissing(artifactPath)) {
+        console.log(`[${logPrefix}] Build cache disabled: missing build artifact ${artifactPath}.`)
+        return false
+      }
+    }
+  } else {
+    const missingRequirements = await findMissingPrebuiltArtifacts(
+      options.artifactRequirements ?? resolvePrebuiltArtifactRequirements(),
+    )
+    if (missingRequirements.length > 0) {
+      const details = missingRequirements
+        .map((requirement) => `${requirement.label} (${requirement.anyOf.join(' or ')})`)
+        .join('; ')
+      console.log(`[${logPrefix}] Build cache disabled: missing required build artifacts: ${details}.`)
       return false
     }
   }
@@ -1455,6 +1796,10 @@ export function resolvePrebuiltArtifactRequirements(): PrebuiltArtifactRequireme
   if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
     requirements.push(
       { label: 'core package dist', anyOf: [path.join(corePackageRootDirectory, 'dist', 'index.js')] },
+      {
+        label: 'core generated entity IDs',
+        anyOf: [path.join(corePackageRootDirectory, 'dist', 'generated', 'entities.ids.generated.js')],
+      },
       { label: 'ui package dist', anyOf: [path.join(uiPackageRootDirectory, 'dist', 'index.js')] },
     )
   }
@@ -1806,9 +2151,22 @@ export async function writeEphemeralEnvironmentState(input: {
   queueBaseDir: string
   logPrefix: string
   captureScreenshots: boolean
+  tenantEncryptionKey?: string
+  formsEncryptionMasterKey?: string
   ownerPid?: number
   logPath?: string
+  superadminPassword?: string
+  jwtSecret?: string
 }): Promise<void> {
+  const providedTenantKey = input.tenantEncryptionKey?.trim()
+  const providedFormsKey = input.formsEncryptionMasterKey?.trim()
+  const providedJwtSecret = !isPreviewDeploymentEnvironment() && input.jwtSecret?.trim()
+    ? input.jwtSecret
+    : undefined
+  const generatedKeys =
+    !providedTenantKey || !providedFormsKey
+      ? generateEphemeralEncryptionKeys()
+      : null
   const content: EphemeralEnvironmentState = {
     status: 'running',
     baseUrl: input.baseUrl,
@@ -1819,6 +2177,10 @@ export async function writeEphemeralEnvironmentState(input: {
     crudApiCache: input.crudApiCache ?? process.env.ENABLE_CRUD_API_CACHE ?? 'true',
     captureScreenshots: input.captureScreenshots,
     startedAt: new Date().toISOString(),
+    superadminPassword: input.superadminPassword ?? resolveEphemeralSuperadminPassword(),
+    tenantEncryptionKey: providedTenantKey || generatedKeys!.tenantEncryptionKey,
+    formsEncryptionMasterKey: providedFormsKey || generatedKeys!.formsEncryptionMasterKey,
+    ...(providedJwtSecret !== undefined ? { jwtSecret: providedJwtSecret } : {}),
     ...(typeof input.ownerPid === 'number' && Number.isInteger(input.ownerPid) && input.ownerPid > 0
       ? { ownerPid: input.ownerPid }
       : {}),
@@ -1827,7 +2189,17 @@ export async function writeEphemeralEnvironmentState(input: {
       : {}),
   }
   await mkdir(path.dirname(EPHEMERAL_ENV_FILE_PATH), { recursive: true })
-  await writeFile(EPHEMERAL_ENV_FILE_PATH, `${JSON.stringify(content, null, 2)}\n`, 'utf8')
+  const temporaryStatePath = `${EPHEMERAL_ENV_FILE_PATH}.${randomBytes(16).toString('hex')}.tmp`
+  try {
+    await writeFile(temporaryStatePath, `${JSON.stringify(content, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+      flag: 'wx',
+    })
+    await rename(temporaryStatePath, EPHEMERAL_ENV_FILE_PATH)
+  } finally {
+    await rm(temporaryStatePath, { force: true })
+  }
 }
 
 export async function clearEphemeralEnvironmentState(): Promise<void> {
@@ -1883,9 +2255,23 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     return null
   }
 
+  const tenantEncryptionKey =
+    typeof record.tenantEncryptionKey === 'string' && record.tenantEncryptionKey.trim().length > 0
+      ? record.tenantEncryptionKey.trim()
+      : undefined
+  const formsEncryptionMasterKey =
+    typeof record.formsEncryptionMasterKey === 'string' && record.formsEncryptionMasterKey.trim().length > 0
+      ? record.formsEncryptionMasterKey.trim()
+      : undefined
   const ownerPid =
     typeof record.ownerPid === 'number' && Number.isInteger(record.ownerPid) && record.ownerPid > 0
       ? record.ownerPid
+      : undefined
+  const jwtSecret =
+    !isPreviewDeploymentEnvironment() &&
+    typeof record.jwtSecret === 'string' &&
+    record.jwtSecret.trim().length > 0
+      ? record.jwtSecret
       : undefined
   const logPath = typeof record.logPath === 'string' && record.logPath.length > 0 ? record.logPath : undefined
 
@@ -1899,6 +2285,12 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     crudApiCache: record.crudApiCache ?? 'true',
     captureScreenshots: record.captureScreenshots,
     startedAt: record.startedAt,
+    superadminPassword: typeof record.superadminPassword === 'string' && record.superadminPassword.length > 0
+      ? record.superadminPassword
+      : undefined,
+    ...(jwtSecret !== undefined ? { jwtSecret } : {}),
+    ...(tenantEncryptionKey !== undefined ? { tenantEncryptionKey } : {}),
+    ...(formsEncryptionMasterKey !== undefined ? { formsEncryptionMasterKey } : {}),
     ...(ownerPid !== undefined ? { ownerPid } : {}),
     ...(logPath !== undefined ? { logPath } : {}),
   }
@@ -1989,9 +2381,10 @@ async function probeBackendLoginEndpoint(baseUrl: string): Promise<BackendLoginP
 
 async function probeAuthenticatedApi(baseUrl: string): Promise<AuthenticatedApiProbeResult> {
   try {
+    const credentials = resolveEphemeralProbeAdminCredentials()
     const form = new URLSearchParams()
-    form.set('email', 'admin@acme.com')
-    form.set('password', 'secret')
+    form.set('email', credentials.email)
+    form.set('password', credentials.password)
     const loginResponse = await probeFetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       redirect: 'manual',
@@ -2150,9 +2543,10 @@ function resolveReadinessRedirect(
 async function probeBackendBrowserAuth(baseUrl: string): Promise<BackendBrowserAuthProbeResult> {
   try {
     const base = new URL(baseUrl)
+    const credentials = resolveEphemeralProbeAdminCredentials()
     const form = new URLSearchParams()
-    form.set('email', 'admin@acme.com')
-    form.set('password', 'secret')
+    form.set('email', credentials.email)
+    form.set('password', credentials.password)
     const loginResponse = await probeFetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       redirect: 'manual',
@@ -2265,7 +2659,40 @@ async function probeBackendBrowserAuth(baseUrl: string): Promise<BackendBrowserA
   }
 }
 
+async function probeInfrastructureHealth(baseUrl: string): Promise<BackendLoginProbeResult> {
+  try {
+    const response = await probeFetch(`${baseUrl}/api/healthz`, { redirect: 'manual' })
+    return {
+      status: response.status,
+      healthy: response.status === 200,
+      detail: `GET /api/healthz returned ${response.status}`,
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return { status: null, healthy: false, detail: `GET /api/healthz failed: ${message}` }
+  }
+}
+
 async function probeApplicationReadiness(baseUrl: string): Promise<ApplicationReadinessProbeResult> {
+  if (
+    process.env.OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE === '1' &&
+    process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' &&
+    !isPreviewDeploymentEnvironment()
+  ) {
+    const [frontend, backend] = await Promise.all([
+      probeLoginPage(baseUrl),
+      probeInfrastructureHealth(baseUrl),
+    ])
+    const authDetail = 'Login requests are reserved for the dedicated auth rate-limit fixture'
+    return {
+      ready: frontend.healthy && backend.healthy,
+      frontend,
+      backend,
+      authenticated: { loginStatus: null, apiStatus: null, healthy: true, detail: authDetail },
+      backendBrowserAuth: { loginStatus: null, backendStatus: null, healthy: true, detail: authDetail },
+    }
+  }
+
   const [frontend, backend, authenticated, backendBrowserAuth] = await Promise.all([
     probeLoginPage(baseUrl),
     probeBackendLoginEndpoint(baseUrl),
@@ -2450,6 +2877,14 @@ export type EphemeralShutdownHandlers = { dispose: () => void }
 // signal, so the crash sweep cannot cover this path either. The runner therefore forwards the
 // interrupt itself: stop the environment, then re-raise the signal so the process still exits with
 // the conventional 130/143 instead of a synthetic success.
+export function createOnceAsync(task: () => Promise<void>): () => Promise<void> {
+  let pending: Promise<void> | null = null
+  return () => {
+    pending ??= task()
+    return pending
+  }
+}
+
 export function registerEphemeralShutdownHandlers(options: {
   stop: () => Promise<void>
   killApplicationTree: () => void
@@ -2668,114 +3103,135 @@ function buildReusableEnvironment(
   databaseUrl: string,
   queueBaseDir: string,
   captureScreenshots: boolean,
+  superadminPassword: string,
+  encryptionKeys: EphemeralEncryptionKeys,
+  jwtSecret?: string,
 ): NodeJS.ProcessEnv {
+  const isPreview = isPreviewDeploymentEnvironment()
   const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
   const privateAttachmentsRoot = resolvePrivateAttachmentsRootForQueueBaseDir(queueBaseDir)
-  return buildEnvironment({
-    DATABASE_URL: databaseUrl,
-    BASE_URL: baseUrl,
-    APP_URL: baseUrl,
-    NEXT_PUBLIC_APP_URL: baseUrl,
-    PLATFORM_PORTAL_BASE_URL: baseUrl,
-    NODE_ENV: 'production',
-    // Share the app server's cache backend with the test process and the
-    // queue-drain runners it spawns (drainIntegrationQueue children inherit
-    // this env). Without it those processes default to the in-memory cache
-    // strategy, their invalidateCrudCache calls never reach the app's sqlite
-    // cache, and any test whose drain-runner wins the job race then polls a
-    // stale CRUD response until the TTL (TC-CRM-028/079, TC-SX-001).
-    CACHE_STRATEGY: 'sqlite',
-    CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
-    JWT_SECRET: resolveEphemeralJwtSecret(),
-    OM_SECURITY_MFA_SETUP_SECRET: process.env.OM_SECURITY_MFA_SETUP_SECRET ?? 'om-ephemeral-integration-mfa-setup-secret',
-    // The forms module refuses its DEV-ONLY deterministic KMS adapter under
-    // NODE_ENV=production (which is how this app runs), so without a master key
-    // `formsEncryptionService` fails to resolve and every encrypted-payload
-    // route answers a bare 500: the whole public/portal runtime, the submissions
-    // inbox, revisions, audit, anonymize, export, PDF and analytics. Admin CRUD
-    // keeps working, which is what makes the omission easy to miss.
-    FORMS_ENCRYPTION_MASTER_KEY: process.env.FORMS_ENCRYPTION_MASTER_KEY
-      ?? '6f6d2d657068656d6572616c2d696e746567726174696f6e2d666f726d732d31',
-    // Integration probe + tests expect `admin@acme.com / secret` and
-    // `employee@acme.com / secret`. NODE_ENV=production routes derived-user
-    // password resolution through the random-fallback branch unless these
-    // env vars are explicitly set; without the override every fresh
-    // ephemeral run would mint random passwords and the login probe would
-    // never converge. This is the documented production contract: set
-    // OM_INIT_*_PASSWORD to fix the seeded credential.
-    OM_INIT_ADMIN_PASSWORD: process.env.OM_INIT_ADMIN_PASSWORD ?? 'secret',
-    OM_INIT_EMPLOYEE_PASSWORD: process.env.OM_INIT_EMPLOYEE_PASSWORD ?? 'secret',
-    OM_INIT_SUPERADMIN_PASSWORD: resolveEphemeralSuperadminPassword(),
-    OM_INTEGRATION_TEST: 'true',
-    RATE_LIMIT_ENABLED: process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false',
-    OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
-    OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
-    OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
-    OM_TEST_MODE: '1',
-    OM_TEST_EMAIL_CAPTURE_PATH: process.env.OM_TEST_EMAIL_CAPTURE_PATH ?? EPHEMERAL_EMAIL_CAPTURE_PATH,
-    OM_TEST_AUTH_RATE_LIMIT_MODE: 'opt-in',
-    // Browser RUM is an environment-wide env switch, so without a per-request opt-in a spec
-    // could only cover the enabled path by booting the OTel web SDK on every page of every
-    // other spec. Same shape as the auth rate-limit escape hatch above: inert unless a request
-    // also carries the `om_test_browser_telemetry=on` cookie, which only TC-TELEMETRY-002 sets.
-    OM_TEST_BROWSER_TELEMETRY_MODE: 'opt-in',
-    OM_DISABLE_EMAIL_DELIVERY: '0',
-    OM_ENABLE_TEST_CHANNEL_SEEDING: 'true',
-    OM_ENABLE_TEST_OAUTH_GRANTS: 'true',
-    OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: 'true',
-    OM_TEST_SYSTEM_EMAIL_CAPTURE_PATH: EPHEMERAL_SYSTEM_EMAIL_CAPTURE_PATH,
-    OM_TEST_EMAIL_CAPTURE_ACCESS_TOKEN: TEST_EMAIL_CAPTURE_ACCESS_TOKEN,
-    OM_TEST_EMAIL_CAPTURE_CORRELATION_TOKEN: TEST_EMAIL_CAPTURE_CORRELATION_TOKEN,
-    SYSTEM_EMAIL_PROVIDER: '__test_seed__',
-    // Queued system email specs wait on real retries; keep the backoff short.
-    OM_SYSTEM_EMAIL_RETRY_BASE_MS: '500',
-    EMAIL_FROM: process.env.EMAIL_FROM ?? 'system@test-seed.local',
-    NOTIFICATIONS_EMAIL_FROM: process.env.NOTIFICATIONS_EMAIL_FROM ?? 'notifications@test-seed.local',
-    ADMIN_EMAIL: process.env.ADMIN_EMAIL ?? 'admin@test-seed.local',
-    // Register the test-only `push_stub` channel adapter in the reused Playwright
-    // process (and any drain/worker child it spawns) so push integration specs can
-    // drive real delivery. Production-safe + inert unless a delivery row carries
-    // `provider='push_stub'`. Mirrors the fresh-environment app server env below.
-    OM_ENABLE_PUSH_STUB_ADAPTER: process.env.OM_ENABLE_PUSH_STUB_ADAPTER ?? '1',
-    // Swap the FCM/APNs/Expo SDK clients for network-free fakes so the REAL provider
-    // adapters run end-to-end. Unlike `push_stub` (which replaces the whole adapter),
-    // this replaces only each SDK client. Mirrors the fresh-environment env below.
-    OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
-    // Network-free Shopify Admin API fake for sync_shopify import integration tests.
-    OM_SYNC_SHOPIFY_FAKE_API: process.env.OM_SYNC_SHOPIFY_FAKE_API ?? '1',
-    // Expo's receipt reaper ignores rows younger than 15 minutes by default, which no
-    // integration test can wait out. Poll immediately instead.
-    OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
-    // Tests assert on access_logs immediately after CRUD reads; keep the
-    // blocking write path on inside the integration runtime so tests do
-    // not have to call flushPendingCrudAccessLogs() explicitly.
-    OM_CRUD_ACCESS_LOG_BLOCKING: process.env.OM_CRUD_ACCESS_LOG_BLOCKING ?? '1',
-    OM_WEBHOOKS_ALLOW_PRIVATE_URLS: process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1',
-    // TC-ONB-001/002 drive the self-service signup flow, whose routes are not
-    // mounted while the feature is off. `apps/mercato/.env` ships it disabled,
-    // so both specs 404'd on every local run while CI stayed green — it exports
-    // the var at the workflow level, the same gap the MOCK_INBOUND_WEBHOOK_SECRET
-    // note below describes. Keep in sync with the app-server env block.
-    SELF_SERVICE_ONBOARDING_ENABLED: process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true',
-    // Keep the bus in the Playwright process (used by in-test queue-drain helpers)
-    // on the same delivery mode as the app server it drives: inline persistent
-    // delivery so event side effects are deterministic for assertions. See the
-    // matching OM_EVENTS_SINGLE_DELIVERY note on the app server environment below.
-    OM_EVENTS_SINGLE_DELIVERY: process.env.OM_EVENTS_SINGLE_DELIVERY ?? 'false',
-    MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
-    MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
-    MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
-    NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
-    CI: 'true',
-    TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? 'om-ephemeral-integration-fallback-key',
-    OM_CLI_QUIET: '1',
-    MERCATO_QUIET: '1',
-    QUEUE_BASE_DIR: queueBaseDir,
-    [PRIVATE_ATTACHMENTS_PARTITION_ENV_KEY]:
-      process.env[PRIVATE_ATTACHMENTS_PARTITION_ENV_KEY] ?? privateAttachmentsRoot,
-    NODE_NO_WARNINGS: '1',
-    PW_CAPTURE_SCREENSHOTS: captureScreenshots ? '1' : '0',
-  })
+  return applyEphemeralEncryptionKeysToEnvironment(
+    buildEnvironment({
+      DATABASE_URL: databaseUrl,
+      BASE_URL: baseUrl,
+      APP_URL: baseUrl,
+      NEXT_PUBLIC_APP_URL: baseUrl,
+      PLATFORM_PORTAL_BASE_URL: baseUrl,
+      NODE_ENV: 'production',
+      // Share the app server's cache backend with the test process and the
+      // queue-drain runners it spawns (drainIntegrationQueue children inherit
+      // this env). Without it those processes default to the in-memory cache
+      // strategy, their invalidateCrudCache calls never reach the app's sqlite
+      // cache, and any test whose drain-runner wins the job race then polls a
+      // stale CRUD response until the TTL (TC-CRM-028/079, TC-SX-001).
+      CACHE_STRATEGY: 'sqlite',
+      CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
+      JWT_SECRET: !isPreview && jwtSecret ? jwtSecret : resolveEphemeralJwtSecret(),
+      OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
+        'OM_SECURITY_MFA_SETUP_SECRET',
+        'om-ephemeral-integration-mfa-setup-secret',
+      ),
+      // The forms module refuses its DEV-ONLY deterministic KMS adapter under
+      // NODE_ENV=production (which is how this app runs), so without a master key
+      // `formsEncryptionService` fails to resolve and every encrypted-payload
+      // route answers a bare 500: the whole public/portal runtime, the submissions
+      // inbox, revisions, audit, anonymize, export, PDF and analytics. Admin CRUD
+      // keeps working, which is what makes the omission easy to miss.
+      FORMS_ENCRYPTION_MASTER_KEY: encryptionKeys.formsEncryptionMasterKey,
+      // Integration probe + tests expect `admin@acme.com / secret` and
+      // `employee@acme.com / secret` in local/CI runs. Preview deployments require
+      // unique per-environment passwords and fail closed when unset.
+      OM_INIT_ADMIN_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD'),
+      OM_INIT_EMPLOYEE_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_EMPLOYEE_PASSWORD'),
+      OM_INIT_SUPERADMIN_PASSWORD: superadminPassword,
+      OM_INTEGRATION_TEST: isPreview ? 'false' : 'true',
+      RATE_LIMIT_ENABLED: isPreview
+        ? (process.env.RATE_LIMIT_ENABLED ?? 'true')
+        : (process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false'),
+      OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
+      OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
+      OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
+      RATE_LIMIT_TRUST_PROXY_DEPTH: process.env.RATE_LIMIT_TRUST_PROXY_DEPTH ?? '1',
+      OM_TEST_MODE: isPreview ? '0' : '1',
+      OM_LOGIN_DEMO_ACCOUNTS: isPreview ? 'false' : (process.env.OM_LOGIN_DEMO_ACCOUNTS ?? 'false'),
+      OM_TEST_EMAIL_CAPTURE_PATH: process.env.OM_TEST_EMAIL_CAPTURE_PATH ?? EPHEMERAL_EMAIL_CAPTURE_PATH,
+      OM_TEST_AUTH_RATE_LIMIT_MODE: 'opt-in',
+      // Browser RUM is an environment-wide env switch, so without a per-request opt-in a spec
+      // could only cover the enabled path by booting the OTel web SDK on every page of every
+      // other spec. Same shape as the auth rate-limit escape hatch above: inert unless a request
+      // also carries the `om_test_browser_telemetry=on` cookie, which only TC-TELEMETRY-002 sets.
+      OM_TEST_BROWSER_TELEMETRY_MODE: 'opt-in',
+      OM_DISABLE_EMAIL_DELIVERY: '0',
+      OM_ENABLE_TEST_CHANNEL_SEEDING: isPreview ? 'false' : 'true',
+      OM_ENABLE_TEST_OAUTH_GRANTS: isPreview ? 'false' : 'true',
+      OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: isPreview ? 'false' : 'true',
+      OM_TEST_SYSTEM_EMAIL_CAPTURE_PATH: EPHEMERAL_SYSTEM_EMAIL_CAPTURE_PATH,
+      OM_TEST_EMAIL_CAPTURE_ACCESS_TOKEN: TEST_EMAIL_CAPTURE_ACCESS_TOKEN,
+      OM_TEST_EMAIL_CAPTURE_CORRELATION_TOKEN: TEST_EMAIL_CAPTURE_CORRELATION_TOKEN,
+      SYSTEM_EMAIL_PROVIDER: '__test_seed__',
+      // Queued system email specs wait on real retries; keep the backoff short.
+      OM_SYSTEM_EMAIL_RETRY_BASE_MS: '500',
+      EMAIL_FROM: process.env.EMAIL_FROM ?? 'system@test-seed.local',
+      NOTIFICATIONS_EMAIL_FROM: process.env.NOTIFICATIONS_EMAIL_FROM ?? 'notifications@test-seed.local',
+      ADMIN_EMAIL: process.env.ADMIN_EMAIL ?? 'admin@test-seed.local',
+      // Register the test-only `push_stub` channel adapter in the reused Playwright
+      // process (and any drain/worker child it spawns) so push integration specs can
+      // drive real delivery. Production-safe + inert unless a delivery row carries
+      // `provider='push_stub'`. Mirrors the fresh-environment app server env below.
+      OM_ENABLE_PUSH_STUB_ADAPTER: process.env.OM_ENABLE_PUSH_STUB_ADAPTER ?? '1',
+      // Swap the FCM/APNs/Expo SDK clients for network-free fakes so the REAL provider
+      // adapters run end-to-end. Unlike `push_stub` (which replaces the whole adapter),
+      // this replaces only each SDK client. Mirrors the fresh-environment env below.
+      OM_PUSH_FAKE_PROVIDERS: process.env.OM_PUSH_FAKE_PROVIDERS ?? '1',
+      // Network-free Shopify Admin API fake for sync_shopify import integration tests.
+      OM_SYNC_SHOPIFY_FAKE_API: process.env.OM_SYNC_SHOPIFY_FAKE_API ?? '1',
+      // Expo's receipt reaper ignores rows younger than 15 minutes by default, which no
+      // integration test can wait out. Poll immediately instead.
+      OM_PUSH_RECEIPT_MIN_AGE_MINUTES: process.env.OM_PUSH_RECEIPT_MIN_AGE_MINUTES ?? '0',
+      // Tests assert on access_logs immediately after CRUD reads; keep the
+      // blocking write path on inside the integration runtime so tests do
+      // not have to call flushPendingCrudAccessLogs() explicitly.
+      OM_CRUD_ACCESS_LOG_BLOCKING: process.env.OM_CRUD_ACCESS_LOG_BLOCKING ?? '1',
+      OM_WEBHOOKS_ALLOW_PRIVATE_URLS: isPreview ? '0' : (process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1'),
+      // TC-ONB-001/002 drive the self-service signup flow, whose routes are not
+      // mounted while the feature is off. `apps/mercato/.env` ships it disabled,
+      // so both specs 404'd on every local run while CI stayed green — it exports
+      // the var at the workflow level, the same gap the MOCK_INBOUND_WEBHOOK_SECRET
+      // note below describes. Keep in sync with the app-server env block.
+      SELF_SERVICE_ONBOARDING_ENABLED: isPreview
+        ? (process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'false')
+        : (process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true'),
+      // Keep the bus in the Playwright process (used by in-test queue-drain helpers)
+      // on the same delivery mode as the app server it drives: inline persistent
+      // delivery so event side effects are deterministic for assertions. See the
+      // matching OM_EVENTS_SINGLE_DELIVERY note on the app server environment below.
+      OM_EVENTS_SINGLE_DELIVERY: process.env.OM_EVENTS_SINGLE_DELIVERY ?? 'false',
+      MOCK_GATEWAY_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+        'MOCK_GATEWAY_WEBHOOK_SECRET',
+        'open-mercato-mock-dev-webhook-secret',
+      ),
+      MOCK_CARRIER_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+        'MOCK_CARRIER_WEBHOOK_SECRET',
+        'open-mercato-mock-dev-carrier-webhook-secret',
+      ),
+      MOCK_INBOUND_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+        'MOCK_INBOUND_WEBHOOK_SECRET',
+        'open-mercato-mock-dev-inbound-webhook-secret',
+      ),
+      ...buildResendStubEnvironment(baseUrl),
+      NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
+      CI: 'true',
+      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: encryptionKeys.tenantEncryptionKey,
+      OM_CLI_QUIET: '1',
+      MERCATO_QUIET: '1',
+      QUEUE_BASE_DIR: queueBaseDir,
+      [PRIVATE_ATTACHMENTS_PARTITION_ENV_KEY]:
+        process.env[PRIVATE_ATTACHMENTS_PARTITION_ENV_KEY] ?? privateAttachmentsRoot,
+      NODE_NO_WARNINGS: '1',
+      PW_CAPTURE_SCREENSHOTS: captureScreenshots ? '1' : '0',
+    }),
+    encryptionKeys,
+  )
 }
 
 function resolvePrivateAttachmentsRootForQueueBaseDir(queueBaseDir: string): string {
@@ -2801,6 +3257,19 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
     log(
       `[${options.logPrefix}] Existing ephemeral environment source "${state.source}" does not match required "${options.requiredExistingSource}".`,
     )
+    return null
+  }
+
+  const storedEncryptionKeys = resolveStoredEphemeralEncryptionKeys(state)
+  if (!storedEncryptionKeys) {
+    log(
+      `[${options.logPrefix}] Found stale ephemeral state without valid encryption keys. Clearing ${EPHEMERAL_ENV_FILE_PATH}.`,
+    )
+    await clearEphemeralEnvironmentState()
+    return null
+  }
+
+  if (!state.superadminPassword) {
     return null
   }
 
@@ -2854,6 +3323,9 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       state.databaseUrl,
       state.queueBaseDir,
       state.captureScreenshots,
+      state.superadminPassword,
+      storedEncryptionKeys,
+      state.jwtSecret,
     ),
     ownedByCurrentProcess: false,
     stop: async () => {},
@@ -3860,14 +4332,40 @@ function getCoveragePaths(): { rawDirectory: string; reportDirectory: string } {
   return { rawDirectory, reportDirectory }
 }
 
-// `c8 report` holds every process's raw V8 coverage in memory at once, and each extra app server a
-// spec starts adds about 200 MB. Shard 15 outgrew Node's ~4 GB default heap (#11703).
-const COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=8192'
+// Enabling optional heavy module suites (e.g. Enterprise Agents + Marketing Automation) expands
+// Next.js's JS TypeScript 6.0 check past apps/mercato/scripts/build-next.mjs's 8 GB default heap
+// (~9.2 GB peak observed). Raise OM_BUILD_NODE_OPTIONS only when those opt-in flags are active and
+// the caller did not specify a custom heap bound.
+const OPT_IN_MODULES_APP_BUILD_HEAP_OPTION = '--max-old-space-size=12288'
 
-export function buildCoverageReportEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function buildEphemeralAppBuildEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (environment.OM_BUILD_NODE_OPTIONS?.trim()) {
+    return environment
+  }
+  const hasOptInHeavyModules =
+    parseBooleanToken(environment.OM_ENABLE_ENTERPRISE_MODULES_AGENTS) === true ||
+    parseBooleanToken(environment.OM_ENABLE_MARKETING_AUTOMATION) === true
+  if (!hasOptInHeavyModules) {
+    return environment
+  }
   return {
     ...environment,
-    NODE_OPTIONS: [environment.NODE_OPTIONS, COVERAGE_REPORT_HEAP_OPTION].filter(Boolean).join(' '),
+    OM_BUILD_NODE_OPTIONS: OPT_IN_MODULES_APP_BUILD_HEAP_OPTION,
+  }
+}
+
+// `c8 report` holds every process's raw V8 coverage in memory at once, and each extra app server a
+// spec starts adds about 200 MB. Shard 15 now exceeds 8 GB on GitHub Actions.
+const COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=8192'
+const GITHUB_COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=12288'
+
+export function buildCoverageReportEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const heapOption = environment.GITHUB_ACTIONS === 'true'
+    ? GITHUB_COVERAGE_REPORT_HEAP_OPTION
+    : COVERAGE_REPORT_HEAP_OPTION
+  return {
+    ...environment,
+    NODE_OPTIONS: [environment.NODE_OPTIONS, heapOption].filter(Boolean).join(' '),
   }
 }
 
@@ -4317,7 +4815,15 @@ async function promptAfterRun(
   return 'menu'
 }
 
+export { executeEphemeralBootPipeline } from './native-lifecycle'
+export type { EphemeralBootPipelineOptions } from './native-lifecycle'
+
 export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions): Promise<EphemeralEnvironmentHandle> {
+  assertStrictNativeLifecycleUnavailable(options.strictNativeLifecycle)
+  if (options.databaseStartAttempts !== undefined && ![1, 3].includes(options.databaseStartAttempts)) {
+    throw new Error('[internal] Native database start attempts must be 1 or 3.')
+  }
+  const lifecycle = options.nativeLifecycle ?? createNativeLifecycle()
   assertNode24Runtime()
 
   // Auto-detect Docker socket from active context for non-standard setups (e.g., Colima)
@@ -4330,6 +4836,10 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
   await assertContainerRuntimeAvailable()
 
   const setupLock = await acquireEphemeralEnvironmentLock(options.logPrefix)
+  const releaseSetupLock = createOnceAsync(() => setupLock.release())
+  let bootFailed = false
+  let bootFailure: unknown
+  let stopAfterSetupFailure: (() => Promise<void>) | null = null
   try {
     const existingStateBeforeReuseAttempt = await readEphemeralEnvironmentState()
     if (options.reuseExisting === false) {
@@ -4365,28 +4875,6 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     const databaseUser = 'mercato'
     const databasePassword = 'secret'
 
-    const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
-    const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
-      .withEnvironment({
-        POSTGRES_DB: databaseName,
-        POSTGRES_USER: databaseUser,
-        POSTGRES_PASSWORD: databasePassword,
-      })
-      // Guarantee the pgvector (and pgcrypto) extensions exist in the fresh database before the
-      // app boots, so vector-search code paths and `CREATE EXTENSION vector` succeed. The
-      // Postgres entrypoint runs *.sql files under /docker-entrypoint-initdb.d/ on first init.
-      .withCopyContentToContainer([
-        {
-          content: ephemeralPostgresInitSql(),
-          target: '/docker-entrypoint-initdb.d/00-open-mercato-extensions.sql',
-        },
-      ])
-      .withExposedPorts(5432)
-      .start()
-
-    const databaseHost = databaseContainer.getHost()
-    const databasePort = databaseContainer.getMappedPort(5432)
-    const databaseUrl = `postgres://${databaseUser}:${databasePassword}@${databaseHost}:${databasePort}/${databaseName}`
     // Remove the WAL/SHM sidecars together with the main DB file: a fresh
     // sqlite database paired with a stale -shm/-wal from a previous run fails
     // to initialize, and the cache service silently falls back to per-process
@@ -4396,31 +4884,35 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     await rm(`${EPHEMERAL_CACHE_DB_PATH}-wal`, { force: true }).catch(() => undefined)
     await rm(`${EPHEMERAL_CACHE_DB_PATH}-shm`, { force: true }).catch(() => undefined)
     await rm(EPHEMERAL_QUEUE_BASE_DIR, { recursive: true, force: true }).catch(() => undefined)
+    const isPreview = isPreviewDeploymentEnvironment()
     const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
-    const commandEnvironment = buildEnvironment({
-      DATABASE_URL: databaseUrl,
-      CACHE_STRATEGY: 'sqlite',
-      CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
-      BASE_URL: applicationBaseUrl,
-      APP_URL: applicationBaseUrl,
-      NEXT_PUBLIC_APP_URL: applicationBaseUrl,
-      PLATFORM_PORTAL_BASE_URL: applicationBaseUrl,
-      JWT_SECRET: resolveEphemeralJwtSecret(),
-      OM_SECURITY_MFA_SETUP_SECRET: process.env.OM_SECURITY_MFA_SETUP_SECRET ?? 'om-ephemeral-integration-mfa-setup-secret',
-    // The forms module refuses its DEV-ONLY deterministic KMS adapter under
-    // NODE_ENV=production (which is how this app runs), so without a master key
-    // `formsEncryptionService` fails to resolve and every encrypted-payload
-    // route answers a bare 500: the whole public/portal runtime, the submissions
-    // inbox, revisions, audit, anonymize, export, PDF and analytics. Admin CRUD
-    // keeps working, which is what makes the omission easy to miss.
-    FORMS_ENCRYPTION_MASTER_KEY: process.env.FORMS_ENCRYPTION_MASTER_KEY
-      ?? '6f6d2d657068656d6572616c2d696e746567726174696f6e2d666f726d732d31',
+    const encryptionKeys = resolveEphemeralEncryptionKeys()
+    const baseCommandEnvironment = applyEphemeralEncryptionKeysToEnvironment(
+      buildEnvironment({
+        CACHE_STRATEGY: 'sqlite',
+        CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
+        BASE_URL: applicationBaseUrl,
+        APP_URL: applicationBaseUrl,
+        NEXT_PUBLIC_APP_URL: applicationBaseUrl,
+        PLATFORM_PORTAL_BASE_URL: applicationBaseUrl,
+        JWT_SECRET: resolveEphemeralJwtSecret(),
+        OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
+          'OM_SECURITY_MFA_SETUP_SECRET',
+          'om-ephemeral-integration-mfa-setup-secret',
+        ),
+        // The forms module refuses its DEV-ONLY deterministic KMS adapter under
+        // NODE_ENV=production (which is how this app runs), so without a master key
+        // `formsEncryptionService` fails to resolve and every encrypted-payload
+        // route answers a bare 500: the whole public/portal runtime, the submissions
+        // inbox, revisions, audit, anonymize, export, PDF and analytics. Admin CRUD
+        // keeps working, which is what makes the omission easy to miss.
+        FORMS_ENCRYPTION_MASTER_KEY: encryptionKeys.formsEncryptionMasterKey,
       NODE_ENV: 'production',
       // See the auth-probe block above: pin derived-user passwords to the
-      // documented 'secret' so the ephemeral login probe converges under
-      // NODE_ENV=production.
-      OM_INIT_ADMIN_PASSWORD: process.env.OM_INIT_ADMIN_PASSWORD ?? 'secret',
-      OM_INIT_EMPLOYEE_PASSWORD: process.env.OM_INIT_EMPLOYEE_PASSWORD ?? 'secret',
+      // documented 'secret' in local/CI runs; preview deployments require
+      // unique per-environment passwords and fail closed when unset.
+      OM_INIT_ADMIN_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD'),
+      OM_INIT_EMPLOYEE_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_EMPLOYEE_PASSWORD'),
       // Production init refuses a missing or placeholder superadmin password
       // (#8896). Integration auth helpers read OM_INIT_SUPERADMIN_PASSWORD, so
       // the Playwright runner logs in with the same value.
@@ -4440,12 +4932,16 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       DB_POOL_ACQUIRE_TIMEOUT: '15000',
       DB_IDLE_SESSION_TIMEOUT_MS: '30000',
       DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '30000',
-      OM_INTEGRATION_TEST: 'true',
-      RATE_LIMIT_ENABLED: process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false',
+      OM_INTEGRATION_TEST: isPreview ? 'false' : 'true',
+      RATE_LIMIT_ENABLED: isPreview
+        ? (process.env.RATE_LIMIT_ENABLED ?? 'true')
+        : (process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false'),
       OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
       OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
       OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
-      OM_TEST_MODE: '1',
+      RATE_LIMIT_TRUST_PROXY_DEPTH: process.env.RATE_LIMIT_TRUST_PROXY_DEPTH ?? '1',
+      OM_TEST_MODE: isPreview ? '0' : '1',
+      OM_LOGIN_DEMO_ACCOUNTS: isPreview ? 'false' : (process.env.OM_LOGIN_DEMO_ACCOUNTS ?? 'false'),
       OM_TEST_EMAIL_CAPTURE_PATH: process.env.OM_TEST_EMAIL_CAPTURE_PATH ?? EPHEMERAL_EMAIL_CAPTURE_PATH,
       OM_TEST_AUTH_RATE_LIMIT_MODE: 'opt-in',
       // Browser RUM is an environment-wide env switch, so without a per-request opt-in a spec
@@ -4453,9 +4949,9 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // other spec. Same shape as the auth rate-limit escape hatch above: inert unless a request
       // also carries the `om_test_browser_telemetry=on` cookie, which only TC-TELEMETRY-002 sets.
       OM_TEST_BROWSER_TELEMETRY_MODE: 'opt-in',
-      OM_ENABLE_TEST_CHANNEL_SEEDING: 'true',
-      OM_ENABLE_TEST_OAUTH_GRANTS: 'true',
-      OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: 'true',
+      OM_ENABLE_TEST_CHANNEL_SEEDING: isPreview ? 'false' : 'true',
+      OM_ENABLE_TEST_OAUTH_GRANTS: isPreview ? 'false' : 'true',
+      OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: isPreview ? 'false' : 'true',
       OM_TEST_SYSTEM_EMAIL_CAPTURE_PATH: EPHEMERAL_SYSTEM_EMAIL_CAPTURE_PATH,
       OM_TEST_EMAIL_CAPTURE_ACCESS_TOKEN: TEST_EMAIL_CAPTURE_ACCESS_TOKEN,
       OM_TEST_EMAIL_CAPTURE_CORRELATION_TOKEN: TEST_EMAIL_CAPTURE_CORRELATION_TOKEN,
@@ -4490,28 +4986,47 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // capture file rather than a network provider. The email integration specs assert
       // on those captured messages, so disabling delivery would black-hole them.
       OM_DISABLE_EMAIL_DELIVERY: '0',
-      OM_WEBHOOKS_ALLOW_PRIVATE_URLS: process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1',
+      OM_WEBHOOKS_ALLOW_PRIVATE_URLS: isPreview ? '0' : (process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1'),
       // Read at build time as well as at runtime, so this block has to carry it:
       // the app build and `yarn start` both run with this environment. See the
       // matching note on the Playwright-process env block above.
-      SELF_SERVICE_ONBOARDING_ENABLED: process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true',
-      MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
-      MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
+      SELF_SERVICE_ONBOARDING_ENABLED: isPreview
+        ? (process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'false')
+        : (process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true'),
+      MOCK_GATEWAY_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+        'MOCK_GATEWAY_WEBHOOK_SECRET',
+        'open-mercato-mock-dev-webhook-secret',
+      ),
+      MOCK_CARRIER_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+        'MOCK_CARRIER_WEBHOOK_SECRET',
+        'open-mercato-mock-dev-carrier-webhook-secret',
+      ),
       // The mock inbound adapter refuses the dev-secret fallback under
       // NODE_ENV=production; without this the app 400s every mock_inbound
       // verification and the TC-WEBHOOK suite fails locally (CI exports the
       // var at the workflow level, masking the gap). Keep in sync with the
       // Playwright-process env block above.
-      MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
+      MOCK_INBOUND_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+        'MOCK_INBOUND_WEBHOOK_SECRET',
+        'open-mercato-mock-dev-inbound-webhook-secret',
+      ),
       // The communication_channels hub fails closed under NODE_ENV=production
       // instead of deriving the OAuth state-cookie key from JWT_SECRET
       // (lib/oauth-state.ts), so without a dedicated key every provider's
       // happy-path `/oauth/<provider>/initiate` 500s in this runtime. Test-only
       // value; real deployments set OM_HUB_OAUTH_STATE_KEY or KMS_MASTER_KEY.
-      OM_HUB_OAUTH_STATE_KEY: process.env.OM_HUB_OAUTH_STATE_KEY ?? 'om-ephemeral-integration-oauth-state-key',
+      OM_HUB_OAUTH_STATE_KEY: resolveEphemeralSecretValue(
+        'OM_HUB_OAUTH_STATE_KEY',
+        'om-ephemeral-integration-oauth-state-key',
+      ),
+      // Resend stub for the inbox_ops inbound-attachment specs. Side effect: with RESEND_API_KEY
+      // set, the inbox reply send route leaves its "not configured" branch and stops at
+      // OM_TEST_MODE ("delivery disabled"); channel_resend seeds nothing because
+      // SYSTEM_EMAIL_PROVIDER is `__test_seed__`. Keep in sync with the Playwright block above.
+      ...buildResendStubEnvironment(applicationBaseUrl),
       NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
       CI: 'true',
-      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? 'om-ephemeral-integration-fallback-key',
+      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: encryptionKeys.tenantEncryptionKey,
       AUTO_SPAWN_WORKERS: process.env.AUTO_SPAWN_WORKERS ?? 'true',
       // Process persistent event subscribers INLINE in the request that emits
       // the event (legacy dual-dispatch), rather than the production default of
@@ -4549,41 +5064,81 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       PORT: String(applicationPort),
       PW_CAPTURE_SCREENSHOTS: options.captureScreenshots ? '1' : '0',
       ...(options.environmentOverrides ?? {}),
-    })
+    }),
+    {
+      tenantEncryptionKey:
+        options.environmentOverrides?.TENANT_DATA_ENCRYPTION_FALLBACK_KEY?.trim()
+        || encryptionKeys.tenantEncryptionKey,
+      formsEncryptionMasterKey:
+        options.environmentOverrides?.FORMS_ENCRYPTION_MASTER_KEY?.trim()
+        || encryptionKeys.formsEncryptionMasterKey,
+    },
+    {
+      preserveLegacyTenantKey: Boolean(
+        options.environmentOverrides && 'TENANT_DATA_ENCRYPTION_KEY' in options.environmentOverrides,
+      ),
+    },
+    )
 
+    // Import before registering shutdown handlers: testcontainers loads `signal-exit`, whose
+    // SIGINT/SIGTERM listener re-raises immediately if it runs after our `once` listener has
+    // already detached itself (seeing `listeners(signal).length === 1`), cutting `stop()` short.
+    const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
     const runtimeLock = await acquireEphemeralRuntimeLock(options.logPrefix)
     let applicationProcess: CapturedOutputProcess | null = null
-    let isStopped = false
-    let shutdownHandlers: EphemeralShutdownHandlers | null = null
-    const stop = async (): Promise<void> => {
-      if (isStopped) return
-      isStopped = true
-      try {
-        if (applicationProcess && !applicationProcess.killed) {
-          try {
-            await terminateProcessTree(applicationProcess)
-          } catch (error) {
-            // `killProcessTreeIfRunning` rethrows anything that is not `ESRCH`, and this call sits
-            // ahead of the container and state cleanup. A kill that fails must not strand the
-            // Postgres container and the state file too — report it and finish tearing down.
-            console.error(`[${options.logPrefix}] Failed to terminate the application process tree:`, error)
-          }
-        }
-        await databaseContainer.stop()
-        await clearEphemeralEnvironmentState()
-      } finally {
-        await runtimeLock.release()
-        shutdownHandlers?.dispose()
-      }
+    const activeBootProcesses = new Set<ChildProcess>()
+    type StartedEphemeralDatabase = {
+      stop: () => Promise<unknown>
+      host: string
+      port: number
+      url: string
     }
+    let databaseStartPromise: Promise<StartedEphemeralDatabase> | null = null
+    let databaseOwner: InstanceType<typeof LoopbackPostgresContainer> | null = null
+    let isStopping = false
+    let stopRequestedBySignal = false
+    let shutdownHandlers: EphemeralShutdownHandlers | null = null
+    // Memoized, not boolean-guarded: a signal-driven `stop()` and the boot `catch` both await it,
+    // so the second caller waits for the in-flight teardown instead of racing to `process.exit()`.
+    const stop = createOnceAsync(async (): Promise<void> => {
+      isStopping = true
+      const report = await cleanupNativeEnvironment({
+        lifecycle,
+        bootProcesses: Array.from(activeBootProcesses).map((child) => async () => {
+          if (!child.killed) await terminateProcessTree(child)
+        }),
+        stopApplication: async () => {
+          if (applicationProcess && !applicationProcess.killed) await terminateProcessTree(applicationProcess)
+        },
+        databaseStart: databaseStartPromise,
+        cleanupObservedDatabase: async () => { await databaseOwner?.cleanupObservedContainers() },
+        clearState: async () => {
+          activeBootProcesses.clear()
+          await clearEphemeralEnvironmentState()
+        },
+        releaseRuntimeLock: () => runtimeLock.release(),
+        releaseSetupLock,
+        dispose: () => shutdownHandlers?.dispose(),
+      })
+      if (report.cleanupFailures.length) throw new NativeLifecycleError(report.startupFailure, report.cleanupFailures)
+    })
+    stopAfterSetupFailure = stop
     shutdownHandlers = registerEphemeralShutdownHandlers({
       stop,
-      onSignal: (signal) =>
-        console.log(`[${options.logPrefix}] Received ${signal}, stopping ephemeral environment...`),
+      onSignal: (signal) => {
+        stopRequestedBySignal = true
+        console.log(`[${options.logPrefix}] Received ${signal}, stopping ephemeral environment...`)
+      },
       // Deliberately not guarded on `isStopped`: `startEphemeralEnvironment`'s own catch already ran
       // `stop()` before rethrowing, so the guard made the sweep dead on exactly the paths that need
       // it. After a successful `stop()` the extra group kill is a harmless `ESRCH` this swallows.
       killApplicationTree: () => {
+        for (const bootProcess of activeBootProcesses) {
+          if (!bootProcess.pid) continue
+          try {
+            killProcessTree(bootProcess.pid, 'SIGKILL')
+          } catch {}
+        }
         const pid = applicationProcess?.pid
         if (!pid) return
         try {
@@ -4595,8 +5150,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     try {
       const appReadyTimeoutMs = resolveAppReadyTimeoutMs(options.logPrefix)
       const buildCacheTtlSeconds = resolveBuildCacheTtlSeconds(options.logPrefix)
-      const environmentFingerprint = buildEnvironmentFingerprint(commandEnvironment)
-      const buildToolEnvironment = withoutCoverageEnvironment(commandEnvironment)
+      const environmentFingerprint = buildEnvironmentFingerprint(baseCommandEnvironment)
+      const buildToolEnvironment = withoutCoverageEnvironment(baseCommandEnvironment)
       const buildDecision = await resolveEphemeralBuildDecision({
         logPrefix: options.logPrefix,
         forceRebuild: options.forceRebuild === true,
@@ -4605,13 +5160,26 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         buildToolEnvironment,
         prebuiltArtifactsRequested: resolvePrebuiltArtifactsMode(),
       })
-
-      console.log(`[${options.logPrefix}] Ephemeral database ready at ${databaseHost}:${databasePort}`)
-      console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
-      await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 45 }, async () =>
-        runYarnCommand(['initialize'], buildEphemeralInitializationEnvironment(commandEnvironment), {
+      const concurrentBoot = resolveConcurrentBootEnabled()
+      const assertNotStopping = (): void => {
+        if (isStopping) {
+          throw new Error('[internal] Ephemeral environment is stopping; skipping remaining boot steps.')
+        }
+      }
+      const trackBootCommand = (signal?: AbortSignal): YarnCommandOptions => {
+        assertNotStopping()
+        return {
           silent: !options.verbose,
-        }, appDirectory))
+          signal,
+          onSpawn: (child) => {
+            activeBootProcesses.add(child)
+            lifecycle.trackChildExit('boot-child-exit', child)
+          },
+          onExit: (child) => {
+            activeBootProcesses.delete(child)
+          },
+        }
+      }
 
       if (buildDecision.mode === 'prebuilt') {
         console.log(
@@ -4627,56 +5195,123 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         } else {
           console.log(`[${options.logPrefix}] Build artifacts missing, stale, or out of date; rebuilding artifacts.`)
         }
-        if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
-          console.log(`[${options.logPrefix}] Building packages...`)
-          await runTimedStep(options.logPrefix, 'Building packages', { expectedSeconds: 20 }, async () =>
-            runYarnCommand(['build:packages'], buildToolEnvironment, {
-              silent: !options.verbose,
-            }))
-        } else {
-          console.log(`[${options.logPrefix}] Skipping package build step (no build:packages script at project root).`)
+        if (!concurrentBoot) {
+          console.log(`[${options.logPrefix}] ${CONCURRENT_BOOT_ENV_VAR} is disabled. Running boot steps sequentially.`)
         }
-
-        console.log(`[${options.logPrefix}] Regenerating module artifacts...`)
-        await rm(APP_MODULES_CHECKSUM_PATH, {
-          force: true,
-        })
-        await runTimedStep(options.logPrefix, 'Regenerating module artifacts', { expectedSeconds: 8 }, async () =>
-          runYarnCommand(['generate'], buildToolEnvironment, {
-            silent: !options.verbose,
-          }, appDirectory))
-
-        if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
-          console.log(`[${options.logPrefix}] Rebuilding packages after generation...`)
-          await runTimedStep(options.logPrefix, 'Rebuilding packages after generation', { expectedSeconds: 20 }, async () =>
-            runYarnCommand(['build:packages'], buildToolEnvironment, {
-              silent: !options.verbose,
-            }))
-        }
-
-        console.log(`[${options.logPrefix}] Building application...`)
-        await resetNextBuildOutputDirectories(options.logPrefix)
-        await runTimedStep(options.logPrefix, 'Building application', { expectedSeconds: 76 }, async () =>
-          runYarnCommand(['build'], buildToolEnvironment, {
-            silent: !options.verbose,
-          }, appDirectory))
       }
+
+      const startDatabase = (): Promise<StartedEphemeralDatabase> => {
+        assertNotStopping()
+        databaseOwner = new LoopbackPostgresContainer(resolveEphemeralPostgresImage(), { maxStartAttempts: options.databaseStartAttempts, lifecycle })
+        const owner = databaseOwner
+        const promise = (async () => {
+          const databaseContainer = await owner
+            .withEnvironment({
+              POSTGRES_DB: databaseName,
+              POSTGRES_USER: databaseUser,
+              POSTGRES_PASSWORD: databasePassword,
+            })
+            // Guarantee the pgvector (and pgcrypto) extensions exist in the fresh database before the
+            // app boots, so vector-search code paths and `CREATE EXTENSION vector` succeed. The
+            // Postgres entrypoint runs *.sql files under /docker-entrypoint-initdb.d/ on first init.
+            .withCopyContentToContainer([
+              {
+                content: ephemeralPostgresInitSql(),
+                target: '/docker-entrypoint-initdb.d/00-open-mercato-extensions.sql',
+              },
+            ])
+            .withExposedPorts(5432)
+            .start()
+          const host = databaseContainer.getHost()
+          const port = databaseContainer.getMappedPort(5432)
+          const url = `postgres://${databaseUser}:${databasePassword}@${host}:${port}/${databaseName}`
+          return {
+            stop: () => databaseContainer.stop(),
+            host,
+            port,
+            url,
+          }
+        })()
+        databaseStartPromise = promise
+        return promise
+      }
+
+      const buildCommandEnvironmentForDatabase = (database: StartedEphemeralDatabase): NodeJS.ProcessEnv => ({
+        ...baseCommandEnvironment,
+        DATABASE_URL: options.environmentOverrides?.DATABASE_URL ?? database.url,
+      })
+
+      const startedDatabase = await executeEphemeralBootPipeline({
+        lifecycle,
+        buildMode: buildDecision.mode,
+        concurrentBoot,
+        startDatabase,
+        onDatabaseReady: (database) => {
+          console.log(`[${options.logPrefix}] Ephemeral database ready at ${database.host}:${database.port}`)
+        },
+        runPackageBuildPipeline: async (signal) => {
+          if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
+            console.log(`[${options.logPrefix}] Building packages...`)
+            await lifecycle.run('build-before', () => runTimedStep(options.logPrefix, 'Building packages', { expectedSeconds: 20 }, async () =>
+              runYarnCommand(['build:packages'], buildToolEnvironment, trackBootCommand(signal))))
+          } else {
+            console.log(`[${options.logPrefix}] Skipping package build step (no build:packages script at project root).`)
+          }
+
+          assertNotStopping()
+          console.log(`[${options.logPrefix}] Regenerating module artifacts...`)
+          await lifecycle.run('generate', async () => {
+            await rm(APP_MODULES_CHECKSUM_PATH, { force: true })
+            await runTimedStep(options.logPrefix, 'Regenerating module artifacts', { expectedSeconds: 12 }, async () =>
+              runYarnCommand(['generate'], buildToolEnvironment, trackBootCommand(signal), appDirectory))
+          })
+
+          if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
+            console.log(`[${options.logPrefix}] Rebuilding packages after generation...`)
+            await lifecycle.run('build-after', () => runTimedStep(options.logPrefix, 'Rebuilding packages after generation', { expectedSeconds: 2 }, async () =>
+              runYarnCommand(['build:packages'], buildToolEnvironment, trackBootCommand(signal))))
+          }
+        },
+        runInitialize: async (database, signal) => {
+          assertNotStopping()
+          const initializeEnvironment = buildEphemeralInitializationEnvironment(
+            buildCommandEnvironmentForDatabase(database),
+          )
+          console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
+          await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 60 }, async () =>
+            runYarnCommand(['initialize'], initializeEnvironment, trackBootCommand(signal), appDirectory))
+        },
+        runAppBuild: async (signal) => {
+          assertNotStopping()
+          console.log(`[${options.logPrefix}] Building application...`)
+          await resetNextBuildOutputDirectories(options.logPrefix)
+          const appBuildEnvironment = buildEphemeralAppBuildEnvironment(buildToolEnvironment)
+          await runTimedStep(options.logPrefix, 'Building application', { expectedSeconds: 140 }, async () =>
+            runYarnCommand(['build'], appBuildEnvironment, trackBootCommand(signal), appDirectory))
+        },
+      })
+
+      const databaseUrl = startedDatabase.url
+      const commandEnvironment = buildCommandEnvironmentForDatabase(startedDatabase)
 
       if (buildDecision.shouldPersistBuildCache && buildDecision.sourceFingerprint) {
         await writeBuildCacheState(buildDecision.sourceFingerprint, { environmentFingerprint })
       }
 
+      assertNotStopping()
       console.log(`[${options.logPrefix}] Starting application on ${applicationBaseUrl}...`)
-      const startedAppProcess = startYarnCommand(['start'], commandEnvironment, {
-        silent: !options.verbose,
-        detached: true,
-      }, appDirectory)
-      applicationProcess = startedAppProcess
+      const startedAppProcess = await lifecycle.run('app-start', async () => {
+        assertNotStopping()
+        const child = startYarnCommand(['start'], commandEnvironment, { silent: !options.verbose, detached: true }, appDirectory)
+        applicationProcess = child
+        lifecycle.trackChildExit('app-child-exit', child)
+        return child
+      })
 
       await runTimedStep(
         options.logPrefix,
         'Waiting for application readiness',
-        { expectedSeconds: Math.max(12, Math.ceil(appReadyTimeoutMs / 1000)) },
+        { expectedSeconds: Math.min(12, Math.max(1, Math.ceil(appReadyTimeoutMs / 1000))) },
         async () =>
           waitForApplicationReadiness(applicationBaseUrl, startedAppProcess, {
             timeoutMs: appReadyTimeoutMs,
@@ -4691,8 +5326,12 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         queueBaseDir: EPHEMERAL_QUEUE_BASE_DIR,
         logPrefix: options.logPrefix,
         captureScreenshots: options.captureScreenshots,
+        tenantEncryptionKey: commandEnvironment.TENANT_DATA_ENCRYPTION_FALLBACK_KEY,
+        formsEncryptionMasterKey: commandEnvironment.FORMS_ENCRYPTION_MASTER_KEY,
         ownerPid: process.pid,
         logPath: process.env[DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR]?.trim() || undefined,
+        superadminPassword: commandEnvironment.OM_INIT_SUPERADMIN_PASSWORD,
+        jwtSecret: isPreview ? undefined : commandEnvironment.JWT_SECRET,
       })
       return {
         baseUrl: applicationBaseUrl,
@@ -4700,14 +5339,30 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         databaseUrl,
         commandEnvironment,
         ownedByCurrentProcess: true,
+        getNativeLifecycleSnapshot: () => lifecycle.snapshot(),
         stop,
       }
     } catch (error) {
-      await stop()
-      throw error
+      try {
+        await stop()
+      } catch (cleanupError) {
+        if (!stopRequestedBySignal) {
+          console.error(`[${options.logPrefix}] Failed to stop the ephemeral environment after a boot error:`, cleanupError)
+        }
+      }
+      if (stopRequestedBySignal) {
+        // The signal handler re-raises the signal once `stop()` settles; rethrowing here would let
+        // the CLI report a bogus `💥 Failed` and `process.exit(1)` before that re-raise lands.
+        await keepEnvironmentRunningForever()
+      }
+      throw lifecycle.failure(error)
     }
+  } catch (error) {
+    bootFailed = true
+    bootFailure = error
+    throw error
   } finally {
-    await setupLock.release()
+    await finalizeNativeSetup({ lifecycle, releaseSetupLock, stop: stopAfterSetupFailure, bootFailed, bootFailure })
   }
 }
 
@@ -5100,6 +5755,12 @@ async function readEphemeralStateFromPath(statePath: string): Promise<EphemeralE
       crudApiCache: typeof parsed.crudApiCache === 'string' ? parsed.crudApiCache : 'true',
       captureScreenshots: typeof parsed.captureScreenshots === 'boolean' ? parsed.captureScreenshots : false,
       startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
+      ...(typeof parsed.tenantEncryptionKey === 'string' && parsed.tenantEncryptionKey.trim().length > 0
+        ? { tenantEncryptionKey: parsed.tenantEncryptionKey.trim() }
+        : {}),
+      ...(typeof parsed.formsEncryptionMasterKey === 'string' && parsed.formsEncryptionMasterKey.trim().length > 0
+        ? { formsEncryptionMasterKey: parsed.formsEncryptionMasterKey.trim() }
+        : {}),
       ...(typeof parsed.ownerPid === 'number' && Number.isInteger(parsed.ownerPid) && parsed.ownerPid > 0
         ? { ownerPid: parsed.ownerPid }
         : {}),
@@ -5348,7 +6009,9 @@ export async function runEphemeralAppForQa(rawArgs: string[]): Promise<void> {
 
   console.log(`[ephemeral] Ready for QA exploration at ${environment.baseUrl}`)
   console.log('[ephemeral] Use Playwright MCP against this URL to avoid interference with other local instances.')
-  console.log('[ephemeral] Default credentials: admin@acme.com / secret')
+  if (!isPreviewDeploymentEnvironment() && !process.env.OM_INIT_ADMIN_PASSWORD) {
+    console.log('[ephemeral] Default credentials: admin@acme.com / secret')
+  }
   if (environment.ownedByCurrentProcess) {
     console.log('[ephemeral] Press Ctrl+C to stop.')
   } else {

@@ -92,19 +92,25 @@ export function lineHasDiscrepancy(
 }
 
 /**
- * UI visibility for putaway Complete (and scan putaway complete CTAs).
- * Matches what callers can actually invoke successfully:
- * - HTTP floor on complete + scan/putaway requires `wms.adjust_inventory`
- * - Command then allows manage (any task) or adjust + assignee match
- * Manage-only without adjust must not see Complete (would 403 on the route).
+ * UI visibility for putaway Start (open tasks) and Complete (and scan putaway complete CTAs).
+ * Matches the route + command authorization:
+ * - `wms.manage_putaway` may start or complete any task in organization scope
+ * - `wms.adjust_inventory` may start or complete only tasks assigned to themselves
  */
+export function canShowPutawayStartAction(input: {
+  canManagePutaway: boolean
+  canAdjustInventory: boolean
+  isAssignee: boolean
+}): boolean {
+  return input.canManagePutaway || (input.canAdjustInventory && input.isAssignee)
+}
+
 export function canShowPutawayCompleteAction(input: {
   canManagePutaway: boolean
   canAdjustInventory: boolean
   isAssignee: boolean
 }): boolean {
-  if (!input.canAdjustInventory) return false
-  return input.canManagePutaway || input.isAssignee
+  return input.canManagePutaway || (input.canAdjustInventory && input.isAssignee)
 }
 
 function toCloseableLines(lines: AsnCompleteGateLine[]) {

@@ -294,6 +294,24 @@ describe('warranty_claims.claim.create_sales_return', () => {
       .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.salesReturnQuantityRejected' } })
   })
 
+  it('compensates once when quantity changes and retries with the current quantity', async () => {
+    const claim = seedClaim()
+    const line = seedLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
+    commandBusExecuteMock.mockImplementationOnce(async () => {
+      line.qtyApproved = '2.0000'
+      return { result: { returnId: CREATED_RETURN_ID } }
+    })
+    await expect(createSalesReturnCommand.execute(input, makeCtx())).rejects.toMatchObject({ status: 409 })
+    expect(claim.salesReturnId).toBeNull()
+    expect(commandBusExecuteMock.mock.calls.map(([id]) => id)).toEqual(['sales.returns.create', 'sales.returns.delete'])
+    commandBusExecuteMock.mockClear()
+    await createSalesReturnCommand.execute(input, makeCtx())
+    expect(commandBusExecuteMock.mock.calls[0][1].input.lines).toEqual([{ orderLineId: ORDER_LINE_ID, quantity: '2.0000' }])
+    await expect(createSalesReturnCommand.execute(input, makeCtx())).rejects.toMatchObject({ status: 400 })
+    expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
+  })
+
   it('compensates with a delete when the stamp loses a concurrent race', async () => {
     const claim = seedClaim()
     seedLine()
@@ -305,7 +323,7 @@ describe('warranty_claims.claim.create_sales_return', () => {
       return { result: { returnId: CREATED_RETURN_ID } }
     })
     await expect(createSalesReturnCommand.execute({ id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, makeCtx()))
-      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.salesReturnAlreadyLinked' } })
+      .rejects.toMatchObject({ status: 409, body: { error: 'warranty_claims.errors.salesReturnAlreadyLinked' } })
     const deleteCall = commandBusExecuteMock.mock.calls.find(([commandId]) => commandId === 'sales.returns.delete')
     expect(deleteCall).toBeDefined()
     expect(deleteCall?.[1].input).toMatchObject({ id: CREATED_RETURN_ID, orderId: ORDER_ID })
@@ -404,5 +422,98 @@ describe('warranty_claims.claim.create_sales_return', () => {
     await createSalesReturnCommand.undo?.({ logEntry, ctx: makeCtx() } as never)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
     expect(claim.salesReturnId).toBeNull()
+  })
+})
+
+describe('warranty_claims.claim.create_sales_return redo version handling', () => {
+  const actualLockModule = jest.requireActual<typeof import('@open-mercato/shared/lib/crud/optimistic-lock-command')>(
+    '@open-mercato/shared/lib/crud/optimistic-lock-command',
+  )
+  const staleUpdatedAt = '2026-07-01T00:00:00.000Z'
+
+  beforeEach(() => {
+    ;(enforceWithGuardsMock as jest.Mock).mockImplementation(async (_container: unknown, input: Record<string, unknown>) => {
+      actualLockModule.enforceCommandOptimisticLock({
+        ...input,
+        envValue: 'all',
+      } as Parameters<typeof actualLockModule.enforceCommandOptimisticLock>[0])
+    })
+  })
+
+  afterEach(() => {
+    ;(enforceWithGuardsMock as jest.Mock).mockImplementation(async () => undefined)
+  })
+
+  it('reapplies stored input after undo without replaying its expired body updatedAt', async () => {
+    const ctx = makeCtx()
+    const claim = seedClaim({ updatedAt: new Date(staleUpdatedAt) })
+    seedLine({ updatedAt: new Date(staleUpdatedAt) })
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    const prepared = await createSalesReturnCommand.prepare?.(input, ctx)
+    const result = await createSalesReturnCommand.execute(input, ctx)
+    const after = await createSalesReturnCommand.captureAfter?.(input, result, ctx)
+    const logEntry = {
+      payload: {
+        undo: {
+          before: prepared?.before ?? null,
+          after,
+          salesReturn: { id: result.salesReturnId, orderId: ORDER_ID, updatedAt: result.salesReturnUpdatedAt },
+        },
+      },
+    }
+
+    await createSalesReturnCommand.undo?.({ input, ctx, logEntry } as never)
+    expect(claim.salesReturnId).toBeNull()
+    expect((claim.updatedAt as Date).toISOString()).not.toBe(staleUpdatedAt)
+    await expect(createSalesReturnCommand.execute(input, ctx)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+
+    const redoCtx = makeCtx()
+    redoCtx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', { method: 'POST' })
+    const redone = await createSalesReturnCommand.redo?.({ input, ctx: redoCtx, logEntry } as never)
+    expect(redone).toMatchObject({ claimId: CLAIM_ID, salesReturnId: CREATED_RETURN_ID })
+    expect(claim.salesReturnId).toBe(CREATED_RETURN_ID)
+  })
+
+  it('honors a current version header and rejects a stale header on redo', async () => {
+    const currentUpdatedAt = '2026-10-13T10:00:00.000Z'
+    const claim = seedClaim({ updatedAt: new Date(currentUpdatedAt) })
+    seedLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    const staleCtx = makeCtx()
+    staleCtx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', {
+      method: 'POST',
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': staleUpdatedAt },
+    })
+    await expect(createSalesReturnCommand.redo?.({ input, ctx: staleCtx, logEntry: {} } as never)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+    expect(claim.salesReturnId).toBeNull()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+
+    const currentCtx = makeCtx()
+    currentCtx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', {
+      method: 'POST',
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': currentUpdatedAt },
+    })
+    await createSalesReturnCommand.redo?.({ input, ctx: currentCtx, logEntry: {} } as never)
+    expect(claim.salesReturnId).toBe(CREATED_RETURN_ID)
+  })
+
+  it('does not replay a claim outside the caller organization', async () => {
+    const claim = seedClaim({ organizationId: '33333333-3333-4333-8333-333333333333' })
+    seedLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    await expect(createSalesReturnCommand.redo?.({ input, ctx: makeCtx(), logEntry: {} } as never)).rejects.toMatchObject({
+      status: 404,
+    })
+    expect(claim.salesReturnId).toBeNull()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 })

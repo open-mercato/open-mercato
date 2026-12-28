@@ -137,13 +137,15 @@ export type ProjectFormFieldOptions = {
    * collide with a version the same user had just superseded.
    */
   onCurrencyChanged?: (currencyCode: string) => void
+  /** Hide money inputs (`hourlyRate`, `currencyCode`) when the caller lacks `rates.view`. */
+  hideMoneyFields?: boolean
 }
 
 export function createProjectFormFields(
   t: TranslateFn,
   options: ProjectFormFieldOptions = {},
 ): CrudField[] {
-  return [
+  const fields: CrudField[] = [
     {
       id: 'name',
       type: 'text',
@@ -280,6 +282,10 @@ export function createProjectFormFields(
       placeholder: t('staff.timesheets.projects.form.costCenterPlaceholder', 'Cost center code'),
     },
   ]
+  if (options.hideMoneyFields) {
+    return fields.filter((field) => field.id !== 'hourlyRate' && field.id !== 'currencyCode')
+  }
+  return fields
 }
 
 /**
@@ -314,12 +320,25 @@ export type ProjectFormGroupOptions = {
    * notice have no room and no meaning yet.
    */
   compact?: boolean
+  /** Omit `hourlyRate` and `currencyCode` from the billing group when hidden from the caller. */
+  hideRateFields?: boolean
+  /** Omit the budget section when budget fields are hidden from the caller. */
+  hideBudgetFields?: boolean
 }
 
 export function createProjectFormGroups(
   t: TranslateFn,
   options: ProjectFormGroupOptions = {},
 ): CrudFormGroup[] {
+  const billingFields = options.hideRateFields
+    ? ['billableByDefault']
+    : ['hourlyRate', 'currencyCode', 'billableByDefault']
+  const billingDescription = options.hideRateFields
+    ? undefined
+    : t(
+        'staff.time_tracking.projects.form.groupBillingHint',
+        'You can leave this empty and fill it in before the first report.',
+      )
   if (options.compact) {
     return [
       {
@@ -332,11 +351,8 @@ export function createProjectFormGroups(
         id: 'billing',
         column: 1,
         title: t('staff.time_tracking.projects.form.groupBilling', 'Billing'),
-        description: t(
-          'staff.time_tracking.projects.form.groupBillingHint',
-          'You can leave this empty and fill it in before the first report.',
-        ),
-        fields: ['hourlyRate', 'currencyCode', 'billableByDefault'],
+        description: billingDescription,
+        fields: billingFields,
       },
     ]
   }
@@ -351,35 +367,35 @@ export function createProjectFormGroups(
       id: 'billing',
       column: 1,
       title: t('staff.time_tracking.projects.form.groupBilling', 'Billing'),
-      description: t(
-        'staff.time_tracking.projects.form.groupBillingHint',
-        'You can leave this empty and fill it in before the first report.',
-      ),
-      fields: ['hourlyRate', 'currencyCode', 'billableByDefault'],
+      description: billingDescription,
+      fields: billingFields,
     },
-    {
-      id: 'budget',
-      column: 1,
-      title: t('staff.time_tracking.projects.form.groupBudget', 'Budget'),
-      component: (ctx) => React.createElement(ProjectBudgetSection, {
-        enabled: ctx.values.budgetEnabled === true,
-        kind: (ctx.values.budgetKind as ProjectBudgetKind | undefined) ?? 'hours',
-        value: readText(ctx.values, 'budgetValue'),
-        warnAtPercent: readText(ctx.values, 'budgetWarnAtPercent') || String(DEFAULT_BUDGET_WARN_AT_PERCENT),
-        currencyCode: readText(ctx.values, 'currencyCode') || null,
-        onChange: (patch: {
-          enabled?: boolean
-          kind?: ProjectBudgetKind
-          value?: string
-          warnAtPercent?: string
-        }) => {
-          if (patch.enabled !== undefined) ctx.setValue('budgetEnabled', patch.enabled)
-          if (patch.kind !== undefined) ctx.setValue('budgetKind', patch.kind)
-          if (patch.value !== undefined) ctx.setValue('budgetValue', patch.value)
-          if (patch.warnAtPercent !== undefined) ctx.setValue('budgetWarnAtPercent', patch.warnAtPercent)
-        },
-      }),
-    },
+    ...(options.hideBudgetFields
+      ? []
+      : [{
+          id: 'budget',
+          column: 1 as const,
+          title: t('staff.time_tracking.projects.form.groupBudget', 'Budget'),
+          component: (ctx: { values: Record<string, unknown>; setValue: (key: string, value: unknown) => void }) =>
+            React.createElement(ProjectBudgetSection, {
+              enabled: ctx.values.budgetEnabled === true,
+              kind: (ctx.values.budgetKind as ProjectBudgetKind | undefined) ?? 'hours',
+              value: readText(ctx.values, 'budgetValue'),
+              warnAtPercent: readText(ctx.values, 'budgetWarnAtPercent') || String(DEFAULT_BUDGET_WARN_AT_PERCENT),
+              currencyCode: readText(ctx.values, 'currencyCode') || null,
+              onChange: (patch: {
+                enabled?: boolean
+                kind?: ProjectBudgetKind
+                value?: string
+                warnAtPercent?: string
+              }) => {
+                if (patch.enabled !== undefined) ctx.setValue('budgetEnabled', patch.enabled)
+                if (patch.kind !== undefined) ctx.setValue('budgetKind', patch.kind)
+                if (patch.value !== undefined) ctx.setValue('budgetValue', patch.value)
+                if (patch.warnAtPercent !== undefined) ctx.setValue('budgetWarnAtPercent', patch.warnAtPercent)
+              },
+            }),
+        }]),
     {
       id: 'status',
       column: 2,
@@ -445,7 +461,20 @@ function buildCustomerSnapshot(values: ProjectFormValues): Record<string, unknow
   return snapshot
 }
 
-export function buildProjectPayload(values: ProjectFormValues): Record<string, unknown> {
+export type BuildProjectPayloadOptions = {
+  /** Omit `hourlyRate` on update when the caller cannot view rates. */
+  includeHourlyRate?: boolean
+  /** Omit budget fields on update when the caller cannot view budgets. */
+  includeBudget?: boolean
+}
+
+export function buildProjectPayload(
+  values: ProjectFormValues,
+  options: BuildProjectPayloadOptions = {},
+): Record<string, unknown> {
+  const isUpdate = Boolean(values.id)
+  const includeHourlyRate = !isUpdate || options.includeHourlyRate !== false
+  const includeBudget = !isUpdate || options.includeBudget !== false
   const budgetEnabled = values.budgetEnabled === true
   const budgetKind: ProjectBudgetKind = budgetEnabled
     ? (values.budgetKind && values.budgetKind !== 'none' ? values.budgetKind : 'hours')
@@ -462,11 +491,15 @@ export function buildProjectPayload(values: ProjectFormValues): Record<string, u
     color: trimmedOrNull(values.color),
     startDate: values.startDate || null,
     costCenter: trimmedOrNull(values.costCenter),
-    hourlyRate: numericOrNull(values.hourlyRate),
     billableByDefault: values.billableByDefault !== false,
-    budgetKind,
-    budgetValue: budgetEnabled ? numericOrNull(values.budgetValue) : null,
-    budgetWarnAtPercent: Number.isFinite(warnAt) ? warnAt : DEFAULT_BUDGET_WARN_AT_PERCENT,
+  }
+  if (includeHourlyRate) {
+    payload.hourlyRate = numericOrNull(values.hourlyRate)
+  }
+  if (includeBudget) {
+    payload.budgetKind = budgetKind
+    payload.budgetValue = budgetEnabled ? numericOrNull(values.budgetValue) : null
+    payload.budgetWarnAtPercent = Number.isFinite(warnAt) ? warnAt : DEFAULT_BUDGET_WARN_AT_PERCENT
   }
   // D-3: the currency is chosen once, at creation. Every later change belongs to
   // the dedicated change-currency endpoint, which carries the non-conversion

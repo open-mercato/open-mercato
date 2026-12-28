@@ -18,6 +18,8 @@
 
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
+import { selectRule } from '../pricing/costCalculator'
+import { builtinSchedules, pickSchedule } from '../pricing/priceResolver'
 import type { PricingSource } from '../trace/genAiAttributes'
 
 type TablePricingSource = Exclude<PricingSource, 'unknown' | 'reported'>
@@ -33,22 +35,6 @@ export type ModelPrice = {
 }
 
 type PriceEntry = { inputPer1M: number; outputPer1M: number }
-
-/**
- * List prices per 1M tokens in USD — ESTIMATES as of 2026-07 for the model ids
- * the module's agents and provider presets actually declare (`claude-sonnet-4-5`
- * in the example agents; `gpt-5`/`gpt-5-mini`/`gpt-4o`/`gpt-4o-mini` provider
- * defaults). Providers reprice without notice: override via
- * `OM_AGENT_MODEL_PRICING` rather than waiting for a redeploy.
- */
-const DEFAULT_PRICING: Record<string, PriceEntry> = {
-  'gpt-5': { inputPer1M: 1.25, outputPer1M: 10 },
-  'gpt-5-mini': { inputPer1M: 0.25, outputPer1M: 2 },
-  'gpt-4o': { inputPer1M: 2.5, outputPer1M: 10 },
-  'gpt-4o-mini': { inputPer1M: 0.15, outputPer1M: 0.6 },
-  'claude-sonnet-4-5': { inputPer1M: 3, outputPer1M: 15 },
-  'claude-haiku-4-5': { inputPer1M: 1, outputPer1M: 5 },
-}
 
 const DEFAULT_CURRENCY = 'USD'
 
@@ -66,36 +52,44 @@ function isPriceEntry(value: unknown): value is PriceEntry {
 }
 
 /**
- * Effective pricing table: env override merged over the code defaults. Parsed
- * lazily per call (mirrors `resolveNativeRunTimeoutMs`) so deployments and
- * tests can vary the env without a restart; malformed JSON or malformed
- * entries are skipped with an internal warning, never thrown.
+ * Env overrides from `OM_AGENT_MODEL_PRICING`, parsed lazily per call so
+ * deployments and tests can vary the env without a restart; malformed JSON or
+ * malformed entries are skipped with an internal warning, never thrown.
  */
-type PricingTable = { entries: Record<string, PriceEntry>; overridden: ReadonlySet<string> }
-
-function resolvePricingTableWithSources(): PricingTable {
-  const defaults: PricingTable = { entries: DEFAULT_PRICING, overridden: new Set() }
+function resolveEnvOverrides(): Record<string, PriceEntry> {
   const raw = process.env.OM_AGENT_MODEL_PRICING
-  if (!raw || raw.trim() === '') return defaults
+  if (!raw || raw.trim() === '') return {}
   try {
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       logger.warn('OM_AGENT_MODEL_PRICING is not a JSON object; using default pricing')
-      return defaults
+      return {}
     }
-    const merged: Record<string, PriceEntry> = { ...DEFAULT_PRICING }
-    const overridden = new Set<string>()
+    const overrides: Record<string, PriceEntry> = {}
     for (const [model, entry] of Object.entries(parsed as Record<string, unknown>)) {
       if (isPriceEntry(entry)) {
-        merged[model] = { inputPer1M: entry.inputPer1M, outputPer1M: entry.outputPer1M }
-        overridden.add(model)
+        overrides[model] = { inputPer1M: entry.inputPer1M, outputPer1M: entry.outputPer1M }
       } else logger.warn('OM_AGENT_MODEL_PRICING entry is malformed; ignored', { model })
     }
-    return { entries: merged, overridden }
+    return overrides
   } catch {
     logger.warn('OM_AGENT_MODEL_PRICING is not valid JSON; using default pricing')
-    return defaults
+    return {}
   }
+}
+
+function resolveBuiltinEntry(model: string): PriceEntry | null {
+  const slashIndex = model.indexOf('/')
+  const provider = slashIndex > 0 ? model.slice(0, slashIndex) : undefined
+  const schedule = pickSchedule(builtinSchedules(), { model, provider })
+  if (!schedule) return null
+  const inputRule = selectRule(schedule.rules, 'input', 0, 'standard')
+  const outputRule = selectRule(schedule.rules, 'output', 0, 'standard')
+  if (!inputRule || !outputRule) return null
+  const inputPer1M = Number(inputRule.usdPerMillion)
+  const outputPer1M = Number(outputRule.usdPerMillion)
+  if (!Number.isFinite(inputPer1M) || !Number.isFinite(outputPer1M)) return null
+  return { inputPer1M, outputPer1M }
 }
 
 /**
@@ -111,11 +105,13 @@ const resolveCurrency = resolveCostCurrency
 /**
  * Resolve the price for a model id, tolerating the id shapes the stack
  * produces: exact (`gpt-5-mini`), slash-qualified (`openai/gpt-5-mini`,
- * `anthropic/claude-sonnet-4-5`), and date-suffixed upstream ids
- * (`claude-haiku-4-5-20251001`). Unknown model → null (never a guess).
+ * `anthropic/claude-sonnet-5`), and date-suffixed upstream ids
+ * (`claude-haiku-4-5-20251001`). Defaults are backed by the built-in pricing
+ * snapshot so this legacy helper never drifts behind `builtinSnapshot.ts`.
+ * Unknown model → null (never a guess).
  */
 function resolveModelPriceWithSource(model: string): { price: ModelPrice; source: PricingSource } | null {
-  const table = resolvePricingTableWithSources()
+  const overrides = resolveEnvOverrides()
   const currency = resolveCurrency()
   const candidates = new Set<string>()
   const trimmed = model.trim()
@@ -129,12 +125,19 @@ function resolveModelPriceWithSource(model: string): { price: ModelPrice; source
     if (dateStripped !== candidate) candidates.add(dateStripped)
   }
   for (const candidate of candidates) {
-    const entry = table.entries[candidate]
+    const entry = overrides[candidate]
     if (entry) {
       return {
         price: { ...entry, currency },
-        source: table.overridden.has(candidate) ? 'env_override' : 'default',
+        source: 'env_override',
       }
+    }
+  }
+  const builtin = resolveBuiltinEntry(trimmed)
+  if (builtin) {
+    return {
+      price: { ...builtin, currency },
+      source: 'default',
     }
   }
   return null

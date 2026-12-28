@@ -13,7 +13,9 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { surfaceSsoAdminError } from '../components/surfaceSsoAdminError'
 import Link from 'next/link'
@@ -45,6 +47,8 @@ const fallback: ListResponse = { items: [], total: 0, totalPages: 1 }
 export default function SsoConfigListPage() {
   const router = useRouter()
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
 
   const [data, setData] = React.useState<ListResponse>(fallback)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -205,12 +209,12 @@ export default function SsoConfigListPage() {
       {
         accessorKey: 'createdAt',
         header: t('sso.admin.column.created', 'Created'),
-        cell: ({ row }) => new Date(row.original.createdAt).toLocaleDateString(),
+        cell: ({ row }) => formatDisplayDate(row.original.createdAt, locale, dateLocaleSettings) ?? '—',
       },
     ]
 
     return cols
-  }, [t, isSuperAdmin])
+  }, [t, isSuperAdmin, locale, dateLocaleSettings])
 
   const hasConfigs = data.items.length > 0 || search
   const canCreateNew = isSuperAdmin || data.items.length === 0

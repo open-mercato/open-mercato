@@ -199,8 +199,10 @@ describe('profile page connect header (#5595)', () => {
   )
 
   it('routes the connect spot through the menu instead of dropping it into the header', () => {
+    const header = pageSource.slice(pageSource.indexOf('<header'), pageSource.indexOf('</header>'))
     expect(pageSource).toContain('<ConnectChannelMenu')
-    expect(pageSource).not.toContain('<InjectionSpot')
+    expect(header).not.toContain('<InjectionSpot')
+    expect(pageSource).not.toContain('profile:communication-channels:connect')
   })
 
   it('spaces the header so the title and the connect trigger never collide', () => {

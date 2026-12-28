@@ -4,6 +4,7 @@ import * as React from 'react'
 import { apiCall, apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { AddressesSection as SharedAddressesSection } from '@open-mercato/ui/backend/detail'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import type { AddressDataAdapter, AddressTypesAdapter, AddressFormatStrategy, SectionAction } from '@open-mercato/ui/backend/detail'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -38,10 +39,11 @@ export function AddressesSection({
   onActionChange,
   translator,
   onLoadingChange,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   canManageSettings = true,
   runGuardedMutation,
 }: AddressesSectionProps) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const tHook = useT()
   const fallbackTranslator = React.useMemo(() => createTranslatorWithFallback(tHook), [tHook])
   const t = translator ?? fallbackTranslator
@@ -192,7 +194,7 @@ export function AddressesSection({
       return response.result ?? {}
     },
     update: async ({ id, payload, updatedAt }) => {
-      const input = { id, ...payload, country: payload.country ? payload.country.toUpperCase() : undefined }
+      const input = { id, ...payload, country: payload.country?.toUpperCase() ?? payload.country }
       await runWriteMutation(
         () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader(updatedAt ?? null),

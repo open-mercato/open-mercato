@@ -36,6 +36,7 @@ test.describe('TC-FORMS-RUN-030: portal runtime happy path', () => {
     let adminToken: string | null = null
     let formId: string | null = null
     let customerId: string | null = null
+    let nonParticipantId: string | null = null
 
     try {
       adminToken = await getAuthToken(request, 'admin')
@@ -139,6 +140,24 @@ test.describe('TC-FORMS-RUN-030: portal runtime happy path', () => {
       const view = await readJsonSafe<{ decoded_data?: Record<string, unknown> }>(readRes)
       expect(view?.decoded_data?.full_name, 'the saved answer is role-visible to the participant').toBe('Portal Pat')
 
+      const nonParticipant = await createCustomerUserFixture(request, adminToken, {
+        email: `qa-forms-run030-nonparticipant-${stamp}@test.local`,
+        displayName: `QA RUN030 non-participant ${stamp}`,
+      })
+      nonParticipantId = nonParticipant.id
+      await withCredentialIsolatedRequest(async (otherCustomerRequest) => {
+        const otherSession = await portalLogin(otherCustomerRequest, {
+          email: nonParticipant.email,
+          password: nonParticipant.password,
+          tenantId,
+        })
+        const response = await portalCall(otherCustomerRequest, 'GET', `/api/forms/form-submissions/${submissionId}`, {
+          cookies: portalCookieHeaders(otherSession),
+        })
+        expect(response.status(), 'a signed-in customer in the same organization cannot read without an actor assignment').toBe(404)
+        expect(await readJsonSafe(response)).toEqual({ error: 'NOT_FOUND' })
+      })
+
       // No session ⇒ 401 on every portal runtime route. Issued from a context
       // that never saw a login, so a replayed cookie cannot fake the pass.
       await withCredentialIsolatedRequest(async (anonymous) => {
@@ -174,6 +193,7 @@ test.describe('TC-FORMS-RUN-030: portal runtime happy path', () => {
         }
       })
     } finally {
+      await deleteCustomerUserFixture(request, adminToken, nonParticipantId)
       await deleteCustomerUserFixture(request, adminToken, customerId)
       await deleteFormIfExists(request, adminToken, formId)
     }

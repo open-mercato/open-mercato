@@ -7,6 +7,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import type { CaseChange, SuiteRunComparison } from '../lib/eval/regression/compareSuiteRuns'
 import type { EvalTrend, EvalTrendPoint, EvalTrendVersion } from '../lib/eval/regression/trendSummary'
 import type { CaseRunStatusSummary } from '../lib/eval/report/suiteAggregation'
+import type { DisplaySettings } from '@open-mercato/ui/primitives/date-format'
 import { formatDateTime } from './types'
 import { formatPassScore } from './evalRunTypes'
 
@@ -55,6 +56,7 @@ export function formatEvalRunOptionLabel(
   run: EvalRunOptionSummary,
   options: {
     locale: string
+    dateLocaleSettings?: DisplaySettings
     unknownVersionLabel: string
     noVersionLabel: string
     unpinnedDatasetLabel: string
@@ -65,7 +67,7 @@ export function formatEvalRunOptionLabel(
         .map((version) => (version ? shortDatasetKey(version) ?? version : options.unknownVersionLabel))
         .join(', ')
     : options.noVersionLabel
-  const dateText = formatDateTime(run.createdAt, options.locale) ?? run.createdAt
+  const dateText = formatDateTime(run.createdAt, options.locale, options.dateLocaleSettings) ?? run.createdAt
   const datasetText = run.datasetKey
     ? shortDatasetKey(run.datasetKey) ?? run.datasetKey
     : options.unpinnedDatasetLabel

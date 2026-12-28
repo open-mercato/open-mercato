@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, retryApiKeyVerification, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   createRoleFixture,
   deleteRoleIfExists,
@@ -16,11 +16,11 @@ async function callWithApiKey(
   path: string,
 ): Promise<KeyResponse> {
   return withCredentialIsolatedRequest(async (keyRequest) => {
-    const response = await keyRequest.fetch(path, {
+    const response = await retryApiKeyVerification(() => keyRequest.fetch(path, {
       method,
       headers: { 'x-api-key': secret, 'Content-Type': 'application/json' },
       ...(method === 'POST' ? { data: {} } : {}),
-    })
+    }))
     return { status: response.status(), headers: response.headers(), body: await readJsonSafe<unknown>(response) }
   })
 }

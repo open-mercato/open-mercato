@@ -13,11 +13,12 @@ import {
  * Surface: packages/core/src/modules/messages/api/token/[token]/route.ts (GET, requireAuth:false)
  *
  * Tokens are minted internally and stored hashed, so we seed rows directly with
- * the same HMAC hash the route derives from the URL token (the seed helper hashes
- * the raw sentinel; the run and app server share JWT_SECRET). This exercises the
- * DB-state-dependent lifecycle the route unit tests cannot: invalid (404), valid
- * consume (200 + use_count increment), expired (410), and exhausted (409). The
- * auth-preflight/recipient branches are covered by the route unit tests.
+ * the same HMAC hash the route derives from the URL token (the seed helper
+ * resolves the app's secret from process env, `.env`, or matching ephemeral
+ * state). This exercises the DB-state-dependent lifecycle the route unit tests
+ * cannot: invalid (404), valid consume (200 + use_count increment), expired
+ * (410), and exhausted (409). The auth-preflight/recipient branches are covered
+ * by the route unit tests.
  */
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
 const MAX_TOKEN_USE_COUNT = 25;
@@ -46,12 +47,14 @@ test.describe('TC-API-MSG-020: Public Token-Based Access', () => {
         recipientUserId,
         token: validToken,
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        baseUrl: BASE_URL,
       });
       await seedMessageAccessToken({
         messageId,
         recipientUserId,
         token: expiredToken,
         expiresAt: new Date(Date.now() - 60 * 60 * 1000),
+        baseUrl: BASE_URL,
       });
       await seedMessageAccessToken({
         messageId,
@@ -59,6 +62,7 @@ test.describe('TC-API-MSG-020: Public Token-Based Access', () => {
         token: exhaustedToken,
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
         useCount: MAX_TOKEN_USE_COUNT,
+        baseUrl: BASE_URL,
       });
 
       // Unknown token -> 404.
@@ -80,7 +84,7 @@ test.describe('TC-API-MSG-020: Public Token-Based Access', () => {
       expect(validBody.recipientUserId).toBe(recipientUserId);
 
       // The consume command incremented the usage counter.
-      expect(await readMessageAccessTokenUseCount(validToken)).toBe(1);
+      expect(await readMessageAccessTokenUseCount(validToken, { baseUrl: BASE_URL })).toBe(1);
 
       // Expired token -> 410.
       const expired = await request.get(`${BASE_URL}/api/messages/token/${expiredToken}`);
@@ -90,9 +94,9 @@ test.describe('TC-API-MSG-020: Public Token-Based Access', () => {
       const exhausted = await request.get(`${BASE_URL}/api/messages/token/${exhaustedToken}`);
       expect(exhausted.status()).toBe(409);
     } finally {
-      await deleteMessageAccessTokenIfExists(validToken);
-      await deleteMessageAccessTokenIfExists(expiredToken);
-      await deleteMessageAccessTokenIfExists(exhaustedToken);
+      await deleteMessageAccessTokenIfExists(validToken, { baseUrl: BASE_URL });
+      await deleteMessageAccessTokenIfExists(expiredToken, { baseUrl: BASE_URL });
+      await deleteMessageAccessTokenIfExists(exhaustedToken, { baseUrl: BASE_URL });
       await deleteMessageIfExists(request, adminToken, messageId);
     }
   });

@@ -7,6 +7,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects, parseWithCustomFields, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
 import { buildCustomFieldResetMap, diffCustomFieldChanges, loadCustomFieldSnapshot, type CustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
+import { runCrudCommandWrite } from '@open-mercato/shared/lib/commands/runCrudCommandWrite'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { StaffTeam, StaffTeamMember } from '../data/entities'
@@ -110,30 +111,21 @@ const createTeamCommand: CommandHandler<StaffTeamCreateInput, { teamId: string }
       updatedAt: now,
       deletedAt: null,
     })
-    em.persist(team)
-    await em.flush()
-
-    const de = (ctx.container.resolve('dataEngine') as DataEngine)
-    await setCustomFieldsIfAny({
-      dataEngine: de,
+    await runCrudCommandWrite({
+      ctx,
+      em,
       entityId: E.staff.staff_team,
-      recordId: team.id,
-      tenantId: team.tenantId,
-      organizationId: team.organizationId,
-      values: custom,
-    })
-
-    await emitCrudSideEffects({
-      dataEngine: de,
       action: 'created',
-      entity: team,
-      identifiers: {
-        id: team.id,
-        organizationId: team.organizationId,
-        tenantId: team.tenantId,
-      },
+      scope: { tenantId: team.tenantId, organizationId: team.organizationId },
+      phases: [() => { em.persist(team) }],
+      customFields: custom,
+      atomicCustomFields: true,
       events: staffTeamCrudEvents,
       indexer: teamCrudIndexer,
+      sideEffect: () => ({
+        entity: team,
+        identifiers: { id: team.id, organizationId: team.organizationId, tenantId: team.tenantId },
+      }),
     })
 
     return { teamId: team.id }
@@ -234,33 +226,26 @@ const updateTeamCommand: CommandHandler<StaffTeamUpdateInput, { teamId: string }
     ensureTenantScope(ctx, team.tenantId)
     ensureOrganizationScope(ctx, team.organizationId)
 
-    if (parsed.name !== undefined) team.name = parsed.name
-    if (parsed.description !== undefined) team.description = parsed.description ?? null
-    if (parsed.isActive !== undefined) team.isActive = parsed.isActive
-    team.updatedAt = new Date()
-    await em.flush()
-
-    const de = (ctx.container.resolve('dataEngine') as DataEngine)
-    await setCustomFieldsIfAny({
-      dataEngine: de,
+    await runCrudCommandWrite({
+      ctx,
+      em,
       entityId: E.staff.staff_team,
-      recordId: team.id,
-      tenantId: team.tenantId,
-      organizationId: team.organizationId,
-      values: custom,
-    })
-
-    await emitCrudSideEffects({
-      dataEngine: de,
       action: 'updated',
-      entity: team,
-      identifiers: {
-        id: team.id,
-        organizationId: team.organizationId,
-        tenantId: team.tenantId,
-      },
+      scope: { tenantId: team.tenantId, organizationId: team.organizationId },
+      phases: [() => {
+        if (parsed.name !== undefined) team.name = parsed.name
+        if (parsed.description !== undefined) team.description = parsed.description ?? null
+        if (parsed.isActive !== undefined) team.isActive = parsed.isActive
+        team.updatedAt = new Date()
+      }],
+      customFields: custom,
+      atomicCustomFields: true,
       events: staffTeamCrudEvents,
       indexer: teamCrudIndexer,
+      sideEffect: () => ({
+        entity: team,
+        identifiers: { id: team.id, organizationId: team.organizationId, tenantId: team.tenantId },
+      }),
     })
 
     return { teamId: team.id }

@@ -195,4 +195,17 @@ describe('LinkedPeopleSection', () => {
       expect(screen.queryByRole('combobox', { name: 'Sort order' })).toBeNull()
     })
   })
+
+  it('keeps spacing between header and empty state when no people are linked (#8879)', async () => {
+    const { container } = renderSection({
+      fallbackPeople: [],
+      linkedPeopleTotal: 0,
+      loadPage: jest.fn(async () => ({ items: [], page: 1, total: 0, totalPages: 1 })),
+      header: <div data-testid="roles-header">Roles header</div>,
+    })
+
+    const header = await screen.findByTestId('roles-header')
+    expect(header.parentElement).toHaveClass('space-y-4')
+    expect(container.querySelector('.space-y-4')).toContainElement(header)
+  })
 })

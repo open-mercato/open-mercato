@@ -1,4 +1,4 @@
-import { raw } from '@mikro-orm/core'
+import { raw, sql } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -10,6 +10,7 @@ import type { DocumentTier } from './permissions'
 export type VisibleDocumentPageRow = {
   id: string
   relationshipTier: DocumentTier | null
+  lastActivityAt?: Date | string
   total: number
 }
 
@@ -61,6 +62,7 @@ type RawVisibleDocumentRow = {
   id?: unknown
   relationshipTier?: unknown
   relationship_tier?: unknown
+  lastActivityAt?: Date | string
   total?: unknown
 }
 
@@ -269,13 +271,20 @@ export async function getVisibleDocumentPage(
   assertPageInput(input.page, input.pageSize)
 
   const query = buildVisibleDocumentQuery(input)
+    .leftJoin(sql.ref('document_contents'), 'body', {
+      'body.document_id': sql.ref('document.id'),
+      'body.tenant_id': input.tenantId,
+      'body.organization_id': input.organizationId,
+      'body.deleted_at': null,
+    })
     .select([
       'document.id',
       relationshipTierSelection(input),
+      raw('greatest(document.updated_at, body.updated_at) as "lastActivityAt"'),
       raw('count(*) over() as "total"'),
     ])
   const rawRows = await query
-    .orderBy({ updatedAt: 'DESC', id: 'ASC' })
+    .orderBy([{ [sql.ref('lastActivityAt')]: 'DESC' }, { id: 'ASC' }])
     .limit(input.pageSize)
     .offset((input.page - 1) * input.pageSize)
     .execute<RawVisibleDocumentRow[]>('all', false)
@@ -285,6 +294,7 @@ export async function getVisibleDocumentPage(
     return [{
       id: row.id,
       relationshipTier: normalizeTier(row.relationshipTier ?? row.relationship_tier),
+      lastActivityAt: row.lastActivityAt,
       total: normalizeTotal(row.total),
     }]
   })

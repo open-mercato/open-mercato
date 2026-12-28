@@ -117,12 +117,13 @@ describe('process-execution-starter without the workflows module (#9188)', () =>
       expect.objectContaining({
         workflowId: 'wf-1',
         correlationKey: 'process_execution:exec-1',
+        metadata: { initiatedBy: 'process:exec-1' },
         deferLifecycleEventsUntilCommit: true,
       }),
       container,
     )
     expect(workflowExecutor.executeWorkflow).toHaveBeenCalledWith(
-      expect.anything(), container, 'instance-1', { initialExecutionOnly: true },
+      expect.anything(), container, 'instance-1', { initialExecutionOnly: true, userId: 'process:exec-1' },
     )
     expect(execution.workflowInstanceId).toBe('instance-1')
     expect(execution).toMatchObject({ currentStage: 'start' })
@@ -175,5 +176,36 @@ describe('process-execution-starter without the workflows module (#9188)', () =>
 
     expect(workflowExecutor.startWorkflow).not.toHaveBeenCalled()
     expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
+  })
+
+  test('falls back to process:<executionId> when manual triggeredBy.ref is blank and trims valid refs', async () => {
+    const workflowExecutor = {
+      startWorkflow: jest.fn().mockResolvedValue({ id: 'instance-1', version: 1 }),
+      executeWorkflow: jest.fn().mockResolvedValue(undefined),
+    }
+    const blankHarness = buildHarness({ workflowExecutor })
+    blankHarness.execution.triggeredBy = { kind: 'manual', ref: '   ' } as never
+
+    await handle(job, ctx)
+
+    expect(workflowExecutor.startWorkflow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ metadata: { initiatedBy: 'process:exec-1' } }),
+      blankHarness.container,
+    )
+
+    workflowExecutor.startWorkflow.mockClear()
+    workflowExecutor.executeWorkflow.mockClear()
+
+    const paddedHarness = buildHarness({ workflowExecutor })
+    paddedHarness.execution.triggeredBy = { kind: 'manual', ref: '  user-42  ' } as never
+
+    await handle(job, ctx)
+
+    expect(workflowExecutor.startWorkflow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ metadata: { initiatedBy: 'user-42' } }),
+      paddedHarness.container,
+    )
   })
 })

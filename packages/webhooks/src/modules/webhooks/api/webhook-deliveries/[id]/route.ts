@@ -1,6 +1,7 @@
 import { z } from 'zod'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { findScopedDelivery, json, resolveWebhookRequestScope, serializeDeliveryDetail } from '../../helpers'
+import { canRevealWebhookCredentialHeaders, findScopedDelivery, json, resolveWebhookRequestScope, serializeDeliveryDetail } from '../../helpers'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['webhooks.view'] },
@@ -8,6 +9,7 @@ export const metadata = {
 
 interface RouteContext {
   params: Promise<{ id: string }>
+  auth?: AuthContext | null
 }
 
 const deliveryDetailSchema = z.object({
@@ -36,7 +38,7 @@ const deliveryDetailSchema = z.object({
 const errorSchema = z.object({ error: z.string() })
 
 export async function GET(request: Request, context: RouteContext): Promise<Response> {
-  const scope = await resolveWebhookRequestScope(request)
+  const scope = await resolveWebhookRequestScope(request, context.auth)
   if (scope instanceof Response) return scope
 
   const params = await context.params
@@ -45,7 +47,8 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
     return json({ error: 'Delivery not found' }, { status: 404 })
   }
 
-  return json(serializeDeliveryDetail(delivery))
+  const revealSecrets = await canRevealWebhookCredentialHeaders(scope.container, scope.auth, delivery)
+  return json(serializeDeliveryDetail(delivery, revealSecrets))
 }
 
 export const openApi: OpenApiRouteDoc = {

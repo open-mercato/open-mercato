@@ -76,3 +76,12 @@ describe('hasAllFeatures', () => {
     expect(hasAllFeatures(['catalog.view', 'sales.edit'], ['catalog.*'])).toBe(false)
   })
 })
+
+describe('renamed module feature ids', () => {
+  it('matches a legacy feature id against the renamed grant and the other way round', () => {
+    expect(matchFeature('sales_invoices_gl_posting.settings.manage', 'ledger_invoices.settings.manage')).toBe(true)
+    expect(matchFeature('ledger_invoices.settings.manage', 'sales_invoices_gl_posting.*')).toBe(true)
+    expect(hasAllFeatures(['sales_invoices_gl_posting.invoices.post'], ['ledger_invoices.*'])).toBe(true)
+    expect(matchFeature('sales_invoices_gl_posting_extra.view', 'ledger_invoices.*')).toBe(false)
+  })
+})

@@ -284,7 +284,10 @@ async function runUp(flags, { selectedMode, containerized, session, state }) {
   console.log(`  App:      ${color.cyan(urls.app)}   ${color.dim('(login page appears once the app finishes booting)')}`)
   console.log(`  MCP:      ${color.cyan(urls.mcp)}`)
   console.log(`  OpenCode: ${color.cyan(`http://127.0.0.1:${ports.opencode}`)}`)
-  console.log(color.dim(`  Superadmin sign-in: ${readEnvValue(path.join(repoRoot, '.env'), 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || 'superadmin@acme.com'} / ${readEnvValue(path.join(repoRoot, '.env'), 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || 'secret'}`))
+  const rootEnv = path.join(repoRoot, '.env')
+  const superEmail = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_EMAIL')?.trim() || 'superadmin@acme.com'
+  const superPassword = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD')?.trim() || 'secret'
+  console.log(color.dim(`  Superadmin sign-in: ${superEmail} / ${superPassword}`))
   console.log(color.dim(flags.serviceMode === 'ephemeral'
     ? '  Stop: Ctrl+C (ephemeral services are removed and their previous configuration is restored)'
     : flags.serviceMode === 'reuse' ? '  Stop: Ctrl+C (your existing services are left running)' : '  Stop: Ctrl+C (Compose containers keep running; `stop` shuts them down)'))
@@ -364,8 +367,9 @@ async function commandUpDocker(ctx, flags) {
   }
   console.log('')
   log(color.bold(color.green('Stack is up.')))
-  const superEmail = readEnvValue(path.join(repoRoot, '.env'), 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || 'superadmin@acme.com'
-  const superPassword = readEnvValue(path.join(repoRoot, '.env'), 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || 'secret'
+  const rootEnv = path.join(repoRoot, '.env')
+  const superEmail = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_EMAIL')?.trim() || 'superadmin@acme.com'
+  const superPassword = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD')?.trim() || 'password'
   console.log(`  App:      ${color.cyan(urls.app)}  ${color.dim(`(sign in: ${superEmail} / ${superPassword})`)}`)
   console.log(`  OpenCode: ${color.cyan(`http://127.0.0.1:${ports.opencode}`)}`)
   console.log(color.dim('  Manage it with the stop / status / logs subcommands.'))

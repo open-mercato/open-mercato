@@ -1,5 +1,6 @@
 import {
   applyEmailVisibilityFilter,
+  applyRelationalEmailVisibilityFilter,
   buildEmailVisibilityMikroFilter,
   callerHasEmailViewPrivate,
   canChangeEmailVisibility,
@@ -7,6 +8,163 @@ import {
   isEmailHiddenFrom,
   applyEmailHiddenFilter,
 } from '../visibilityFilter'
+import { createRecordingKysely } from './recordingKysely'
+
+function interactionQuery() {
+  return createRecordingKysely().db
+    .$extendTables<{ customer_interactions: Record<string, unknown> }>()
+    .selectFrom('customer_interactions')
+    .selectAll()
+}
+
+describe('existing email visibility output', () => {
+  it.each([
+    {
+      viewer: 'user without grants or channels',
+      options: { currentUserId: 'viewer', userFeatures: undefined },
+      visible: {
+        sql: 'select * from "customer_interactions" where ("interaction_type" != $1 or "visibility" is null or "visibility" != $2 or "author_user_id" = $3)',
+        parameters: ['email', 'private', 'viewer'],
+      },
+      hidden: {
+        sql: 'select * from "customer_interactions" where "interaction_type" = $1 and "visibility" = $2 and "author_user_id" != $3 and $4 and $5',
+        parameters: ['email', 'private', 'viewer', true, true],
+      },
+      mikro: {
+        $or: [
+          { interactionType: { $ne: 'email' } },
+          { visibility: null },
+          { visibility: { $ne: 'private' } },
+          { authorUserId: 'viewer' },
+        ],
+      },
+    },
+    {
+      viewer: 'user with two grants',
+      options: {
+        currentUserId: 'viewer',
+        userFeatures: undefined,
+        sharedConversations: [
+          { personEntityId: 'person-1', ownerUserId: 'owner-1' },
+          { personEntityId: 'person-2', ownerUserId: 'owner-2' },
+        ],
+      },
+      visible: {
+        sql: 'select * from "customer_interactions" where ("interaction_type" != $1 or "visibility" is null or "visibility" != $2 or "author_user_id" = $3 or ("entity_id" = $4 and "author_user_id" = $5) or ("entity_id" = $6 and "author_user_id" = $7))',
+        parameters: ['email', 'private', 'viewer', 'person-1', 'owner-1', 'person-2', 'owner-2'],
+      },
+      hidden: {
+        sql: 'select * from "customer_interactions" where "interaction_type" = $1 and "visibility" = $2 and "author_user_id" != $3 and $4 and (("entity_id" != $5 or "author_user_id" != $6) and ("entity_id" != $7 or "author_user_id" != $8))',
+        parameters: ['email', 'private', 'viewer', true, 'person-1', 'owner-1', 'person-2', 'owner-2'],
+      },
+      mikro: {
+        $or: [
+          { interactionType: { $ne: 'email' } },
+          { visibility: null },
+          { visibility: { $ne: 'private' } },
+          { authorUserId: 'viewer' },
+          { entity: 'person-1', authorUserId: 'owner-1' },
+          { entity: 'person-2', authorUserId: 'owner-2' },
+        ],
+      },
+    },
+    {
+      viewer: 'user with channel ids',
+      options: { currentUserId: 'viewer', userFeatures: undefined, sharedChannelIds: ['channel-1', 'channel-2'] },
+      visible: {
+        sql: 'select * from "customer_interactions" where ("interaction_type" != $1 or "visibility" is null or "visibility" != $2 or "author_user_id" = $3 or "channel_id" in ($4, $5))',
+        parameters: ['email', 'private', 'viewer', 'channel-1', 'channel-2'],
+      },
+      hidden: {
+        sql: 'select * from "customer_interactions" where "interaction_type" = $1 and "visibility" = $2 and "author_user_id" != $3 and ("channel_id" is null or "channel_id" not in ($4, $5)) and $6',
+        parameters: ['email', 'private', 'viewer', 'channel-1', 'channel-2', true],
+      },
+      mikro: {
+        $or: [
+          { interactionType: { $ne: 'email' } },
+          { visibility: null },
+          { visibility: { $ne: 'private' } },
+          { authorUserId: 'viewer' },
+          { channelId: { $in: ['channel-1', 'channel-2'] } },
+        ],
+      },
+    },
+    {
+      viewer: 'API key',
+      options: { currentUserId: null, userFeatures: undefined },
+      visible: {
+        sql: 'select * from "customer_interactions" where ("interaction_type" != $1 or "visibility" is null or "visibility" != $2 or $3)',
+        parameters: ['email', 'private', false],
+      },
+      hidden: {
+        sql: 'select * from "customer_interactions" where "interaction_type" = $1 and "visibility" = $2 and $3 and $4 and $5',
+        parameters: ['email', 'private', true, true, true],
+      },
+      mikro: {
+        $or: [
+          { interactionType: { $ne: 'email' } },
+          { visibility: null },
+          { visibility: { $ne: 'private' } },
+        ],
+      },
+    },
+  ])('preserves PostgreSQL and MikroORM filters for a $viewer', ({ options, visible, hidden, mikro }) => {
+    const query = interactionQuery()
+    expect(applyEmailVisibilityFilter(query, options).compile()).toMatchObject(visible)
+    expect(applyEmailHiddenFilter(query, options).compile()).toMatchObject(hidden)
+    expect(buildEmailVisibilityMikroFilter(options)).toStrictEqual(mikro)
+  })
+})
+
+describe('applyRelationalEmailVisibilityFilter', () => {
+  const sharedChannelRelation = {
+    table: 'crm.mailboxes',
+    columns: {
+      id: 'mailbox_id',
+      tenantId: 'tenant_key',
+      organizationId: 'org_key',
+      visibility: 'sharing',
+      deletedAt: 'removed_at',
+      userId: 'owner_id',
+    },
+  }
+
+  it.each([sharedChannelRelation, null])('keeps only the existing base arms for an API key %#', (relation) => {
+    const query = interactionQuery()
+    const { sql, parameters } = applyEmailVisibilityFilter(query, { currentUserId: null, userFeatures: undefined }).compile()
+    const compiled = applyRelationalEmailVisibilityFilter(query, {
+      currentUserId: null, sharedChannelRelation: relation,
+    }).compile()
+    expect(compiled).toMatchObject({ sql, parameters })
+    expect(compiled.sql).not.toContain('exists')
+  })
+
+  it('extends the same user arms with just conversation shares when channels are unavailable', () => {
+    const query = interactionQuery()
+    const base = applyEmailVisibilityFilter(query, { currentUserId: 'viewer', userFeatures: undefined }).compile()
+    const compiled = applyRelationalEmailVisibilityFilter(query, {
+      currentUserId: 'viewer', sharedChannelRelation: null,
+    }).compile()
+    expect(compiled.sql.split(' or exists (')[0]).toBe(base.sql.slice(0, -1))
+    expect(compiled.parameters).toEqual(base.parameters)
+    expect(compiled.sql.match(/exists \(/g)).toHaveLength(1)
+    expect(compiled.sql).toContain('from "customer_email_conversation_shares" as "ces"')
+    expect(compiled.sql).not.toContain('channel_id')
+  })
+
+  it('quotes physical channel identifiers and binds sharing and owner comparisons', () => {
+    const compiled = applyRelationalEmailVisibilityFilter(interactionQuery(), {
+      currentUserId: 'viewer', sharedChannelRelation,
+    }).compile()
+    expect(compiled.sql.match(/exists \(/g)).toHaveLength(2)
+    expect(compiled.sql).toContain('from "crm"."mailboxes" as "cc"')
+    expect(compiled.sql).toContain('"cc"."mailbox_id" = "customer_interactions"."channel_id"')
+    expect(compiled.sql).toContain('"cc"."tenant_key" = "customer_interactions"."tenant_id"')
+    expect(compiled.sql).toContain('"cc"."org_key" = "customer_interactions"."organization_id"')
+    expect(compiled.sql).toContain('"cc"."sharing" = $4 and "cc"."removed_at" is null and "cc"."owner_id" is distinct from $5')
+    expect(compiled.parameters).toEqual(['email', 'private', 'viewer', 'shared', 'viewer'])
+  })
+})
 
 describe('callerHasEmailViewPrivate', () => {
   it('returns true on exact feature match', () => {

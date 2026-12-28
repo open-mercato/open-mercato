@@ -1,5 +1,11 @@
 /** @jest-environment node */
 import type { MutationGuard, MutationGuardInput } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import enDict from '../../i18n/en.json'
+import plDict from '../../i18n/pl.json'
+import deDict from '../../i18n/de.json'
+import esDict from '../../i18n/es.json'
+import koDict from '../../i18n/ko.json'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
 const TENANT_B = '22222222-2222-4222-8222-222222222222'
@@ -29,9 +35,12 @@ type MockDomainService = {
 
 const records: DomainRecord[] = []
 let mockService: MockDomainService
+const mockResolveTranslations = jest.fn()
 
 function resetMockService() {
   records.length = 0
+  mockResolveTranslations.mockReset()
+  mockResolveTranslations.mockResolvedValue({ translate: createFallbackTranslator({}) })
   mockService = {
     resolveByHostname: jest.fn(async (hostname: string) => {
       const found = records.find((r) => r.hostname === hostname && r.status === 'active')
@@ -64,6 +73,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       throw new Error(`unknown service: ${name}`)
     },
   })),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: (...args: unknown[]) => mockResolveTranslations(...args),
 }))
 
 // Late import: jest.mock above must be hoisted before the guards module loads.
@@ -215,6 +228,42 @@ describe('hostnameUnique guard', () => {
     expect(result.message).toMatch(/not available/i)
   })
 
+  it.each([
+    ['en', enDict, enDict['customer_accounts.domainMapping.alreadyClaimed']],
+    ['pl', plDict, 'Ta domena jest niedostępna. Wybierz inną nazwę hosta.'],
+    ['de', deDict, deDict['customer_accounts.domainMapping.alreadyClaimed']],
+    ['es', esDict, esDict['customer_accounts.domainMapping.alreadyClaimed']],
+    ['ko', koDict, '이 도메인은 사용할 수 없습니다. 다른 호스트 이름을 선택하세요.'],
+  ] as const)('localizes the already-claimed conflict message in %s', async (_locale, dict, expectedMessage) => {
+    mockResolveTranslations.mockResolvedValueOnce({ translate: createFallbackTranslator(dict) })
+    records.push({
+      id: 'foreign-localized',
+      hostname: 'shop.example.com',
+      tenantId: TENANT_B,
+      organizationId: ORG_B,
+      status: 'active',
+    })
+
+    const result = await guard().validate(
+      makeInput({
+        operation: 'create',
+        tenantId: TENANT_A,
+        mutationPayload: { hostname: 'shop.example.com', organizationId: ORG_A },
+      }),
+    )
+
+    expect(result).toEqual({
+      ok: false,
+      status: 409,
+      message: expectedMessage,
+      body: {
+        ok: false,
+        error: expectedMessage,
+        guardId: 'customer_accounts.domain_mapping.hostname-unique',
+      },
+    })
+  })
+
   it('passes silently when payload omits hostname (defers to hostnameFormat)', async () => {
     const result = await guard().validate(
       makeInput({ operation: 'create', mutationPayload: { organizationId: ORG_A } }),
@@ -316,6 +365,35 @@ describe('orgLimit guard', () => {
     )
     expect(result).toMatchObject({ ok: false, status: 409 })
     expect(result.message).toMatch(/at most 2/)
+  })
+
+  it.each([
+    ['en', enDict, 'Each organization can have up to 2 custom domains. Remove a domain or finish its replacement first.'],
+    ['pl', plDict, 'Organizacja może mieć maksymalnie 2 domeny niestandardowe. Najpierw usuń domenę lub dokończ jej wymianę.'],
+    ['de', deDict, 'Jede Organisation kann bis zu 2 benutzerdefinierte Domains haben. Entfernen Sie zuerst eine Domain oder schließen Sie ihren Austausch ab.'],
+    ['es', esDict, 'Cada organización puede tener hasta 2 dominios personalizados. Elimina un dominio o completa primero su reemplazo.'],
+    ['ko', koDict, '조직당 최대 2개의 사용자 지정 도메인을 등록할 수 있습니다. 먼저 도메인을 삭제하거나 교체를 완료하세요.'],
+  ] as const)('localizes the organization domain limit message in %s', async (_locale, dict, expectedMessage) => {
+    mockResolveTranslations.mockResolvedValueOnce({ translate: createFallbackTranslator(dict) })
+    records.push(
+      { id: 'one', hostname: 'a.example.com', tenantId: TENANT_A, organizationId: ORG_A, status: 'pending' },
+      { id: 'two', hostname: 'b.example.com', tenantId: TENANT_A, organizationId: ORG_A, status: 'pending' },
+    )
+
+    const result = await guard().validate(
+      makeInput({ operation: 'create', mutationPayload: { hostname: 'c.example.com', organizationId: ORG_A } }),
+    )
+
+    expect(result).toEqual({
+      ok: false,
+      status: 409,
+      message: expectedMessage,
+      body: {
+        ok: false,
+        error: expectedMessage,
+        guardId: 'customer_accounts.domain_mapping.org-limit',
+      },
+    })
   })
 
   it('rejects payloads with no organizationId in either payload or input', async () => {

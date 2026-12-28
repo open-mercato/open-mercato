@@ -53,7 +53,11 @@ test.describe('TC-PROM-003: order batch update', () => {
         },
       });
       expect(batchResponse.status(), 'order batch PATCH should return 200 even with a per-item conflict').toBe(200);
-      const batchBody = await readJsonSafe<{ updated?: string[]; conflicts?: Array<{ id: string; currentUpdatedAt: string }> }>(
+      const batchBody = await readJsonSafe<{
+        updated?: string[];
+        updatedAtById?: Record<string, string>;
+        conflicts?: Array<{ id: string; currentUpdatedAt: string }>;
+      }>(
         batchResponse,
       );
 
@@ -64,6 +68,7 @@ test.describe('TC-PROM-003: order batch update', () => {
       // A's order applied; B's order is untouched by the rejected item.
       const detailA = await getPromotionDetail(request, token, promotionAId);
       expect(detailA.order).toBe(10);
+      expect(batchBody?.updatedAtById).toEqual({ [promotionAId]: detailA.updatedAt });
       const detailB = await getPromotionDetail(request, token, promotionBId);
       expect(detailB.order).toBe(2);
     } finally {

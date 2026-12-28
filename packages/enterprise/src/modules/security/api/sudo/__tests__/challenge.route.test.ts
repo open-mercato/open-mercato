@@ -4,6 +4,10 @@ import { POST as prepareChallenge } from '../prepare/route'
 import { POST as verifyChallenge } from '../verify/route'
 import { mapSudoError, resolveSudoContext } from '../_shared'
 
+jest.mock('@open-mercato/core/bootstrap', () => ({
+  getCachedRateLimiterService: () => null,
+}))
+
 jest.mock('../_shared', () => ({
   mapSudoError: jest.fn((error: unknown) => {
     if (error instanceof Error && 'statusCode' in error) {

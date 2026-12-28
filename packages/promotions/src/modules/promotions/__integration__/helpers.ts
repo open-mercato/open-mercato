@@ -270,3 +270,26 @@ export async function cleanupSecondTenantActor(
   await deleteOrganizationIfExists(request, superadminToken, actor.organizationId);
   await deleteTenantIfExists(request, superadminToken, actor.tenantId);
 }
+
+export const ORDER_STATUSES_PATH = '/api/sales/order-statuses';
+
+/**
+ * Resolves the tenant's `sales.order_status` entry for `value`, creating it when the tenant has
+ * none. `createdStatusId` is set only for an entry this call created, for cleanup.
+ */
+export async function resolveOrderStatusId(
+  request: APIRequestContext,
+  token: string,
+  value: string,
+  label: string,
+): Promise<{ statusId: string; createdStatusId: string | null }> {
+  const response = await apiRequest(request, 'GET', `${ORDER_STATUSES_PATH}?search=${encodeURIComponent(value)}&pageSize=100`, { token });
+  expect(response.status(), `GET ${ORDER_STATUSES_PATH} should be 200`).toBe(200);
+  const body = await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(response);
+  const existing = (body?.items ?? []).find((item) => item.value === value);
+  if (existing && typeof existing.id === 'string') return { statusId: existing.id, createdStatusId: null };
+  const created = await apiRequest(request, 'POST', ORDER_STATUSES_PATH, { token, data: { value, label } });
+  expect(created.status(), `POST ${ORDER_STATUSES_PATH} should be 201`).toBe(201);
+  const createdId = expectId((await readJsonSafe<{ id?: string }>(created))?.id, `created ${value} status id`);
+  return { statusId: createdId, createdStatusId: createdId };
+}

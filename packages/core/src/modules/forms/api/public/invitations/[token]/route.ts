@@ -43,7 +43,7 @@ export async function GET(
     const formContext = await service.getFormContext({ distribution })
     return NextResponse.json({
       distribution_id: distribution.id,
-      ...serializeFormContext({ ...formContext, distribution }),
+      ...serializeFormContext({ ...formContext, distribution, role: invitation.role ?? null }),
       requires_customer_auth: distribution.requireCustomerAuth,
       default_locale: distribution.defaultLocale,
       invitation: {

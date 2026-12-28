@@ -91,6 +91,7 @@ function buildHarness() {
     nativeDelete: async () => 0,
     remove: jest.fn(),
     flush: async () => undefined,
+    clear: () => undefined,
     isInTransaction: () => inTransaction,
     begin: async () => {
       inTransaction = true
@@ -237,10 +238,16 @@ describe('sales document create commands — customFields (GSM-296)', () => {
       const input = buildInput({ customerEntityId: customerId, customerSnapshot: {}, shippingAddressId: sourceId,
         shippingAddressSnapshot: { addressLine1: '12 Elm' }, copyShippingAddressCustomValues: true,
         ...(recurring ? { recurrence: schedule } : {}) })
-      const after = { [kind]: { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID,
-        shippingAddressId: sourceId, addressCustomValues: { shipping: frozen } } }
+      const documentId = 'eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee'
+      const lineId = 'ffffffff-ffff-4fff-afff-ffffffffffff'
+      const after = {
+        [kind]: { id: documentId, [`${kind}Number`]: 'DOC-1', tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID,
+          shippingAddressId: sourceId, addressCustomValues: { shipping: frozen } },
+        lines: [{ ...line, id: lineId, lineNumber: 1 }],
+      }
       const handler = getHandler(command)
       const result = await handler.redo!({ input, ctx, logEntry: { commandPayload: { undo: { after } } } })
+      expect(result).toMatchObject({ [`${kind}Id`]: documentId })
       findOne.mockClear()
       expect(await handler.captureAfter?.(input, result, ctx)).toMatchObject({
         [kind]: { addressCustomValues: { shipping: frozen } }, recurrence: recurring ? recurrence : null,

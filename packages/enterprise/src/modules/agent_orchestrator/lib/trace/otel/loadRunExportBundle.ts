@@ -1,4 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
 import {
   AgentEvalResult,
@@ -22,13 +24,15 @@ import {
   type ProcessInstanceStatus,
 } from '../../../data/entities'
 import type { AgentType } from '../../../data/validators'
-import { getAgentEntry } from '../../sdk/defineAgent'
+import { createAgentRegistryService, resolveAgentRegistry } from '../../sdk/agentRegistry'
 import { isRunManifestSpan, parseRunManifestAttributes, type RunManifestView } from '../runManifestView'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'otel-export-bundle' })
 
 export const RUN_EXPORT_ROOT_RUN_MAX_DEPTH = 10
 export const EFFECTOR_CLAIM_SPAN_PREFIX = 'proposal-execution:'
 
-export type RunExportTerminalStatus = Exclude<AgentRunStatus, 'running'>
+export type RunExportTerminalStatus = Exclude<AgentRunStatus, 'running' | 'waiting_external'>
 
 export type RunExportRun = {
   id: string
@@ -54,6 +58,13 @@ export type RunExportRun = {
   latencyMs: number | null
   resultKind: string | null
   agentType: AgentType | null
+  invokerKind: string | null
+  invokerUserId: string | null
+  entryPoint: string | null
+  channel: string | null
+  correlationId: string | null
+  definitionHash: string | null
+  captureLevel: string | null
   createdAt: Date
   completedAt: Date | null
 }
@@ -161,9 +172,10 @@ function toAttributeRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>
 }
 
-function toDispositionByKind(value: string | null | undefined): RunExportDispositionByKind | null {
-  if (typeof value !== 'string' || value.length === 0) return null
-  return value.startsWith('rule:') ? 'rule' : 'user'
+function toDispositionByKind(row: { dispositionByUserId?: string | null; dispositionRule?: string | null }): RunExportDispositionByKind | null {
+  if (row.dispositionRule) return 'rule'
+  if (row.dispositionByUserId) return 'user'
+  return null
 }
 
 function effectorClaimSpanId(proposalId: string): string {
@@ -180,9 +192,36 @@ function readEffectorProposalId(span: Pick<RunExportSpan, 'externalSpanId' | 'na
   return null
 }
 
-function resolveAgentLabel(agentId: string): string {
-  const label = getAgentEntry(agentId)?.label
-  return typeof label === 'string' && label.trim().length > 0 ? label : agentId
+async function resolveAgentLabel(
+  source: RunExportBundleSource,
+  agentId: string,
+  scope: RunExportScope,
+  runId: string,
+): Promise<string> {
+  try {
+    const registry = isEntityManager(source) ? createAgentRegistryService() : resolveAgentRegistry(source)
+    const label = (await registry.get(agentId, scope))?.label
+    return typeof label === 'string' && label.trim().length > 0 ? label : agentId
+  } catch (error) {
+    logger.warn('otel export agent label lookup failed; falling back to agentId', {
+      runId,
+      agentId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      err: error,
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.otel_export_agent_label_failed',
+      attributes: {
+        runId,
+        agentId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
+    })
+    return agentId
+  }
 }
 
 const SPAN_FIELDS = [
@@ -274,18 +313,25 @@ export async function loadRunExportBundle(
         'latencyMs',
         'resultKind',
         'agentType',
+        'invokerKind',
+        'invokerUserId',
+        'entryPoint',
+        'channel',
+        'correlationId',
+        'definitionHash',
+        'captureLevel',
         'createdAt',
         'completedAt',
       ],
     },
   )
-  if (!run || run.status === 'running') return null
+  if (!run || run.status === 'running' || run.status === 'waiting_external') return null
   const status: RunExportTerminalStatus = run.status
 
   const scope: RunExportScope = { tenantId: run.tenantId, organizationId: run.organizationId }
   const where = { tenantId: scope.tenantId, organizationId: scope.organizationId }
 
-  const [spanRows, toolCallRows, proposalRows, evalRows, guardrailRows, processRow, rootRunId] = await Promise.all([
+  const [spanRows, toolCallRows, proposalRows, evalRows, guardrailRows, processRow, rootRunId, agentLabel] = await Promise.all([
     em.find(
       AgentSpan,
       { ...where, agentRunId: run.id },
@@ -301,7 +347,7 @@ export async function loadRunExportBundle(
       { ...where, runId: run.id, deletedAt: null },
       {
         orderBy: { createdAt: 'asc' },
-        fields: ['id', 'disposition', 'dispositionBy', 'selectedOptionId', 'autoDispositionBlock', 'createdAt', 'updatedAt'],
+        fields: ['id', 'disposition', 'dispositionByUserId', 'dispositionRule', 'selectedOptionId', 'autoDispositionBlock', 'createdAt', 'updatedAt'],
       },
     ),
     em.find(
@@ -336,6 +382,7 @@ export async function loadRunExportBundle(
         )
       : Promise.resolve(null),
     resolveRootRunId(em, scope, run),
+    resolveAgentLabel(source, run.agentId, scope, run.id),
   ])
 
   const proposalIds = proposalRows.map((proposal) => proposal.id)
@@ -397,11 +444,18 @@ export async function loadRunExportBundle(
       latencyMs: run.latencyMs ?? null,
       resultKind: run.resultKind ?? null,
       agentType: run.agentType ?? null,
+      invokerKind: run.invokerKind ?? null,
+      invokerUserId: run.invokerUserId ?? null,
+      entryPoint: run.entryPoint ?? null,
+      channel: run.channel ?? null,
+      correlationId: run.correlationId ?? null,
+      definitionHash: run.definitionHash ?? null,
+      captureLevel: run.captureLevel ?? null,
       createdAt: run.createdAt,
       completedAt: run.completedAt ?? null,
     },
     rootRunId,
-    agentLabel: resolveAgentLabel(run.agentId),
+    agentLabel,
     manifest,
     spans,
     effectorSpans,
@@ -417,7 +471,7 @@ export async function loadRunExportBundle(
     proposals: proposalRows.map((row) => ({
       id: row.id,
       disposition: row.disposition,
-      dispositionByKind: toDispositionByKind(row.dispositionBy),
+      dispositionByKind: toDispositionByKind(row),
       selectedOptionId: row.selectedOptionId ?? null,
       autoDispositionBlock: row.autoDispositionBlock ?? null,
       createdAt: row.createdAt,

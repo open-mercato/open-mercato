@@ -1,6 +1,8 @@
 /** @jest-environment node */
 import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
+import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -123,6 +125,162 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
     expect(key).toEqual(expect.any(String))
     const [row] = await orm!.em.getConnection().execute('select email from users where tenant_id = ?', [result.tenantId])
     expect(row.email).not.toBe(setup.primaryUser.email)
+  }, 60_000)
+
+  it('deactivates encrypted demo users while keeping the setup owner active', async () => {
+    const existingSetup = options()
+    const adminEmail = `demo-admin-${run}@example.test`
+    const employeeEmail = `demo-employee-${run}@example.test`
+    const previousEnv = process.env
+    process.env = {
+      ...previousEnv,
+      SELF_SERVICE_ONBOARDING_ENABLED: 'false',
+      OM_INIT_FLOW: 'false',
+      OM_INIT_ADMIN_EMAIL: adminEmail,
+      OM_INIT_EMPLOYEE_EMAIL: employeeEmail,
+      OM_INIT_ADMIN_PASSWORD: '',
+      OM_INIT_EMPLOYEE_PASSWORD: '',
+    }
+    try {
+      const demoOptions = { includeDerivedUsers: true, allowDemoDerivedPasswords: true }
+      const existing = await setupInitialTenant(orm!.em.fork(), { ...existingSetup, ...demoOptions })
+      process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
+      const setup = options()
+      const current = await setupInitialTenant(orm!.em.fork(), { ...setup, ...demoOptions })
+
+      const readAccounts = async ({ tenantId, organizationId }: typeof current) => {
+        const key = vault?.keyFor(tenantId)
+        expect(key).toEqual(expect.any(String))
+        const rows = await orm!.em.getConnection().execute(
+          'select email, password_hash, is_confirmed from users where tenant_id = ? and organization_id = ?',
+          [tenantId, organizationId],
+        )
+        return new Map(rows.map((row) => [decryptWithAesGcm(String(row.email), key!), row]))
+      }
+
+      const accounts = await readAccounts(current)
+      expect(accounts.get(adminEmail)).toMatchObject({ password_hash: null, is_confirmed: false })
+      expect(accounts.get(employeeEmail)).toMatchObject({ password_hash: null, is_confirmed: false })
+      expect(accounts.get(setup.primaryUser.email)).toMatchObject({ password_hash: expect.any(String), is_confirmed: true })
+      const otherAccounts = await readAccounts(existing)
+      expect(otherAccounts.get(adminEmail)).toMatchObject({ password_hash: expect.any(String), is_confirmed: true })
+      expect(otherAccounts.get(employeeEmail)).toMatchObject({ password_hash: expect.any(String), is_confirmed: true })
+    } finally {
+      process.env = previousEnv
+    }
+  }, 60_000)
+
+  it('keeps an encrypted owner active when the signup email matches a demo selector', async () => {
+    const setup = options()
+    const previousEnv = process.env
+    process.env = {
+      ...previousEnv,
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      OM_INIT_FLOW: 'false',
+      OM_INIT_ADMIN_EMAIL: setup.primaryUser.email,
+    }
+    try {
+      const { tenantId, organizationId } = await setupInitialTenant(orm!.em.fork(), {
+        ...setup,
+        includeDerivedUsers: false,
+        includeSuperadminRole: false,
+        primaryUserRoles: ['admin'],
+      })
+      const [owner] = await orm!.em.getConnection().execute(
+        'select email, password_hash, is_confirmed from users where tenant_id = ? and organization_id = ?',
+        [tenantId, organizationId],
+      )
+      expect(owner.email).not.toBe(setup.primaryUser.email)
+      expect(owner).toMatchObject({ password_hash: expect.any(String), is_confirmed: true })
+    } finally {
+      process.env = previousEnv
+    }
+  }, 60_000)
+
+  it.each([
+    { email: 'superadmin@acme.com', isDemo: false, encryption: 'true' },
+    { email: 'demo-owner@example.test', isDemo: true, encryption: 'true' },
+    { email: 'DemoOwner@Example.test', isDemo: true, encryption: 'false' },
+  ])('deactivates only a marked init owner ($isDemo) with encryption $encryption', async ({ email, isDemo, encryption }) => {
+    const previousEnv = process.env
+    process.env = {
+      ...previousEnv,
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      OM_INIT_FLOW: 'true',
+      OM_INIT_SUPERADMIN_EMAIL: '',
+      OM_INIT_DEV_FALLBACK_EMAIL: isDemo ? email : '',
+      DEMO_MODE: 'false',
+      TENANT_DATA_ENCRYPTION: encryption,
+    }
+    try {
+      const setup = options()
+      const { tenantId, organizationId } = await setupInitialTenant(orm!.em.fork(), {
+        ...setup,
+        primaryUser: { ...setup.primaryUser, email },
+        [BOOTSTRAP_DEMO_OWNER]: isDemo,
+      })
+      const [owner] = await orm!.em.getConnection().execute(
+        'select email, password_hash, is_confirmed from users where tenant_id = ? and organization_id = ?',
+        [tenantId, organizationId],
+      )
+      if (encryption === 'false') expect(owner.email).toBe(email)
+      else expect(owner.email).not.toBe(email)
+      expect(owner).toMatchObject({ password_hash: isDemo ? null : expect.any(String), is_confirmed: !isDemo })
+    } finally {
+      process.env = previousEnv
+    }
+  }, 60_000)
+
+  it('writes demo users disabled inside the provisioning transaction even if post-commit setup hooks fail', async () => {
+    const previousEnv = process.env
+    const adminEmail = `demo-crash-admin-${run}@example.test`
+    const employeeEmail = `demo-crash-employee-${run}@example.test`
+    process.env = {
+      ...previousEnv,
+      NODE_ENV: 'production',
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      OM_INIT_FLOW: 'true',
+      OM_INIT_SUPERADMIN_EMAIL: '',
+      OM_INIT_DEV_FALLBACK_EMAIL: 'ignored-in-prod@example.test',
+      OM_INIT_ADMIN_EMAIL: adminEmail,
+      OM_INIT_EMPLOYEE_EMAIL: employeeEmail,
+      OM_INIT_ADMIN_PASSWORD: '',
+      OM_INIT_EMPLOYEE_PASSWORD: '',
+      DEMO_MODE: 'true',
+    }
+    try {
+      const setup = options()
+      await expect(
+        setupInitialTenant(orm!.em.fork(), {
+          ...setup,
+          includeDerivedUsers: true,
+          allowDemoDerivedPasswords: true,
+          modules: [
+            {
+              id: 'failing_hook_test',
+              setup: {
+                onTenantCreated: async () => {
+                  throw new Error('SIMULATED_POST_COMMIT_FAILURE')
+                },
+              },
+            } as never,
+          ],
+        }),
+      ).rejects.toThrow('SIMULATED_POST_COMMIT_FAILURE')
+
+      const hashes = [...emailHashLookupValues(adminEmail), ...emailHashLookupValues(employeeEmail)]
+      const placeholders = hashes.map(() => '?').join(', ')
+      const rows = await orm!.em.getConnection().execute(
+        `select email_hash, password_hash, is_confirmed from users where email_hash in (${placeholders})`,
+        hashes,
+      )
+      expect(rows).toHaveLength(2)
+      for (const row of rows) {
+        expect(row).toMatchObject({ password_hash: null, is_confirmed: false })
+      }
+    } finally {
+      process.env = previousEnv
+    }
   }, 60_000)
 
   it('with the env fallback key and Vault healthy, stores the key in Vault and seals the owner e-mail with it', async () => {

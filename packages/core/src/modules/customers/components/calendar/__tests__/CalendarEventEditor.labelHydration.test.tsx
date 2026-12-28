@@ -9,6 +9,8 @@ import { buildCalendarItem } from './fixtures'
 
 const confirmMock = jest.fn()
 const resolveRelatedMock = jest.fn()
+const resolveDealMock = jest.fn()
+const resolveAssigneeMock = jest.fn()
 const overlapWarning = jest.fn<string | null, []>()
 const staffAvailability = jest.fn()
 const triggerEventMock = jest.fn(async (_event: string, data: unknown) => ({ ok: true, data }))
@@ -48,8 +50,8 @@ jest.mock('../editor/hooks', () => ({
 jest.mock('../useStaffAvailability', () => ({ useStaffAvailability: (...args: unknown[]) => staffAvailability(...args) }))
 jest.mock('../editor/lookups', () => ({
   fetchRelatedEntityById: (...args: unknown[]) => resolveRelatedMock(...args),
-  fetchDealById: jest.fn(),
-  findStaffMemberName: jest.fn(),
+  fetchDealById: (...args: unknown[]) => resolveDealMock(...args),
+  findStaffMemberName: (...args: unknown[]) => resolveAssigneeMock(...args),
 }))
 jest.mock('../editor/EventTypePanel', () => ({ EventTypePanel: () => null }))
 jest.mock('@open-mercato/ui/primitives/dialog', () => ({
@@ -62,9 +64,9 @@ jest.mock('@open-mercato/ui/primitives/dialog', () => ({
 
 type ResolvedPerson = { id: string; kind: 'person'; label: string }
 
-function pendingLookup() {
-  let resolve: (person: ResolvedPerson) => void = () => {}
-  const promise = new Promise<ResolvedPerson>((resolvePromise) => { resolve = resolvePromise })
+function pendingLookup<Result = ResolvedPerson>() {
+  let resolve: (result: Result) => void = () => {}
+  const promise = new Promise<Result>((resolvePromise) => { resolve = resolvePromise })
   return { promise, resolve }
 }
 
@@ -74,11 +76,48 @@ function editor(item = buildCalendarItem({ entityId: 'person-1' }), onOpenChange
 
 beforeEach(() => {
   confirmMock.mockReset().mockResolvedValue(false)
-  resolveRelatedMock.mockReset()
+  resolveRelatedMock.mockReset().mockResolvedValue(null)
+  resolveDealMock.mockReset().mockResolvedValue(null)
+  resolveAssigneeMock.mockReset().mockResolvedValue(null)
   overlapWarning.mockReset().mockReturnValue(null)
   staffAvailability.mockReset().mockReturnValue(new Map())
   triggerEventMock.mockClear()
   activeOrgId = 'org-1'
+})
+
+it('starts all missing labels once and only replaces the changed assignee lookup', async () => {
+  const related = pendingLookup()
+  const deal = pendingLookup<{ id: string; label: string }>()
+  resolveRelatedMock.mockReturnValue(related.promise)
+  resolveDealMock.mockReturnValue(deal.promise)
+  resolveAssigneeMock.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce('New assignee')
+  const item = buildCalendarItem({ entityId: 'person-1', dealId: 'deal-1', ownerUserId: 'first' })
+  const rendered = renderWithProviders(editor(item), { dict: translations })
+  expect(resolveRelatedMock).toHaveBeenCalledTimes(1)
+  expect(resolveDealMock).toHaveBeenCalledTimes(1)
+  expect(resolveAssigneeMock).toHaveBeenCalledTimes(1)
+  const firstSignal = resolveAssigneeMock.mock.calls[0][1] as AbortSignal
+
+  await act(async () => { related.resolve({ id: 'person-1', kind: 'person', label: 'Customer' }) })
+  rendered.rerender(editor({ ...item, ownerUserId: 'second' }))
+  expect(firstSignal.aborted).toBe(true)
+  expect(resolveAssigneeMock).toHaveBeenLastCalledWith('second', expect.any(AbortSignal), 'org-1')
+  await act(async () => { deal.resolve({ id: 'deal-1', label: 'Linked deal' }) })
+  expect(resolveRelatedMock).toHaveBeenCalledTimes(1)
+  expect(resolveDealMock).toHaveBeenCalledTimes(1)
+  expect(resolveAssigneeMock).toHaveBeenCalledTimes(2)
+  expect(screen.getByText('Customer')).toBeInTheDocument()
+})
+
+it('keeps the unknown entity fallback when its lookup fails independently', async () => {
+  resolveRelatedMock.mockRejectedValue(new Error('lookup failed'))
+  resolveDealMock.mockResolvedValue({ id: 'deal-1', label: 'Linked deal' })
+  const item = buildCalendarItem({ entityId: 'person-1', dealId: 'deal-1' })
+  renderWithProviders(editor(item), { dict: translations })
+  await screen.findByText('Deal: Linked deal')
+  expect(screen.getByText('person-1')).toBeInTheDocument()
+  expect(resolveDealMock).toHaveBeenCalledTimes(1)
+  expect(resolveRelatedMock).toHaveBeenCalledTimes(1)
 })
 
 it('keeps an untouched edit pristine when its related record label resolves late, so Escape closes it', async () => {
@@ -86,7 +125,7 @@ it('keeps an untouched edit pristine when its related record label resolves late
   resolveRelatedMock.mockReturnValue(lookup.promise)
   const onOpenChange = jest.fn()
   renderWithProviders(editor(undefined, onOpenChange), { dict: translations })
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Quarterly review'))
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Title' })).toHaveValue('Quarterly review'))
   await act(async () => { lookup.resolve({ id: 'person-1', kind: 'person', label: 'Alice Customer' }) })
   await screen.findByText('Alice Customer')
   await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' }) })
@@ -99,7 +138,7 @@ it('preserves an actual title edit while the lookup resolves and still asks befo
   resolveRelatedMock.mockReturnValue(lookup.promise)
   const onOpenChange = jest.fn()
   renderWithProviders(editor(undefined, onOpenChange), { dict: translations })
-  const title = screen.getByRole('textbox', { name: 'Title', exact: true })
+  const title = screen.getByRole('textbox', { name: 'Title' })
   await act(async () => { fireEvent.change(title, { target: { value: 'My unsaved draft' } }) })
   await act(async () => { lookup.resolve({ id: 'person-1', kind: 'person', label: 'Alice Customer' }) })
   await screen.findByText('Alice Customer')
@@ -134,7 +173,7 @@ it('does not apply a stale label response after switching the edited record', as
   await act(async () => { secondLookup.resolve({ id: 'person-2', kind: 'person', label: 'Second Customer' }) })
   await screen.findByText('Second Customer')
   expect(screen.queryByText('First Customer')).not.toBeInTheDocument()
-  expect(screen.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Second record')
+  expect(screen.getByRole('textbox', { name: 'Title' })).toHaveValue('Second record')
   await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' }) })
   expect(confirmMock).not.toHaveBeenCalled()
   expect(onOpenChange).toHaveBeenCalledWith(false)

@@ -31,6 +31,7 @@
  *   offers the remedy — reassignment.
  */
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -42,11 +43,13 @@ import { Separator } from '@open-mercato/ui/primitives/separator'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { MobileTaskForm } from '../../../components/mobile/MobileTaskForm'
 import { StatusChip } from '../../../components/work-inbox/StatusChip'
 import { TaskActionNotice } from '../../../components/work-inbox/TaskActionNotice'
@@ -80,6 +83,7 @@ import { normalizeWorkInboxPriority } from '../../../lib/work-inbox/provider'
 import { flattenTaskText } from '../../../lib/task-resolution'
 import { readRecordedDecision } from '../../../lib/task-decisions'
 import { normalizeTaskFormSchema } from '../../../lib/task-form-schema'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 const logger = createLogger('workflows')
 
@@ -98,8 +102,14 @@ function decisionButtonVariant(style: UserTaskDecision['style']): 'default' | 'o
 }
 
 export default function UserTaskDetailPage({ params }: { params: { id: string } }) {
+  const scope = useOrganizationScopeVersion()
+  return <ScopedTask key={JSON.stringify([scope, params.id])} params={params} scope={scope} />
+}
+
+function ScopedTask({ params, scope }: { params: { id: string }; scope: ReturnType<typeof useOrganizationScopeVersion> }) {
   const router = useRouter()
   const t = useT()
+  const locale = useLocale()
   const queryClient = useQueryClient()
   const isMobile = useIsMobile()
   const [formData, setFormData] = React.useState<Record<string, string | number | boolean>>({})
@@ -117,7 +127,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
   })
 
   const { data: task, isLoading, error } = useQuery({
-    queryKey: ['workflow-task', params.id],
+    queryKey: ['workflow-task', params.id, scope],
     queryFn: async () => {
       const result = await apiCall<{ data: UserTaskResponse }>(
         `/api/workflows/tasks/${params.id}`
@@ -180,7 +190,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
     const normalizedSchema = normalizeTaskFormSchema(task?.formSchema)
     if (!normalizedSchema?.required) return true
     for (const requiredField of normalizedSchema.required) {
-      if (!formData[requiredField] || formData[requiredField] === '') {
+      if (formData[requiredField] == null || formData[requiredField] === '') {
         const fieldSchema = normalizedSchema.properties?.[requiredField]
         const fieldLabel = fieldSchema?.title ?? requiredField
         flash(t('workflows.tasks.detail.validation.requiredField', { field: fieldLabel }), 'error')
@@ -200,7 +210,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
 
   const completeTask = React.useCallback(
     async (decisionId?: string) => {
-      if (!task) return
+      if (!task || (task.decisions?.length && !decisionId)) return
       if (!validateRequiredFields()) return
 
       setSubmitting(true)
@@ -323,7 +333,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
           setReassignOpen(false)
           flash(t('workflows.tasks.messages.reassigned'), 'success')
           refreshTask()
-        } else {
+        } else if (!surfaceRecordConflict({ status: result.status, body: result.result }, t, { onRefresh: refreshTask })) {
           const failure = result.result as { error?: string } | null
           flash(failure?.error || t('workflows.tasks.messages.reassignFailed'), 'error')
         }
@@ -501,7 +511,17 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                 onReassign={() => setReassignOpen(true)}
               />
             ) : null}
-            {reassignControl}
+            {canClaim && (
+            <Button type="button" disabled={submitting} onClick={() => void handleClaim()}>
+              {t('workflows.tasks.actions.claim')}
+            </Button>
+          )}
+          {canRelease && (
+            <Button type="button" variant="outline" disabled={submitting} onClick={() => void handleRelease()}>
+              {t('workflows.tasks.actions.unclaim')}
+            </Button>
+          )}
+          {reassignControl}
             {/*
               Same spot as the desktop column: a host task without an `href`
               is completed in the UI a host mounts here, so a viewport without
@@ -514,6 +534,8 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
             <MobileTaskForm
               task={task}
               formData={formData}
+            onValuesChange={setFormData}
+            invalidField={invalidField}
               comments={comments}
               submitting={submitting}
               isCompletable={canComplete}
@@ -710,7 +732,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                     </div>
                   ) : (
                     <div className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center">
-                      <Button type="submit" data-testid="task-complete" disabled={submitting} className="w-full sm:w-auto">
+                      <Button type="submit" data-testid="task-complete" disabled={submitting} className="w-full sm:w-auto" {...tourAnchorProps('workflows.tasks.complete-button')}>
                         {submitting
                           ? t('workflows.tasks.detail.submitting')
                           : t('workflows.tasks.detail.completeTask')}
@@ -801,7 +823,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                 <div className="space-y-1 text-sm">
                   <div>
                     <span className="text-muted-foreground">{t('workflows.tasks.fields.createdAt')}:</span>
-                    <span className="ml-2 text-foreground">{new Date(task.createdAt).toLocaleString()}</span>
+                    <span className="ml-2 text-foreground">{formatDisplayDateTime(task.createdAt, locale)}</span>
                   </div>
                   {task.dueDate ? (
                     <div>
@@ -809,7 +831,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                       <span
                         className={`ml-2 ${isOverdue ? `${WORK_INBOX_OVERDUE_TONE.text} font-medium` : 'text-foreground'}`}
                       >
-                        {new Date(task.dueDate).toLocaleString()}
+                        {formatDisplayDateTime(task.dueDate, locale)}
                       </span>
                     </div>
                   ) : null}

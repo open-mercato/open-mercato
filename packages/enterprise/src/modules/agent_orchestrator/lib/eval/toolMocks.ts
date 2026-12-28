@@ -7,7 +7,6 @@ import {
 export const EVAL_CASE_MAX_TOOL_MOCKS = 100
 export const EVAL_MOCK_UNMATCHED_JOURNAL_MAX = 50
 export const EVAL_MOCK_SUMMARY_MAX_BYTES = 1048576
-export const EVAL_MOCK_SUMMARY_KEY = 'mocks' as const
 export const MOCK_REQUIRED_UNUSED = 'mock_required_unused' as const
 export const MOCK_USAGE_TRUNCATED = 'mock_usage_truncated' as const
 
@@ -233,17 +232,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-export function readEvalRunMockSummary(summary: unknown): EvalRunMockSummary | null {
-  if (!isRecord(summary) || !isRecord(summary.__evalRun)) return null
-  const block = summary.__evalRun[EVAL_MOCK_SUMMARY_KEY]
-  if (!isRecord(block) || !isRecord(block.totals)) return null
-  return block as EvalRunMockSummary
-}
-
-export function withEvalRunMockSummary(summary: unknown, mocks: EvalRunMockSummary): Record<string, unknown> {
-  const base = isRecord(summary) ? summary : {}
-  const current = isRecord(base.__evalRun) ? base.__evalRun : {}
-  return { ...base, __evalRun: { ...current, [EVAL_MOCK_SUMMARY_KEY]: mocks } }
+/** Reads a suite run's `mock_summary` column; anything without totals reads as none. */
+export function readEvalRunMockSummary(mockSummary: unknown): EvalRunMockSummary | null {
+  if (!isRecord(mockSummary) || !isRecord(mockSummary.totals)) return null
+  return mockSummary as EvalRunMockSummary
 }
 
 export function formatMockSummaryLine(totals: EvalRunMockTotals): string {

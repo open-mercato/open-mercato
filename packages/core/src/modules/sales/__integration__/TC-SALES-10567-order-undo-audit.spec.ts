@@ -156,7 +156,8 @@ for (const laterRecord of ['shipment', 'payment'] as const) {
     await page.goto('/backend/audit-logs')
     const row = page.getByRole('row').filter({ hasText: 'sales.order · ' + orderId })
       .filter({ hasText: 'Status: canceled → confirmed' })
-    const undo = row.getByRole('button', { name: 'Undo this action', exact: true })
+    const undo = row.getByRole('button', { name: /^Undo this action: / })
+    await expect(undo).toBeEnabled()
     for (const submit of [() => undo.click(), () => undo.press('Enter')]) {
       const [response] = await Promise.all([waitForWrite(page, undoPath, 'POST'), submit()])
       expect(response.request().postDataJSON()).toEqual({ undoToken: action.undoToken })

@@ -5,6 +5,7 @@ import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { TERMINAL_INTERACTION_STATUS_LIST } from '../../../lib/interactionStatus'
+import { runActivityRefresh } from '../activityRefresh'
 import type { InteractionSummary } from '../types'
 import { useInteractionMutations, type GuardedMutationRunner } from './useInteractionMutations'
 
@@ -24,6 +25,8 @@ export type UsePlannedActivitiesOptions = {
   logContext: string
   /** Runs after a planned activity was created, completed or cancelled (page counts, header, …). */
   onAfterChange?: () => void | Promise<void>
+  /** Runs after each successful activity write, including a retried one, never after a rejected write. */
+  onMutationSuccess?: () => void | Promise<void>
 }
 
 export type UsePlannedActivitiesResult = {
@@ -76,6 +79,7 @@ export function usePlannedActivities({
   runMutationWithContext,
   logContext,
   onAfterChange,
+  onMutationSuccess,
 }: UsePlannedActivitiesOptions): UsePlannedActivitiesResult {
   const [plannedActivities, setPlannedActivities] = React.useState<InteractionSummary[]>([])
   const [plannedLoadFailed, setPlannedLoadFailed] = React.useState(false)
@@ -106,15 +110,21 @@ export function usePlannedActivities({
     }
   }, [logContext, url])
 
-  const handleActivityCreated = React.useCallback(async () => {
+  const refreshActivities = React.useCallback(async () => {
     setActivityRefreshKey((value) => value + 1)
     await loadPlannedActivities()
     await onAfterChange?.()
   }, [loadPlannedActivities, onAfterChange])
 
+  const handleActivityCreated = React.useCallback(async () => {
+    await refreshActivities()
+    await runActivityRefresh(onMutationSuccess, logContext)
+  }, [logContext, onMutationSuccess, refreshActivities])
+
   const { completeInteraction, cancelInteraction } = useInteractionMutations({
     runMutationWithContext,
-    onAfterChange: handleActivityCreated,
+    onAfterChange: refreshActivities,
+    onMutationSuccess,
     logContext,
   })
 

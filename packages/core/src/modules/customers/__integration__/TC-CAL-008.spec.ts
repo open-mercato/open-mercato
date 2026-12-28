@@ -321,7 +321,16 @@ test.describe('TC-CAL-008: Calendar week-view states', () => {
       await expect(overflow).toHaveCount(1);
       await overflow.scrollIntoViewIfNeeded();
       await expect(overflow).toBeVisible();
-      await expect(overflow).toHaveText(/\+\d+ more/);
+      // Narrower weeks (e.g. 6-column weekend view at 1280px) shorten the header to "+N" so it never truncates mid-word.
+      const overflowHeader = await overflow.evaluate((button) => {
+        const span = button.querySelector('span');
+        return span
+          ? { text: span.textContent?.trim() ?? '', scrollWidth: span.scrollWidth, clientWidth: span.clientWidth }
+          : null;
+      });
+      expect(overflowHeader).not.toBeNull();
+      expect(overflowHeader!.text).toMatch(/^\+\d+( more)?$/);
+      expect(overflowHeader!.scrollWidth).toBeLessThanOrEqual(overflowHeader!.clientWidth + 1);
 
       // -- Containment: the overflow block stays inside its day column -----------
       const dayColumn = overflow.locator(

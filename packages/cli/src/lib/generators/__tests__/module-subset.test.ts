@@ -1111,6 +1111,49 @@ export function GET() {
     expect(searchApp).not.toContain('core_mod')
   })
 
+  it('uses private core message object entries only in the standalone client registry', async () => {
+    const enabled: ModuleEntry[] = [
+      { id: 'customers', from: '@open-mercato/core' },
+      { id: 'sales', from: '@open-mercato/core' },
+      { id: 'currencies', from: '@open-mercato/core' },
+      { id: 'vendor', from: '@vendor/messages' },
+    ]
+    const legacyDefinition = 'export const messageObjectTypes = [{ loadPreview: async () => ({ title: "legacy" }) }]'
+    for (const { id } of enabled) {
+      const moduleRoot = path.join(tmpDir, 'node_modules', 'pkg', 'dist', 'modules', id)
+      touchFile(path.join(moduleRoot, 'index.js'), `export const metadata = { id: "${id}" }`)
+      touchFile(path.join(moduleRoot, 'message-objects.js'), legacyDefinition)
+      if (id !== 'currencies') {
+        touchFile(path.join(moduleRoot, 'message-objects.client.js'), 'export const messageObjectTypes = []')
+      }
+    }
+    touchFile(path.join(tmpDir, 'src', 'modules', 'customers', 'message-objects.client.ts'), legacyDefinition)
+    touchFile(path.join(tmpDir, 'src', 'modules', 'sales', 'message-objects.ts'), legacyDefinition)
+
+    const resolver = createStandaloneMockResolver(tmpDir, enabled)
+    const getModuleImportBase = resolver.getModuleImportBase
+    resolver.getModuleImportBase = (entry) => ({
+      ...getModuleImportBase(entry),
+      pkgBase: `${entry.from}/modules/${entry.id}`,
+    })
+    const result = await generateModuleRegistry({ resolver, quiet: true })
+    expect(result.errors).toEqual([])
+
+    const readOutput = (fileName: string) => fs.readFileSync(path.join(resolver.getOutputDir(), fileName), 'utf8')
+    const client = readOutput('messages.client.generated.ts')
+    const server = readOutput('message-objects.generated.ts')
+    expect(client).toContain('from "@open-mercato/core/modules/customers/message-objects.client"')
+    expect(client).not.toContain('from "@open-mercato/core/modules/customers/message-objects"')
+    expect(server).toContain('from "@open-mercato/core/modules/customers/message-objects"')
+    expect(server).not.toContain('message-objects.client')
+    for (const output of [client, server]) {
+      expect(output).toContain('from "@/modules/sales/message-objects"')
+      expect(output).toContain('from "@open-mercato/core/modules/currencies/message-objects"')
+      expect(output).toContain('from "@vendor/messages/modules/vendor/message-objects"')
+      expect(output).not.toContain('messages/modules/vendor/message-objects.client')
+    }
+  })
+
   it('uses standalone source mirror i18n files when dist modules omit translation assets', async () => {
     touchFile(
       path.join(tmpDir, 'node_modules', 'pkg', 'src', 'modules', 'customers', 'i18n', 'en.json'),
@@ -1437,6 +1480,45 @@ export default async function handle(): Promise<void> {}
     expect(output).toContain('queue: "data-sync-export"')
     expect(output).toContain('queue: "integration-log-pruner"')
     expect(output).toContain('createLazyModuleWorker(() => import("@open-mercato/core/modules/data_sync/workers/sync-import")')
+  })
+
+  it('emits runtime resolveConcurrency for standalone dist/modules workers with env-driven concurrency', async () => {
+    touchFile(
+      path.join(tmpDir, 'node_modules', 'pkg', 'dist', 'modules', 'workflows', 'workers', 'workflow-invoke-agent.worker.js'),
+      [
+        'const DEFAULT_CONCURRENCY = 5',
+        'const envConcurrency = process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY',
+        'export const metadata = {',
+        "  queue: 'workflow-invoke-agent',",
+        "  id: 'workflows:workflow-invoke-agent',",
+        '  concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,',
+        '}',
+        'export default async function handler() {}',
+      ].join('\n') + '\n',
+    )
+
+    const resolver = createStandaloneMockResolver(tmpDir, [
+      { id: 'workflows', from: '@open-mercato/core' },
+    ])
+    const previousEnv = process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY
+    process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY = 'not-a-number'
+    try {
+      const result = await generateModuleRegistryCli({ resolver, quiet: true })
+
+      expect(result.errors).toEqual([])
+      const outputPath = path.join(tmpDir, '.mercato', 'generated', 'modules.cli.generated.ts')
+      const output = fs.readFileSync(outputPath, 'utf8')
+      expect(output).toContain('createLazyModuleWorkerConcurrencyResolver')
+      expect(output).toContain('queue: "workflow-invoke-agent"')
+      expect(output).toContain('concurrency: 1')
+      expect(output).not.toContain('concurrency: NaN')
+      expect(output).toContain(
+        'resolveConcurrency: createLazyModuleWorkerConcurrencyResolver(() => import("@open-mercato/core/modules/workflows/workers/workflow-invoke-agent.worker"))',
+      )
+    } finally {
+      if (previousEnv === undefined) delete process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY
+      else process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY = previousEnv
+    }
   })
 
   it('discovers CLI metadata and ACL from standalone dist/modules output', async () => {
@@ -2000,6 +2082,8 @@ describe('all generated files are valid with varying subsets', () => {
       'ai-agents.generated.ts',
       'events.generated.ts',
       'analytics.generated.ts',
+      'tour-anchors.generated.ts',
+      'guided-tours.generated.ts',
       'translations-fields.generated.ts',
       'frontend-middleware.generated.ts',
       'backend-middleware.generated.ts',
@@ -2054,6 +2138,53 @@ describe('all generated files are valid with varying subsets', () => {
     const aiTools = readGenerated(tmpDir, 'ai-tools.generated.ts')!
     expect(aiTools).toContain('export const aiToolConfigEntries')
     expect(aiTools).not.toContain('no_ai')
+  })
+
+  it('tour-anchors and guided-tours registries are empty when no module provides them', async () => {
+    scaffoldModule(tmpDir, 'no_tours', 'pkg', ['setup.ts'])
+    const resolver = createMockResolver(tmpDir, [
+      { id: 'no_tours', from: '@open-mercato/core' },
+    ])
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    const anchors = readGenerated(tmpDir, 'tour-anchors.generated.ts')!
+    expect(anchors).toContain('AUTO-GENERATED')
+    expect(anchors).toContain('export const tourAnchorEntries: TourAnchorsEntry[] = []')
+    expect(anchors).not.toContain('no_tours')
+    const tours = readGenerated(tmpDir, 'guided-tours.generated.ts')!
+    expect(tours).toContain('AUTO-GENERATED')
+    expect(tours).toContain('export const guidedTourEntries: GuidedToursEntry[] = []')
+    expect(tours).not.toContain('no_tours')
+  })
+
+  it('discovers tour-anchors.ts and guided-tours.ts with named-export-then-default fallback', async () => {
+    scaffoldModule(tmpDir, 'touring', 'pkg', ['tour-anchors.ts', 'guided-tours.ts'])
+    scaffoldModule(tmpDir, 'other_mod', 'pkg', ['setup.ts'])
+    const resolver = createMockResolver(tmpDir, [
+      { id: 'touring', from: '@open-mercato/core' },
+      { id: 'other_mod', from: '@open-mercato/core' },
+    ])
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    const anchors = readGenerated(tmpDir, 'tour-anchors.generated.ts')!
+    expect(anchors).toContain('import { type TourAnchorDefinition } from "@open-mercato/shared/lib/guided-tours/registry"')
+    expect(anchors).toContain('@open-mercato/core/modules/touring/tour-anchors')
+    expect(anchors).toMatch(/moduleId: "touring"/)
+    expect(anchors).toMatch(/"tourAnchors",\s*"default"/)
+    expect(anchors).toContain(') as TourAnchorDefinition[])')
+    expect(anchors).not.toContain('other_mod')
+    expect(anchors).not.toContain('touring/guided-tours')
+
+    const tours = readGenerated(tmpDir, 'guided-tours.generated.ts')!
+    expect(tours).toContain('import { type ResolvedGuidedTourDefinition } from "@open-mercato/shared/lib/guided-tours/tour-definition"')
+    expect(tours).toContain('@open-mercato/core/modules/touring/guided-tours')
+    expect(tours).toMatch(/"guidedTours",\s*"default"/)
+    expect(tours).toContain(') as ResolvedGuidedTourDefinition[])')
+    expect(tours).not.toContain('other_mod')
+
+    const modules = readGenerated(tmpDir, 'modules.generated.ts')!
+    expect(modules).not.toContain('touring/tour-anchors')
+    expect(modules).not.toContain('touring/guided-tours')
   })
 
   it('ai-agents.generated.ts is empty when no module provides ai-agents.ts', async () => {

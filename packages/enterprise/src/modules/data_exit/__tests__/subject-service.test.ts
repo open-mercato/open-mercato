@@ -21,7 +21,20 @@ import * as auditMod from '../lib/subjectAudit'
 
 jest.mock('../lib/subjectEstimator', () => ({ estimateSubjects: jest.fn() }))
 jest.mock('../lib/subjectResolver', () => ({ resolveSubjects: jest.fn() }))
-jest.mock('../lib/subjectRegistry', () => ({ buildSubjectPrivacyRegistry: jest.fn(() => ({ classes: [], identifierKinds: [], normalizeModes: {}, notCovered: [] })) }))
+jest.mock('../lib/subjectRegistry', () => {
+  const actual = jest.requireActual('../lib/subjectRegistry')
+  return {
+    ...actual,
+    buildSubjectPrivacyRegistry: jest.fn(() => ({
+      declarations: [],
+      classes: [],
+      subjectKinds: new Set(['customers:person', 'auth:user']),
+      identifierKinds: [],
+      normalizeModes: new Map(),
+      notCovered: [],
+    })),
+  }
+})
 jest.mock('../lib/runStore', () => ({
   createOrFindRunByOriginKey: jest.fn(),
   findRun: jest.fn(),
@@ -389,5 +402,52 @@ describe('dataExitSubjectService', () => {
     )
     expect(status?.action).toBe('hard_delete')
     expect(status?.requiresIndependentApproval).toBe(true)
+  })
+
+  it('rejects unknown subject kinds in previewAction, verifyPlanReference, and admitAction', async () => {
+    const em = {} as EntityManager
+    const service = createDataExitSubjectService({ container: makeContainer(), em })
+    const forged = [{ kind: 'sales:sales_order', id: 'order-1' }]
+
+    await expect(
+      service.previewAction(actor, {
+        scope: { tenantId, organizationId: orgId },
+        action: 'export',
+        subjects: forged,
+      }),
+    ).rejects.toMatchObject({ code: 'validation_failed', status: 422 })
+
+    const forgedToken = signSubjectPreviewToken({
+      v: 1,
+      action: 'export',
+      tenantId,
+      organizationId: orgId,
+      subjects: forged,
+      planDigest: 'abc123',
+      exp: Date.now() + 60_000,
+    })
+
+    await expect(
+      service.verifyPlanReference!(actor, {
+        scope: { tenantId, organizationId: orgId },
+        planReference: forgedToken,
+        subjects: forged,
+      }),
+    ).rejects.toMatchObject({ code: 'validation_failed', status: 422 })
+
+    findRunByOriginKeyMock.mockResolvedValue(null)
+    await expect(
+      service.admitAction({
+        actor,
+        scope: { tenantId, organizationId: orgId },
+        action: 'export',
+        subjects: forged,
+        planReference: forgedToken,
+        planDigest: 'abc123',
+        originKey: 'privacy:forged:1',
+        originRef: { kind: 'privacy_request', requestId: 'req-forged', attemptId: 'att-1', receipt: 'PRV-FORGED' },
+      }),
+    ).rejects.toMatchObject({ code: 'validation_failed', status: 422 })
+    expect(estimateSubjectsMock).not.toHaveBeenCalled()
   })
 })

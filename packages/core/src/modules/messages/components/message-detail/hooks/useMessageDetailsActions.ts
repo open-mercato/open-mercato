@@ -8,6 +8,7 @@ import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/u
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { omitUnavailableMessageActionHref } from '../../../lib/action-href'
 import type {
   ActionResult,
   MessageAction,
@@ -410,6 +411,19 @@ export function useMessageDetailsActions({
     }
   }, [handleConfirmPendingAction])
 
+  const renderableActionData = React.useMemo(() => {
+    const actionData = detail?.actionData
+    if (!actionData) return null
+    return {
+      ...actionData,
+      actions: actionData.actions.map((action) => (
+        action.source === 'object' || action.source === 'type_default'
+          ? action
+          : omitUnavailableMessageActionHref(action)
+      )),
+    }
+  }, [detail?.actionData])
+
   const contentProps = React.useMemo<MessageContentProps>(() => ({
     message: {
       id: detail?.id ?? '',
@@ -421,7 +435,7 @@ export function useMessageDetailsActions({
       sentAt: detail?.sentAt ? new Date(detail.sentAt) : null,
       senderName: detail?.senderName ?? undefined,
       senderUserId: detail?.senderUserId ?? '',
-      actionData: detail?.actionData ?? null,
+      actionData: renderableActionData,
       actionTaken: detail?.actionTaken ?? null,
       actionTakenAt: detail?.actionTakenAt ? new Date(detail.actionTakenAt) : null,
     },
@@ -440,24 +454,21 @@ export function useMessageDetailsActions({
       mimeType: item.mimeType,
       url: item.url,
     })),
-  }), [attachments, detail])
+  }), [attachments, detail, renderableActionData])
+
+  const messageActions = React.useMemo(() => (
+    (renderableActionData?.actions ?? []).filter((action) => !parseObjectActionId(action.id))
+  ), [renderableActionData])
 
   const handleExecuteActionById = React.useCallback<MessageActionsProps['onExecuteAction']>(async (actionId, payload) => {
-    const action = detail?.actionData?.actions?.find((entry) => {
-      if (parseObjectActionId(entry.id)) return false
-      return entry.id === actionId
-    })
+    const action = messageActions.find((entry) => entry.id === actionId)
     if (!action) return
     await handleExecuteAction(action, payload)
-  }, [detail?.actionData?.actions, handleExecuteAction])
-
-  const messageActions = React.useMemo(() => {
-    return (detail?.actionData?.actions ?? []).filter((action) => !parseObjectActionId(action.id))
-  }, [detail?.actionData?.actions])
+  }, [messageActions, handleExecuteAction])
 
   const objectActionsByObjectId = React.useMemo(() => {
     const byObjectId = new Map<string, Map<string, MessageAction>>()
-    for (const action of detail?.actionData?.actions ?? []) {
+    for (const action of renderableActionData?.actions ?? []) {
       const parsed = parseObjectActionId(action.id)
       if (!parsed) continue
       const current = byObjectId.get(parsed.objectId) ?? new Map<string, MessageAction>()
@@ -465,7 +476,7 @@ export function useMessageDetailsActions({
       byObjectId.set(parsed.objectId, current)
     }
     return byObjectId
-  }, [detail?.actionData?.actions])
+  }, [renderableActionData])
 
   const toggleRead = React.useCallback(async () => {
     if (detail?.isRead) {

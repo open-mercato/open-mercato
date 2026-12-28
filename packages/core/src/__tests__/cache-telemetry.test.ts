@@ -45,8 +45,10 @@ import * as sqliteStrategyModule from '@open-mercato/cache-provider-sqlite'
 import {
   collectTelemetryMetrics,
   getTelemetryRuntime,
+  registerTelemetryMetricObserver,
   registerTelemetryRuntime,
   resetTelemetryMetricCollectors,
+  resetTelemetryObserversForTests,
   resetTelemetryRuntime,
   type TelemetryMetricPoint,
   type TelemetryRuntime,
@@ -538,5 +540,36 @@ describe('core bootstrap cache telemetry wiring', () => {
     expect(recorded).toEqual([
       { kind: 'gauge', name: 'om.cache.fallback_active', value: 1, unit: '1', labels: { strategy: 'redis' } },
     ])
+  })
+
+  it('emits om.cache.* metrics in APM-only mode when only metricObserver is registered without double-counting in dual mode', async () => {
+    process.env.CACHE_STRATEGY = 'memory'
+    const observerPoints: TelemetryMetricPoint[] = []
+    const disposeObserver = registerTelemetryMetricObserver((point) => observerPoints.push(point))
+    try {
+      const observer = createCacheTelemetryObserver()
+      expect(observer.isEnabled()).toBe(true)
+
+      const cache = getCachedCacheService()
+      expect(cache).not.toBeNull()
+      await cache!.set('apm-key', 'apm-val')
+      await expect(cache!.get('apm-key')).resolves.toBe('apm-val')
+
+      expect(observerPoints.map((p) => p.name)).toEqual(expect.arrayContaining([
+        'om.cache.fallback_active',
+        'om.cache.operations',
+        'om.cache.duration',
+      ]))
+
+      // Dual mode: registering OTel runtime sends each operation once to OTel and once to observer
+      const { recorded: otelPoints } = registerStubTelemetryRuntime()
+      observerPoints.length = 0
+      await cache!.get('apm-key')
+      expect(otelPoints.filter((p) => p.name === 'om.cache.operations')).toHaveLength(1)
+      expect(observerPoints.filter((p) => p.name === 'om.cache.operations')).toHaveLength(1)
+    } finally {
+      disposeObserver()
+      resetTelemetryObserversForTests()
+    }
   })
 })

@@ -27,13 +27,11 @@ const QUOTE_CHECK = check({
   id: 'check-quote',
   kind: 'evidence_quote',
   result: 'warn',
-  evidence: {
-    ruleId: 'quotes',
-    dropped: 1,
-    repaired: 2,
-    holdsAutoApproval: true,
-    rawOutput: { key: 'raw-key-1', status: 'stored' },
-  },
+  ruleId: 'quotes',
+  holdsAutoApproval: true,
+  droppedCount: 1,
+  repairedCount: 2,
+  evidence: { rawOutput: { key: 'raw-key-1', status: 'stored' } },
 })
 const SCHEMA_CHECK = check({ id: 'check-schema', kind: 'schema', result: 'pass', evidence: null })
 
@@ -60,6 +58,18 @@ describe('GuardrailsCard', () => {
     expect(screen.getByText(dict['agent_orchestrator.traces.detail.integrity.outcome.flagged'])).toBeTruthy()
   })
 
+  it('marks the abstain outcome and shadow-mode checks from their typed columns', () => {
+    renderCard({
+      checks: [
+        check({ id: 'check-abstain', kind: 'abstain_or_review', result: 'warn', ruleId: 'abstain', outcome: 'needs_review', shadow: true }),
+        check({ id: 'check-none', kind: 'abstain_or_review', result: 'pass', ruleId: 'quiet', outcome: 'none' }),
+      ],
+    })
+    expect(screen.getByText(dict['agent_orchestrator.traces.detail.integrity.outcome.needs_review'])).toBeTruthy()
+    expect(screen.getAllByText(dict['agent_orchestrator.traces.detail.integrity.shadow'])).toHaveLength(1)
+    expect(screen.queryByText('none')).toBeNull()
+  })
+
   it('falls back to the raw kind for a kind without a label and omits the outcome row when null', () => {
     renderCard({ checks: [check({ id: 'check-x', kind: 'future_kind', result: 'pass' })] })
     expect(screen.getByText('future_kind')).toBeTruthy()
@@ -84,7 +94,9 @@ describe('GuardrailsCard', () => {
       id: 'check-ref',
       kind: 'reference_exists',
       result: 'pass',
-      evidence: { ruleId: 'refs', dropped: 1, rawOutput: { status: 'storage_unavailable' } },
+      ruleId: 'refs',
+      droppedCount: 1,
+      evidence: { rawOutput: { status: 'storage_unavailable' } },
     })
     renderCard({ checks: [unavailable], rawOutputKey: null })
     expect(screen.getByText(dict['agent_orchestrator.traces.detail.integrity.rawUnavailable'])).toBeTruthy()
@@ -126,6 +138,41 @@ describe('GuardrailsCard', () => {
     await waitFor(() =>
       expect(screen.getByText(dict['agent_orchestrator.traces.detail.integrity.rawError'])).toBeTruthy(),
     )
+  })
+
+  it('shows Mark reviewed CTA when eligible and authorized, and renders recorded review summary once reviewed', () => {
+    const onMarkReviewed = jest.fn()
+    const { rerender } = renderCard({
+      isReviewEligible: true,
+      canAcknowledgeReview: true,
+      onMarkReviewed,
+    })
+    const markBtn = screen.getByTestId('guardrails-mark-reviewed')
+    fireEvent.click(markBtn)
+    expect(onMarkReviewed).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <GuardrailsCard
+        checks={[QUOTE_CHECK, SCHEMA_CHECK]}
+        runId={RUN_ID}
+        isReviewEligible
+        canAcknowledgeReview
+        onMarkReviewed={onMarkReviewed}
+        review={{
+          id: 'rev-1',
+          agentRunId: RUN_ID,
+          disposition: 'false_positive',
+          note: 'Expected policy abstention',
+          reviewedByUserId: 'user-1',
+          reviewedByName: 'Alice Reviewer',
+          reviewedAt: '2026-12-15T12:00:00.000Z',
+        }}
+      />,
+    )
+    expect(screen.queryByTestId('guardrails-mark-reviewed')).toBeNull()
+    expect(screen.getByTestId('guardrails-review-summary')).toBeTruthy()
+    expect(screen.getByTestId('guardrails-review-summary-note').textContent).toBe('Expected policy abstention')
+    expect(screen.getByText(dict['agent_orchestrator.traces.detail.review.disposition.false_positive'])).toBeTruthy()
   })
 })
 

@@ -113,37 +113,37 @@ describe('sanitizeSqlStatement', () => {
     expect(sanitizeSqlStatement(`select fooU&'${SENTINEL}' from t`)).toBe('select fooU&? from t')
   })
 
-  it('collapses IN literal lists only when collapseInLists is enabled', () => {
+  it('collapses IN literal lists only when collapseLists is enabled', () => {
     const query = `select * from "users" where "id" in (1, 2, 3, 4) and "tag" not in ('${SENTINEL}', E'b', U&'c')`
     expect(sanitizeSqlStatement(query)).toBe(
       'select * from "users" where "id" in (?, ?, ?, ?) and "tag" not in (?, ?, ?)',
     )
-    expect(sanitizeSqlStatement(query, { collapseInLists: false })).toBe(
+    expect(sanitizeSqlStatement(query, { collapseLists: false })).toBe(
       'select * from "users" where "id" in (?, ?, ?, ?) and "tag" not in (?, ?, ?)',
     )
-    expect(sanitizeSqlStatement(query, { collapseInLists: true })).toBe(
+    expect(sanitizeSqlStatement(query, { collapseLists: true })).toBe(
       'select * from "users" where "id" in (?) and "tag" not in (?)',
     )
   })
 
-  it('handles collapseInLists edge cases without corrupting subqueries, identifiers, or malformed SQL', () => {
+  it('handles IN list collapsing edge cases without corrupting subqueries, identifiers, or malformed SQL', () => {
     expect(
-      sanitizeSqlStatement('select * from t where id in (select id from other where x = 1)', { collapseInLists: true }),
+      sanitizeSqlStatement('select * from t where id in (select id from other where x = 1)', { collapseLists: true }),
     ).toBe('select * from t where id in (select id from other where x = ?)')
     expect(
-      sanitizeSqlStatement('select * from t where id in (1, col_a, 2)', { collapseInLists: true }),
+      sanitizeSqlStatement('select * from t where id in (1, col_a, 2)', { collapseLists: true }),
     ).toBe('select * from t where id in (?, col_a, ?)')
     expect(
-      sanitizeSqlStatement('select "in (1, 2)" from t where id in /* comment */ (1, 2)', { collapseInLists: true }),
+      sanitizeSqlStatement('select "in (1, 2)" from t where id in /* comment */ (1, 2)', { collapseLists: true }),
     ).toBe('select "in (1, 2)" from t where id in   (?)')
     expect(
-      sanitizeSqlStatement('select * from t where id in (1, )', { collapseInLists: true }),
+      sanitizeSqlStatement('select * from t where id in (1, )', { collapseLists: true }),
     ).toBe('select * from t where id in (?, )')
     expect(
-      sanitizeSqlStatement('select * from t where id in (1, 2', { collapseInLists: true }),
+      sanitizeSqlStatement('select * from t where id in (1, 2', { collapseLists: true }),
     ).toBe('select * from t where id in (?, ?')
     expect(
-      sanitizeSqlStatement(`select * from t where id in ('a', '${SENTINEL}`, { collapseInLists: true }),
+      sanitizeSqlStatement(`select * from t where id in ('a', '${SENTINEL}`, { collapseLists: true }),
     ).toBeUndefined()
   })
 
@@ -261,23 +261,6 @@ describe('sanitizeSqlStatement', () => {
     expect(
       sanitizeSqlStatement(`insert into t values (1, 'a'), (2, '${SENTINEL}`, { collapseLists: true }),
     ).toBeUndefined()
-  })
-
-  it('keeps the deprecated collapseInLists option IN-only and honors explicit collapseLists', () => {
-    const query = `select * from t where id = ANY(ARRAY[1, 2]) and id in (3, 4)`
-    expect(sanitizeSqlStatement(query, { collapseInLists: true })).toBe(
-      'select * from t where id = ANY(ARRAY[?, ?]) and id in (?)',
-    )
-    expect(sanitizeSqlStatement('values (1), (2)', { collapseInLists: true })).toBe('values (?), (?)')
-    expect(sanitizeSqlStatement(query, { collapseLists: false, collapseInLists: true })).toBe(
-      'select * from t where id = ANY(ARRAY[?, ?]) and id in (?, ?)',
-    )
-    expect(sanitizeSqlStatement(query, { collapseLists: true, collapseInLists: false })).toBe(
-      'select * from t where id = ANY(ARRAY[?]) and id in (?)',
-    )
-    expect(sanitizeSqlStatement("insert into t values (1, 'a'), (2, 'b')", { collapseLists: true, collapseInLists: false })).toBe(
-      'insert into t values (?, ?), ...',
-    )
   })
 
   it('bounds a 1 MB bulk insert with maxScanBytes without triggering fail-closed redaction', () => {
@@ -485,13 +468,6 @@ describe('sanitizeSqlStatement', () => {
       sanitizeSqlStatement('select * from t where id in ($1, $2) and tenant_id = $3', { collapseLists: true }),
     ).toBe('select * from t where id in (?) and tenant_id = $2')
 
-    // Deprecated collapseInLists remains IN-only for placeholder lists too
-    expect(
-      sanitizeSqlStatement('select * from t where id in ($1, $2) and tag = ANY(ARRAY[$3, $4])', {
-        collapseInLists: true,
-      }),
-    ).toBe('select * from t where id in (?) and tag = ANY(ARRAY[$2, $3])')
-
     // Non-collapsing / malformed placeholder lists preserve $N tokens while still redacting literals and failing closed
     expect(
       sanitizeSqlStatement(`select * from t where id in ($1, '${SENTINEL}', col_a, $2)`, { collapseLists: true }),
@@ -598,9 +574,12 @@ describe('sanitizeSqlStatement', () => {
 })
 
 describe('PG_INSTRUMENTATION_OPTIONS.requestHook', () => {
-  function runHook(text: unknown) {
+  function runHook(text: unknown, recording = true) {
     const attributes: Record<string, unknown> = {}
-    const span = { setAttribute: (key: string, value: unknown) => { attributes[key] = value } }
+    const span = {
+      isRecording: () => recording,
+      setAttribute: (key: string, value: unknown) => { attributes[key] = value },
+    }
     const hook = PG_INSTRUMENTATION_OPTIONS.requestHook as (span: unknown, info: unknown) => void
     hook(span, { connection: {}, query: { text } })
     return attributes
@@ -621,6 +600,10 @@ describe('PG_INSTRUMENTATION_OPTIONS.requestHook', () => {
 
   it('leaves the span alone when there is no statement text', () => {
     expect(runHook(undefined)).toEqual({})
+  })
+
+  it('skips sanitizing spans the sampler did not record', () => {
+    expect(runHook(`select * from "users" where "id" = '${SENTINEL}'`, false)).toEqual({})
   })
 
   it('collapses IN, ARRAY, and multi-row VALUES statements through requestHook', () => {

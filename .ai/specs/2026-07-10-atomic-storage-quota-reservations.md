@@ -145,6 +145,11 @@ Indexes support tenant/status accounting and expired-pending scans. A unique con
 - Newly committed standalone objects are represented in the ledger. Every S3 upload admission reconciles tenant-scoped provider objects while excluding paths already represented by attachment rows, so legacy standalone objects remain counted without double-counting attachments.
 - Failing closed during accounting failures is the intentional security behavior change requested by #4043.
 
+### Migration & Backward Compatibility — standalone S3 upload keys (#2387)
+
+New standalone upload object keys are restricted to the configured upload namespace for the authenticated organization and tenant. Clients that supply an optional custom key must use that namespace or omit the key to receive the server-generated value. This tightens the accepted key contract without changing the response shape or ordinary upload workflow. Operators should normalize path-prefix configuration and migrate integrations that choose a custom object path before deployment. Existing stored objects are retained; reconcile them through the quota reservation service and use supported storage management workflows for any layout migration. The rollout instructions are in `upgrade-notes/unreleased/2026-12-21-s3-standalone-upload-keys.md`, and the core-team Emergency Security Exception waiver (`@kmrosiek`) is recorded in `upgrade-notes/security-exceptions/2026-12-21-s3-standalone-upload-keys.md`.
+
+
 ## Implementation Plan
 
 ### Phase 1: Red regression coverage and accounting primitive

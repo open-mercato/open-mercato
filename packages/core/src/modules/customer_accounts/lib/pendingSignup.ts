@@ -4,6 +4,7 @@ export const pendingSignup = {
   isActive: true,
   emailVerifiedAt: null,
   lastLoginAt: null,
+  sessionsRevokedAt: null,
   deletedAt: null,
 } as const
 
