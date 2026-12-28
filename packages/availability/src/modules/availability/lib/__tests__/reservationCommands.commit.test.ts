@@ -343,7 +343,7 @@ describe('commitAvailability', () => {
     expect(store.calls).toEqual([])
   })
 
-  it('answers 403 when the input tenant or organization differs from the caller context', async () => {
+  it('answers 403 when the input organization differs and 404 when the input tenant differs from the caller context', async () => {
     const store = createHoldStore(makeHold())
     const { container } = createContainer(store.em, createWms(store.calls))
 
@@ -351,7 +351,7 @@ describe('commitAvailability', () => {
       status: 403,
     })
     await expect(commitAvailability(container, commitInput({ tenantId: OTHER_TENANT }), callerCtx(container))).rejects.toMatchObject({
-      status: 403,
+      status: 404,
     })
     expect(findOneWithDecryption).not.toHaveBeenCalled()
   })

@@ -2,6 +2,7 @@ import type { BusinessRuleFormValues } from '../formConfig'
 import type { CreateBusinessRuleInput } from '../../data/validators'
 import { toDateInputValue } from '@open-mercato/shared/lib/date/format'
 import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
+import { isGroupCondition } from './conditionValidation'
 
 /**
  * Convert form values to API payload
@@ -38,9 +39,9 @@ export function buildRulePayload(
  * Convert API rule to form values
  */
 export function parseRuleToFormValues(rule: any): BusinessRuleFormValues {
-  // Normalize condition expression to GroupCondition format if needed
+  // Normalize condition expression to GroupCondition format if needed (preserving AND, OR, and NOT groups)
   let conditionExpression = rule.conditionExpression
-  if (conditionExpression && !conditionExpression.operator?.match(/^(AND|OR)$/)) {
+  if (conditionExpression && !isGroupCondition(conditionExpression)) {
     // It's a single condition, wrap it in a group
     conditionExpression = {
       operator: 'AND',

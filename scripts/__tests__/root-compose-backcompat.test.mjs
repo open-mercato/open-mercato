@@ -12,6 +12,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const ROOT_DUPLICATES = {
   'docker-compose.yml': 'starters/docker/compose.infra.yml',
   'docker-compose.fullapp.yml': 'starters/docker/compose.fullapp.yml',
+  'docker-compose.fullapp.no-meilisearch.yml': 'starters/docker/compose.fullapp.no-meilisearch.yml',
   'docker-compose.fullapp.dev.yml': 'starters/docker/compose.fullapp.dev.yml',
   'docker-compose.fullapp.traefik.yml': 'starters/docker/compose.fullapp.traefik.yml',
   'docker-compose.fullapp.traefik.dev.yml': 'starters/docker/compose.fullapp.traefik.dev.yml',

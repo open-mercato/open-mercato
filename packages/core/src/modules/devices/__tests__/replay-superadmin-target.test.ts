@@ -135,7 +135,7 @@ test('replay rejects a foreign-tenant source log before any device lookup', asyn
   const params = args('undo')
   params.logEntry.tenantId = OTHER_TENANT
 
-  await expect(authorize('update', params)).rejects.toMatchObject({ status: 403 })
+  await expect(authorize('update', params)).rejects.toMatchObject({ status: 404 })
   expect(mockFindDevice).not.toHaveBeenCalled()
 })
 

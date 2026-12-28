@@ -105,14 +105,38 @@ describe('Date locale settings page permissions and errors', () => {
     expect(within(preview).getByText(expected)).toBeVisible()
   })
 
-  it('translates transport failures instead of showing browser error text', async () => {
-    jest.mocked(readApiResultOrThrow).mockRejectedValue(new TypeError('Failed to fetch'))
+  it('translates transport failures instead of showing browser error text and recovers on retry', async () => {
+    const plDict = await import('../../../../i18n/pl.json')
+    jest.mocked(readApiResultOrThrow)
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(payload)
     renderWithProviders(<DateLocaleSettingsPage />, {
       locale: 'pl',
-      dict: { 'configs.dateLocale.errors.load': 'Nie udało się załadować ustawień daty i czasu.' },
+      dict: plDict.default,
     })
-    expect(await screen.findByText('Nie udało się załadować ustawień daty i czasu.')).toBeInTheDocument()
+    expect(await screen.findByText('Nie udało się wczytać ustawień daty i godziny.')).toBeInTheDocument()
     expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    expect(await screen.findByTestId('date-locale-preview')).toBeVisible()
+    expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
+  })
+
+  it('translates 5xx server failures instead of showing raw server text and recovers on retry', async () => {
+    const plDict = await import('../../../../i18n/pl.json')
+    jest.mocked(readApiResultOrThrow)
+      .mockRejectedValueOnce(new Error('Internal Server Error'))
+      .mockResolvedValueOnce(payload)
+    renderWithProviders(<DateLocaleSettingsPage />, {
+      locale: 'pl',
+      dict: plDict.default,
+    })
+    expect(await screen.findByText('Nie udało się wczytać ustawień daty i godziny.')).toBeInTheDocument()
+    expect(screen.queryByText('Internal Server Error')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    expect(await screen.findByTestId('date-locale-preview')).toBeVisible()
+    expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
   })
 
   it('saves on Ctrl+Enter and Meta+Enter from select and time zone fields', async () => {

@@ -12383,6 +12383,7 @@ __metadata:
     "@types/react-dom": "npm:^19.2.5"
     age-encryption: "npm:0.3.1"
     ai: "npm:^7.0.4"
+    cross-env: "npm:^10.1.0"
     ioredis: "npm:^6.0.0"
     jest: "npm:^30.4.2"
     openid-client: "npm:^6.8.4"

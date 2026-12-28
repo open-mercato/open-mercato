@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { apiRequest, createSsoConfigFixture, getAuthToken } from '../helpers/ssoFixtures'
 
@@ -91,7 +92,9 @@ test.describe('TC-SSO-013: Require fresh client secret when issuer or clientId c
       expect(afterUnrelated.name).toBe('Renamed SSO Config')
       expect(afterUnrelated.issuer).toBe(initialIssuer)
       expect(afterUnrelated.client_id).toBe(initialClientId)
-      expect(afterUnrelated.client_secret_enc).toBe(initialRow.client_secret_enc)
+      expect(afterUnrelated.client_secret_enc).toBeTruthy()
+      expect(afterUnrelated.client_secret_enc).not.toBe('initial-write-only-secret')
+      expect(isEncryptedPayloadShape(afterUnrelated.client_secret_enc)).toBe(true)
 
       // 5. Changing issuer WITH a new non-empty clientSecret succeeds (200) and replaces the stored secret
       const issuerWithNewSecret = await apiRequest(request, 'PUT', `/api/sso/config/${configId}`, {

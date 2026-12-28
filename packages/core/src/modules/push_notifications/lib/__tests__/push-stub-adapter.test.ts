@@ -61,7 +61,7 @@ afterEach(async () => {
 })
 
 function makeHarness(delivery: PushNotificationDelivery, pushToken: string) {
-  const device = { id: 'dev-1', tenantId: TENANT, userId: 'user-1', organizationId: null, pushToken, platform: 'ios', deletedAt: null }
+  const device = { id: 'dev-1', tenantId: TENANT, userId: 'user-1', organizationId: null, pushProvider: PUSH_STUB_PROVIDER_KEY, pushToken, platform: 'ios', deletedAt: null }
   const channel = { providerKey: PUSH_STUB_PROVIDER_KEY, credentialsRef: null, userId: null }
   const commandBus = { execute: jest.fn(async () => ({})) }
   const em = {

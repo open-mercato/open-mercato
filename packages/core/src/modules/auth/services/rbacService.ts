@@ -57,6 +57,26 @@ function noAccessAcl(): AclData {
   return { isSuperAdmin: false, features: [], organizations: [] }
 }
 
+type DelegatedKeyOwnerResolution =
+  | { bound: false; ownerId: null }
+  | { bound: true; ownerId: string | null }
+
+function resolveDelegatedKeyOwner(
+  key: Pick<ApiKey, 'sessionUserId' | 'actingUserId'>,
+): DelegatedKeyOwnerResolution {
+  const hasSessionOwner = key.sessionUserId !== null && key.sessionUserId !== undefined
+  const hasActingOwner = key.actingUserId !== null && key.actingUserId !== undefined
+  if (!hasSessionOwner && !hasActingOwner) {
+    return { bound: false, ownerId: null }
+  }
+  const sessionOwner = typeof key.sessionUserId === 'string' ? key.sessionUserId.trim() : ''
+  const actingOwner = typeof key.actingUserId === 'string' ? key.actingUserId.trim() : ''
+  if (hasSessionOwner && !sessionOwner) return { bound: true, ownerId: null }
+  if (hasActingOwner && !actingOwner) return { bound: true, ownerId: null }
+  if (sessionOwner && actingOwner && sessionOwner !== actingOwner) return { bound: true, ownerId: null }
+  return { bound: true, ownerId: sessionOwner || actingOwner || null }
+}
+
 function intersectDelegatedAcl(keyAcl: AclData, ownerAcl: AclData): AclData {
   const keyFeatures = keyAcl.isSuperAdmin ? ['*'] : keyAcl.features
   const ownerFeatures = ownerAcl.isSuperAdmin ? ['*'] : ownerAcl.features
@@ -771,7 +791,8 @@ export class RbacService {
         await this.setCache(cacheKey, result, userId, scope)
         return result
       }
-      const cacheable = !isSessionBoundApiKey(key)
+      const delegatedOwner = resolveDelegatedKeyOwner(key)
+      const cacheable = !isSessionBoundApiKey(key) && !delegatedOwner.bound
       if (cacheable) {
         const cachedKeyAcl = await this.getFromCache(cacheKey)
         if (cachedKeyAcl) return cachedKeyAcl
@@ -848,7 +869,7 @@ export class RbacService {
       if (isSuper && organizations !== null && !features.includes('*')) features.push('*')
       const keyAcl = { isSuperAdmin: isSuper && organizations === null, features, organizations }
       const result = await this.limitDelegatedKeyAcl(em, key, { tenantId, organizationId: evaluatedOrganizationId }, keyAcl)
-      if (cacheable) await this.setCache(cacheKey, result, userId, { tenantId, organizationId: evaluatedOrganizationId }, key.sessionUserId)
+      if (cacheable) await this.setCache(cacheKey, result, userId, { tenantId, organizationId: evaluatedOrganizationId }, delegatedOwner.ownerId)
       return result
     }
 
@@ -1398,19 +1419,20 @@ export class RbacService {
     keyAcl: AclData,
     uncached = false,
   ): Promise<AclData> {
-    if (!key.sessionUserId) return keyAcl
-    if (!key.tenantId || key.tenantId !== scope.tenantId) {
-      return { isSuperAdmin: false, features: [], organizations: [] }
+    const delegatedOwner = resolveDelegatedKeyOwner(key)
+    if (!delegatedOwner.bound) return keyAcl
+    if (!delegatedOwner.ownerId || !key.tenantId || key.tenantId !== scope.tenantId) {
+      return noAccessAcl()
     }
     const owner = await findOneWithDecryption(em, User, {
-      id: key.sessionUserId,
+      id: delegatedOwner.ownerId,
       tenantId: key.tenantId,
       deletedAt: null,
     }, undefined, scope)
-    if (!owner) return { isSuperAdmin: false, features: [], organizations: [] }
+    if (!owner) return noAccessAcl()
     const ownerAcl = uncached
-      ? await this.loadAclWithEntityManager(em, key.sessionUserId, scope)
-      : await this.loadAcl(key.sessionUserId, scope)
+      ? await this.loadAclWithEntityManager(em, delegatedOwner.ownerId, scope)
+      : await this.loadAcl(delegatedOwner.ownerId, scope)
     const result = intersectDelegatedAcl(keyAcl, ownerAcl)
     if (scope.organizationId && result.organizations && !result.organizations.includes(scope.organizationId)) {
       return { ...result, isSuperAdmin: false, features: [] }
@@ -1834,7 +1856,8 @@ export class RbacService {
     const key = userId.startsWith('api_key:')
       ? await this.em.fork().findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
       : undefined
-    const cacheable = key === undefined || (key !== null && !isSessionBoundApiKey(key))
+    const cacheable = key === undefined
+      || (key !== null && !isSessionBoundApiKey(key) && !resolveDelegatedKeyOwner(key).bound)
     if (this.cache && cacheable) {
       const cached = await this.cache.get(cacheKey)
       if (isFeatureOrganizationGrants(cached)) return cached
@@ -1879,10 +1902,13 @@ export class RbacService {
         return { grants: { kind: 'none' }, homeTenantId: null }
       }
 
-      if (key.sessionUserId) {
-        if (key.tenantId !== tenantId) return { grants: { kind: 'none' }, homeTenantId: null }
+      const delegatedOwner = resolveDelegatedKeyOwner(key)
+      if (delegatedOwner.bound) {
+        if (!delegatedOwner.ownerId || key.tenantId !== tenantId) {
+          return { grants: { kind: 'none' }, homeTenantId: null }
+        }
         const owner = await findOneWithDecryption(em, User, {
-          id: key.sessionUserId,
+          id: delegatedOwner.ownerId,
           tenantId,
           deletedAt: null,
         }, undefined, { tenantId, organizationId: null })
@@ -1903,7 +1929,7 @@ export class RbacService {
         grants: {
           kind: 'api_key',
           organizationId: keyOrganizationId,
-          ownerId: key.sessionUserId ?? null,
+          ownerId: delegatedOwner.ownerId,
           roleGrants: roleAcls.map(toFeatureOrganizationRoleGrant),
         },
         homeTenantId: null,

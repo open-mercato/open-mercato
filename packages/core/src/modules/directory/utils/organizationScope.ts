@@ -26,6 +26,7 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
+import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import {
   parseEffectiveOrganizationHeader,
   type EffectiveOrganizationResolution,
@@ -370,6 +371,10 @@ export async function resolveOrganizationScope({
   try {
     acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: contextOrgId })
   } catch (err) {
+    if (isTransientDbError(err)) {
+      logger.warn('Transient DB error while resolving ACL for organization scope', { err, userId: auth.sub, tenantId })
+      throw err
+    }
     logger.error('Failed to resolve ACL for organization scope', { err, userId: auth.sub, tenantId })
     reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_acl_failed' })
     const failedScope: OrganizationScope = {
@@ -388,6 +393,10 @@ export async function resolveOrganizationScope({
     try {
       acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: actorOrgId })
     } catch (err) {
+      if (isTransientDbError(err)) {
+        logger.warn('Transient DB error while resolving ACL for clamped organization scope', { err, userId: auth.sub, tenantId })
+        throw err
+      }
       logger.error('Failed to resolve ACL for clamped organization scope', { err, userId: auth.sub, tenantId })
       reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_clamped_acl_failed' })
       const failedScope: OrganizationScope = {
@@ -684,7 +693,7 @@ export async function resolveOrganizationScopeForRequest({
     let crossRequestCache = cache
     if (crossRequestCache && userId?.startsWith('api_key:')) {
       const key = await em.findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
-      if (!key || isSessionBoundApiKey(key)) crossRequestCache = null
+      if (!key || isSessionBoundApiKey(key) || key.actingUserId != null) crossRequestCache = null
     }
     if (crossRequestCache && cacheKey && typeof crossRequestCache.get === 'function') {
       try {
