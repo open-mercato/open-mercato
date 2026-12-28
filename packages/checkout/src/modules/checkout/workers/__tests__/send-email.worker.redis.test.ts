@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createConnection, createServer, type Socket } from 'node:net'
+import { renderToStaticMarkup } from 'react-dom/server'
 import Redis from 'ioredis'
 import type { Queue, QueueStrategyType, AsyncQueueOptions, LocalQueueOptions } from '@open-mercato/queue'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
@@ -36,7 +37,17 @@ jest.mock('@open-mercato/core/modules/notifications/lib/deliveryConfig', () => (
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ t: (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key }),
+  resolveTranslations: async () => ({
+    t: (key: string, fallbackOrVars?: unknown, vars?: Record<string, string>) => {
+      const fallback = typeof fallbackOrVars === 'string'
+        ? fallbackOrVars
+        : key.endsWith('.greeting') ? 'Hello {firstName}, {linkTitle}' : key
+      const variables = typeof fallbackOrVars === 'object' && fallbackOrVars !== null
+        ? fallbackOrVars as Record<string, string>
+        : vars
+      return fallback.replace(/\{(\w+)\}/g, (match, name: string) => variables?.[name] ?? match)
+    },
+  }),
 }))
 
 jest.mock('@open-mercato/queue', () => {
@@ -161,7 +172,13 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
   })
 
   function fixture(type: CheckoutEmailJob['type'], options: {
-    email?: string; linkId?: string; tenantId?: string; organizationId?: string
+    email?: string
+    linkId?: string
+    tenantId?: string
+    organizationId?: string
+    title?: string
+    customSubject?: string
+    customBody?: string
   } = {}): CheckoutEmailJob {
     const tenantId = options.tenantId ?? scope.tenantId
     const organizationId = options.organizationId ?? scope.organizationId
@@ -171,7 +188,14 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
       id: transactionId, linkId, tenantId, organizationId,
       email: options.email ?? 'Buyer@Example.com', firstName: 'Buyer', amount: '10.00', currencyCode: 'USD',
     })
-    mockLinks.set(linkId, { id: linkId, tenantId, organizationId, title: 'Fixture' })
+    mockLinks.set(linkId, {
+      id: linkId,
+      tenantId,
+      organizationId,
+      title: options.title ?? 'Fixture',
+      ...(options.customSubject ? { [`${type}EmailSubject`]: options.customSubject } : {}),
+      ...(options.customBody ? { [`${type}EmailBody`]: options.customBody } : {}),
+    })
     return { type, transactionId, tenantId, organizationId }
   }
 
@@ -213,9 +237,81 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     await expect(handleSessionStarted(payload)).resolves.toBeUndefined()
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
     expect(mockQueues).toHaveLength(0)
-    await dispatch(0, fixture('success'))
-    await dispatch(1, fixture('error'))
+    await dispatch(0, fixture('success', {
+      title: 'Outage Promo Title',
+      customSubject: 'Outage Custom Receipt Subject',
+      customBody: 'Outage Custom Receipt Body',
+    }))
+    await dispatch(1, fixture('error', {
+      title: 'Outage Error Title',
+      customSubject: 'Outage Custom Error Subject',
+      customBody: 'Outage Custom Error Body',
+    }))
     expect(mockSendEmail).toHaveBeenCalledTimes(3)
+    for (const [receiptCall] of mockSendEmail.mock.calls.slice(1)) {
+      const html = renderToStaticMarkup(receiptCall.react)
+      expect(receiptCall.subject).not.toContain('Outage Custom')
+      expect(receiptCall.subject).not.toContain('Outage Promo Title')
+      expect(receiptCall.subject).not.toContain('Outage Error Title')
+      expect(html).not.toContain('Outage Custom')
+      expect(html).not.toContain('Outage Promo Title')
+      expect(html).not.toContain('Outage Error Title')
+      expect(html).toContain('checkout.systemEmails.common.linkTitleFallback')
+    }
+  })
+
+  it('shares the tenant daily custom-text budget across workers, links, organizations, and email types while isolating other tenants', async () => {
+    const types: Array<CheckoutEmailJob['type']> = ['start', 'success', 'error']
+    for (let index = 0; index < 20; index += 1) {
+      const type = types[index % types.length]
+      await dispatch(index % 2, fixture(type, {
+        email: `buyer-${index}@example.com`,
+        linkId: `link-${index % 4}`,
+        organizationId: `org-${index % 2}`,
+        title: `Promo Title ${index}`,
+        customSubject: `Promo Subject ${index}`,
+        customBody: `Promo Body ${index} for {{linkTitle}}`,
+      }))
+      const sent = mockSendEmail.mock.calls[mockSendEmail.mock.calls.length - 1][0]
+      const html = renderToStaticMarkup(sent.react)
+      expect(sent.subject).toBe(`Promo Subject ${index}`)
+      expect(html).toContain(`Promo Body ${index} for Promo Title ${index}`)
+    }
+
+    for (let offset = 0; offset < 3; offset += 1) {
+      const index = 20 + offset
+      await dispatch(offset % 2, fixture(types[offset], {
+        email: `buyer-${index}@example.com`,
+        linkId: `link-over-${offset}`,
+        organizationId: `org-${offset % 2}`,
+        title: `Promo Title ${index}`,
+        customSubject: `Promo Subject ${index}`,
+        customBody: `Promo Body ${index}`,
+      }))
+      const sent = mockSendEmail.mock.calls[mockSendEmail.mock.calls.length - 1][0]
+      const html = renderToStaticMarkup(sent.react)
+      expect(sent.subject).not.toContain(`Promo Subject ${index}`)
+      expect(sent.subject).not.toContain(`Promo Title ${index}`)
+      expect(html).not.toContain(`Promo Body ${index}`)
+      expect(html).not.toContain(`Promo Title ${index}`)
+      expect(html).toContain('checkout.systemEmails.common.linkTitleFallback')
+    }
+
+    expect(mockSendEmail).toHaveBeenCalledTimes(23)
+
+    await dispatch(1, fixture('success', {
+      tenantId: 'tenant-two',
+      organizationId: 'org-two',
+      linkId: 'link-tenant-two',
+      email: 'other@example.com',
+      title: 'Other Tenant Title',
+      customSubject: 'Other Tenant Subject',
+      customBody: 'Other Tenant Body for {{linkTitle}}',
+    }))
+    const otherSent = mockSendEmail.mock.calls[mockSendEmail.mock.calls.length - 1][0]
+    const otherHtml = renderToStaticMarkup(otherSent.react)
+    expect(otherSent.subject).toBe('Other Tenant Subject')
+    expect(otherHtml).toContain('Other Tenant Body for Other Tenant Title')
   })
 
   it('uses real async dispatch and retries outage failures without delivering start mail or blocking receipts', async () => {
@@ -232,8 +328,22 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     await waitUntil(async () => (await queue.getJobCounts()).failed === 1, 'the async start job to exhaust real queue retries')
     expect(attempts).toEqual([1, 2, 3])
     expect(mockSendEmail).not.toHaveBeenCalled()
-    await dispatch(0, fixture('success'))
-    await dispatch(1, fixture('error'))
+    await dispatch(0, fixture('success', {
+      title: 'Async Outage Title',
+      customSubject: 'Async Outage Subject',
+      customBody: 'Async Outage Body',
+    }))
+    await dispatch(1, fixture('error', {
+      title: 'Async Outage Error Title',
+      customSubject: 'Async Outage Error Subject',
+      customBody: 'Async Outage Error Body',
+    }))
     await waitUntil(async () => mockSendEmail.mock.calls.length === 2, 'success and error receipts outside the start budget')
+    for (const [receiptCall] of mockSendEmail.mock.calls) {
+      const html = renderToStaticMarkup(receiptCall.react)
+      expect(receiptCall.subject).not.toContain('Async Outage')
+      expect(html).not.toContain('Async Outage')
+      expect(html).toContain('checkout.systemEmails.common.linkTitleFallback')
+    }
   })
 })
