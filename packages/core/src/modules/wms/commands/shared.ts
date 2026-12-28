@@ -7,6 +7,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -148,6 +149,41 @@ export async function findExactBalanceForUpdate(
 }
 
 /** Takes a PESSIMISTIC_READ (`FOR SHARE`) lock on the warehouse row: stock writers never mutate `wms_warehouses` so concurrent writes share the lock, while archiving (`PESSIMISTIC_WRITE` / `FOR UPDATE` in configuration.ts) and deactivation (`UPDATE` / `FOR NO KEY UPDATE`) still strictly conflict and serialize instead of racing. */
+export async function translateWarehouseNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.warehouseNotFound', 'Warehouse not found.')
+}
+
+export async function translateWarehouseZoneNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.zoneNotFound', 'Warehouse zone not found.')
+}
+
+export async function translateWarehouseLocationNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.locationNotFound', 'Warehouse location not found.')
+}
+
+export async function translateInventoryProfileNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.inventoryProfileNotFound', 'Inventory profile not found.')
+}
+
+export async function translateAsnNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.backend.asns.detail.notFound', 'ASN not found.')
+}
+
+export async function translateReceivingLineNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.receivingLineNotFound', 'Receiving line not found.')
+}
+
+export async function translatePutawayTaskNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.putawayTaskNotFound', 'Putaway task not found.')
+}
+
 export async function requireWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -162,8 +198,9 @@ export async function requireWarehouse(
     { lockMode: LockMode.PESSIMISTIC_READ },
     resolvedScope,
   )
-  if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  ensureTenantScope(ctx, warehouse.tenantId)
+  const notFoundMsg = await translateWarehouseNotFound()
+  if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
+  ensureTenantScope(ctx, warehouse.tenantId, notFoundMsg)
   ensureOrganizationScope(ctx, warehouse.organizationId)
   return warehouse
 }

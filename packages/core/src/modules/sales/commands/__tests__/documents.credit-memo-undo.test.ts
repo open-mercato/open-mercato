@@ -444,7 +444,7 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
         logEntry: { commandPayload: { undo: { before, after } } },
         ctx: wrongTenant.ctx,
       }),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
     expect(wrongTenant.em.begin).not.toHaveBeenCalled()
     expect(wrongTenant.em.findOne).not.toHaveBeenCalled()
 

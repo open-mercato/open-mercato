@@ -293,10 +293,13 @@ export async function sendAsUser(
   const organizationId = actor.organizationId
   const dscope = { tenantId, organizationId }
 
-  const resolved = await resolveSendableChannel(em, actor, input.userChannelId, options, Boolean(draft))
+  const resolved = await resolveSendableChannel(container, em, actor, input.userChannelId, options, Boolean(draft))
   if (!resolved.ok) {
-    const { code: _code, ...failure } = resolved
-    return failure
+    if (resolved.code === 'channel_unavailable') {
+      const { code: _code, ...failure } = resolved
+      return failure
+    }
+    return resolved
   }
   const { channel } = resolved
 
@@ -676,6 +679,7 @@ type OutboundDeliveryContent = {
 
 /** The actor owns `channelId` (or is authorized for it) and it can deliver right now. */
 async function resolveSendableChannel(
+  container: AppContainer,
   em: EntityManager,
   actor: SendAsUserActor,
   channelId: string,
@@ -711,6 +715,22 @@ async function resolveSendableChannel(
       status: 403,
       error: t('communication_channels.errors.sendOwnChannel', 'You can only send through channels you own'),
       code: 'channel_unavailable',
+    }
+  }
+  const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
+  if (!adapterRegistry || typeof adapterRegistry.get !== 'function') {
+    throw new Error('[internal] channelAdapterRegistry is unavailable')
+  }
+  if (adapterRegistry.get(providerKey)?.channelScope === 'tenant') {
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 403,
+      error: t(
+        'communication_channels.errors.providerTenantScoped',
+        'This provider is tenant-scoped and cannot be used through a personal channel.',
+      ),
+      code: 'provider_is_tenant_scoped',
     }
   }
 
@@ -767,7 +787,7 @@ export async function validateSenderChannel(
   channelId: string,
 ): Promise<{ ok: true; supportsAttachments: boolean } | SendAsUserFailure> {
   const em = (container.resolve('em') as EntityManager).fork()
-  const resolved = await resolveSendableChannel(em, actor, channelId)
+  const resolved = await resolveSendableChannel(container, em, actor, channelId)
   if (!resolved.ok) return resolved
   const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
   return { ok: true, supportsAttachments: adapterRegistry.get(resolved.channel.providerKey)?.capabilities.fileSharing === true }
@@ -852,6 +872,7 @@ async function assertExistingMessageStillHandedOff(
 }
 
 async function retryFailedRecipients(
+  container: AppContainer,
   em: EntityManager,
   actor: SendAsUserActor,
   message: Message,
@@ -862,7 +883,7 @@ async function retryFailedRecipients(
   const unavailable = { ok: false, status: 409, error: t('messages.errors.nothingToResend') } as const
   if (message.isDraft || message.emailSendSeparately || message.sourceEntityType !== SEND_AS_USER_SOURCE_ENTITY_TYPE ||
     message.sourceEntityId !== userChannelId || !retry.deliveryFailureId) return unavailable
-  const resolved = await resolveSendableChannel(em, actor, userChannelId, undefined, true)
+  const resolved = await resolveSendableChannel(container, em, actor, userChannelId, undefined, true)
   if (!resolved.ok) return resolved
   const { channel } = resolved
   const scope = { tenantId: actor.tenantId, organizationId: actor.organizationId }
@@ -928,7 +949,7 @@ async function sendExistingMessageAsUser(
   }
   // A scheduled message is handed over while the release worker holds it as `releasing`.
   if (message.isDraft && message.status !== 'releasing') return { ok: false, status: 409, error: 'Message has not been sent yet' }
-  if (input.retryFailed) return retryFailedRecipients(em, actor, message, input.userChannelId, input.retryFailed)
+  if (input.retryFailed) return retryFailedRecipients(container, em, actor, message, input.userChannelId, input.retryFailed)
   const existingLink = await findOneWithDecryption(
     em,
     MessageChannelLink,
@@ -940,7 +961,7 @@ async function sendExistingMessageAsUser(
     return { ok: false, status: 409, error: 'Message is already linked to a channel delivery', code: 'already_linked' }
   }
 
-  const resolved = await resolveSendableChannel(em, actor, input.userChannelId, options)
+  const resolved = await resolveSendableChannel(container, em, actor, input.userChannelId, options)
   if (!resolved.ok) return resolved
   const { channel } = resolved
 

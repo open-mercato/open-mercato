@@ -24,6 +24,8 @@ jobs:
   deploy:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 120
+    # Dispatch from main only. The environment's branch policy is the real boundary (CONTRIBUTING.md § Releasing).
+    if: github.ref == 'refs/heads/main'
     environment: preview-sandbox
     env:
       MERCATO_API_TOKEN: ${{ secrets.MERCATO_API_TOKEN }}

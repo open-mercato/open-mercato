@@ -998,18 +998,44 @@ describe('promotions.code.delete command', () => {
     expect(wasAlreadyInactive.active).toBe(false)
   })
 
-  it('answers a cross-tenant code as not-found (404)', async () => {
+  it('answers a cross-tenant code with the exact same 404 envelope as an unknown code on delete and update', async () => {
     const { em, tables } = createFakeEm()
     const code = seedCode(tables, { tenantId: 'other-tenant' })
+    const unknownId = randomUUID()
     const dataEngine = fakeDataEngine()
     const ctx = fakeCtx(em, { dataEngine })
 
-    expect.assertions(2)
-    try {
-      await deleteCodeCommand.execute({ id: code.id } as any, ctx)
-    } catch (err) {
-      expect(isCrudHttpError(err)).toBe(true)
-      expect(isCrudHttpError(err) && err.status).toBe(404)
+    const captureError = async (fn: () => Promise<unknown>) => {
+      try {
+        await fn()
+        return null
+      } catch (err) {
+        return err
+      }
     }
+
+    const foreignDeleteErr = await captureError(() => deleteCodeCommand.execute({ id: code.id } as any, ctx))
+    const unknownDeleteErr = await captureError(() => deleteCodeCommand.execute({ id: unknownId } as any, ctx))
+    expect(isCrudHttpError(foreignDeleteErr)).toBe(true)
+    expect(isCrudHttpError(unknownDeleteErr)).toBe(true)
+    expect(isCrudHttpError(foreignDeleteErr) && foreignDeleteErr.status).toBe(404)
+    expect(isCrudHttpError(unknownDeleteErr) && unknownDeleteErr.status).toBe(404)
+    expect(isCrudHttpError(foreignDeleteErr) && foreignDeleteErr.body).toEqual(
+      isCrudHttpError(unknownDeleteErr) && unknownDeleteErr.body,
+    )
+
+    const foreignUpdateErr = await captureError(() =>
+      updateCodeCommand.execute({ id: code.id, name: 'Updated' } as any, ctx),
+    )
+    const unknownUpdateErr = await captureError(() =>
+      updateCodeCommand.execute({ id: unknownId, name: 'Updated' } as any, ctx),
+    )
+    expect(isCrudHttpError(foreignUpdateErr)).toBe(true)
+    expect(isCrudHttpError(unknownUpdateErr)).toBe(true)
+    expect(isCrudHttpError(foreignUpdateErr) && foreignUpdateErr.status).toBe(404)
+    expect(isCrudHttpError(unknownUpdateErr) && unknownUpdateErr.status).toBe(404)
+    expect(isCrudHttpError(foreignUpdateErr) && foreignUpdateErr.body).toEqual(
+      isCrudHttpError(unknownUpdateErr) && unknownUpdateErr.body,
+    )
   })
 })

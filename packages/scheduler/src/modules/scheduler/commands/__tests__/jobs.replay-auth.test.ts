@@ -384,7 +384,7 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
         ctx: otherTenantCtx,
         logEntry,
       } as CommandReplayAuthorizationArgs<unknown>),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
 
     const otherOrgCtx = makeCtx({ sub: 'admin-a', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_B }, em)
     otherOrgCtx.organizationScope = { tenantId: TENANT_A, selectedId: ORG_B, allowedIds: [ORG_B], filterIds: [ORG_B] }
