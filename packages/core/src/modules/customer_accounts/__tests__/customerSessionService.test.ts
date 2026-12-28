@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CustomerUser } from '../data/entities'
 jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({
   signJwt: jest.fn(() => 'mock-jwt'),
   signAudienceJwt: jest.fn(() => 'mock-jwt'),
@@ -30,17 +31,17 @@ describe('CustomerSessionService.revokeAllUserSessions', () => {
 
     expect(nativeUpdateMock).toHaveBeenCalledTimes(2)
 
-    // First call: soft-delete sessions
-    const [sessionEntity, sessionFilter, sessionUpdate] = nativeUpdateMock.mock.calls[0]
-    expect(sessionEntity).toBe(CustomerUserSession)
-    expect(sessionFilter).toEqual({ user: userId, deletedAt: null })
-    expect(sessionUpdate.deletedAt).toBeInstanceOf(Date)
-
-    // Second call: stamp sessionsRevokedAt on user
-    const [userEntity, userFilter, userUpdate] = nativeUpdateMock.mock.calls[1]
+    // First call: stamp sessionsRevokedAt on user (canonical customer_users -> customer_user_sessions lock order)
+    const [userEntity, userFilter, userUpdate] = nativeUpdateMock.mock.calls[0]
     expect(userEntity).toBe(CustomerUser)
     expect(userFilter).toEqual({ id: userId })
     expect(userUpdate.sessionsRevokedAt).toBeInstanceOf(Date)
+
+    // Second call: soft-delete sessions
+    const [sessionEntity, sessionFilter, sessionUpdate] = nativeUpdateMock.mock.calls[1]
+    expect(sessionEntity).toBe(CustomerUserSession)
+    expect(sessionFilter).toEqual({ user: userId, deletedAt: null })
+    expect(sessionUpdate.deletedAt).toBeInstanceOf(Date)
 
     // Both timestamps should use the same instant
     expect(sessionUpdate.deletedAt.getTime()).toBe(userUpdate.sessionsRevokedAt.getTime())
@@ -315,14 +316,18 @@ describe('CustomerSessionService.createSession — password session proof (#1464
     tenantId: 'tenant-1',
     organizationId: 'org-1',
     email: 'u@example.com',
+    emailHash: 'email-hash-1',
     displayName: 'U',
     customerEntityId: null,
     personEntityId: null,
     passwordHash: '$2a$10$original-hash',
     sessionsRevokedAt: null,
-  } as any
+  } as unknown as CustomerUser
 
-  function buildProofEm(lockedRow: Record<string, unknown> | undefined) {
+  function buildProofEm(
+    lockedRow: Record<string, unknown> | undefined,
+    options: { tenantActive?: boolean } = {},
+  ) {
     const calls: string[] = []
     const lockQuery = {
       select: jest.fn().mockReturnThis(),
@@ -336,6 +341,10 @@ describe('CustomerSessionService.createSession — password session proof (#1464
     const getKysely = jest.fn(() => ({
       selectFrom: jest.fn(() => lockQuery),
     }))
+    const findOneMock = jest.fn(async () => {
+      calls.push('checkTenant')
+      return options.tenantActive === false ? null : { id: 'tenant-1', isActive: true, deletedAt: null }
+    })
     const findMock = jest.fn(async () => {
       calls.push('enforceSessionCap')
       return []
@@ -352,6 +361,7 @@ describe('CustomerSessionService.createSession — password session proof (#1464
     const getReferenceMock = jest.fn((_entity: unknown, id: string) => ({ id }))
     const txEm: Record<string, unknown> = {
       getKysely,
+      findOne: findOneMock,
       find: findMock,
       nativeUpdate: nativeUpdateMock,
       persist: persistMock,
@@ -367,6 +377,7 @@ describe('CustomerSessionService.createSession — password session proof (#1464
       calls,
       lockQuery,
       getKysely,
+      findOneMock,
       findMock,
       persistMock,
       flushMock,
@@ -381,6 +392,7 @@ describe('CustomerSessionService.createSession — password session proof (#1464
     const { CustomerSessionService } = await import('../services/customerSessionService')
     const { captureCustomerPasswordSessionProof } = await import('../lib/sessionEligibility')
     const { em, calls, lockQuery, persistMock } = buildProofEm({
+      email_hash: 'email-hash-1',
       is_active: true,
       deleted_at: null,
       email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
@@ -399,7 +411,7 @@ describe('CustomerSessionService.createSession — password session proof (#1464
     )
 
     expect(result.session.id).toBe('new-session')
-    expect(calls).toEqual(['advisoryLock', 'lockUserRow', 'enforceSessionCap', 'flushSession'])
+    expect(calls).toEqual(['advisoryLock', 'lockUserRow', 'checkTenant', 'enforceSessionCap', 'flushSession'])
     expect(lockQuery.where).toHaveBeenCalledWith('id', '=', userId)
     expect(lockQuery.where).toHaveBeenCalledWith('tenant_id', '=', 'tenant-1')
     expect(lockQuery.where).toHaveBeenCalledWith('organization_id', '=', 'org-1')
@@ -410,6 +422,7 @@ describe('CustomerSessionService.createSession — password session proof (#1464
 
   it.each([
     ['password hash changed', {
+      email_hash: 'email-hash-1',
       is_active: true,
       deleted_at: null,
       email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
@@ -418,6 +431,7 @@ describe('CustomerSessionService.createSession — password session proof (#1464
       sessions_revoked_at: null,
     }],
     ['sessionsRevokedAt changed', {
+      email_hash: 'email-hash-1',
       is_active: true,
       deleted_at: null,
       email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
@@ -425,7 +439,17 @@ describe('CustomerSessionService.createSession — password session proof (#1464
       password_hash: '$2a$10$original-hash',
       sessions_revoked_at: new Date('2026-05-01T00:00:00.000Z'),
     }],
+    ['email hash changed', {
+      email_hash: 'email-hash-2',
+      is_active: true,
+      deleted_at: null,
+      email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
+      locked_until: null,
+      password_hash: '$2a$10$original-hash',
+      sessions_revoked_at: null,
+    }],
     ['account deactivated', {
+      email_hash: 'email-hash-1',
       is_active: false,
       deleted_at: null,
       email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
@@ -441,6 +465,33 @@ describe('CustomerSessionService.createSession — password session proof (#1464
       CustomerSessionRejectedError,
     } = await import('../lib/sessionEligibility')
     const { em, findMock, persistMock, flushMock } = buildProofEm(row)
+
+    const service = new CustomerSessionService(em)
+
+    await expect(
+      service.createSession(user, ['portal.view'], null, null, captureCustomerPasswordSessionProof(user)),
+    ).rejects.toBeInstanceOf(CustomerSessionRejectedError)
+
+    expect(findMock).not.toHaveBeenCalled()
+    expect(persistMock).not.toHaveBeenCalled()
+    expect(flushMock).not.toHaveBeenCalled()
+  })
+
+  it('throws CustomerSessionRejectedError when the tenant became inactive before session creation', async () => {
+    const { CustomerSessionService } = await import('../services/customerSessionService')
+    const {
+      captureCustomerPasswordSessionProof,
+      CustomerSessionRejectedError,
+    } = await import('../lib/sessionEligibility')
+    const { em, findMock, persistMock, flushMock } = buildProofEm({
+      email_hash: 'email-hash-1',
+      is_active: true,
+      deleted_at: null,
+      email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
+      locked_until: null,
+      password_hash: '$2a$10$original-hash',
+      sessions_revoked_at: null,
+    }, { tenantActive: false })
 
     const service = new CustomerSessionService(em)
 

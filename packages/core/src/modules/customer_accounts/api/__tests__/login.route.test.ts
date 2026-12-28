@@ -31,12 +31,14 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', 
 }))
 
 const mockCheckAuthRateLimit = jest.fn()
+const mockResetAuthRateLimit = jest.fn()
 const mockResolveTenantContext = jest.fn()
 const mockFindByEmail = jest.fn()
 const mockVerifyPassword = jest.fn()
 const mockCheckLockout = jest.fn()
 const mockIncrementFailedAttempts = jest.fn()
 const mockResetFailedAttemptsUnlessLocked = jest.fn()
+const mockUpdateLastLoginAt = jest.fn(async () => undefined)
 const mockCreateSession = jest.fn()
 const mockRehashPasswordIfNeeded = jest.fn()
 const mockBcryptCompare = jest.fn()
@@ -50,7 +52,7 @@ const mockCustomerUserService = {
   checkLockout: mockCheckLockout,
   incrementFailedAttempts: mockIncrementFailedAttempts,
   resetFailedAttemptsUnlessLocked: mockResetFailedAttemptsUnlessLocked,
-  updateLastLoginAt: jest.fn(async () => undefined),
+  updateLastLoginAt: mockUpdateLastLoginAt,
   rehashPasswordIfNeeded: mockRehashPasswordIfNeeded,
 }
 
@@ -85,7 +87,7 @@ jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => ({
   checkAuthRateLimit: jest.fn((args: unknown) => mockCheckAuthRateLimit(args)),
-  resetAuthRateLimit: jest.fn(),
+  resetAuthRateLimit: jest.fn((...args: unknown[]) => mockResetAuthRateLimit(...args)),
   customerLoginRateLimitConfig: {},
   customerLoginIpRateLimitConfig: {},
 }))
@@ -317,12 +319,13 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
     )
   })
 
-  test('passes the pre-verification password session proof to createSession and returns generic 401 when rejected (#14644)', async () => {
+  test('passes the pre-verification password session proof to createSession and returns generic 401 without side effects when rejected (#14644)', async () => {
     const organizationId = '22222222-2222-4222-8222-222222222222'
     const revokedAt = new Date('2026-04-01T10:00:00.000Z')
     const user = {
       id: 'u1',
       email: 'probe@example.com',
+      emailHash: 'email-hash-1',
       tenantId,
       organizationId,
       isActive: true,
@@ -330,6 +333,7 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
       sessionsRevokedAt: revokedAt,
       emailVerifiedAt: new Date(),
     }
+    mockCheckAuthRateLimit.mockResolvedValueOnce({ error: null, compoundKey: 'compound-key' })
     mockFindByEmail.mockResolvedValueOnce(user)
     mockVerifyPassword.mockResolvedValueOnce(true)
     mockResetFailedAttemptsUnlessLocked.mockResolvedValueOnce(true)
@@ -348,10 +352,13 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
       null,
       {
         kind: 'password',
+        emailHash: 'email-hash-1',
         passwordHash: '$2a$10$old-hash',
         sessionsRevokedAt: revokedAt,
       },
     )
+    expect(mockUpdateLastLoginAt).not.toHaveBeenCalled()
+    expect(mockResetAuthRateLimit).not.toHaveBeenCalled()
     expect(mockRehashPasswordIfNeeded).not.toHaveBeenCalled()
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
       'customer_accounts.login.failed',
@@ -552,12 +559,16 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
       mockFindByEmail.mockResolvedValueOnce(verifiedUser())
       mockCheckLockout.mockReturnValueOnce(true)
     }, 'Secret123!')
+    const sessionRejected = await profileOf(() => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+      mockCreateSession.mockRejectedValueOnce(new CustomerSessionRejectedError())
+    }, 'Secret123!')
 
     expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: scheduleMode === 'padding' ? 1 : 2, argon2Verify: scheduleMode === 'padding' ? 1 : 2, bcrypt: 1 } })
-    for (const rejected of [unverified, concurrentLock, unknownAccount, inactive, locked]) {
+    for (const rejected of [unverified, concurrentLock, unknownAccount, inactive, locked, sessionRejected]) {
       expect(rejected).toEqual(wrongPassword)
     }
-    expect(mockCreateSession).not.toHaveBeenCalled()
+    expect(mockCreateSession).toHaveBeenCalledTimes(1)
   })
 
   test('localizes the generic service-unavailable overload refusal without revealing account details', async () => {

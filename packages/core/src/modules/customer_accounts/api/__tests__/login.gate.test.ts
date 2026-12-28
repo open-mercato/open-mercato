@@ -12,6 +12,7 @@ const mockReportError = jest.fn()
 const mockFindOrganizationInTenant = jest.fn()
 const mockResetFailedAttemptsUnlessLocked = jest.fn()
 const mockUpdateLastLoginAt = jest.fn()
+const mockRehashPasswordIfNeeded = jest.fn()
 const mockResetAuthRateLimit = jest.fn()
 let mockGateMode: 'registered' | 'absent' | 'broken' = 'registered'
 
@@ -35,6 +36,7 @@ const mockCustomerUserService = {
   incrementFailedAttempts: jest.fn(),
   resetFailedAttemptsUnlessLocked: mockResetFailedAttemptsUnlessLocked,
   updateLastLoginAt: mockUpdateLastLoginAt,
+  rehashPasswordIfNeeded: mockRehashPasswordIfNeeded,
 }
 
 const mockContainer = {
@@ -141,8 +143,9 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
     }))
     expect(mockCreateSession).toHaveBeenCalledTimes(1)
     expect(res.cookies.get('customer_auth_token')?.value).toBe('jwt-token')
-    expect(mockUpdateLastLoginAt.mock.invocationCallOrder[0]).toBeLessThan(mockEvaluate.mock.invocationCallOrder[0])
-    expect(mockResetAuthRateLimit.mock.invocationCallOrder[0]).toBeLessThan(mockEvaluate.mock.invocationCallOrder[0])
+    expect(mockCreateSession.mock.invocationCallOrder[0]).toBeLessThan(mockUpdateLastLoginAt.mock.invocationCallOrder[0])
+    expect(mockCreateSession.mock.invocationCallOrder[0]).toBeLessThan(mockResetAuthRateLimit.mock.invocationCallOrder[0])
+    expect(mockRehashPasswordIfNeeded).toHaveBeenCalledWith(user, 'Secret123!')
   })
 
   it('returns the gate body without minting a session when the gate intercepts', async () => {
@@ -153,6 +156,9 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual(interceptBody)
     expect(mockCreateSession).not.toHaveBeenCalled()
+    expect(mockUpdateLastLoginAt).toHaveBeenCalledWith(user)
+    expect(mockRehashPasswordIfNeeded).toHaveBeenCalledWith(user, 'Secret123!')
+    expect(mockResetAuthRateLimit).toHaveBeenCalledTimes(1)
     expect(mockEmitCustomerAccountsEvent.mock.calls.map(([eventId]) => eventId)).not.toContain('customer_accounts.login.success')
     expect(res.cookies.get('customer_mfa_pending')).toMatchObject({
       value: 'pending-jwt',

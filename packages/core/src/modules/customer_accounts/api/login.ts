@@ -161,10 +161,16 @@ async function handlePortalLoginRequest(req: Request) {
         void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
         return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
       }
-      await customerUserService.updateLastLoginAt(user)
-
-      if (compoundKey) {
-        await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
+      const completePasswordLoginBookkeeping = async () => {
+        await customerUserService.updateLastLoginAt(user)
+        // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
+        // fails the login. Guarded because apps may override `customerUserService` with a class that predates it.
+        if (typeof customerUserService.rehashPasswordIfNeeded === 'function') {
+          await customerUserService.rehashPasswordIfNeeded(user, password)
+        }
+        if (compoundKey) {
+          await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
+        }
       }
 
       const gateResponse = await consultCustomerSecondFactorGate({
@@ -174,7 +180,10 @@ async function handlePortalLoginRequest(req: Request) {
         flow: 'password',
         request: req,
       })
-      if (gateResponse) return gateResponse
+      if (gateResponse) {
+        await completePasswordLoginBookkeeping()
+        return gateResponse
+      }
 
       try {
         return await issueCustomerSessionResponse({
@@ -186,17 +195,11 @@ async function handlePortalLoginRequest(req: Request) {
           onEventError: reportLoginEventError,
           sessionUnavailableRetry: 'same-request',
           sessionProof,
-          onSessionCreated: async () => {
-            // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
-            // fails the login. Guarded because apps may override `customerUserService` with a class that predates it.
-            if (typeof customerUserService.rehashPasswordIfNeeded === 'function') {
-              await customerUserService.rehashPasswordIfNeeded(user, password)
-            }
-          },
+          onSessionCreated: completePasswordLoginBookkeeping,
         })
       } catch (error) {
         if (!isCustomerSessionRejectedError(error)) throw error
-        void emitCustomerAccountsEvent('customer_accounts.login.failed', {
+        await emitCustomerAccountsEvent('customer_accounts.login.failed', {
           email,
           reason: 'invalid_credentials',
           tenantId,

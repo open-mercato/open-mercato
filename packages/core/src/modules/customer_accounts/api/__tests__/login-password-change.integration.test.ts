@@ -10,6 +10,7 @@ import {
   getPasswordHasher,
   setPasswordHasher,
 } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { verifyAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
@@ -27,17 +28,21 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
-import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
+import {
+  CUSTOMER_JWT_AUDIENCE,
+  CustomerSessionService,
+} from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
+import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
 import { POST as portalLogin } from '@open-mercato/core/modules/customer_accounts/api/login'
 import { POST as changePortalPassword } from '@open-mercato/core/modules/customer_accounts/api/portal/password-change'
 import { POST as adminResetPassword } from '@open-mercato/core/modules/customer_accounts/api/admin/users/[id]/reset-password'
 import { POST as confirmPasswordReset } from '@open-mercato/core/modules/customer_accounts/api/password/reset-confirm'
 
 let activeTenantId = ''
-let beforeSessionHook: (() => Promise<void>) | null = null
-let afterLoginUpdatesHook: (() => Promise<void>) | null = null
+let afterResetLockoutHook: (() => Promise<void>) | null = null
+let pauseAfterSessionFlushHook: ((tx: EntityManager) => Promise<void>) | null = null
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
@@ -85,7 +90,7 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
   let organizationId = ''
 
   beforeAll(async () => {
-    process.env.JWT_SECRET = process.env.JWT_SECRET || 'portal-login-password-race-test-secret'
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'portal-login-password-race-test-secret-0123456789'
     const { GenericContainer, Wait } = await import('testcontainers')
     const dbPassword = randomUUID()
     postgres = await new GenericContainer('postgres:16-alpine')
@@ -134,48 +139,79 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
   }, 120_000)
 
   afterAll(async () => {
-    beforeSessionHook = null
-    afterLoginUpdatesHook = null
+    afterResetLockoutHook = null
+    pauseAfterSessionFlushHook = null
     setPasswordHasher(null)
     await rateLimiter.destroy()
     await orm?.close(true)
     await postgres?.stop()
   })
 
-  beforeEach(() => {
-    beforeSessionHook = null
-    afterLoginUpdatesHook = null
+  beforeEach(async () => {
+    afterResetLockoutHook = null
+    pauseAfterSessionFlushHook = null
     activeTenantId = tenantId
+    delete process.env.MAX_CUSTOMER_SESSIONS_PER_USER
     jest.mocked(emitCustomerAccountsEvent).mockClear()
+    await orm.em.fork().nativeUpdate(Tenant, { id: tenantId }, { isActive: true, deletedAt: null })
     setPasswordHasher(createPasswordHasher({ algorithm: 'bcrypt', bcryptCost: 4, argon2id: DEFAULT_ARGON2ID_PARAMS }))
   })
+
+  function wrapSessionEm(em: EntityManager): EntityManager {
+    const originalFork = em.fork.bind(em)
+    return new Proxy(em, {
+      get(target, prop, receiver) {
+        if (prop === 'fork') {
+          return (...args: Parameters<EntityManager['fork']>) => {
+            const forked = originalFork(...args)
+            const originalTransactional = forked.transactional.bind(forked)
+            forked.transactional = ((cb: (tx: EntityManager) => Promise<unknown>, options?: unknown) =>
+              originalTransactional(async (tx) => {
+                const hook = pauseAfterSessionFlushHook
+                if (!hook) return cb(tx)
+                const originalPersist = tx.persist.bind(tx)
+                tx.persist = ((entity: unknown) => {
+                  const chain = originalPersist(entity as never)
+                  const originalFlush = chain.flush.bind(chain)
+                  chain.flush = async () => {
+                    await originalFlush()
+                    const activeHook = pauseAfterSessionFlushHook
+                    if (activeHook) {
+                      pauseAfterSessionFlushHook = null
+                      await activeHook(tx)
+                    }
+                  }
+                  return chain
+                }) as EntityManager['persist']
+                return cb(tx)
+              }, options as never)) as EntityManager['transactional']
+            return forked
+          }
+        }
+        const value = Reflect.get(target, prop, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
 
   function buildContainer(em: EntityManager) {
     const baseUserService = new CustomerUserService(em)
     const originalReset = baseUserService.resetFailedAttemptsUnlessLocked.bind(baseUserService)
     baseUserService.resetFailedAttemptsUnlessLocked = async (user: CustomerUser) => {
-      const hook = beforeSessionHook
+      const result = await originalReset(user)
+      const hook = afterResetLockoutHook
       if (hook) {
-        beforeSessionHook = null
+        afterResetLockoutHook = null
         await hook()
       }
-      return originalReset(user)
-    }
-    const originalUpdateLastLoginAt = baseUserService.updateLastLoginAt.bind(baseUserService)
-    baseUserService.updateLastLoginAt = async (user: CustomerUser) => {
-      await originalUpdateLastLoginAt(user)
-      const hook = afterLoginUpdatesHook
-      if (hook) {
-        afterLoginUpdatesHook = null
-        await hook()
-      }
+      return result
     }
 
     const services: Record<string, unknown> = {
       em,
       rateLimiterService: rateLimiter,
       customerUserService: baseUserService,
-      customerSessionService: new CustomerSessionService(em),
+      customerSessionService: new CustomerSessionService(wrapSessionEm(em)),
       customerTokenService: new CustomerTokenService(em),
       customerRbacService: { getEffectiveFeatures: async () => ['portal.account.manage'] },
       rbacService: { userHasAllFeatures: async () => true },
@@ -200,6 +236,21 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
     })
     await em.persist(user).flush()
     return user
+  }
+
+  async function seedActiveSessions(user: CustomerUser, count: number): Promise<void> {
+    const em = orm.em.fork()
+    const now = new Date()
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000)
+    for (let index = 0; index < count; index += 1) {
+      em.persist(em.create(CustomerUserSession, {
+        user: em.getReference(CustomerUser, user.id),
+        tokenHash: hashToken(generateSecureToken()),
+        expiresAt,
+        createdAt: new Date(now.getTime() - (count - index) * 1000),
+      }))
+    }
+    await em.flush()
   }
 
   function jsonRequest(path: string, body: Record<string, unknown>) {
@@ -270,12 +321,12 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
       if (waiting > 0) return
       await delay(25)
     }
-    throw new Error(`[internal] No concurrent login waited on ${statement}`)
+    throw new Error(`[internal] No concurrent query waited on ${statement}`)
   }
 
-  it('rejects a portal sign-in with 401 and leaves zero live sessions when portal password-change overlaps it', async () => {
+  it('rejects a portal sign-in with 401, leaves zero live sessions, and preserves last_login_at when portal password-change overlaps it', async () => {
     const user = await createVerifiedCustomer()
-    beforeSessionHook = async () => {
+    afterResetLockoutHook = async () => {
       const changeRes = await runPortalPasswordChange(user)
       expect(changeRes.status).toBe(200)
     }
@@ -287,6 +338,8 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
     expect(body).toEqual({ ok: false, error: 'Invalid email or password' })
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(await countLiveSessions(user.id)).toBe(0)
+    const reloaded = await orm.em.fork().findOneOrFail(CustomerUser, { id: user.id })
+    expect(reloaded.lastLoginAt).toBeNull()
     expect(jest.mocked(emitCustomerAccountsEvent)).toHaveBeenCalledWith(
       'customer_accounts.login.failed',
       { email: user.email, reason: 'invalid_credentials', tenantId },
@@ -302,7 +355,7 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
 
   it('rejects a portal sign-in when an admin password reset completes before session creation', async () => {
     const user = await createVerifiedCustomer()
-    beforeSessionHook = async () => {
+    afterResetLockoutHook = async () => {
       const resetRes = await runAdminPasswordReset(user)
       expect(resetRes.status).toBe(200)
     }
@@ -313,11 +366,12 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
     expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(await countLiveSessions(user.id)).toBe(0)
+    expect((await orm.em.fork().findOneOrFail(CustomerUser, { id: user.id })).lastLoginAt).toBeNull()
   })
 
   it('rejects a portal sign-in when an email-link password reset completes before session creation', async () => {
     const user = await createVerifiedCustomer()
-    beforeSessionHook = async () => {
+    afterResetLockoutHook = async () => {
       const resetRes = await runEmailLinkPasswordReset(user)
       expect(resetRes.status).toBe(200)
     }
@@ -328,6 +382,48 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
     expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(await countLiveSessions(user.id)).toBe(0)
+    expect((await orm.em.fork().findOneOrFail(CustomerUser, { id: user.id })).lastLoginAt).toBeNull()
+  })
+
+  it('rejects a portal sign-in when changeEmail, deactivation, revokeAllUserSessions, or tenant deactivation overlaps it', async () => {
+    // 1. Overlapping email change
+    const emailUser = await createVerifiedCustomer()
+    afterResetLockoutHook = async () => {
+      await new CustomerUserService(orm.em.fork()).changeEmail(
+        emailUser.id,
+        { tenantId, organizationId },
+        `${randomUUID()}@example.test`,
+      )
+    }
+    expect((await loginAs(emailUser, OLD_PASSWORD)).status).toBe(401)
+    expect(await countLiveSessions(emailUser.id)).toBe(0)
+    expect((await orm.em.fork().findOneOrFail(CustomerUser, { id: emailUser.id })).lastLoginAt).toBeNull()
+
+    // 2. Overlapping admin deactivation
+    const deactivatedUser = await createVerifiedCustomer()
+    afterResetLockoutHook = async () => {
+      await orm.em.fork().nativeUpdate(CustomerUser, { id: deactivatedUser.id }, { isActive: false })
+    }
+    expect((await loginAs(deactivatedUser, OLD_PASSWORD)).status).toBe(401)
+    expect(await countLiveSessions(deactivatedUser.id)).toBe(0)
+    expect((await orm.em.fork().findOneOrFail(CustomerUser, { id: deactivatedUser.id })).lastLoginAt).toBeNull()
+
+    // 3. Overlapping standalone revokeAllUserSessions (password hash unchanged)
+    const revokedUser = await createVerifiedCustomer()
+    afterResetLockoutHook = async () => {
+      await new CustomerSessionService(orm.em.fork()).revokeAllUserSessions(revokedUser.id)
+    }
+    expect((await loginAs(revokedUser, OLD_PASSWORD)).status).toBe(401)
+    expect(await countLiveSessions(revokedUser.id)).toBe(0)
+    expect((await orm.em.fork().findOneOrFail(CustomerUser, { id: revokedUser.id })).lastLoginAt).toBeNull()
+
+    // 4. Overlapping tenant deactivation
+    const tenantUser = await createVerifiedCustomer()
+    afterResetLockoutHook = async () => {
+      await orm.em.fork().nativeUpdate(Tenant, { id: tenantId }, { isActive: false })
+    }
+    expect((await loginAs(tenantUser, OLD_PASSWORD)).status).toBe(401)
+    expect(await countLiveSessions(tenantUser.id)).toBe(0)
   })
 
   it('serializes createSession FOR UPDATE against an uncommitted password change holding the customer_users row lock', async () => {
@@ -337,7 +433,7 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
     let lockHeldResolve: (() => void) | null = null
     const lockHeld = new Promise<void>((resolve) => { lockHeldResolve = resolve })
 
-    afterLoginUpdatesHook = async () => {
+    afterResetLockoutHook = async () => {
       await holder.begin()
       holderPid = await backendPid(holder)
       await new CustomerUserService(holder).updatePassword(user, NEW_PASSWORD, holder)
@@ -356,28 +452,59 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
       expect(res.status).toBe(401)
       expect(res.headers.get('set-cookie')).toBeNull()
       expect(await countLiveSessions(user.id)).toBe(0)
+      expect((await orm.em.fork().findOneOrFail(CustomerUser, { id: user.id })).lastLoginAt).toBeNull()
     } finally {
       if (holder.isInTransaction()) await holder.rollback()
       if (loginPromise) await Promise.allSettled([loginPromise])
     }
   })
 
-  it('revokes a session that won the lock before a subsequent password change commits', async () => {
+  it('concurrently revokes a session that won the row lock first while at the session cap without deadlocking', async () => {
+    process.env.MAX_CUSTOMER_SESSIONS_PER_USER = '2'
     const user = await createVerifiedCustomer()
+    await seedActiveSessions(user, 2)
 
-    const loginRes = await loginAs(user, OLD_PASSWORD)
+    let loginTxPid = 0
+    let sessionFlushedResolve: (() => void) | null = null
+    let releaseLoginTxResolve: (() => void) | null = null
+    const sessionFlushed = new Promise<void>((resolve) => { sessionFlushedResolve = resolve })
+    const releaseLoginTx = new Promise<void>((resolve) => { releaseLoginTxResolve = resolve })
+
+    pauseAfterSessionFlushHook = async (tx) => {
+      loginTxPid = await backendPid(tx)
+      sessionFlushedResolve?.()
+      await releaseLoginTx
+    }
+
+    const loginPromise = loginAs(user, OLD_PASSWORD)
+    await sessionFlushed
+
+    const changePromise = runPortalPasswordChange(user)
+    await waitUntilBlockedBy(loginTxPid, 'for update')
+
+    releaseLoginTxResolve?.()
+    const [loginRes, changeRes] = await Promise.all([loginPromise, changePromise])
+
     expect(loginRes.status).toBe(200)
-    expect(await countLiveSessions(user.id)).toBe(1)
-
-    const changeRes = await runPortalPasswordChange(user)
     expect(changeRes.status).toBe(200)
     expect(await countLiveSessions(user.id)).toBe(0)
+
+    const jwt = /customer_auth_token=([^;]+)/.exec(loginRes.headers.get('set-cookie') ?? '')?.[1] ?? ''
+    const claims = verifyAudienceJwt(CUSTOMER_JWT_AUDIENCE, jwt) as { sid?: string } | null
+    expect(claims?.sid).toBeTruthy()
+    const active = await new CustomerSessionService(orm.em.fork()).findActiveSessionForClaims({
+      sessionId: claims!.sid!,
+      userId: user.id,
+      tenantId,
+      organizationId,
+    })
+    expect(active).toBeNull()
   })
 
   it('allows sign-in when another customer in the same tenant changes their password concurrently', async () => {
     const userA = await createVerifiedCustomer()
     const userB = await createVerifiedCustomer()
-    beforeSessionHook = async () => {
+    afterResetLockoutHook = async () => {
       const changeRes = await runPortalPasswordChange(userB)
       expect(changeRes.status).toBe(200)
     }
@@ -397,6 +524,7 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
     expect(res.headers.get('set-cookie')).toContain('customer_auth_token=')
     expect(res.headers.get('set-cookie')).toContain('customer_session_token=')
     expect(await countLiveSessions(user.id)).toBe(1)
+    expect((await orm.em.fork().findOneOrFail(CustomerUser, { id: user.id })).lastLoginAt).toBeInstanceOf(Date)
   })
 
   it('allows a sign-in that opportunistically upgrades an outdated password hash to Argon2id', async () => {

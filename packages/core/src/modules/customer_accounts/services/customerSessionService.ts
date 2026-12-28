@@ -55,6 +55,7 @@ type CustomerSessionEligibilityDatabase = {
     id: string
     tenant_id: string
     organization_id: string
+    email_hash: string
     is_active: boolean
     deleted_at: Date | string | null
     email_verified_at: Date | string | null
@@ -85,7 +86,11 @@ export class CustomerSessionService {
     const session = await withAdvisoryXactLock(this.em, `customer_accounts:session_cap:${user.id}`, async (tx) => {
       if (proof) {
         const currentUser = await this.findLockedSessionUser(tx, user)
-        if (!currentUser || !matchesCustomerPasswordSessionProof(currentUser, proof)) {
+        if (
+          !currentUser
+          || !matchesCustomerPasswordSessionProof(currentUser, proof)
+          || !(await isCustomerTenantActive(tx, user.tenantId))
+        ) {
           throw new CustomerSessionRejectedError()
         }
       }
@@ -116,6 +121,7 @@ export class CustomerSessionService {
     const row = await tx.getKysely<CustomerSessionEligibilityDatabase>()
       .selectFrom('customer_users')
       .select([
+        'email_hash',
         'is_active',
         'deleted_at',
         'email_verified_at',
@@ -131,6 +137,7 @@ export class CustomerSessionService {
       .executeTakeFirst()
     if (!row) return null
     return {
+      emailHash: row.email_hash,
       isActive: row.is_active,
       deletedAt: row.deleted_at,
       emailVerifiedAt: row.email_verified_at,
@@ -293,14 +300,14 @@ export class CustomerSessionService {
     const now = new Date()
     const target = em ?? this.em
     await target.nativeUpdate(
-      CustomerUserSession,
-      { user: userId as any, deletedAt: null },
-      { deletedAt: now },
-    )
-    await target.nativeUpdate(
       CustomerUser,
       { id: userId },
       { sessionsRevokedAt: now },
+    )
+    await target.nativeUpdate(
+      CustomerUserSession,
+      { user: userId as any, deletedAt: null },
+      { deletedAt: now },
     )
   }
 
