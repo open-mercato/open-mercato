@@ -71,6 +71,29 @@ export async function assertCommandFeatures(
   throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
 }
 
+<<<<<<< HEAD
+=======
+/**
+ * Verifies both tenant/organization boundary access and the required RBAC
+ * feature in the loaded record's own organization. Commands that load an
+ * existing row by id call this right after loading so a caller with permissions
+ * only in another organization cannot mutate or snapshot rows in a sibling org.
+ */
+export async function assertRecordCommandFeatures(
+  ctx: CommandRuntimeContext,
+  record: { tenantId: string; organizationId: string },
+  requirement: CommandFeatureRequirement,
+  notFoundMessage?: string,
+): Promise<void> {
+  ensureTenantScope(ctx, record.tenantId, notFoundMessage)
+  ensureOrganizationScope(ctx, record.organizationId)
+  await assertCommandFeatures(ctx, requirement, {
+    tenantId: record.tenantId,
+    organizationId: record.organizationId,
+  })
+}
+
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 export function withRequiredFeatures<TInput, TResult>(
   handler: CommandHandler<TInput, TResult>,
   requirement: CommandFeatureRequirement,

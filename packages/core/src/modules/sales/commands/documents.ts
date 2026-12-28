@@ -3998,12 +3998,23 @@ function resolveExistingPaymentTotals(order: SalesOrder) {
   return resolveOrderPaymentTotals(order);
 }
 
+async function translateQuoteNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations();
+  return translate("sales.errors.quoteNotFound", "Sales quote not found");
+}
+
+async function translateOrderNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations();
+  return translate("sales.errors.orderNotFound", "Sales order not found");
+}
+
 function ensureQuoteScope(
   ctx: Parameters<typeof ensureTenantScope>[0],
   organizationId: string,
   tenantId: string,
+  notFoundMessage?: string,
 ): void {
-  ensureTenantScope(ctx, tenantId);
+  ensureTenantScope(ctx, tenantId, notFoundMessage);
   ensureOrganizationScope(ctx, organizationId);
 }
 
@@ -4011,8 +4022,9 @@ function ensureOrderScope(
   ctx: Parameters<typeof ensureTenantScope>[0],
   organizationId: string,
   tenantId: string,
+  notFoundMessage?: string,
 ): void {
-  ensureTenantScope(ctx, tenantId);
+  ensureTenantScope(ctx, tenantId, notFoundMessage);
   ensureOrganizationScope(ctx, organizationId);
 }
 
@@ -5731,6 +5743,7 @@ const deleteQuoteCommand: CommandHandler<
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        await translateQuoteNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -5738,6 +5751,7 @@ const deleteQuoteCommand: CommandHandler<
   async execute(input, ctx) {
     const id = requireId(input, "Quote id is required");
     const em = (ctx.container.resolve("em") as EntityManager).fork();
+<<<<<<< HEAD
     const quote = await findOneWithDecryption(em, SalesQuote, { id });
     if (!quote)
       throw notFound("Sales quote not found");
@@ -5767,6 +5781,19 @@ const deleteQuoteCommand: CommandHandler<
       em.find(SalesQuoteAdjustment, { quote: quote.id }),
       em.find(SalesQuoteLine, { quote: quote.id }),
     ]);
+=======
+    const existingQuote = await findOneWithDecryption(em, SalesQuote, { id });
+    if (!existingQuote)
+      throw notFound(await translateQuoteNotFound());
+    ensureQuoteScope(
+      ctx,
+      existingQuote.organizationId,
+      existingQuote.tenantId,
+      await translateQuoteNotFound(),
+    );
+    const scope = { tenantId: existingQuote.tenantId, organizationId: existingQuote.organizationId };
+    const deletedEntities: Array<[entities: DeletableEntity | DeletableEntity[], entityType: string]> = [];
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
     // Delete the quote and its cascade atomically so a mid-cascade failure
     // cannot leave a partially-deleted quote committed (#2336).
     await withAtomicFlush(
@@ -5887,7 +5914,7 @@ async function lockOrderForTotalsWrite(
     resolveRequestDecryptionScope(ctx),
   );
   if (!existingOrder) throw notFound(missingOrderMessage);
-  ensureOrderScope(ctx, existingOrder.organizationId, existingOrder.tenantId);
+  ensureOrderScope(ctx, existingOrder.organizationId, existingOrder.tenantId, missingOrderMessage);
   const scope = {
     tenantId: existingOrder.tenantId,
     organizationId: existingOrder.organizationId,
@@ -5921,7 +5948,7 @@ async function lockQuoteForTotalsWrite(
     resolveRequestDecryptionScope(ctx),
   );
   if (!existingQuote) throw notFound(missingQuoteMessage);
-  ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+  ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId, missingQuoteMessage);
   const scope = {
     tenantId: existingQuote.tenantId,
     organizationId: existingQuote.organizationId,
@@ -6113,6 +6140,7 @@ const updateQuoteCommand: CommandHandler<
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        await translateQuoteNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -6143,7 +6171,21 @@ const updateQuoteCommand: CommandHandler<
       em,
       [
         async () => {
+<<<<<<< HEAD
           quote = await lockQuoteForTotalsWrite(em, ctx, parsed.id, "Sales quote not found");
+=======
+          quote = await lockQuoteForTotalsWrite(em, ctx, parsed.id, await translateQuoteNotFound());
+          if (parsed.recurrence !== undefined) {
+            await ensureRecurrenceWritePermission(ctx, "quote", {
+              tenantId: quote.tenantId,
+              organizationId: quote.organizationId,
+            });
+          }
+          if (parsed.quoteNumber !== undefined && parsed.quoteNumber !== quote.quoteNumber) {
+            await ensureDocumentNumberEditPermission(ctx, quote);
+          }
+          await ctx.beforeTransactionalWrite?.(em, rawInput);
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
           const shouldInvalidateSentToken = (quote.status ?? null) === "sent";
           await applyDocumentUpdate({
             kind: "quote",
@@ -6392,6 +6434,7 @@ const updateOrderCommand: CommandHandler<
         ctx,
         snapshot.order.organizationId,
         snapshot.order.tenantId,
+        await translateOrderNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -6427,7 +6470,27 @@ const updateOrderCommand: CommandHandler<
       em,
       [
         async () => {
+<<<<<<< HEAD
           order = await lockOrderForTotalsWrite(em, ctx, parsed.id, "Sales order not found");
+=======
+          order = await lockOrderForTotalsWrite(em, ctx, parsed.id, await translateOrderNotFound());
+          if (parsed.expectedStatusEntryId !== undefined) {
+            await assertOrderStatusFence(em, order, {
+              expectedStatusEntryId: parsed.expectedStatusEntryId,
+              statusEntryId: parsed.statusEntryId,
+            });
+          }
+          if (parsed.recurrence !== undefined) {
+            await ensureRecurrenceWritePermission(ctx, "order", {
+              tenantId: order.tenantId,
+              organizationId: order.organizationId,
+            });
+          }
+          if (parsed.orderNumber !== undefined && parsed.orderNumber !== order.orderNumber) {
+            await ensureDocumentNumberEditPermission(ctx, order);
+          }
+          await ctx.beforeTransactionalWrite?.(em, rawInput);
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
           const currentTotalsMode: SalesAmountsMode = order.totalsMode ?? "computed";
           nextTotalsMode = parsed.totalsMode ?? currentTotalsMode;
           totalsModeChanged = nextTotalsMode !== currentTotalsMode;
@@ -7191,6 +7254,7 @@ const deleteOrderCommand: CommandHandler<
         ctx,
         snapshot.order.organizationId,
         snapshot.order.tenantId,
+        await translateOrderNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -7200,6 +7264,7 @@ const deleteOrderCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const order = await findOneWithDecryption(em, SalesOrder, { id });
     if (!order)
+<<<<<<< HEAD
       throw notFound("Sales order not found");
     ensureOrderScope(ctx, order.organizationId, order.tenantId);
     const shipments = await em.find(SalesShipment, { order: order.id });
@@ -7243,6 +7308,11 @@ const deleteOrderCommand: CommandHandler<
       em.find(SalesOrderAdjustment, { order: order.id }),
       em.find(SalesOrderLine, { order: order.id }),
     ]);
+=======
+      throw notFound(await translateOrderNotFound());
+    ensureOrderScope(ctx, order.organizationId, order.tenantId, await translateOrderNotFound());
+    const graphRows = await loadOrderGraphRows(em, order);
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
     // Delete the order and its cascade atomically so a mid-cascade failure
     // cannot leave a partially-deleted order committed (#2336).
     await withAtomicFlush(
@@ -7370,12 +7440,18 @@ const convertQuoteToOrderCommand: CommandHandler<
     if (!quoteId) return {};
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadQuoteSnapshot(em, quoteId);
-    if (snapshot)
+    if (snapshot) {
+      const { translate } = await resolveTranslations();
       ensureQuoteScope(
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        translate(
+          "sales.documents.detail.error",
+          "Document not found or inaccessible.",
+        ),
       );
+    }
     return snapshot ? { before: snapshot } : {};
   },
   async execute(rawInput, ctx) {
@@ -7407,7 +7483,22 @@ const convertQuoteToOrderCommand: CommandHandler<
             "sales.documents.detail.error",
             "Document not found or inaccessible.",
           ));
+<<<<<<< HEAD
       ensureQuoteScope(ctx, quote.organizationId, quote.tenantId);
+=======
+      ensureQuoteScope(
+        ctx,
+        quote.organizationId,
+        quote.tenantId,
+        translate(
+          "sales.documents.detail.error",
+          "Document not found or inaccessible.",
+        ),
+      );
+      if (payload.orderNumber) {
+        await ensureDocumentNumberEditPermission(ctx, quote);
+      }
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       await enforceSalesDocumentOptimisticLock(ctx, quote, SALES_RESOURCE_KIND_QUOTE);
       if (isCancelledOrderStatus(quote.status)) {
         logger.warn(
@@ -8569,7 +8660,12 @@ const orderLineUpsertCommand: CommandHandler<
       rawBody,
       LINE_EXACT_AMOUNT_FIELDS,
     );
+<<<<<<< HEAD
     return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+=======
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesOrderLine, { order }, { orderBy: { lineNumber: "asc" } }),
         em.find(
@@ -8918,7 +9014,12 @@ const orderLineBulkUpsertCommand: CommandHandler<
       ...parsedBody,
       lines: withExactListAmounts(parsedBody.lines, rawBody, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsedBody.lines,
     };
+<<<<<<< HEAD
     return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+=======
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       const totalsMode: SalesAmountsMode = order.totalsMode ?? "computed";
       await assertUniformAmountsMode(totalsMode, parsed.lines);
       const orderTotals = parsed.orderTotals
@@ -9136,7 +9237,7 @@ const quoteLineUpsertCommand: CommandHandler<
       LINE_EXACT_AMOUNT_FIELDS,
     );
     await assertAmountsModeUnsupportedOnQuote([parsed]);
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesQuoteLine, { quote }, { orderBy: { lineNumber: "asc" } }),
         em.find(
@@ -9473,7 +9574,7 @@ const quoteLineDeleteCommand: CommandHandler<
     const parsed = quoteLineDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       const existingLines = await em.find(
         SalesQuoteLine,
         { quote },
@@ -9583,7 +9684,12 @@ const orderAdjustmentUpsertCommand: CommandHandler<
       input?.body,
       ADJUSTMENT_EXACT_AMOUNT_FIELDS,
     );
+<<<<<<< HEAD
     return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+=======
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       if (isExternalAmountsMode(order.totalsMode ?? "computed")) await refuseOnExternalOrder();
       if (parsed.scope === "line") {
         throw new CrudHttpError(400, {
@@ -9855,7 +9961,12 @@ const orderAdjustmentDeleteCommand: CommandHandler<
     const parsed = orderAdjustmentDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
+<<<<<<< HEAD
     return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+=======
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       if (isExternalAmountsMode(order.totalsMode ?? "computed")) await refuseOnExternalOrder();
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesOrderLine, { order }, { orderBy: { lineNumber: "asc" } }),
@@ -9976,7 +10087,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       input?.body,
       ADJUSTMENT_EXACT_AMOUNT_FIELDS,
     );
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       if (parsed.scope === "line") {
         throw new CrudHttpError(400, {
           error: "Line-scoped adjustments are not supported yet.",
@@ -10245,7 +10356,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
     const parsed = quoteAdjustmentDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesQuoteLine, { quote }, { orderBy: { lineNumber: "asc" } }),
         em.find(
@@ -10671,11 +10782,30 @@ const updateInvoiceCommand: CommandHandler<
   id: "sales.invoices.update",
   async prepare(input, ctx) {
     const id = requireId(input);
+<<<<<<< HEAD
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadInvoiceSnapshot(em, id);
     if (snapshot) {
       ensureOrganizationScope(ctx, snapshot.invoice.organizationId);
       ensureTenantScope(ctx, snapshot.invoice.tenantId);
+=======
+    const em = (ctx.container.resolve("em") as EntityManager).fork();
+    const invoice = await findOneWithDecryption(
+      em,
+      SalesInvoice,
+      { id, deletedAt: null },
+      {},
+      resolveRequestDecryptionScope(ctx),
+    );
+    if (invoice) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        invoice.tenantId,
+        translate("sales.documents.errors.invoiceNotFound", "Invoice not found."),
+      );
+      ensureOrganizationScope(ctx, invoice.organizationId);
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
     }
     return snapshot ? { before: snapshot } : {};
   },
@@ -10696,10 +10826,96 @@ const updateInvoiceCommand: CommandHandler<
       deletedAt: null,
     });
 
+<<<<<<< HEAD
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
       resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: invoice.tenantId });
     }
+=======
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const where: Record<string, unknown> = { id, deletedAt: null };
+          if (parsed.organizationId !== undefined) where.organizationId = parsed.organizationId;
+          if (parsed.tenantId !== undefined) where.tenantId = parsed.tenantId;
+          const existing = await findOneWithDecryption(
+            em,
+            SalesInvoice,
+            where,
+            {},
+            resolveRequestDecryptionScope(ctx),
+          );
+          if (!existing) throw notFound(missingMessage);
+          ensureTenantScope(ctx, existing.tenantId, missingMessage);
+          ensureOrganizationScope(ctx, existing.organizationId);
+          scope = { organizationId: existing.organizationId, tenantId: existing.tenantId };
+          await assertInvoiceOrderLinesInScope(em, replacementLines, scope);
+          await assertLineServicesExistInScope(
+            em,
+            scope,
+            (replacementLines ?? []).map((line, index) => ({
+              serviceId: line.serviceId,
+              lineNumber: line.lineNumber ?? index + 1,
+            })),
+            { includeDeleted: true },
+          );
+          if (!(await lockSalesDocumentRow(em, "sales_invoices", id, scope))) {
+            throw notFound(missingMessage);
+          }
+          const locked = await findOneWithDecryption(
+            em,
+            SalesInvoice,
+            { id, deletedAt: null, ...scope },
+            replacementLines ? { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE } : { refresh: true },
+            scope,
+          );
+          if (!locked) throw notFound(missingMessage);
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_INVOICE);
+          if (parsed.invoiceNumber !== undefined && parsed.invoiceNumber !== locked.invoiceNumber) {
+            await ensureDocumentNumberEditPermission(ctx, locked);
+          }
+          if (replacementLines) await assertInvoiceLinesNotHeldByPayment(em, locked.id, scope);
+          invoice = locked;
+          const lockedBefore = await loadInvoiceSnapshot(em, invoice.id);
+          before = lockedBefore;
+          previousLines = (lockedBefore?.lines ?? []).map((line) => ({ id: line.id, ...scope }));
+          let resolvedStatus: string | null | undefined;
+          if (parsed.statusEntryId !== undefined) {
+            resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, {
+              tenantId: invoice.tenantId,
+              organizationId: invoice.organizationId,
+            });
+          }
+          applyInvoiceHeaderUpdate(invoice, parsed, resolvedStatus);
+          invoice.updatedAt = new Date();
+        },
+        async () => {
+          if (!replacementLines) return;
+          await em.nativeDelete(SalesInvoiceLine, { invoice: invoice.id, ...scope });
+          replacementLines.forEach((line, index) => {
+            em.persist(
+              buildInvoiceLineEntity(
+                em,
+                invoice,
+                withExactAmounts(line, rawListItem(rawInput, "lines", index), LINE_EXACT_AMOUNT_FIELDS),
+                index,
+                invoice.currencyCode,
+              ),
+            );
+          });
+        },
+        async () => {
+          await writeInvoiceCustomFields(em, invoice.id, scope, parsed.customFields);
+        },
+        async () => {
+          em.clear();
+          after = await loadInvoiceSnapshot(em, id);
+        },
+      ],
+      { transaction: true, label: "sales.invoices.update" },
+    );
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 
     applyInvoiceHeaderUpdate(invoice, parsed, resolvedStatus);
     invoice.updatedAt = new Date();
@@ -10803,8 +11019,13 @@ const deleteInvoiceCommand: CommandHandler<
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadInvoiceSnapshot(em, id);
     if (snapshot) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.invoice.tenantId,
+        translate("sales.documents.detail.notFound", "Document not found."),
+      );
       ensureOrganizationScope(ctx, snapshot.invoice.organizationId);
-      ensureTenantScope(ctx, snapshot.invoice.tenantId);
     }
     return snapshot ? { before: snapshot } : {};
   },
@@ -11290,8 +11511,9 @@ const updateCreditMemoCommand: CommandHandler<
             const { translate } = await resolveTranslations();
             throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
+          const { translate } = await resolveTranslations();
+          ensureTenantScope(ctx, locked.tenantId, translate("sales.documents.detail.notFound", "Document not found."));
           ensureOrganizationScope(ctx, locked.organizationId);
-          ensureTenantScope(ctx, locked.tenantId);
           await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
           const resolvedStatus = parsed.statusEntryId === undefined
             ? undefined
@@ -11431,8 +11653,13 @@ const deleteCreditMemoCommand: CommandHandler<
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadCreditMemoSnapshot(em, id);
     if (snapshot) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.creditMemo.tenantId,
+        translate("sales.documents.detail.notFound", "Document not found."),
+      );
       ensureOrganizationScope(ctx, snapshot.creditMemo.organizationId);
-      ensureTenantScope(ctx, snapshot.creditMemo.tenantId);
     }
     return snapshot ? { before: snapshot } : {};
   },

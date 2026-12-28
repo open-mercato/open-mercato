@@ -259,7 +259,7 @@ const updatePromotionCommand: CommandHandler<PromotionUpdateInput, { promotionId
     const parsed = promotionUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const promotion = await loadPromotion(em, parsed.id)
-    if (!promotion) throw notFound('Promotion not found')
+    if (!promotion) throw notFound('promotions.errors.not_found')
     assertPromotionScopeOrNotFound(ctx, promotion)
 
     await runCrudCommandWrite({
@@ -377,7 +377,7 @@ const deletePromotionCommand: CommandHandler<PromotionDeleteInput, { promotionId
     const parsed = promotionDeleteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const promotion = await loadPromotion(em, parsed.id)
-    if (!promotion) throw notFound('Promotion not found')
+    if (!promotion) throw notFound('promotions.errors.not_found')
     assertPromotionScopeOrNotFound(ctx, promotion)
 
     // Soft delete (§Data Models: `promotions.deleted_at`) — the root rule group and its

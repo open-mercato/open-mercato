@@ -72,6 +72,10 @@ import {
   receivingLineCrudIndexer,
   requireId,
   toNumericString,
+  translateAsnNotFound,
+  translateReceivingLineNotFound,
+  translateWarehouseLocationNotFound,
+  translateWarehouseNotFound,
   WMS_ASN_RESOURCE,
   WMS_INVENTORY_BALANCE_RESOURCE,
   WMS_RECEIVING_LINE_RESOURCE,
@@ -186,11 +190,25 @@ function snapshotReceivingLine(record: ReceivingLine): ReceivingLineSnapshot {
   }
 }
 
+<<<<<<< HEAD
 async function loadAsn(em: EntityManager, ctx: CommandRuntimeContext, id: string): Promise<Asn> {
   const asn = await findOneWithDecryption(em, Asn, { id, deletedAt: null }, undefined, resolveScope(ctx))
   if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
   ensureTenantScope(ctx, asn.tenantId)
   ensureOrganizationScope(ctx, asn.organizationId)
+=======
+async function loadAsn(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  id: string,
+  scope?: { tenantId?: string | null; organizationId?: string | null },
+  requiredFeatures: CommandFeatureRequirement = ASN_FEATURES,
+): Promise<Asn> {
+  const asn = await findOneWithDecryption(em, Asn, { id, deletedAt: null }, undefined, resolveScope(ctx, scope))
+  const notFoundMsg = await translateAsnNotFound()
+  if (!asn) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, asn, requiredFeatures, notFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   return asn
 }
 
@@ -215,9 +233,15 @@ async function withLockedAsn<T>(
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       scope,
     )
+<<<<<<< HEAD
     if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
     ensureTenantScope(ctx, asn.tenantId)
     ensureOrganizationScope(ctx, asn.organizationId)
+=======
+    const notFoundMsg = await translateAsnNotFound()
+    if (!asn) throw new CrudHttpError(404, { error: notFoundMsg })
+    await assertRecordCommandFeatures(ctx, asn, requiredFeatures, notFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
     return fn(asn, trx)
   })
 }
@@ -251,8 +275,9 @@ async function withLockedAsnReceivingLine<T>(
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       scope,
     )
-    if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-    ensureTenantScope(ctx, asn.tenantId)
+    const notFoundMsg = await translateAsnNotFound()
+    if (!asn) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, asn.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, asn.organizationId)
 
     const locked = await findOneWithDecryption(
@@ -282,9 +307,15 @@ async function loadReceivingLine(
     undefined,
     resolveScope(ctx),
   )
+<<<<<<< HEAD
   if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
   ensureTenantScope(ctx, line.tenantId)
   ensureOrganizationScope(ctx, line.organizationId)
+=======
+  const notFoundMsg = await translateReceivingLineNotFound()
+  if (!line) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, line, requiredFeatures, notFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   return line
 }
 
@@ -296,9 +327,15 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
     undefined,
     scope,
   )
+<<<<<<< HEAD
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
   ensureTenantScope(ctx, warehouse.tenantId)
   ensureOrganizationScope(ctx, warehouse.organizationId)
+=======
+  const notFoundMsg = await translateWarehouseNotFound()
+  if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures, notFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   return warehouse
 }
 
@@ -316,8 +353,30 @@ async function requireStagingLocation(
     undefined,
     scope,
   )
+<<<<<<< HEAD
   if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
   ensureTenantScope(ctx, location.tenantId)
+=======
+  assertStagingLocation(ctx, location, warehouseId, options, await translateWarehouseLocationNotFound())
+  return location
+}
+
+function assertStagingLocation(
+  ctx: CommandRuntimeContext,
+  location: WarehouseLocation | null | undefined,
+  warehouseId: string,
+  options: { planned?: boolean; fields?: string[] },
+  locationNotFoundMsg: string,
+): asserts location is WarehouseLocation {
+  const reject = (status: number, error: string): never => {
+    const fieldErrors = options.fields?.length
+      ? Object.fromEntries(options.fields.map((field) => [field, error]))
+      : undefined
+    throw new CrudHttpError(status, { error, ...(fieldErrors ? { fieldErrors } : {}) })
+  }
+  if (!location) return reject(404, locationNotFoundMsg)
+  ensureTenantScope(ctx, location.tenantId, locationNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   ensureOrganizationScope(ctx, location.organizationId)
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== warehouseId) {
@@ -329,7 +388,48 @@ async function requireStagingLocation(
   if (!location.isActive) {
     throw new CrudHttpError(422, { error: 'inactive_location' })
   }
+<<<<<<< HEAD
   return location
+=======
+}
+
+async function validatePlannedStagingLocations(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  warehouseId: string,
+  scope: Scope,
+  fieldsByLocation: Map<string, string[]>,
+) {
+  if (fieldsByLocation.size === 0) return
+  const locations = await findWithDecryption(
+    em,
+    WarehouseLocation,
+    { ...scope, id: { $in: [...fieldsByLocation.keys()] }, deletedAt: null },
+    undefined,
+    scope,
+  )
+  const locationsById = new Map(locations.map((location) => [location.id, location]))
+  const locationNotFoundMsg = await translateWarehouseLocationNotFound()
+  for (const [locationId, fields] of fieldsByLocation) {
+    assertStagingLocation(ctx, locationsById.get(locationId), warehouseId, { planned: true, fields }, locationNotFoundMsg)
+  }
+}
+
+async function validateAsnWarehouseChange(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  asn: Asn,
+  warehouseId: string,
+  lines: ReceivingLine[],
+  scope: Scope,
+) {
+  if (warehouseId.toLowerCase() === asnWarehouseId(asn)) return
+  const fieldsByLocation = new Map<string, string[]>()
+  for (const line of lines) {
+    if (line.targetStagingLocationId) fieldsByLocation.set(line.targetStagingLocationId.toLowerCase(), [])
+  }
+  await validatePlannedStagingLocations(em, ctx, warehouseId, scope, fieldsByLocation)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 }
 
 async function requireVendorIfPresent(
@@ -1217,9 +1317,15 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         undefined,
         resolveScope(ctx),
       )
+<<<<<<< HEAD
       if (!unlocked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
       ensureTenantScope(ctx, unlocked.tenantId)
       ensureOrganizationScope(ctx, unlocked.organizationId)
+=======
+      const lineNotFoundMsg = await translateReceivingLineNotFound()
+      if (!unlocked) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, unlocked, ASN_FEATURES, lineNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       const asnId = typeof unlocked.asn === 'string' ? unlocked.asn : unlocked.asn.id
       const scope = { tenantId: unlocked.tenantId, organizationId: unlocked.organizationId }
 
@@ -1230,9 +1336,15 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
+<<<<<<< HEAD
       if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
       ensureTenantScope(ctx, asn.tenantId)
       ensureOrganizationScope(ctx, asn.organizationId)
+=======
+      const asnNotFoundMsg = await translateAsnNotFound()
+      if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES, asnNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       assertAsnMutable(asn)
 
       const locked = await findOneWithDecryption(
@@ -1242,9 +1354,14 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
+<<<<<<< HEAD
       if (!locked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
       ensureTenantScope(ctx, locked.tenantId)
       ensureOrganizationScope(ctx, locked.organizationId)
+=======
+      if (!locked) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, locked, ASN_FEATURES, lineNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_RECEIVING_LINE_RESOURCE,
         resourceId: locked.id,
@@ -1361,9 +1478,15 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         undefined,
         resolveScope(ctx),
       )
+<<<<<<< HEAD
       if (!unlocked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
       ensureTenantScope(ctx, unlocked.tenantId)
       ensureOrganizationScope(ctx, unlocked.organizationId)
+=======
+      const lineNotFoundMsg = await translateReceivingLineNotFound()
+      if (!unlocked) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, unlocked, ASN_FEATURES, lineNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       const asnId = typeof unlocked.asn === 'string' ? unlocked.asn : unlocked.asn.id
       const scope = { tenantId: unlocked.tenantId, organizationId: unlocked.organizationId }
 
@@ -1374,9 +1497,15 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
+<<<<<<< HEAD
       if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
       ensureTenantScope(ctx, asn.tenantId)
       ensureOrganizationScope(ctx, asn.organizationId)
+=======
+      const asnNotFoundMsg = await translateAsnNotFound()
+      if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES, asnNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       assertAsnMutable(asn)
 
       const locked = await findOneWithDecryption(
@@ -1386,9 +1515,14 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
+<<<<<<< HEAD
       if (!locked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
       ensureTenantScope(ctx, locked.tenantId)
       ensureOrganizationScope(ctx, locked.organizationId)
+=======
+      if (!locked) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, locked, ASN_FEATURES, lineNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_RECEIVING_LINE_RESOURCE,
         resourceId: locked.id,
@@ -1577,9 +1711,15 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
+<<<<<<< HEAD
         if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
         ensureTenantScope(ctx, asn.tenantId)
         ensureOrganizationScope(ctx, asn.organizationId)
+=======
+        const asnNotFoundMsg = await translateAsnNotFound()
+        if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+        await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES, asnNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
         assertAsnMutable(asn)
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: WMS_ASN_RESOURCE,
@@ -1595,9 +1735,15 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
+<<<<<<< HEAD
         if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
         ensureTenantScope(ctx, line.tenantId)
         ensureOrganizationScope(ctx, line.organizationId)
+=======
+        const lineNotFoundMsg = await translateReceivingLineNotFound()
+        if (!line) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+        await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES, lineNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 
         const lineAsnId = typeof line.asn === 'string' ? line.asn : line.asn.id
         if (lineAsnId !== asn.id) {
@@ -1715,9 +1861,15 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
+<<<<<<< HEAD
       if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
       ensureTenantScope(ctx, asn.tenantId)
       ensureOrganizationScope(ctx, asn.organizationId)
+=======
+      const asnNotFoundMsg = await translateAsnNotFound()
+      if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES, asnNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       assertAsnMutable(asn)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_ASN_RESOURCE,
@@ -1733,9 +1885,15 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
+<<<<<<< HEAD
       if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
       ensureTenantScope(ctx, line.tenantId)
       ensureOrganizationScope(ctx, line.organizationId)
+=======
+      const lineNotFoundMsg = await translateReceivingLineNotFound()
+      if (!line) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES, lineNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 
       const lineAsnId = typeof line.asn === 'string' ? line.asn : line.asn.id
       if (lineAsnId !== asn.id) {
@@ -2065,9 +2223,15 @@ const closeAsnCommand: CommandHandler<AsnCloseInput, { asnId: string; status: As
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
+<<<<<<< HEAD
       if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
       ensureTenantScope(ctx, asn.tenantId)
       ensureOrganizationScope(ctx, asn.organizationId)
+=======
+      const asnNotFoundMsg = await translateAsnNotFound()
+      if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES, asnNotFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_ASN_RESOURCE,
         resourceId: asn.id,

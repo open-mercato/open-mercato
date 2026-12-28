@@ -1,5 +1,6 @@
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
@@ -16,6 +17,257 @@ import {
 
 export { ensureTenantScope }
 
+<<<<<<< HEAD
+=======
+export type Scope = { tenantId: string; organizationId: string }
+
+export async function lockCatalogVariantForStockWrite(
+  em: EntityManager,
+  scope: Scope,
+  catalogVariantId: string,
+): Promise<boolean> {
+  const rows = await em.execute<Array<{ id: string }>>(
+    `select id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     for key share`,
+    [catalogVariantId, scope.organizationId, scope.tenantId],
+  )
+  return rows.length > 0
+}
+
+export function resolveScope(
+  ctx: CommandRuntimeContext,
+  fallback?: { tenantId?: string | null; organizationId?: string | null },
+): Scope {
+  const tenantId = fallback?.tenantId ?? ctx.auth?.tenantId ?? null
+  const organizationId = fallback?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  if (!tenantId || !organizationId) {
+    throw new CrudHttpError(400, { error: 'Tenant and organization scope are required.' })
+  }
+  return { tenantId, organizationId }
+}
+
+export async function runInTransaction<TResult>(
+  em: EntityManager,
+  operation: (trx: EntityManager) => Promise<TResult>,
+  options?: { clear?: boolean },
+): Promise<TResult> {
+  const transactionalEm = em as EntityManager & {
+    transactional?: (
+      callback: (trx: EntityManager) => Promise<TResult>,
+      options?: { clear?: boolean },
+    ) => Promise<TResult>
+  }
+  if (typeof transactionalEm.transactional === 'function') {
+    return options
+      ? transactionalEm.transactional((trx) => operation(trx), options)
+      : transactionalEm.transactional((trx) => operation(trx))
+  }
+  return operation(em)
+}
+
+export function toNumber(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return 0
+}
+
+export function setNumeric(target: { [key: string]: unknown }, key: string, value: number): void {
+  target[key] = toNumericString(value)
+}
+
+export function getAvailableQuantity(balance: InventoryBalance): number {
+  return toNumber(balance.quantityOnHand) - toNumber(balance.quantityReserved) - toNumber(balance.quantityAllocated)
+}
+
+export function isUniqueConstraintError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const code = (error as { code?: string }).code
+  if (code === '23505') return true
+  const name = (error as { name?: string }).name
+  return name === 'UniqueConstraintViolationException'
+}
+
+type BalanceBucket = {
+  warehouseId: string
+  locationId: string
+  catalogVariantId: string
+  lotId?: string
+  serialNumber?: string
+}
+
+export function inventorySerialFilter(serialNumber?: string | null) {
+  const serial = serialNumber?.trim()
+  return serial
+    ? { serialNumber: serial }
+    : { $or: [{ serialNumber: null }, { serialNumber: { $re: '^[[:space:]]*$' } }] }
+}
+
+export async function findBalanceBucket(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucket,
+  forUpdate = false,
+): Promise<InventoryBalance | null | 'duplicate_balance'> {
+  const matches = await findWithDecryption<InventoryBalance>(
+    em,
+    InventoryBalance,
+    {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      warehouse: input.warehouseId,
+      location: input.locationId,
+      catalogVariantId: input.catalogVariantId,
+      lot: input.lotId ?? null,
+      ...inventorySerialFilter(input.serialNumber),
+      deletedAt: null,
+    },
+    { limit: 2, ...(forUpdate && { lockMode: LockMode.PESSIMISTIC_WRITE }) },
+    scope,
+  )
+  return matches.length > 1 ? 'duplicate_balance' : matches[0] ?? null
+}
+
+export async function findExactBalanceForUpdate(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucket,
+): Promise<InventoryBalance | null> {
+  const balance = await findBalanceBucket(em, scope, input, true)
+  if (balance === 'duplicate_balance') throw new CrudHttpError(409, { error: balance })
+  return balance
+}
+
+/** Takes a PESSIMISTIC_READ (`FOR SHARE`) lock on the warehouse row: stock writers never mutate `wms_warehouses` so concurrent writes share the lock, while archiving (`PESSIMISTIC_WRITE` / `FOR UPDATE` in configuration.ts) and deactivation (`UPDATE` / `FOR NO KEY UPDATE`) still strictly conflict and serialize instead of racing. */
+export async function translateWarehouseNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.warehouseNotFound', 'Warehouse not found.')
+}
+
+export async function translateWarehouseZoneNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.zoneNotFound', 'Warehouse zone not found.')
+}
+
+export async function translateWarehouseLocationNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.locationNotFound', 'Warehouse location not found.')
+}
+
+export async function translateInventoryProfileNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.inventoryProfileNotFound', 'Inventory profile not found.')
+}
+
+export async function translateAsnNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.backend.asns.detail.notFound', 'ASN not found.')
+}
+
+export async function translateReceivingLineNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.receivingLineNotFound', 'Receiving line not found.')
+}
+
+export async function translatePutawayTaskNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.putawayTaskNotFound', 'Putaway task not found.')
+}
+
+export async function requireWarehouse(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  warehouseId: string,
+  scope?: Scope,
+): Promise<Warehouse> {
+  const resolvedScope = scope ?? resolveScope(ctx)
+  const warehouse = await findOneWithDecryption(
+    em,
+    Warehouse,
+    { id: warehouseId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_READ },
+    resolvedScope,
+  )
+  const notFoundMsg = await translateWarehouseNotFound()
+  if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
+  ensureTenantScope(ctx, warehouse.tenantId, notFoundMsg)
+  ensureOrganizationScope(ctx, warehouse.organizationId)
+  return warehouse
+}
+
+export async function loadProfileForVariant(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  catalogVariantId: string,
+  scope?: Scope,
+): Promise<ProductInventoryProfile | null> {
+  const resolvedScope = scope ?? resolveScope(ctx)
+  const profile = await findOneWithDecryption(
+    em,
+    ProductInventoryProfile,
+    {
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
+      catalogVariantId,
+      deletedAt: null,
+    },
+    undefined,
+    resolvedScope,
+  )
+  if (!profile) return null
+  ensureTenantScope(ctx, profile.tenantId)
+  ensureOrganizationScope(ctx, profile.organizationId)
+  return profile
+}
+
+/** Falls back to the product-level profile (no variant row) the product edit page saves, matching the fallback `evaluateLowStock` already uses. */
+export async function loadEffectiveProfileForVariant(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  catalogVariantId: string,
+  scope: Scope,
+): Promise<ProductInventoryProfile | null> {
+  const variantProfile = await loadProfileForVariant(em, ctx, catalogVariantId, scope)
+  if (variantProfile) return variantProfile
+  const sql = `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`
+  const params = [catalogVariantId, scope.organizationId, scope.tenantId]
+  const rows = typeof em.getConnection === 'function'
+    ? await em.getConnection().execute<Array<{ product_id: string | null }>>(
+      sql,
+      params,
+      'all',
+      em.getTransactionContext?.(),
+    )
+    : typeof em.execute === 'function'
+      ? await em.execute<Array<{ product_id: string | null }>>(sql, params)
+      : []
+  const catalogProductId = Array.isArray(rows) ? rows[0]?.product_id : null
+  if (!catalogProductId) return null
+  const productProfile = await findOneWithDecryption(
+    em,
+    ProductInventoryProfile,
+    {
+      catalogProductId,
+      catalogVariantId: null,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  if (!productProfile) return null
+  ensureTenantScope(ctx, productProfile.tenantId)
+  ensureOrganizationScope(ctx, productProfile.organizationId)
+  return productProfile
+}
+
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 export function requireId(id: string | null | undefined, label: string): string {
   if (typeof id === 'string' && id.trim().length > 0) return id.trim()
   throw new CrudHttpError(400, { error: `${label} id is required.` })

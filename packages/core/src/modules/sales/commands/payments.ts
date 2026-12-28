@@ -849,7 +849,7 @@ const updatePaymentCommand: CommandHandler<
     const scope = ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId, organizationId: ctx.auth?.orgId ?? null } : undefined
     const snapshot = await loadPaymentSnapshot(em, parsed.id, scope)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'sales.payments.not_found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -864,7 +864,7 @@ const updatePaymentCommand: CommandHandler<
     )
     const resolvedTenantId = input.tenantId ?? scopeSeed.tenantId
     const resolvedOrganizationId = input.organizationId ?? scopeSeed.organizationId
-    ensureTenantScope(ctx, resolvedTenantId)
+    ensureTenantScope(ctx, resolvedTenantId, 'sales.payments.not_found')
     ensureOrganizationScope(ctx, resolvedOrganizationId)
     const payment = assertFound(
       await findOneWithDecryption(
@@ -1188,7 +1188,7 @@ const deletePaymentCommand: CommandHandler<
     const scope = ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId, organizationId: ctx.auth?.orgId ?? null } : undefined
     const snapshot = await loadPaymentSnapshot(em, parsed.id, scope)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'sales.payments.not_found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}

@@ -167,7 +167,7 @@ describe('currency command tenant and organization scope', () => {
         },
         ctx,
       ),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
     expect(em.create).not.toHaveBeenCalled()
   })
 
@@ -324,7 +324,7 @@ describe('currency command tenant and organization scope', () => {
         },
         ctx,
       ),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
     expect(em.create).not.toHaveBeenCalled()
   })
 

@@ -285,7 +285,7 @@ const reconcileRuleTreeCommand: CommandHandler<RuleTreeReconcileInput, { promoti
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const promotion = await loadScopedPromotion(em, parsed.promotionId)
-    if (!promotion) throw notFound('Promotion not found')
+    if (!promotion) throw notFound('promotions.errors.not_found')
     assertPromotionScopeOrNotFound(ctx, promotion)
 
     // §API Contracts: the tree PUT's `updatedAt` is a separate surface from the row-level

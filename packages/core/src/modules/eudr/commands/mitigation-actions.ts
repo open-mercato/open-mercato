@@ -358,7 +358,7 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadMitigationActionSnapshot(entityManager, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.mitigationActionNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -369,7 +369,7 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
     const { result, lifecycleEvent } = await entityManager.transactional(async (entityManager) => {
       const unlockedRecord = await findMitigationAction(entityManager, parsed.id, false)
       if (!unlockedRecord) throw new CrudHttpError(404, { error: 'eudr.errors.mitigationActionNotFound' })
-      ensureTenantScope(ctx, unlockedRecord.tenantId)
+      ensureTenantScope(ctx, unlockedRecord.tenantId, 'eudr.errors.mitigationActionNotFound')
       ensureOrganizationScope(ctx, unlockedRecord.organizationId)
       const record = await lockForUndo(entityManager, EudrMitigationAction, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.mitigationActionNotFound' })
@@ -508,7 +508,7 @@ const deleteMitigationActionCommand: CommandHandler<{ body?: Record<string, unkn
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadMitigationActionSnapshot(entityManager, entityId)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.mitigationActionNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -518,7 +518,7 @@ const deleteMitigationActionCommand: CommandHandler<{ body?: Record<string, unkn
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findMitigationAction(entityManager, entityId, false)
     if (!record) throw new CrudHttpError(404, { error: 'eudr.errors.mitigationActionNotFound' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'eudr.errors.mitigationActionNotFound')
     ensureOrganizationScope(ctx, record.organizationId)
 
     const snapshot = await loadMitigationActionSnapshot(entityManager, entityId)

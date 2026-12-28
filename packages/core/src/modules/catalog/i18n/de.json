@@ -86,9 +86,17 @@
   "catalog.categories.select.loading": "Kategorien werden geladen…",
   "catalog.config.nav.catalog": "Katalog",
   "catalog.config.omnibus.errors.storageUnavailable": "Omnibus-Einstellungen können nicht gespeichert werden, da das Modul configs nicht aktiviert ist.",
+  "catalog.errors.categoryNotFound": "Katalogkategorie nicht gefunden",
+  "catalog.errors.categorySuggestionNotFound": "Katalogkategorie-Vorschlag nicht gefunden",
   "catalog.errors.id_required": "Datensatzkennung ist erforderlich.",
   "catalog.errors.offerDuplicateChannel": "Für dieses Produkt gibt es bereits ein Angebot in diesem Kanal.",
+  "catalog.errors.optionSchemaNotFound": "Optionsschema nicht gefunden",
   "catalog.errors.organization_required": "Organisationskontext ist erforderlich.",
+<<<<<<< HEAD
+=======
+  "catalog.errors.priceKindNotFound": "Katalog-Preisart nicht gefunden",
+  "catalog.errors.redoConflict": "Dieses Produkt wurde nach dem Rückgängigmachen der Aktualisierung in einem Feld geändert, das die Aktualisierung ebenfalls ändert. Die Wiederholung wurde abgelehnt und die aktuelle Version beibehalten. Laden Sie das Produkt neu und nehmen Sie Ihre Änderung erneut vor.",
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   "catalog.errors.tenant_required": "Mandantenkontext ist erforderlich.",
   "catalog.merchandising_assistant.agents.merchandising.description": "Texte entwerfen, Attribute vereinheitlichen und Preisänderungen für die aktuelle Auswahl vorschlagen.",
   "catalog.merchandising_assistant.agents.merchandising.label": "Merchandising-Assistent",

@@ -500,7 +500,7 @@ const updateEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionUp
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadEvidenceSubmissionSnapshot(entityManager, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.evidenceSubmissionNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -511,7 +511,7 @@ const updateEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionUp
     return entityManager.transactional(async (entityManager) => {
       const unlockedRecord = await findEvidenceSubmission(entityManager, parsed.id, false)
       if (!unlockedRecord) throw new CrudHttpError(404, { error: 'eudr.errors.evidenceSubmissionNotFound' })
-      ensureTenantScope(ctx, unlockedRecord.tenantId)
+      ensureTenantScope(ctx, unlockedRecord.tenantId, 'eudr.errors.evidenceSubmissionNotFound')
       ensureOrganizationScope(ctx, unlockedRecord.organizationId)
       const record = await lockForUndo(entityManager, EudrEvidenceSubmission, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.evidenceSubmissionNotFound' })
@@ -636,7 +636,7 @@ const deleteEvidenceSubmissionCommand: CommandHandler<{ body?: Record<string, un
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadEvidenceSubmissionSnapshot(entityManager, entityId)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.evidenceSubmissionNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -646,7 +646,7 @@ const deleteEvidenceSubmissionCommand: CommandHandler<{ body?: Record<string, un
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findEvidenceSubmission(entityManager, entityId, false)
     if (!record) throw new CrudHttpError(404, { error: 'eudr.errors.evidenceSubmissionNotFound' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'eudr.errors.evidenceSubmissionNotFound')
     ensureOrganizationScope(ctx, record.organizationId)
 
     const snapshot = await loadEvidenceSubmissionSnapshot(entityManager, entityId)

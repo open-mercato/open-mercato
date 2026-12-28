@@ -772,7 +772,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadShipmentSnapshot(em, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'sales.shipments.not_found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1054,8 +1054,13 @@ const deleteShipmentCommand: CommandHandler<
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadShipmentSnapshot(em, parsed.id)
     if (snapshot) {
+      const { translate } = await resolveTranslations()
       try {
-        ensureTenantScope(ctx, snapshot.tenantId)
+        ensureTenantScope(
+          ctx,
+          snapshot.tenantId,
+          translate('sales.shipments.not_found', 'Shipment not found'),
+        )
       } catch (error) {
         logShipmentDeleteScopeRejection(ctx, 'Tenant mismatch while preparing shipment delete', {
           shipmentId: snapshot.id,

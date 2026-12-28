@@ -199,8 +199,75 @@ async function deleteParent(kind: Kind, populated: boolean) {
 describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves address fields (#7854)', (kind) => {
   afterEach(() => jest.clearAllMocks())
 
+<<<<<<< HEAD
   it('omits addresses from update snapshots and keeps them in delete snapshots', async () => {
     const { manager } = createManager(kind, true)
+=======
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    registerEntityIds({ customers: Object.fromEntries(defaultEncryptionMaps.map((map) => [map.entityId.split(':')[1], map.entityId])) })
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    if (originalEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalEncryption
+  })
+
+  it.each(['tenant', 'organization'])('refuses a foreign %s before decrypting child snapshots (#2115)', async (foreignScope) => {
+    const { manager, decryptEntityPayload } = createManager(kind, true, true)
+    const context = createContext(manager)
+    if (foreignScope === 'tenant') {
+      context.auth = { ...context.auth, tenantId: '99999999-9999-4999-8999-999999999999' } as CommandRuntimeContext['auth']
+    } else {
+      context.selectedOrganizationId = '88888888-8888-4888-8888-888888888888'
+    }
+    const handler = commandRegistry.get(`customers.${kind === 'person' ? 'people' : 'companies'}.delete`) as CommandHandler
+
+    await expect(handler.prepare!({ body: { id: ENTITY_ID } }, context)).rejects.toMatchObject({ status: foreignScope === 'tenant' ? 404 : 403 })
+
+    expect(decryptEntityPayload.mock.calls.some(([entityId]) => entityId !== 'customers:customer_entity')).toBe(false)
+  })
+
+  it('scopes snapshot child lookups by tenant and organization', async () => {
+    const { manager, state } = createManager(kind, true, true)
+    const commandId = `customers.${kind === 'person' ? 'people' : 'companies'}.delete`
+    const handler = commandRegistry.get(commandId) as CommandHandler
+    const scope = { organizationId: ORGANIZATION_ID, tenantId: TENANT_ID }
+
+    const input = { body: { id: ENTITY_ID } }
+    const context = createContext(manager)
+    await handler.prepare!(input, context)
+    const entityOptions = kind === 'person' ? undefined : { populate: ['companyProfile'], strategy: LoadStrategy.JOINED }
+    expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, { id: ENTITY_ID, deletedAt: null, ...scope }, entityOptions)
+
+    const profile = kind === 'person' ? CustomerPersonProfile : CustomerCompanyProfile
+    const options = kind === 'person' ? { populate: ['company'] } : undefined
+    expect(manager.findOne).toHaveBeenCalledWith(profile, { entity: state.entity, ...scope }, options)
+    for (const child of [CustomerAddress, CustomerComment, CustomerActivity, CustomerInteraction, CustomerTagAssignment, CustomerTodoLink]) {
+      expect(manager.find).toHaveBeenCalledWith(child, { entity: state.entity, ...scope }, expect.anything())
+    }
+    if (kind === 'company') {
+      expect(manager.find).toHaveBeenCalledWith(CustomerPersonProfile, { company: state.entity, ...scope }, expect.anything())
+      expect(manager.find).toHaveBeenCalledWith(CustomerDealCompanyLink, { company: state.entity, deal: scope }, expect.anything())
+    } else {
+      expect(manager.find).toHaveBeenCalledWith(CustomerDealPersonLink, { person: state.entity, deal: scope }, expect.anything())
+    }
+
+    await handler.execute(input, context)
+    expect(manager.findOne).toHaveBeenCalledWith(
+      CustomerEntity,
+      { id: ENTITY_ID, deletedAt: null, ...scope, ...(kind === 'company' ? { kind } : {}) },
+      kind === 'company'
+        ? { fields: ['*'], lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }
+        : { lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
+  })
+
+  it('omits addresses from update snapshots and decodes their custom values for delete undo', async () => {
+    const { manager, state } = createManager(kind, true)
+    state.addresses[0].customValues = JSON.stringify({ delivery_note: 'Reception' })
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
     const ctx = createContext(manager)
     const commands = kind === 'person' ? 'customers.people' : 'customers.companies'
     const update = commandRegistry.get(`${commands}.update`) as CommandHandler

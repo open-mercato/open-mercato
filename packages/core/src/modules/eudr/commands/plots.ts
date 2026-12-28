@@ -424,7 +424,7 @@ const updatePlotCommand: CommandHandler<ScopedPlotUpdateInput, PlotCommandResult
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadPlotSnapshot(entityManager, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.plotNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -435,7 +435,7 @@ const updatePlotCommand: CommandHandler<ScopedPlotUpdateInput, PlotCommandResult
     return entityManager.transactional(async (entityManager) => {
       const unlockedRecord = await findPlot(entityManager, parsed.id, false)
       if (!unlockedRecord) throw new CrudHttpError(404, { error: 'eudr.errors.plotNotFound' })
-      ensureTenantScope(ctx, unlockedRecord.tenantId)
+      ensureTenantScope(ctx, unlockedRecord.tenantId, 'eudr.errors.plotNotFound')
       ensureOrganizationScope(ctx, unlockedRecord.organizationId)
       const record = await lockForUndo(entityManager, EudrPlot, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.plotNotFound' })
@@ -554,7 +554,7 @@ const deletePlotCommand: CommandHandler<{ body?: Record<string, unknown>; query?
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadPlotSnapshot(entityManager, entityId)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.plotNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -564,7 +564,7 @@ const deletePlotCommand: CommandHandler<{ body?: Record<string, unknown>; query?
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findPlot(entityManager, entityId, false)
     if (!record) throw new CrudHttpError(404, { error: 'eudr.errors.plotNotFound' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'eudr.errors.plotNotFound')
     ensureOrganizationScope(ctx, record.organizationId)
 
     const snapshot = await loadPlotSnapshot(entityManager, entityId)

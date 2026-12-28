@@ -1,4 +1,4 @@
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -146,19 +146,23 @@ export function ensureOrganizationScope(ctx: CommandRuntimeContext, organization
   throw new CrudHttpError(403, { error: 'Forbidden' })
 }
 
-export function ensureTenantScope(ctx: CommandRuntimeContext, tenantId: string): void {
+export function ensureTenantScope(
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+  notFoundMessage?: string,
+): void {
   const isSuperAdmin = ctx.auth?.isSuperAdmin === true
   const currentTenant = ctx.auth?.tenantId ?? null
   if (!currentTenant) {
     if (tenantId && ctx.auth && !isSuperAdmin) {
       logTenantScopeViolation(ctx, tenantId, currentTenant)
-      throw new CrudHttpError(403, { error: 'Forbidden' })
+      throw notFound(notFoundMessage)
     }
     return
   }
   if (currentTenant !== tenantId) {
     logTenantScopeViolation(ctx, tenantId, currentTenant)
-    throw new CrudHttpError(403, { error: 'Forbidden' })
+    throw notFound(notFoundMessage)
   }
 }
 

@@ -63,6 +63,9 @@ import {
   putawayTaskCrudIndexer,
   requireId,
   toNumericString,
+  translatePutawayTaskNotFound,
+  translateWarehouseLocationNotFound,
+  translateWarehouseNotFound,
   WMS_INVENTORY_BALANCE_RESOURCE,
   WMS_PUTAWAY_TASK_RESOURCE,
 } from './shared'
@@ -183,9 +186,15 @@ async function loadPutawayTask(
     undefined,
     resolveScope(ctx),
   )
+<<<<<<< HEAD
   if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
   ensureTenantScope(ctx, task.tenantId)
   ensureOrganizationScope(ctx, task.organizationId)
+=======
+  const notFoundMsg = await translatePutawayTaskNotFound()
+  if (!task) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, task, requiredFeatures, notFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   return task
 }
 
@@ -210,8 +219,9 @@ async function withLockedPutawayTask<T>(
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       scope,
     )
-    if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
-    ensureTenantScope(ctx, task.tenantId)
+    const notFoundMsg = await translatePutawayTaskNotFound()
+    if (!task) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, task.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, task.organizationId)
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
       resourceKind: WMS_PUTAWAY_TASK_RESOURCE,
@@ -231,9 +241,15 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
     undefined,
     scope,
   )
+<<<<<<< HEAD
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
   ensureTenantScope(ctx, warehouse.tenantId)
   ensureOrganizationScope(ctx, warehouse.organizationId)
+=======
+  const notFoundMsg = await translateWarehouseNotFound()
+  if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures, notFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   return warehouse
 }
 
@@ -251,9 +267,15 @@ async function requireActiveLocation(
     undefined,
     scope,
   )
+<<<<<<< HEAD
   if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
   ensureTenantScope(ctx, location.tenantId)
   ensureOrganizationScope(ctx, location.organizationId)
+=======
+  const notFoundMsg = await translateWarehouseLocationNotFound()
+  if (!location) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, location, options?.requiredFeatures ?? PUTAWAY_MANAGE_FEATURES, notFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
@@ -947,8 +969,9 @@ const completePutawayTaskCommand: CommandHandler<
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
-      if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
-      ensureTenantScope(ctx, task.tenantId)
+      const notFoundMsg = await translatePutawayTaskNotFound()
+      if (!task) throw new CrudHttpError(404, { error: notFoundMsg })
+      ensureTenantScope(ctx, task.tenantId, notFoundMsg)
       ensureOrganizationScope(ctx, task.organizationId)
       await resolvePutawayCompleteAuthorization(ctx, scope, task.assignedTo)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {

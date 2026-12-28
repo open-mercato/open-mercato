@@ -93,6 +93,15 @@ import {
   inventoryReservationCrudEvents,
   inventoryReservationCrudIndexer,
   requireId,
+<<<<<<< HEAD
+=======
+  requireWarehouse,
+  resolveScope,
+  translateWarehouseLocationNotFound,
+  runInTransaction,
+  setNumeric,
+  toNumber,
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   toNumericString,
   WMS_INVENTORY_BALANCE_RESOURCE,
   WMS_INVENTORY_MOVEMENT_RESOURCE,
@@ -415,8 +424,9 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
     undefined,
     resolvedScope,
   )
-  if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  ensureTenantScope(ctx, location.tenantId)
+  const locationNotFoundMsg = await translateWarehouseLocationNotFound()
+  if (!location) throw new CrudHttpError(404, { error: locationNotFoundMsg })
+  ensureTenantScope(ctx, location.tenantId, locationNotFoundMsg)
   ensureOrganizationScope(ctx, location.organizationId)
   return location
 }
@@ -439,7 +449,7 @@ async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: 
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
   }
-  ensureTenantScope(ctx, lot.tenantId)
+  ensureTenantScope(ctx, lot.tenantId, 'wms.backend.lot.errors.notFound')
   ensureOrganizationScope(ctx, lot.organizationId)
   return lot
 }

@@ -278,9 +278,17 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceActivityUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+<<<<<<< HEAD
     const activity = await em.findOne(ResourcesResourceActivity, { id: parsed.id })
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
     ensureTenantScope(ctx, activity.tenantId)
+=======
+    const activity = await em.findOne(ResourcesResourceActivity, { id: parsed.id, deletedAt: null })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.activityNotFound', 'Activity not found')
+    if (!activity) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, activity.tenantId, notFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
     ensureOrganizationScope(ctx, activity.organizationId)
 
     if (parsed.entityId !== undefined) {
@@ -429,9 +437,17 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
   async execute(input, ctx) {
     const id = requireId(input, 'Activity id required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+<<<<<<< HEAD
     const activity = await em.findOne(ResourcesResourceActivity, { id })
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
     ensureTenantScope(ctx, activity.tenantId)
+=======
+    const activity = await em.findOne(ResourcesResourceActivity, { id, deletedAt: null })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.activityNotFound', 'Activity not found')
+    if (!activity) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, activity.tenantId, notFoundMsg)
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
     ensureOrganizationScope(ctx, activity.organizationId)
     em.remove(activity)
     await em.flush()

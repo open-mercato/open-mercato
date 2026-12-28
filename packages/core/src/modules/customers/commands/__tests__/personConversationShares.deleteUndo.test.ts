@@ -264,7 +264,7 @@ describe('Person delete and undo preserve conversation shares', () => {
     const fixture = makeFixture()
     if (scope === 'tenant') fixture.ctx.auth = { ...fixture.ctx.auth!, tenantId: 'another-tenant' }
     else fixture.ctx.selectedOrganizationId = 'another-organization'
-    await expect(getHandler('customers.people.delete').prepare?.({ body: { id: PERSON_ID } }, fixture.ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(getHandler('customers.people.delete').prepare?.({ body: { id: PERSON_ID } }, fixture.ctx)).rejects.toMatchObject({ status: scope === 'tenant' ? 404 : 403 })
     expect(mockFindWithDecryption.mock.calls.some(([, entityClass]) => entityClass === CustomerEmailConversationShare)).toBe(false)
   })
 
