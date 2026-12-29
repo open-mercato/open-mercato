@@ -38,7 +38,7 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 
 export const integrationMeta = { dependsOnModules: ['customers', 'staff'] }
 
-const ROLE_TYPES_PATH = '/api/customers/dictionaries/person-company-roles'
+const ROLE_TYPES_PATH = '/api/customers/dictionaries/customer-role-types'
 const FIXTURE_PASSWORD = 'QaValid1!Pass'
 
 type RoleListItem = {

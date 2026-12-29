@@ -60,7 +60,7 @@ test.describe('TC-PRIVACY-CASCADE-004: person delete removes company roles and e
 
     try {
       for (const value of [`cascade_owner_${stamp}`, `cascade_archived_${stamp}`, `company_owner_${stamp}`]) {
-        const dictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+        const dictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/customer-role-types', {
           token,
           data: { value, label: value },
         })
@@ -227,7 +227,7 @@ test.describe('TC-PRIVACY-CASCADE-004: person delete removes company roles and e
         }
       })
       for (const roleTypeId of createdRoleTypeIds) {
-        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(roleTypeId)}`, { token }).catch(() => {})
+        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/customer-role-types/${encodeURIComponent(roleTypeId)}`, { token }).catch(() => {})
       }
       await deleteEntityIfExists(request, token, '/api/customers/people', controlPersonId)
       await deleteEntityIfExists(request, token, '/api/customers/people', targetPersonId)

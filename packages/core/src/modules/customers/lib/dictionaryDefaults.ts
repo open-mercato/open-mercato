@@ -1,4 +1,5 @@
 import { COMPANY_RELATIONSHIP_TYPE_DEFAULTS, COMPANY_RELATIONSHIP_TYPE_KIND } from './companyRelationshipTypeConstants'
+import { CUSTOMER_ROLE_TYPE_KIND, DEFAULT_CUSTOMER_ROLE_TYPES } from './customerRoleTypes'
 import { DEAL_TYPE_DEFAULTS, DEAL_TYPE_KIND } from './dealTypeConstants'
 import { RELATIONSHIP_HEALTH_DEFAULTS, RELATIONSHIP_HEALTH_KIND } from './relationshipHealthConstants'
 
@@ -147,5 +148,6 @@ export const CUSTOMER_DICTIONARY_DEFAULTS: Record<string, readonly DictionaryDef
   temperature: TEMPERATURE_DEFAULTS,
   [RELATIONSHIP_HEALTH_KIND]: RELATIONSHIP_HEALTH_DEFAULTS,
   person_company_role: PERSON_COMPANY_ROLE_DEFAULTS,
+  [CUSTOMER_ROLE_TYPE_KIND]: DEFAULT_CUSTOMER_ROLE_TYPES.map(({ value, label }) => ({ value, label })),
   [COMPANY_RELATIONSHIP_TYPE_KIND]: COMPANY_RELATIONSHIP_TYPE_DEFAULTS,
 }

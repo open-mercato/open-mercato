@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerEntityRole, CustomerPersonCompanyRole } from '../data/entities'
+import { CUSTOMER_ROLE_TYPE_KIND } from './customerRoleTypes'
 
 export type RoleTypeUsage = {
   total: number
@@ -65,6 +66,7 @@ export async function loadRoleTypeUsageMap(
   em: EntityManager,
   params: {
     tenantId: string
+    kind: string
     entries: RoleTypeUsageEntry[]
   },
 ): Promise<Map<string, RoleTypeUsage>> {
@@ -83,6 +85,10 @@ export async function loadRoleTypeUsageMap(
 
   if (normalizedEntries.length === 0) return new Map()
 
+  // Staff assignments made before the staff dictionary was used still take their label from the
+  // contact dictionary, so contact roles count both; staff role types never label a contact.
+  const countsRelationships = params.kind !== CUSTOMER_ROLE_TYPE_KIND
+
   const scopeMap = await loadOrganizationScopeMap(
     em,
     params.tenantId,
@@ -98,11 +104,13 @@ export async function loadRoleTypeUsageMap(
           organizationId: { $in: organizationScopeIds },
           roleType: entry.value,
         }),
-        em.count(CustomerPersonCompanyRole, {
-          tenantId: params.tenantId,
-          organizationId: { $in: organizationScopeIds },
-          roleValue: entry.value,
-        }),
+        countsRelationships
+          ? em.count(CustomerPersonCompanyRole, {
+              tenantId: params.tenantId,
+              organizationId: { $in: organizationScopeIds },
+              roleValue: entry.value,
+            })
+          : 0,
       ])
 
       return [
@@ -124,11 +132,13 @@ export async function loadRoleTypeUsage(
   params: {
     tenantId: string
     organizationId: string
+    kind: string
     value: string
   },
 ): Promise<RoleTypeUsage> {
   const usageMap = await loadRoleTypeUsageMap(em, {
     tenantId: params.tenantId,
+    kind: params.kind,
     entries: [{ organizationId: params.organizationId, value: params.value }],
   })
 

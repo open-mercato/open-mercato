@@ -543,7 +543,7 @@ describe('AssignRoleDialog', () => {
 
     const link = screen.getByTestId('assign-role-dialog-manage-role-types')
     expect(link).toBeInTheDocument()
-    expect(link).toHaveAttribute('href', '/backend/config/customers')
+    expect(link).toHaveAttribute('href', '/backend/config/customers#customer-dictionary-customer-role-types')
     expect(link).toHaveTextContent('Manage role types')
   })
 

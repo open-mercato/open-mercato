@@ -47,7 +47,7 @@ test.describe('TC-CRM-7490: role assignment and reassignment share one dialog', 
 
       // Role type fixture — the only role type this test relies on. Existing tenant role
       // types may also be present; the assertions scope to this one by label.
-      const roleTypeResponse = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+      const roleTypeResponse = await apiRequest(request, 'POST', '/api/customers/dictionaries/customer-role-types', {
         token: adminToken,
         data: { value: roleValue, label: roleLabel },
       })
@@ -158,7 +158,7 @@ test.describe('TC-CRM-7490: role assignment and reassignment share one dialog', 
       }
       for (const userId of userIds) await deleteUserIfExists(request, adminToken, userId)
       if (adminToken && roleTypeId) {
-        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(roleTypeId)}`, { token: adminToken }).catch(() => {})
+        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/customer-role-types/${encodeURIComponent(roleTypeId)}`, { token: adminToken }).catch(() => {})
       }
     }
   })

@@ -31,6 +31,7 @@ import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildOptimisticLockConflictBody, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { calendarEventTypeBehaviorSchema, type CalendarEventTypeBehavior } from '../calendar-event-types'
+import { isRoleTypeKind } from '../lib/customerRoleTypes'
 import { DEAL_TYPE_KIND } from '../lib/dealTypeConstants'
 
 const logger = createLogger('customers')
@@ -534,10 +535,11 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
           const error = translate('customers.companies.relationshipTypes.errors.valueImmutable')
           throw new CrudHttpError(400, { error, fieldErrors: { value: error } })
         }
-        if (entry.kind === 'person_company_role') {
+        if (isRoleTypeKind(entry.kind)) {
           const usage = await loadRoleTypeUsage(em, {
             tenantId: parsed.tenantId,
             organizationId: entry.organizationId,
+            kind: entry.kind,
             value: entry.value,
           })
           if (usage.total > 0) {
@@ -731,10 +733,11 @@ const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDelete
       current: entry.updatedAt,
       request: ctx.request ?? null,
     })
-    if (entry.kind === 'person_company_role') {
+    if (isRoleTypeKind(entry.kind)) {
       const usage = await loadRoleTypeUsage(em, {
         tenantId: entry.tenantId,
         organizationId: entry.organizationId,
+        kind: entry.kind,
         value: entry.value,
       })
       if (usage.total > 0) {

@@ -193,6 +193,16 @@ const FROZEN_CATALOG = [
     scope: 'organization',
     requiredModules: ['customers'],
   },
+  {
+    id: 'customers.seed-staff-role-types',
+    version: '0.12.0',
+    messageKey: 'customers.config.upgradeActions.staffRoleTypes.message',
+    ctaKey: 'customers.config.upgradeActions.staffRoleTypes.cta',
+    successKey: 'customers.config.upgradeActions.staffRoleTypes.success',
+    loadingKey: 'customers.config.upgradeActions.staffRoleTypes.loading',
+    scope: 'organization',
+    requiredModules: ['customers'],
+  },
 ]
 
 function identityOf(action: (typeof upgradeActions)[number]) {

@@ -15,6 +15,8 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { Button } from '@open-mercato/ui/primitives/button'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { DictionaryEntryOption } from '@open-mercato/core/modules/dictionaries/lib/clientEntries'
+import { CUSTOMER_ROLE_TYPE_ROUTE_KIND, PERSON_COMPANY_ROLE_ROUTE_KIND } from '../../lib/customerRoleTypes'
+import { getCustomerDictionaryManageHref } from '../../lib/dictionaries'
 import { RoleAssignmentRow, type RoleAssignment } from './RoleAssignmentRow'
 import { AssignRoleDialog } from './AssignRoleDialog'
 import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
@@ -80,6 +82,29 @@ async function resolveRosterNames(roles: RoleAssignment[], signal: AbortSignal) 
   return names
 }
 
+async function loadRoleTypeOptions(routeKind: string): Promise<DictionaryEntryOption[]> {
+  const payload = await readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
+    `/api/customers/dictionaries/${routeKind}`,
+  )
+  return (Array.isArray(payload?.items) ? payload.items : [])
+    .map((item) => {
+      const id = typeof item.id === 'string' ? item.id : null
+      const value = typeof item.value === 'string' ? item.value.trim() : ''
+      if (!id || value.length === 0) return null
+      return {
+        id,
+        value,
+        label:
+          typeof item.label === 'string' && item.label.trim().length > 0
+            ? item.label.trim()
+            : value,
+        color: typeof item.color === 'string' ? item.color : null,
+        icon: typeof item.icon === 'string' ? item.icon : null,
+      } satisfies DictionaryEntryOption
+    })
+    .filter((entry): entry is DictionaryEntryOption => entry !== null)
+}
+
 export function RolesSection(props: RolesSectionProps) {
   const { payload, isReady: isChromeReady = true } = useBackendChrome()
   const staffEnabled = useModuleEnabled('staff')
@@ -118,6 +143,8 @@ function RolesSectionContent({
   const [roles, setRoles] = React.useState<RoleAssignment[]>([])
   const [roster, setRoster] = React.useState<{ scope: string; names: Map<string, string> } | null>(null)
   const [roleTypes, setRoleTypes] = React.useState<DictionaryEntryOption[]>([])
+  const [roleTypesLoaded, setRoleTypesLoaded] = React.useState(false)
+  const [legacyRoleTypes, setLegacyRoleTypes] = React.useState<DictionaryEntryOption[]>([])
   const [loading, setLoading] = React.useState(true)
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [initialRoleType, setInitialRoleType] = React.useState<string | null>(null)
@@ -215,41 +242,42 @@ function RolesSectionContent({
 
     let active = true
 
-    readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
-      '/api/customers/dictionaries/person-company-roles',
-    )
-      .then((payload) => {
-        if (!active) return
-        const entries = (Array.isArray(payload?.items) ? payload.items : [])
-          .map((item) => {
-            const id = typeof item.id === 'string' ? item.id : null
-            const value = typeof item.value === 'string' ? item.value.trim() : ''
-            if (!id || value.length === 0) return null
-            return {
-              id,
-              value,
-              label:
-                typeof item.label === 'string' && item.label.trim().length > 0
-                  ? item.label.trim()
-                  : value,
-              color: typeof item.color === 'string' ? item.color : null,
-              icon: typeof item.icon === 'string' ? item.icon : null,
-            } satisfies DictionaryEntryOption
-          })
-          .filter((entry): entry is DictionaryEntryOption => entry !== null)
-
-        setRoleTypes(entries)
+    loadRoleTypeOptions(CUSTOMER_ROLE_TYPE_ROUTE_KIND)
+      .then((entries) => {
+        if (active) setRoleTypes(entries)
       })
       .catch((error) => {
         if (!active) return
         logger.error('customers.roles.roleTypes failed', { err: error })
         setRoleTypes([])
       })
+      .finally(() => {
+        if (active) setRoleTypesLoaded(true)
+      })
 
     return () => {
       active = false
     }
   }, [canReadRoleTypes])
+
+  // Assignments made before staff role types had their own dictionary store a contact role value.
+  const hasLegacyAssignment = roleTypesLoaded
+    && roles.some((role) => !roleTypes.some((roleType) => roleType.value === role.roleType))
+
+  React.useEffect(() => {
+    if (!canReadRoleTypes || !hasLegacyAssignment) return
+    let active = true
+    loadRoleTypeOptions(PERSON_COMPANY_ROLE_ROUTE_KIND)
+      .then((entries) => {
+        if (active) setLegacyRoleTypes(entries)
+      })
+      .catch((error) => {
+        if (active) logger.error('customers.roles.legacyRoleTypes failed', { err: error })
+      })
+    return () => {
+      active = false
+    }
+  }, [canReadRoleTypes, hasLegacyAssignment])
 
   const assignedRoleTypes = React.useMemo(
     () => new Set(roles.map((role) => role.roleType)),
@@ -323,8 +351,9 @@ function RolesSectionContent({
   }, [basePath, editingAssignment, entityId, loadRoles, runMutationWithContext, t])
 
   const getRoleTypeLabel = React.useCallback(
-    (value: string) => roleTypes.find((roleType) => roleType.value === value)?.label ?? value,
-    [roleTypes],
+    (value: string) =>
+      [...roleTypes, ...legacyRoleTypes].find((roleType) => roleType.value === value)?.label ?? value,
+    [legacyRoleTypes, roleTypes],
   )
 
   const cards = React.useMemo(() => {
@@ -507,7 +536,7 @@ function RolesSectionContent({
           )}
           actions={canManageRoleTypes ? (
             <Button asChild type="button" variant="outline" size="sm">
-              <Link href="/backend/config/customers">
+              <Link href={getCustomerDictionaryManageHref(CUSTOMER_ROLE_TYPE_ROUTE_KIND)}>
                 {t('customers.roles.configureRoleTypes', 'Configure role types')}
               </Link>
             </Button>
@@ -529,7 +558,7 @@ function RolesSectionContent({
         ) : null
       ) : canManageRoleTypes && cards.length > 0 ? (
         <Button asChild type="button" variant="ghost" size="sm">
-          <Link href="/backend/config/customers">
+          <Link href={getCustomerDictionaryManageHref(CUSTOMER_ROLE_TYPE_ROUTE_KIND)}>
             {t('customers.roles.configureRoleTypes', 'Configure role types')}
           </Link>
         </Button>

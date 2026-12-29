@@ -23,8 +23,10 @@ import type { DictionaryEntryOption } from '@open-mercato/core/modules/dictionar
 import type { RoleAssignment } from './RoleAssignmentRow'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { fetchAssignableStaffMembersPage } from '@open-mercato/core/modules/customers/lib/assignableStaff'
+import { CUSTOMER_ROLE_TYPE_ROUTE_KIND } from '../../lib/customerRoleTypes'
+import { getCustomerDictionaryManageHref } from '../../lib/dictionaries'
 
-const MANAGE_ROLE_TYPES_HREF = '/backend/config/customers'
+const MANAGE_ROLE_TYPES_HREF = getCustomerDictionaryManageHref(CUSTOMER_ROLE_TYPE_ROUTE_KIND)
 
 type StaffMember = {
   id: string

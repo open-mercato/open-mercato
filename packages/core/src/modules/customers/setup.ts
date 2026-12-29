@@ -14,7 +14,7 @@ import {
 } from './cli'
 import { ensureDictionaryEntry } from './commands/shared'
 import { prepareCompanyRelationshipTypeCacheInvalidation, seedCompanyRelationshipTypes } from './lib/companyRelationshipTypes'
-import { DEFAULT_CUSTOMER_ROLE_TYPES } from './lib/customerRoleTypes'
+import { CUSTOMER_ROLE_TYPE_KIND, DEFAULT_CUSTOMER_ROLE_TYPES } from './lib/customerRoleTypes'
 import { seedDealLossReasons } from './lib/dealLossReasons'
 import { prepareDealTypeCacheInvalidation, seedDealTypes } from './lib/dealTypes'
 import { prepareRelationshipHealthCacheInvalidation, seedRelationshipHealth } from './lib/relationshipHealthSeed'
@@ -102,7 +102,7 @@ export const setup: ModuleSetupConfig = {
       await ensureDictionaryEntry(ctx.em, {
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
-        kind: 'customer_role_type',
+        kind: CUSTOMER_ROLE_TYPE_KIND,
         value: entry.value,
         label: entry.label,
         color: entry.color,

@@ -34,6 +34,7 @@ describe('loadRoleTypeUsage', () => {
     const usage = await loadRoleTypeUsage(em as any, {
       tenantId: 'tenant-1',
       organizationId: 'org-root',
+      kind: 'person_company_role',
       value: 'renewal_owner',
     })
 
@@ -44,5 +45,21 @@ describe('loadRoleTypeUsage', () => {
     })
     expect(em.find).toHaveBeenCalledTimes(1)
     expect(em.count).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts only staff assignments for a staff role type', async () => {
+    const em = {
+      find: jest.fn(async () => []),
+      count: jest.fn(async (entity: { name?: string }) => (entity?.name === 'CustomerEntityRole' ? 2 : 3)),
+    }
+
+    const usage = await loadRoleTypeUsage(em as any, {
+      tenantId: 'tenant-1',
+      organizationId: 'org-root',
+      kind: 'customer_role_type',
+      value: 'account_manager',
+    })
+
+    expect(usage).toEqual({ total: 2, ownerAssignments: 2, relationshipAssignments: 0 })
   })
 })

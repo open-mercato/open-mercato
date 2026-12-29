@@ -6,6 +6,7 @@ import seedCompanyRelationshipTypes from './upgrades/0.11.0-seed-company-relatio
 import seedDealTypes from './upgrades/0.11.0-seed-deal-types'
 import seedEmailDomainHashEncryptionMap from './upgrades/0.11.0-seed-email-domain-hash-encryption-map'
 import seedRelationshipHealth from './upgrades/0.12.0-seed-relationship-health'
+import seedStaffRoleTypes from './upgrades/0.12.0-seed-staff-role-types'
 import encryptLegacyRelationshipHealth from './upgrades/0.12.0-encrypt-legacy-relationship-health'
 
 export const upgradeActions: ModuleUpgradeActions = [
@@ -17,6 +18,7 @@ export const upgradeActions: ModuleUpgradeActions = [
   backfillCompanyIdentifiers,
   seedRelationshipHealth,
   encryptLegacyRelationshipHealth,
+  seedStaffRoleTypes,
 ]
 
 export default upgradeActions
