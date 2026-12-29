@@ -1,4 +1,15 @@
 {
+<<<<<<< HEAD
+=======
+  "attachments.access.forbidden": "Brak dostępu",
+  "attachments.access.notFound": "Nie znaleziono załącznika.",
+  "attachments.access.timeout": "Przekroczono czas sprawdzania dostępu do załącznika. Spróbuj ponownie.",
+  "attachments.access.unauthorized": "Brak autoryzacji",
+  "attachments.audit.attachment.create": "Prześlij załącznik",
+  "attachments.audit.attachment.delete": "Usuń załącznik",
+  "attachments.audit.attachment.transfer": "Przenieś załączniki",
+  "attachments.audit.attachment.update": "Zaktualizuj załącznik",
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
   "attachments.errors.activeContentBlocked": "Przesyłanie treści aktywnych nie jest dozwolone.",
   "attachments.errors.dangerousExecutable": "Pliki wykonywalne nie są dozwolone jako załączniki.",
   "attachments.errors.maxUploadSize": "Załącznik przekracza maksymalny dopuszczalny rozmiar przesyłania.",

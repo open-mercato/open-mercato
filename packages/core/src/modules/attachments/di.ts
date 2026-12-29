@@ -1,3 +1,15 @@
+<<<<<<< HEAD
+=======
+import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { registerDefaultCoreAccessLogResourceKinds } from '@open-mercato/shared/lib/db/accessLogCoreKinds'
+import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercato/shared/lib/query/relationOptionAccess'
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from './lib/audit'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { scanAuthorizedAttachments } from './lib/access-query'
+import { Attachment, AttachmentPartition } from './data/entities'
+import { createAttachmentAccessContext } from './lib/access-runner'
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 import { asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -9,6 +21,7 @@ import { AttachmentTargetAccessService } from './lib/target-access-service'
 import { ScopedAttachmentUploadService } from './lib/scoped-upload-service'
 
 export function register(container: AppContainer) {
+  registerDefaultCoreAccessLogResourceKinds([ATTACHMENT_AUDIT_RESOURCE_KIND])
   container.register({
     attachmentQuotaRecoveryScheduler: asValue(scheduleAttachmentQuotaRecovery),
     attachmentQuotaService: asFunction(({ em }: { em: ConstructorParameters<typeof StorageDriverFactory>[0] }) =>

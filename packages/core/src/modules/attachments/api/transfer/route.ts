@@ -1,9 +1,25 @@
+<<<<<<< HEAD
+=======
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { withAttachmentAccessErrors } from '../../lib/access-errors'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+<<<<<<< HEAD
 import { mergeAttachmentMetadata, readAttachmentMetadata } from '../../lib/metadata'
+=======
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { ATTACHMENT_TRANSFER_MAX_IDS } from '../../lib/transferLimits'
+import { buildAttachmentCommandContext, executeAttachmentCommand } from '../../lib/audit'
+import {
+  TRANSFER_ATTACHMENTS_COMMAND_ID,
+  transferAttachmentsCommand,
+} from '../../commands/attachments'
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 import {
   attachmentsTag,
   transferAttachmentsRequestSchema,
@@ -42,6 +58,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: 'Attachment model missing' }, { status: 500 })
   }
+<<<<<<< HEAD
   const filters: Record<string, unknown> = {
     id: { $in: attachmentIds },
     entityId,
@@ -74,6 +91,30 @@ export async function POST(req: Request) {
   }
   await em.persist(records).flush()
   return NextResponse.json({ ok: true, updated: records.length })
+=======
+
+  const outcome = await executeAttachmentCommand({
+    commandId: TRANSFER_ATTACHMENTS_COMMAND_ID,
+    handler: transferAttachmentsCommand,
+    input: {
+      tenantId: auth.tenantId,
+      organizationId,
+      entityId: parsed.data.entityId,
+      attachmentIds: parsed.data.attachmentIds,
+      ...(parsed.data.fromRecordId !== undefined ? { fromRecordId: parsed.data.fromRecordId } : {}),
+      toRecordId: parsed.data.toRecordId,
+    },
+    ctx: buildAttachmentCommandContext({
+      container,
+      auth,
+      organizationId,
+      request: req,
+    }),
+    flushDataEngineOnDirectFallback: false,
+  })
+
+  return NextResponse.json({ ok: true, updated: outcome.updated })
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 }
 
 export const openApi: OpenApiRouteDoc = {

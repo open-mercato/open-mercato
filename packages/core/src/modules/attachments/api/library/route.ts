@@ -11,6 +11,8 @@ import { readAttachmentMetadata } from '../../lib/metadata'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { applyAssignmentEnrichments, resolveAssignmentEnrichments } from '../../lib/assignmentDetails'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../lib/audit'
 import { ensureDefaultPartitions } from '../../lib/partitions'
 import {
   attachmentsTag,
@@ -166,6 +168,20 @@ export async function GET(req: Request) {
   const availableTags = tagRows
     .map((row) => (typeof row.tag === 'string' ? row.tag.trim() : ''))
     .filter((tag) => tag.length > 0)
+
+  await logCrudAccess({
+    container,
+    auth: scopedAuth,
+    request: req,
+    items: enrichedItems,
+    idField: 'id',
+    resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
+    organizationId: organizationId ?? null,
+    tenantId: auth.tenantId,
+    query: parsed.data,
+    accessType: 'read:list',
+    fields: ['id', 'fileName', 'fileSize', 'mimeType', 'partitionCode', 'tags', 'assignments', 'content'],
+  })
 
   return NextResponse.json({
     items: enrichedItems,
