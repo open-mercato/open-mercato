@@ -203,6 +203,24 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     expect(mockSendEmail).toHaveBeenCalledTimes(103)
   })
 
+  it('shares normalized error recipient limits across workers independently of the start budget', async () => {
+    for (let index = 0; index < 3; index += 1) {
+      await dispatch(index % 2, fixture('start', { linkId: 'link-' + index }))
+    }
+    await dispatch(1, fixture('start', { email: ' buyer@example.com ', linkId: 'another-link' }))
+    expect(mockSendEmail).toHaveBeenCalledTimes(3)
+
+    for (let index = 0; index < 3; index += 1) {
+      await dispatch(index % 2, fixture('error', { linkId: 'link-' + index }))
+    }
+    await dispatch(1, fixture('error', { email: ' buyer@example.com ', linkId: 'another-link' }))
+    expect(mockSendEmail).toHaveBeenCalledTimes(6)
+
+    await dispatch(0, fixture('error', { tenantId: 'tenant-two' }))
+    await dispatch(1, fixture('error', { organizationId: 'org-two' }))
+    expect(mockSendEmail).toHaveBeenCalledTimes(8)
+  })
+
   it('fails closed on a real Redis outage through inline dispatch/subscriber while receipts remain available', async () => {
     await dispatch(0, fixture('start'))
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
