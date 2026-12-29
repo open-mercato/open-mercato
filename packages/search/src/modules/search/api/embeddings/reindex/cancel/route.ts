@@ -119,7 +119,7 @@ export async function POST(req: Request) {
     type: 'vector',
     tenantId: auth.tenantId,
     organizationId,
-    userId: auth.sub ?? null,
+    userId: auth.isApiKey ? auth.userId ?? null : auth.sub,
   })
 
   // Log the cancellation

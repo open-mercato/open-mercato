@@ -319,6 +319,7 @@ describe('POST /api/search/embeddings/reindex', () => {
     )
     expect(mockAcquireReindexLock).toHaveBeenCalledWith(mockDb, expect.objectContaining({ tenantId: 'tenant-123', organizationId: 'org-b' }))
     expect(reindexAllToVector).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-123', organizationId: 'org-b' }))
+    expect(mockEnsureReindexProgressJob).toHaveBeenCalledWith(expect.objectContaining({ userId: null }))
     expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-b')
   })
 
@@ -439,6 +440,27 @@ describe('POST /api/search/embeddings/reindex', () => {
     expect(container.dispose).toHaveBeenCalled()
   })
 
+  test('preserves the verified user of an acting API key in progress attribution', async () => {
+    const userId = 'c5d5888b-c64f-48cc-8c68-4f89c6d693af'
+    mockGetAuthFromRequest.mockResolvedValue({ ...orgLessApiKeyAuth, userId })
+    mockResolveReindexOrganizationScope.mockResolvedValue({
+      ok: true, organizationIds: ['org-b'], organizationId: 'org-b', canRecreateTenantIndex: false,
+    })
+    const { container } = makeScopedContainer({
+      searchIndexer: { reindexAllToVector: jest.fn().mockResolvedValue(emptyReindexResult) },
+      vectorIndexQueue: { removeQueuedJobsByScope: jest.fn().mockResolvedValue({ removed: 0 }) },
+    })
+    mockCreateRequestContainer.mockResolvedValue(container)
+
+    const started = await vectorReindexPost(new Request('http://localhost/api/search/embeddings/reindex', { method: 'POST', body: '{}' }))
+    const cancelled = await vectorReindexCancelPost(new Request('http://localhost/api/search/embeddings/reindex/cancel', { method: 'POST' }))
+
+    expect(started.status).toBe(200)
+    expect(cancelled.status).toBe(200)
+    expect(mockEnsureReindexProgressJob).toHaveBeenCalledWith(expect.objectContaining({ userId }))
+    expect(mockCancelReindexProgress).toHaveBeenCalledWith(expect.objectContaining({ userId }))
+  })
+
   test('cancel scopes queue removal for an org-less key to the single organization its role allows', async () => {
     mockGetAuthFromRequest.mockResolvedValue(orgLessApiKeyAuth)
     mockResolveReindexOrganizationScope.mockResolvedValueOnce({
@@ -452,6 +474,7 @@ describe('POST /api/search/embeddings/reindex', () => {
 
     expect(res.status).toBe(200)
     expect(mockQueue.removeQueuedJobsByScope).toHaveBeenCalledWith({ tenantId: 'tenant-123', organizationId: 'org-b', jobTypes: ['batch-index'] })
+    expect(mockCancelReindexProgress).toHaveBeenCalledWith(expect.objectContaining({ userId: null }))
     expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-b')
   })
 })
