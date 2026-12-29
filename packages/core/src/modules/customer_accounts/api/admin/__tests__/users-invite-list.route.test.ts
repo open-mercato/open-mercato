@@ -11,6 +11,7 @@
 const mockUserHasAllFeatures = jest.fn()
 const mockGetAuthFromRequest = jest.fn()
 const mockFindAndCountWithDecryption = jest.fn()
+const mockResolveAdminTargetOrganization = jest.fn()
 
 const tenantId = '22222222-2222-4222-8222-222222222222'
 const organizationId = '33333333-3333-4333-8333-333333333333'
@@ -56,6 +57,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findAndCountWithDecryption: (...args: unknown[]) => mockFindAndCountWithDecryption(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope', () => ({
+  resolveAdminTargetOrganization: (...args: unknown[]) => mockResolveAdminTargetOrganization(...args),
+}))
+
 function makeListRequest(query = `personEntityId=${personEntityId}&pageSize=1`): Request {
   return new Request(`http://localhost/api/customer_accounts/admin/users-invite?${query}`)
 }
@@ -85,6 +90,7 @@ describe('admin customer invitations listing route', () => {
       tenantId,
       orgId: organizationId,
     })
+    mockResolveAdminTargetOrganization.mockResolvedValue({ ok: true, organizationId })
     mockFindAndCountWithDecryption.mockResolvedValue([[makeInvitation()], 1])
   })
 
@@ -210,6 +216,38 @@ describe('admin customer invitations listing route', () => {
       ['customer_accounts.view'],
       { tenantId, organizationId },
     )
+    expect(mockFindAndCountWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('scopes RBAC and pending invitation queries to the authorized selected organization instead of home auth.orgId', async () => {
+    const selectedOrgId = '88888888-8888-4888-8888-888888888888'
+    mockResolveAdminTargetOrganization.mockResolvedValueOnce({ ok: true, organizationId: selectedOrgId })
+    const { GET } = await import('../users-invite')
+
+    const response = await GET(makeListRequest())
+
+    expect(response.status).toBe(200)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(
+      staffUserId,
+      ['customer_accounts.view'],
+      { tenantId, organizationId: selectedOrgId },
+    )
+    const [, , where, , scope] = mockFindAndCountWithDecryption.mock.calls[0]
+    expect(where.organizationId).toBe(selectedOrgId)
+    expect(scope).toEqual({ tenantId, organizationId: selectedOrgId })
+  })
+
+  it('fails closed when the selected organization is rejected', async () => {
+    mockResolveAdminTargetOrganization.mockResolvedValueOnce({
+      ok: false,
+      response: Response.json({ ok: false, code: 'organization_selection_invalid' }, { status: 422 }),
+    })
+    const { GET } = await import('../users-invite')
+
+    const response = await GET(makeListRequest())
+
+    expect(response.status).toBe(422)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
     expect(mockFindAndCountWithDecryption).not.toHaveBeenCalled()
   })
 })

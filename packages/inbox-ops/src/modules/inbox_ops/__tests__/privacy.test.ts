@@ -37,6 +37,7 @@ describe('inbox_ops privacy', () => {
       find: jest.fn(async (entity: unknown) => entity === InboxProposal
         ? [{ id: 'opaque-row', participants: 'AAAAAAAAAAAAAAAA:AAAA:AAAAAAAAAAAAAAAAAAAAAA==:v1' }]
         : []),
+      transactional: async (run: (tx: unknown) => Promise<unknown>) => run(em),
       nativeDelete: jest.fn(),
       flush: jest.fn(),
     }
@@ -47,6 +48,45 @@ describe('inbox_ops privacy', () => {
       .rejects.toThrow('Inbox ops privacy scan did not complete')
     expect(em.flush).not.toHaveBeenCalled()
     expect(em.nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it('counts hard deletions without writing during preview, then removes scoped children before their parents', async () => {
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const email = { ...scope, id: EMAIL_ID, forwardedByAddress: 'jan@example.com' }
+    const proposal = { ...scope, id: PROPOSAL_ID, inboxEmailId: EMAIL_ID, participants: [
+      { email: 'jan@example.com', matchedContactId: PERSON_ID, matchedContactType: 'person' },
+      { email: 'company@example.com', matchedContactId: ATT_ID, matchedContactType: 'company' },
+    ] }
+    const em = {
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === InboxEmail) return [email]
+        if (entity === InboxProposal) return [proposal]
+        if (entity === InboxProposalAction) return [{ ...scope, id: ACTION_ID, proposalId: PROPOSAL_ID,
+          matchedEntityType: 'product', matchedEntityId: ACTION_ID, createdEntityType: 'sales_order', createdEntityId: EMAIL_ID }]
+        if (entity === InboxDiscrepancy) return [{ ...scope, id: DISCREPANCY_ID, proposalId: PROPOSAL_ID }]
+        return []
+      }),
+      nativeUpdate: jest.fn(),
+      nativeDelete: jest.fn(),
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(em)),
+    }
+    const handler = createInboxOpsPrivacyHandler(em as never)
+    const request = { scope, lookup: { emails: ['jan@example.com'] } }
+    await expect(handler.findSubjects!(scope, request.lookup)).resolves.toEqual([{ kind: 'customers:person', id: PERSON_ID }])
+    const preview = await handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })
+    expect(preview).toMatchObject({ deleted: 4, anonymized: 0 })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    const result = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' })
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(result.deletedRefs).toEqual(preview.deletedRefs)
+    expect(em.nativeDelete.mock.calls).toEqual([
+      [InboxDiscrepancy, { ...scope, id: { $in: [DISCREPANCY_ID] } }],
+      [InboxProposalAction, { ...scope, id: { $in: [ACTION_ID] } }],
+      [InboxProposal, { ...scope, id: { $in: [PROPOSAL_ID] } }],
+      [InboxEmailAttachment, { ...scope, inboxEmailId: { $in: [EMAIL_ID] } }],
+      [InboxEmail, { ...scope, id: { $in: [EMAIL_ID] } }],
+    ])
   })
 
   it('validates privacy declaration', () => {

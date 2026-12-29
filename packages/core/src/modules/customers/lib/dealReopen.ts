@@ -5,8 +5,9 @@ export const dealReopenValues = { status: 'open', closureOutcome: null, lossReas
 
 export function isDealClosedForReopen(deal: {
   closureOutcome?: string | null
+  closedAt?: Date | string | null
   status: string | null
 }, vocabulary?: DealStatusVocabulary): boolean {
-  return deal.closureOutcome === 'won' || deal.closureOutcome === 'lost'
+  return deal.closedAt != null || deal.closureOutcome === 'won' || deal.closureOutcome === 'lost'
     || isClosedDealStatus(canonicalDealStatus(deal.status?.trim() ?? '', vocabulary), vocabulary)
 }

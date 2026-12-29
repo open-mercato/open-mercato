@@ -11,7 +11,7 @@ export type DealDuplicateSource = {
   dealType?: string | null
   pipelineId?: string | null
   pipelineStageId?: string | null
-  valueAmount?: number | null
+  valueAmount?: number | string | null
   valueCurrency?: string | null
   probability?: number | null
   expectedCloseAt?: string | null
@@ -36,7 +36,7 @@ export function buildDealDuplicatePayload(
   if (source.pipelineStageId && source.pipelineStageId !== '__unassigned') {
     payload.pipelineStageId = source.pipelineStageId
   }
-  if (typeof source.valueAmount === 'number') payload.valueAmount = source.valueAmount
+  if (typeof source.valueAmount === 'number' || source.valueAmount?.trim()) payload.valueAmount = source.valueAmount
   if (source.valueCurrency) payload.valueCurrency = source.valueCurrency
   if (typeof source.probability === 'number') payload.probability = source.probability
   if (source.expectedCloseAt) payload.expectedCloseAt = source.expectedCloseAt

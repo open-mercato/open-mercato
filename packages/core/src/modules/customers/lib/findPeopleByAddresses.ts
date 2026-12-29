@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { isEncryptedPayloadShape, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveServiceCurrentReadDek, resolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -76,6 +76,52 @@ export async function findPeopleByAddresses(
     },
   )
   return rows.map(({ id, value }) => ({ id, email: value }))
+}
+
+export async function findUniquePersonByAddress(
+  em: EntityManager,
+  address: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<{ personEntityId: string | null; matchCount: number }> {
+  const [email] = normalizeAddresses([address])
+  if (!email || !scope.tenantId || !scope.organizationId) return { personEntityId: null, matchCount: 0 }
+
+  const hashes = lookupHashCandidates(email)
+  let personEntityId: string | null = null
+  let matchCount = 0
+  let cursor: string | undefined
+  while (true) {
+    const people = await findWithDecryption(
+      em,
+      CustomerEntity,
+      {
+        ...scope,
+        kind: 'person',
+        deletedAt: null,
+        primaryEmail: { $ne: null },
+        $or: [{ primaryEmailHash: { $in: hashes } }, { primaryEmailHash: null }],
+        ...(cursor ? { id: { $gt: cursor } } : {}),
+      },
+      {
+        fields: ['id', 'tenantId', 'organizationId', 'primaryEmail'],
+        orderBy: { id: 'asc' },
+        limit: MATCH_CANDIDATE_LIMIT,
+        disableIdentityMap: true,
+      },
+      scope,
+    )
+    for (const person of people) {
+      if (isEncryptedPayloadShape(person.primaryEmail)) {
+        throw new Error('[internal] Cannot confirm a unique CRM person while candidate addresses are unreadable')
+      }
+      if (normalizeAddresses([person.primaryEmail])[0] !== email) continue
+      personEntityId = person.id
+      matchCount += 1
+    }
+    if (people.length < MATCH_CANDIDATE_LIMIT) break
+    cursor = people.at(-1)?.id
+  }
+  return { personEntityId: matchCount === 1 ? personEntityId : null, matchCount }
 }
 
 const INBOUND_EMAIL_CONTACT_PAGE_SIZE = 100

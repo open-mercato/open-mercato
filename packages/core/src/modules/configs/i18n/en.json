@@ -73,6 +73,7 @@
   "configs.dateLocale.preview.timeZone": "Time zone",
   "configs.dateLocale.preview.weekStart": "Week starts on",
   "configs.dateLocale.readOnly": "You can view these settings but not change them.",
+  "configs.dateLocale.retry": "Retry",
   "configs.dateLocale.save": "Save settings",
   "configs.dateLocale.source.device": "no environment default",
   "configs.dateLocale.source.env": "from the deployment environment",

@@ -2,10 +2,9 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../lib/route-context'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { WORKFLOW_GRANT_FEATURE } from '../../lib/definition-grant'
 
@@ -38,13 +37,13 @@ type RbacServiceLike = {
   ) => Promise<string[]>
 }
 
-export async function GET(request: Request) {
-  const auth = await getAuthFromRequest(request)
+export async function GET(request: Request, context?: WorkflowRouteAuth) {
+  const auth = await workflowRouteAuth(request, context)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+  const organizationId = await resolveWorkflowOrganizationId(scope, auth) ?? null
   const tenantId = auth.tenantId ?? null
 
   const rbacService = container.resolve('rbacService') as RbacServiceLike

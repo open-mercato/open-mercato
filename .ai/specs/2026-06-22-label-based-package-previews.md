@@ -53,9 +53,9 @@ The `npm-preview` environment must require a maintainer reviewer, prevent self-r
 
 The first snapshot step reads the run's environment approval history with `actions: read`. Only an approval for `npm-preview` from someone other than the PR author (immutable user ID), dispatcher, and triggering actor permits checkout. Missing approvals, unrelated/rejected approvals, and API errors fail closed. Only the first run attempt is accepted: retries require a fresh dispatch so earlier approvals cannot authorize a newly resolved PR head.
 
-Only `secrets.NPM_PREVIEW_TOKEN` supplies npm authentication in this workflow. It must be a distinct granular credential stored exclusively in `npm-preview`, with publishing access to the explicit public workspace package allowlist, including `create-mercato-app`, and no unrelated package or organization administration grants. It must not reuse or fall back to the stable `NPM_TOKEN`. A missing token stops the job before installing dependencies. Trusted branch snapshots, stable publishing, snapshot versioning, and provenance remain unchanged.
+The workflow holds no npm token. `npm publish` authenticates with GitHub OIDC (`id-token: write`) through a Trusted Publisher registered on each public workspace package, including `create-mercato-app`, for `npm-snapshot-preview.yml` in the `npm-preview` environment. There is no token fallback: publishing a package without the registration fails. Snapshot versioning, dist-tags and provenance remain unchanged.
 
-Operators must verify the actual npm package grants, noninteractive publishing permissions, expiration/rotation owner, environment reviewers, no-self-review/no-bypass policy, ref restrictions, and environment-only secret placement, recording non-secret evidence on the issue or PR. The [operator checklist](../../CONTRIBUTING.md#npm-snapshot-preview-security-setup) is required before first use; these settings are external to the repository and are not established by YAML or unit tests. Npm write grants cannot restrict these shared package names to preview versions or dist-tags, so independent approval is required even with a dedicated credential.
+Operators must verify the publisher registrations, environment reviewers, no-self-review/no-bypass policy and ref restrictions, recording evidence on the issue or PR. The [operator checklist](../../CONTRIBUTING.md#npm-snapshot-preview-security-setup) is required before first use; these settings are external to the repository and are not established by YAML or unit tests. A Trusted Publisher cannot be restricted to preview versions or dist-tags, so independent approval is required.
 
 ### 3. Trigger Decision: Dispatch Only
 
@@ -94,7 +94,7 @@ Dispatches are action triggers, not persistent pipeline states. To publish a fre
 - The npm `develop` channel remains unchanged for pushes to `develop`.
 - PR preview publishing becomes opt-in.
 - Both PR preview workflows are restricted to same-repository PR branches. This avoids checking out fork code in workflows that are dispatched from trusted workflow contexts and can publish artifacts or comment on PRs.
-- Npm previews additionally require independent environment approval and a dedicated preview credential. Retry via a fresh dispatch rather than **Re-run jobs**. pkg.pr.new previews retain their existing flow.
+- Npm previews additionally require independent environment approval and a Trusted Publisher registration. Retry via a fresh dispatch rather than **Re-run jobs**. pkg.pr.new previews retain their existing flow.
 
 ## Integration Coverage
 
@@ -124,6 +124,10 @@ Validation:
 - No local npm publish or pkg.pr.new publish should run during implementation.
 
 ## Changelog
+
+### 2026-12-27
+
+- Replaced `NPM_PREVIEW_TOKEN` with npm Trusted Publishing bound to the `npm-preview` environment; no workflow uses an npm token.
 
 ### 2026-10-26
 

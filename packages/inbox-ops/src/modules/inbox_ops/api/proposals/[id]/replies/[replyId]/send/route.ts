@@ -1,3 +1,4 @@
+import { guardInboxMutation } from '../../../../../mutation'
 import { createHash, randomUUID } from 'node:crypto'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
@@ -87,11 +88,15 @@ export async function POST(req: Request) {
     const email = await findOneWithDecryption(
       ctx.em,
       InboxEmail,
-      { id: proposal.inboxEmailId, deletedAt: null },
+      { id: proposal.inboxEmailId, ...ctx.scope, deletedAt: null },
       undefined,
       ctx.scope,
     )
 
+    if (!email) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('inbox_ops.errors.emailNotFound', 'Email not found') }, { status: 404 })
+    }
     const payloadResult = draftReplyPayloadSchema.safeParse(action.payload)
     if (!payloadResult.success) {
       return NextResponse.json({ error: 'Reply payload missing required fields (to, subject, body)' }, { status: 400 })
@@ -166,6 +171,8 @@ export async function POST(req: Request) {
       }
     }
 
+    const guard = await guardInboxMutation(req, ctx, 'inbox_proposal_action', action.id)
+    if (!guard.ok) return guard.response
     const target = {
       id: action.id, proposalId: proposal.id, actionType: 'draft_reply' as const,
       ...ctx.scope, deletedAt: null, status: 'executed' as const,
@@ -261,6 +268,7 @@ export async function POST(req: Request) {
       logger.error('Failed to emit event', { err: eventError })
     }
 
+    await guard.runAfterSuccess()
     return NextResponse.json({
       ok: true,
       sentMessageId,

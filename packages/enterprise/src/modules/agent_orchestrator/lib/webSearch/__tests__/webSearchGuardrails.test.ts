@@ -8,6 +8,7 @@ import {
   resolveRunId,
   resolveSpentAdapterBudgets,
 } from '../guardrails'
+import { withRunContext } from '../../runtime/runContext'
 import {
   hostnameOf,
   isHostAllowed,
@@ -30,22 +31,16 @@ type ConsumeResult = { allowed: boolean }
 function containerWith(overrides: {
   limiter?: { consume: jest.Mock<Promise<ConsumeResult>, [string, unknown]> } | null
   limiterThrows?: boolean
-  sessionStore?: { resolveActiveRunId: jest.Mock<Promise<string | null>, [string]> }
 }): AwilixContainer {
   return {
     hasRegistration: (key: string) => {
       if (key === 'rateLimiterService') return overrides.limiter !== undefined || overrides.limiterThrows === true
-      if (key === 'agentRunSessionStore') return overrides.sessionStore !== undefined
       return false
     },
     resolve: (key: string) => {
       if (key === 'rateLimiterService') {
         if (overrides.limiterThrows) throw new Error('limiter is misconfigured')
         return overrides.limiter
-      }
-      if (key === 'agentRunSessionStore') {
-        if (!overrides.sessionStore) throw new Error('not registered')
-        return overrides.sessionStore
       }
       throw new Error(`unexpected resolve: ${key}`)
     },
@@ -158,23 +153,15 @@ describe('hostnameOf', () => {
 })
 
 describe('resolveRunId', () => {
-  // The whole point of this lookup: in the mcp:serve-http process the
-  // AsyncLocalStorage run context is always empty, so the per-run budget used to
-  // be skipped on the primary file-agent path.
-  it('reads the run id from the session store when there is no in-process context', async () => {
-    const sessionStore = { resolveActiveRunId: jest.fn(async () => 'run-42') }
-    const container = containerWith({ sessionStore })
-
-    await expect(resolveRunId(container, 'session-token')).resolves.toBe('run-42')
-    expect(sessionStore.resolveActiveRunId).toHaveBeenCalledWith('session-token')
+  it('reads the run id from the active in-process run context', async () => {
+    await expect(
+      withRunContext('run-42', () => resolveRunId(containerWith({}), null)),
+    ).resolves.toBe('run-42')
   })
 
-  it('returns null without a session token', async () => {
+  it('returns null outside a run context even when a session token is supplied', async () => {
+    await expect(resolveRunId(containerWith({}), 'session-token')).resolves.toBeNull()
     await expect(resolveRunId(containerWith({}), null)).resolves.toBeNull()
-  })
-
-  it('returns null when the store is unavailable', async () => {
-    await expect(resolveRunId(containerWith({}), 'token')).resolves.toBeNull()
   })
 })
 

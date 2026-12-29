@@ -97,7 +97,11 @@ function buildPortalUserTaskDefinitionPayload(
   }
 }
 
-type PortalTaskListBody = { ok?: boolean; tasks?: Array<{ id?: string; assigneeKind?: string }> }
+type PortalTaskListBody = {
+  ok?: boolean
+  tasks?: Array<{ id?: string; assigneeKind?: string }>
+  pagination?: { total: number; totalPages: number }
+}
 
 test.describe('TC-WF-048: portal task ownership', () => {
   test('the bound assignee completes it; another customer and an unbound task see nothing', async ({ request }) => {
@@ -263,10 +267,14 @@ test.describe('TC-WF-048: portal task ownership', () => {
         'with no binding there is nothing to authorize against — even for the assignee',
       ).toBe(404)
 
-      const listAfterUnbound = await request.get('/api/workflows/portal/tasks', {
+      const listAfterUnbound = await request.get('/api/workflows/portal/tasks?pageSize=1', {
         headers: portalCookieHeaders(sessionA),
       })
+      expect(listAfterUnbound.status()).toBe(200)
       const listAfterUnboundBody = await readJsonSafe<PortalTaskListBody>(listAfterUnbound)
+      // The unbound task is newer. A post-pagination filter would leave the first page empty.
+      expect(listAfterUnboundBody?.tasks?.map((task) => task.id)).toEqual([boundTaskId])
+      expect(listAfterUnboundBody?.pagination).toMatchObject({ total: 1, totalPages: 1 })
       expect(
         (listAfterUnboundBody?.tasks ?? []).some((task) => task.id === unboundTaskId),
         'the unbound row is excluded in SQL so pagination.total stays honest',

@@ -6,6 +6,7 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -29,23 +30,31 @@ export default function ProfileTimeZonePage() {
   const draftTimezone = React.useRef<HTMLInputElement | null>(null)
   const [timezone, setTimezone] = React.useState<string | null | undefined>(undefined)
   const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
-  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [hasLoadError, setHasLoadError] = React.useState(false)
+  const loadRequestRef = React.useRef(0)
 
   const load = React.useCallback(async () => {
-    setLoadError(null)
+    const requestId = ++loadRequestRef.current
+    setHasLoadError(false)
     try {
       const payload = await readApiResultOrThrow<ProfileResponse>('/api/auth/profile', undefined, {
         errorMessage: t('auth.profile.timeZone.errors.load', 'Failed to load your time zone.'),
       })
+      if (loadRequestRef.current !== requestId) return
       setTimezone(payload.timezone ?? null)
       setUpdatedAt(payload.updatedAt ?? null)
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : t('auth.profile.timeZone.errors.load', 'Failed to load your time zone.'))
+    } catch {
+      if (loadRequestRef.current !== requestId) return
+      setTimezone(undefined)
+      setHasLoadError(true)
     }
   }, [t])
 
   React.useEffect(() => {
     void load()
+    return () => {
+      loadRequestRef.current += 1
+    }
   }, [load])
 
   const timezoneOptions = React.useMemo(() => [
@@ -138,8 +147,15 @@ export default function ProfileTimeZonePage() {
   return (
     <Page>
       <PageBody>
-        {loadError ? (
-          <ErrorMessage label={loadError} />
+        {hasLoadError ? (
+          <ErrorMessage
+            label={t('auth.profile.timeZone.errors.load', 'Failed to load your time zone.')}
+            action={(
+              <Button type="button" variant="outline" size="sm" onClick={() => { void load() }}>
+                {t('auth.profile.timeZone.retry', 'Retry')}
+              </Button>
+            )}
+          />
         ) : timezone === undefined ? (
           <LoadingMessage label={t('auth.profile.timeZone.loading', 'Loading your time zone…')} />
         ) : (

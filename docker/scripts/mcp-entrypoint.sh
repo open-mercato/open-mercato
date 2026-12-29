@@ -78,6 +78,14 @@ while true; do
     continue
   fi
 
+  # The volume is mounted read-only in OpenCode. Permit its supplemental
+  # group to read the transport key without making it world-readable.
+  if [ -L "$KEY_FILE" ] || [ ! -f "$KEY_FILE" ] || ! chgrp 54817 "$KEY_FILE" || ! chmod 0640 "$KEY_FILE"; then
+    echo "[mcp] Cannot grant the OpenCode service read access to its MCP key. Retrying..." >&2
+    sleep 60
+    continue
+  fi
+
   echo "[mcp] Starting MCP HTTP server on :${PORT}"
   server_started=$(date +%s)
   yarn mercato ai_assistant mcp:serve-http --port "${PORT}" ${DEBUG_FLAG} &

@@ -1643,6 +1643,9 @@ article header h1 {
   border-collapse: collapse;
   margin: 24px 0;
   font-size: 14px;
+  /* Override inherited `overflow-wrap: anywhere` so wide tables use the horizontal
+     scroll container above instead of collapsing columns into mid-word fragments. */
+  overflow-wrap: normal;
 }
 
 .theme-doc-markdown.markdown tr {

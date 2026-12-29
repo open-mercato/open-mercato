@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -61,6 +61,7 @@ export function ActivityEditDialog({
   onOpenFullTransition,
 }: ActivityEditDialogProps) {
   const t = useT()
+  const fieldsRef = useRef<HTMLDivElement>(null)
   const typeOptions = useActivityTypeOptions()
   const [working, setWorking] = useState<Activity | null>(activity)
 
@@ -69,6 +70,11 @@ export function ActivityEditDialog({
   }, [open, activity])
 
   const handleSave = () => {
+    const invalid = fieldsRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], input:invalid, textarea:invalid')
+    if (invalid) {
+      invalid.focus()
+      return
+    }
     if (working) onSave(working)
     onOpenChange(false)
   }
@@ -82,7 +88,7 @@ export function ActivityEditDialog({
   const patchRetry = (patch: Partial<NonNullable<Activity['retryPolicy']>>) =>
     setWorking((current) => (current ? { ...current, retryPolicy: { ...current.retryPolicy, ...patch } } : current))
   const parseNumber = (value: string): number | undefined => {
-    const parsed = Number.parseInt(value, 10)
+    const parsed = value.trim() ? Number(value) : Number.NaN
     return Number.isFinite(parsed) ? parsed : undefined
   }
 
@@ -104,7 +110,7 @@ export function ActivityEditDialog({
           ) : null}
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div ref={fieldsRef} className="space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="activity-edit-name">{t('workflows.activityDialog.name', 'Name')}</Label>
@@ -118,7 +124,7 @@ export function ActivityEditDialog({
               <Label htmlFor="activity-edit-type">{t('workflows.activityDialog.type', 'Type')}</Label>
               <Select
                 value={working.activityType}
-                onValueChange={(value) => setWorking((current) => (current ? { ...current, activityType: value } : current))}
+                onValueChange={(value) => setWorking((current) => (current && value && value !== current.activityType ? { ...current, activityType: value, config: {} } : current))}
               >
                 <SelectTrigger id="activity-edit-type">
                   <SelectValue />
@@ -136,6 +142,7 @@ export function ActivityEditDialog({
 
           {hasActivityConfigForm(working.activityType) ? (
             <ActivityConfigFields
+                key={working.activityType}
               activityType={working.activityType}
               idPrefix="activity-edit-config"
               config={(working.config ?? {}) as Record<string, unknown>}
@@ -185,7 +192,8 @@ export function ActivityEditDialog({
                   <Input
                     aria-label={t('workflows.activityDialog.retryBackoff', 'Backoff coefficient')}
                     type="number"
-                    placeholder="2"
+                    step="any"
+                      placeholder="2"
                     value={retry.backoffCoefficient ?? ''}
                     onChange={(event) => patchRetry({ backoffCoefficient: parseNumber(event.target.value) })}
                   />

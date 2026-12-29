@@ -40,3 +40,15 @@ it('fails closed for unknown global events even with payload privilege or tenant
   await expect(provider.resolve(input({ event: 'test.unknown', options: null }))).rejects.toThrow('verified options')
   await expect(provider.resolve(input({ event: '', options: {} }))).rejects.toThrow('Invalid persisted')
 })
+
+it('EVT-17: compares persisted metadata tenantId case-insensitively and trimmed', async () => {
+  await expect(
+    provider.resolve(input({ event: 'test.created', options: { tenantId } }, { tenantId: ` ${tenantId.toUpperCase()} ` })),
+  ).resolves.toMatchObject({ kind: 'tenant', tenantId })
+})
+
+it('EVT-15: exports a valid tableless data-exit declaration for events', async () => {
+  const { validateDataExitDeclaration } = await import('@open-mercato/shared/modules/data-exit')
+  const { dataExit } = await import('../data-exit')
+  expect(validateDataExitDeclaration('events', dataExit)).toEqual({})
+})

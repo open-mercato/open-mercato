@@ -37,6 +37,7 @@ const loggerMock = jest
 const mockRegisteredTools = new Map<string, McpToolDefinition>()
 const mockFindApiKeyBySecret = jest.fn()
 const mockLookupSessionApiKey = jest.fn()
+const mockIsStaffTenantActive = jest.fn()
 const mockExecuteTool = jest.fn<Promise<ToolExecutionResult>, [string, unknown, unknown, unknown?]>()
 
 jest.mock('../tool-registry', () => ({
@@ -67,7 +68,7 @@ jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
-  isStaffTenantActive: jest.fn(async () => true),
+  isStaffTenantActive: (...args: unknown[]) => mockIsStaffTenantActive(...args),
 }))
 
 const originalDelegationKey = process.env.MCP_SERVER_API_KEY
@@ -166,11 +167,13 @@ describe('MCP HTTP server — tools/call audit', () => {
     accessLogEntries.length = 0
     mockFindApiKeyBySecret.mockReset()
     mockLookupSessionApiKey.mockReset()
+    mockIsStaffTenantActive.mockReset()
+    mockIsStaffTenantActive.mockResolvedValue(true)
     mockExecuteTool.mockReset()
     loggerMock.warn.mockClear()
     resetTransportAuthRejectionLogStateForTests()
     toolExecutionObserver = null
-    sessionEntityManager = {}
+    sessionEntityManager = { find: jest.fn(async () => []) }
 
     registerTool({ name: 'customers.list_people', requiredFeatures: ['customers.people.view'] })
     registerTool({ name: 'customers.update_person', requiredFeatures: ['customers.people.manage'], isMutation: true })
@@ -342,7 +345,7 @@ describe('MCP HTTP server — tools/call audit', () => {
     expect(JSON.parse(body.result?.content?.[0]?.text ?? '{}')).toEqual(pendingResult)
     expect(body.result?._meta).toEqual({ correlationId: 'corr-http-pa' })
     expect(mockExecuteTool.mock.calls[0][3]).toMatchObject({
-      requester: { userId: 'user-2', apiKeyId: null },
+      requester: { userId: 'user-2', apiKeyId: 'session-key' },
       correlationId: 'corr-http-pa',
     })
     expect(accessLogEntries).toHaveLength(1)
@@ -409,7 +412,7 @@ describe('MCP HTTP server — tools/call audit', () => {
     expect(mockExecuteTool).toHaveBeenCalledTimes(1)
     expect(observedContexts).toEqual([
       {
-        sessionId: SESSION_TOKEN,
+        sessionId: 'session_session-key',
         toolName: 'catalog.list_products',
         tenantId: 'tenant-1',
         organizationId: 'org-1',
@@ -453,7 +456,7 @@ describe('MCP HTTP server — tools/call audit', () => {
 
     expect(mockExecuteTool).toHaveBeenCalledTimes(1)
     expect(mockExecuteTool.mock.calls[0][3]).toMatchObject({
-      requester: { userId: 'user-2', apiKeyId: null },
+      requester: { userId: 'user-2', apiKeyId: 'session-key' },
     })
     expect(accessLogEntries[0].context).toMatchObject({
       principal: 'session',
@@ -927,6 +930,58 @@ describe('MCP HTTP server — tools/call audit', () => {
       expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain('cd'.repeat(24))
     })
 
+    it('records a rate-limited tenant-scoped access-log row when the verified API key belongs to an inactive tenant', async () => {
+      mockIsStaffTenantActive.mockResolvedValue(false)
+      const baseUrl = await startHandler()
+
+      const first = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-api-key': SERVER_SECRET,
+          'x-correlation-id': 'corr-tenant-inactive-1',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+      const second = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-api-key': SERVER_SECRET,
+          'x-correlation-id': 'corr-tenant-inactive-2',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      })
+
+      expect(first.status).toBe(401)
+      expect(await first.json()).toEqual({ error: 'Invalid or expired API key' })
+      expect(second.status).toBe(401)
+      expect(await second.json()).toEqual({ error: 'Invalid or expired API key' })
+      expect(accessLogEntries).toHaveLength(1)
+      expect(accessLogEntries[0]).toEqual({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        actorUserId: 'user-1',
+        resourceKind: MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND,
+        resourceId: SERVER_KEY_ID,
+        accessType: MCP_TRANSPORT_AUTH_AUDIT_ACCESS_TYPE,
+        context: {
+          channel: 'mcp',
+          mcpServer: 'http',
+          apiKeyId: SERVER_KEY_ID,
+          principal: 'api_key',
+          outcome: 'denied',
+          reason: 'tenant_inactive',
+          correlationId: 'corr-tenant-inactive-1',
+          suppressedCount: 0,
+        },
+      })
+      expect(loggerMock.warn).not.toHaveBeenCalled()
+      expect(JSON.stringify(accessLogEntries[0])).not.toContain(SERVER_SECRET)
+    })
+
     it('records one tenant-scoped access-log row without the token when x-om-session-token is invalid', async () => {
       const invalidSessionToken = 'sess_invalid_header_token_secret'
       const baseUrl = await startHandler()
@@ -960,9 +1015,102 @@ describe('MCP HTTP server — tools/call audit', () => {
           outcome: 'denied',
           reason: 'session_token_invalid',
           correlationId: 'corr-bad-session-header',
+          suppressedCount: 0,
         },
       })
       expect(JSON.stringify(accessLogEntries[0])).not.toContain(invalidSessionToken)
+    })
+  })
+
+  describe('per-tool DB policy enforcement & live revocation', () => {
+    it('passes direct + explicitDirectMode when overridden to direct, then refuses immediately on live DB revocation to deny', async () => {
+      aclBySubject.set(`api_key:${SESSION_KEY_ID}`, {
+        features: ['customers.*'],
+        isSuperAdmin: false,
+      })
+      let currentMode: 'direct' | 'deny' = 'direct'
+      sessionEntityManager = {
+        find: jest.fn(async () => [
+          {
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+            toolName: 'customers.update_person',
+            mutationMode: currentMode,
+            deletedAt: null,
+          },
+        ]),
+        fork: jest.fn(function (this: unknown) {
+          return this
+        }),
+      }
+      const baseUrl = await startHandler()
+
+      mockExecuteTool.mockResolvedValueOnce({ success: true, result: { updated: true } })
+      const first = await callTool(baseUrl, 'customers.update_person', {
+        id: 'p-1',
+        _sessionToken: SESSION_TOKEN,
+      })
+      expect(first.result?.isError).toBeUndefined()
+      expect(mockExecuteTool).toHaveBeenCalledTimes(1)
+      expect(mockExecuteTool.mock.calls[0][3]).toMatchObject({
+        channel: 'mcp',
+        mutationMode: 'direct',
+        explicitDirectMode: true,
+      })
+
+      // Revoke in DB without restarting server
+      currentMode = 'deny'
+      const second = await callTool(baseUrl, 'customers.update_person', {
+        id: 'p-1',
+        _sessionToken: SESSION_TOKEN,
+      })
+      expect(second.result?.isError).toBe(true)
+      expect(mockExecuteTool).toHaveBeenCalledTimes(1)
+    })
+
+    it('re-evaluates per-tool policy against the _sessionToken principal org at tools/call time', async () => {
+      // Transport key is in org-1 (approval); session token principal is in org-2 (deny)
+      sessionEntityManager = {
+        find: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+          const branches = Array.isArray(where.$or) ? where.$or : [where]
+          const asksOrg2 = branches.some((b: Record<string, unknown>) => b.organizationId === 'org-2')
+          if (!asksOrg2) return []
+          return [
+            {
+              tenantId: 'tenant-1',
+              organizationId: 'org-2',
+              toolName: 'customers.update_person',
+              mutationMode: 'deny',
+              deletedAt: null,
+            },
+          ]
+        }),
+        fork: jest.fn(function (this: unknown) {
+          return this
+        }),
+      }
+      mockLookupSessionApiKey.mockResolvedValue({
+        status: 'ok',
+        key: {
+          id: SESSION_KEY_ID,
+          tenantId: 'tenant-1',
+          organizationId: 'org-2',
+          sessionUserId: 'user-2',
+        },
+        secret: 'omk_session_secret',
+      })
+      aclBySubject.set(`api_key:${SESSION_KEY_ID}`, {
+        features: ['customers.*'],
+        isSuperAdmin: false,
+      })
+
+      const baseUrl = await startHandler()
+      const res = await callTool(baseUrl, 'customers.update_person', {
+        id: 'p-1',
+        _sessionToken: SESSION_TOKEN,
+      })
+      expect(res.result?.isError).toBe(true)
+      expect(mockExecuteTool).not.toHaveBeenCalled()
     })
   })
 })

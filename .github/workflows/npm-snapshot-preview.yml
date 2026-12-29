@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
   pull-requests: read
 
 # Serialize npm snapshot preview runs per PR. Cancelling mid-publish can leave
@@ -25,6 +24,8 @@ concurrency:
 jobs:
   resolve-pr:
     name: Resolve PR
+    # Dispatch from main only. The environment's branch policy is the real boundary (CONTRIBUTING.md § Releasing).
+    if: github.ref == 'refs/heads/main'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       head_sha: ${{ steps.pr.outputs.head_sha }}
@@ -72,14 +73,14 @@ jobs:
   snapshot:
     name: Publish NPM Snapshot Preview
     needs: resolve-pr
-    if: needs.resolve-pr.outputs.same_repo == 'true'
+    if: github.ref == 'refs/heads/main' && needs.resolve-pr.outputs.same_repo == 'true'
     environment: npm-preview
     permissions:
       actions: read
       contents: read
       issues: write
       pull-requests: read
-      id-token: write  # required for npm provenance attestation
+      id-token: write  # npm Trusted Publishing and provenance
     outputs:
       snapshot_version: ${{ steps.release.outputs.version }}
       publish_tag: ${{ steps.channel.outputs.publish_tag }}
@@ -89,12 +90,10 @@ jobs:
     # npm only accepts from a `github-hosted` runner. Guarded by
     # scripts/__tests__/npm-provenance-runners.test.mjs.
     runs-on: ubuntu-latest
-    env:
-      YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_PREVIEW_TOKEN }}
 
     steps:
       - name: Verify independent preview approval
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_AUTHOR_ID: ${{ needs.resolve-pr.outputs.author_id }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
@@ -126,26 +125,20 @@ jobs:
             }
 
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve-pr.outputs.head_sha }}
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
 
       - name: Enable Corepack
         run: corepack enable
-
-      - name: Configure npm authentication
-        run: |
-          test -n "$NPM_TOKEN" || { echo "NPM_PREVIEW_TOKEN must be configured in the npm-preview environment."; exit 1; }
-          echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > .npmrc
-          echo "access=public" >> .npmrc
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_PREVIEW_TOKEN }}
 
       - name: Install dependencies
         run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
@@ -211,7 +204,7 @@ jobs:
 
       - name: Comment on PR
         if: steps.release.outputs.package_count != '0'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_NUMBER: ${{ github.event.inputs.pr_number }}
         with:
@@ -337,6 +330,7 @@ jobs:
       - name: Generate test encryption key
         run: |
           encryption_key=$(openssl rand -hex 32)
+          echo "::add-mask::$encryption_key"
           printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
 
       - name: Configure standalone app environment

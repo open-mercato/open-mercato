@@ -1,8 +1,9 @@
 /** @jest-environment node */
 
+import { emitWmsEvent } from '../../events'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import { Asn, PutawayTask, ReceivingLine, WarehouseLocation } from '../../data/entities'
+import { Asn, PutawayTask, ReceivingLine, Warehouse, WarehouseLocation } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -151,6 +152,7 @@ describe('wms.asns.receive-line serial identity', () => {
     findWithDecryption.mockReset()
     applyInventoryReceiveInTransaction.mockReset()
     emitInventoryReceiveSideEffects.mockClear()
+    jest.mocked(emitWmsEvent).mockClear()
     applyInventoryReceiveInTransaction.mockImplementation(async (_trx, _ctx, input: { serialNumber?: string }) => ({
       movementId: `mov-${input.serialNumber ?? 'bulk'}`,
       lotId: null,
@@ -193,6 +195,7 @@ describe('wms.asns.receive-line serial identity', () => {
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
       if (entity === Asn) return asn()
       if (entity === ReceivingLine) return receivingLine
+      if (entity === Warehouse) return { id: WH_ID, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         return {
           id: (where as { id?: string }).id,
@@ -220,12 +223,14 @@ describe('wms.asns.receive-line serial identity', () => {
       em,
       expect.anything(),
       expect.objectContaining({ serialNumber: 'S1', quantity: 1 }),
+      expect.objectContaining({ catalogVariantId: VARIANT_ID, warehouse: expect.objectContaining({ id: WH_ID }) }),
     )
     expect(applyInventoryReceiveInTransaction).toHaveBeenNthCalledWith(
       2,
       em,
       expect.anything(),
       expect.objectContaining({ serialNumber: 'S2', quantity: 1 }),
+      expect.objectContaining({ catalogVariantId: VARIANT_ID, warehouse: expect.objectContaining({ id: WH_ID }) }),
     )
     const tasks = em.create.mock.calls.filter((call) => call[0] === PutawayTask)
     expect(tasks).toHaveLength(2)
@@ -248,6 +253,7 @@ describe('wms.asns.receive-line serial identity', () => {
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
       if (entity === Asn) return asn()
       if (entity === ReceivingLine) return receivingLine
+      if (entity === Warehouse) return { id: WH_ID, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         return {
           id: (where as { id?: string }).id,
@@ -264,6 +270,44 @@ describe('wms.asns.receive-line serial identity', () => {
     findWithDecryption.mockResolvedValue([])
     return em
   }
+
+  it.each(['passed', 'failed'] as const)('reports only the applied %s quantity after a concurrent receipt', async (qcStatus) => {
+    const em = createEm()
+    const receivingLine = line({ expectedQty: '8', receivedQty: '3' })
+    stubReceiveLookups(em, receivingLine)
+    const handler = commandRegistry.get('wms.asns.receive-line')!
+    const input = receiveInput({
+      receivedQty: 3,
+      targetReceivedQty: 5,
+      qcStatus,
+      rejectionReason: qcStatus === 'failed' ? 'Damaged carton' : undefined,
+      idempotencyKey: ATTEMPT_ID,
+    })
+
+    const result = await handler.execute(input, createCtx(em) as never)
+
+    expect(result).toMatchObject({ receivedQty: 5, appliedQty: 2, attemptReplayed: false })
+    expect(receivingLine).toMatchObject({ receivedQty: '5', qcStatus })
+    const event = qcStatus === 'passed' ? 'wms.asn.line_received' : 'wms.inventory.receipt_qc_failed'
+    expect(emitWmsEvent).toHaveBeenCalledWith(
+      event,
+      expect.objectContaining({ lineId: LINE_ID, receivedQty: '2' }),
+      expect.anything(),
+    )
+    if (qcStatus === 'passed') {
+      expect(applyInventoryReceiveInTransaction.mock.calls[0][2]).toMatchObject({ quantity: 2 })
+      expect(em.create).toHaveBeenCalledWith(PutawayTask, expect.objectContaining({ quantity: '2' }))
+    } else {
+      expect(receivingLine.rejectionReason).toBe('Damaged carton')
+      expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+      expect(em.create).not.toHaveBeenCalled()
+    }
+
+    const replay = await handler.execute(input, createCtx(em) as never)
+    expect(replay).toMatchObject({ receivedQty: 5, appliedQty: 0, attemptReplayed: true })
+    expect(jest.mocked(emitWmsEvent).mock.calls.filter(([name]) => name === event)).toHaveLength(1)
+    expect(applyInventoryReceiveInTransaction).toHaveBeenCalledTimes(qcStatus === 'passed' ? 1 : 0)
+  })
 
   it('rejects a second receipt of the same serial without writes', async () => {
     const em = createEm()
@@ -317,6 +361,7 @@ describe('wms.asns.receive-line serial identity', () => {
       em,
       expect.anything(),
       expect.objectContaining({ serialNumber: 'S2', quantity: 1 }),
+      expect.objectContaining({ catalogVariantId: VARIANT_ID, warehouse: expect.objectContaining({ id: WH_ID }) }),
     )
     expect(receivingLine.receivedQty).toBe('2')
     expect(receivingLine.serialNumbers).toEqual(['S1', 'S2'])
@@ -404,6 +449,7 @@ describe('wms.asns.receive-line serial identity', () => {
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
       if (entity === Asn) return asn()
       if (entity === ReceivingLine) return receivingLine
+      if (entity === Warehouse) return { id: WH_ID, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         return {
           id: (where as { id?: string }).id,
@@ -527,6 +573,7 @@ describe('wms.asns.receive-line serial identity', () => {
       em,
       expect.anything(),
       expect.objectContaining({ serialNumber: 'SN-NEW', quantity: 1 }),
+      expect.objectContaining({ catalogVariantId: VARIANT_ID, warehouse: expect.objectContaining({ id: WH_ID }) }),
     )
     const balanceCall = execute.mock.calls.find((call) => String(call[0]).includes('quantity_on_hand'))
     expect(String(balanceCall?.[0])).toContain('quantity_on_hand > 0')
@@ -549,6 +596,7 @@ describe('wms.asns.receive-line serial identity', () => {
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
       if (entity === Asn) return asn()
       if (entity === ReceivingLine) return receivingLine
+      if (entity === Warehouse) return { id: WH_ID, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         return {
           id: (where as { id?: string }).id,

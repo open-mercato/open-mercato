@@ -76,18 +76,10 @@ type SqlPredicate = {
 }
 
 function buildOutcomeDealPredicate(outcome: 'won' | 'lost', vocabulary?: DealStatusVocabulary): SqlPredicate {
-  if (!vocabulary) {
-    return {
-      clause: outcome === 'won'
-        ? "status = 'win' OR closure_outcome = 'won'"
-        : "status IN ('lost', 'loose') OR closure_outcome = 'lost'",
-      values: [],
-    }
-  }
   const aliases = Array.from(new Set(getDealStatusAliases(vocabulary)[outcome].map((alias) => alias.toLowerCase())))
   const placeholders = aliases.map(() => '?').join(',')
   return {
-    clause: `${NORMALIZED_DEAL_STATUS_SQL} IN (${placeholders}) OR closure_outcome = '${outcome}'`,
+    clause: `closure_outcome = '${outcome}' OR (closure_outcome IS NULL AND ${NORMALIZED_DEAL_STATUS_SQL} IN (${placeholders}))`,
     values: aliases,
   }
 }
@@ -163,14 +155,14 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
           COUNT(*) FILTER (WHERE is_won AND in_previous) AS previous_won,
           COUNT(*) FILTER (WHERE is_lost AND in_previous) AS previous_lost
         FROM (
-          SELECT updated_at >= ? AND updated_at < ? AS in_current,
-            updated_at >= ? AND updated_at < ? AS in_previous, ${outcomeColumns}
+          SELECT closed_at >= ? AND closed_at < ? AS in_current,
+            closed_at >= ? AND closed_at < ? AS in_previous, ${outcomeColumns}
           FROM customer_deals
-          WHERE ${scopeWhere}
+          WHERE ${scopeWhere} AND closed_at >= ? AND closed_at < ?
         ) AS outcomes
         GROUP BY GROUPING SETS ((organization_id, currency), ())
         HAVING GROUPING(organization_id) = 1 OR BOOL_OR(is_won)`,
-      [...quarterValues, ...outcomeValues],
+      [...quarterValues, ...outcomeValues, input.previousQuarter.start.toISOString(), input.currentQuarter.end.toISOString()],
     ),
   ])
 
@@ -182,10 +174,10 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
           COUNT(*) FILTER (WHERE is_won) AS count,
           COALESCE(SUM(value_amount) FILTER (WHERE is_won), 0) AS total
         FROM (
-          SELECT to_char(date_trunc('month', updated_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS period,
+          SELECT to_char(date_trunc('month', closed_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS period,
             ${outcomeColumns}
           FROM customer_deals
-          WHERE ${scopeWhere} AND updated_at >= ?
+          WHERE ${scopeWhere} AND closed_at >= ?
         ) AS outcomes
         GROUP BY period, GROUPING SETS ((organization_id, currency), ())
         HAVING GROUPING(organization_id) = 1 OR BOOL_OR(is_won)`,

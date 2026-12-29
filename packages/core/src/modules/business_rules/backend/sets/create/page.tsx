@@ -5,23 +5,15 @@ import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import type { CrudField } from '@open-mercato/ui/backend/CrudForm'
-import { apiFetch } from '@open-mercato/ui/backend/utils/api'
+import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { z } from 'zod'
-
-const createRuleSetFormSchema = (t: (key: string) => string) =>
-  z.object({
-    setId: z.string().min(1, t('business_rules.sets.form.validation.setIdRequired')).max(50),
-    setName: z.string().min(1, t('business_rules.sets.form.validation.setNameRequired')).max(200),
-    description: z.string().max(5000).optional().nullable(),
-    enabled: z.boolean().optional(),
-  })
-
-type RuleSetFormValues = z.infer<ReturnType<typeof createRuleSetFormSchema>>
+import { createRuleSetFormSchema, type RuleSetFormValues } from '../../../components/formConfig'
 
 export default function CreateRuleSetPage() {
   const router = useRouter()
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const ruleSetFormSchema = React.useMemo(() => createRuleSetFormSchema(t), [t])
 
   const handleSubmit = async (values: RuleSetFormValues) => {
@@ -33,19 +25,12 @@ export default function CreateRuleSetPage() {
       enabled: values.enabled ?? true,
     }
 
-    const response = await apiFetch('/api/business_rules/sets', {
+    const { result } = await apiCallOrThrow<{ id?: string }>('/api/business_rules/sets', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    })
-
-    if (!response.ok) {
-      const error = await response.json()
-      throw new Error(error.error || error.message || t('business_rules.sets.errors.createFailed'))
-    }
-
-    const result = await response.json()
-    router.push(`/backend/sets/${result.id}`)
+    }, { errorMessage: t('business_rules.sets.errors.createFailed') })
+    router.push(result?.id ? '/backend/sets/' + encodeURIComponent(result.id) : '/backend/sets')
     router.refresh()
   }
 
@@ -95,6 +80,7 @@ export default function CreateRuleSetPage() {
     <Page>
       <PageBody>
         <CrudForm
+          key={scopeVersion}
           title={t('business_rules.sets.create.title')}
           titleHeadingLevel={1}
           backHref="/backend/sets"

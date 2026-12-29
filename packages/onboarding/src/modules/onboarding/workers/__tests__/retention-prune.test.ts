@@ -4,6 +4,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { QueuedJob } from '@open-mercato/queue'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
+  ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR,
+  ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE,
   ONBOARDING_MODULE_ID,
   ONBOARDING_REQUESTS_RETENTION_ENV_VAR,
   ONBOARDING_REQUESTS_TABLE,
@@ -22,12 +24,18 @@ function makeJob(payload: unknown): QueuedJob<unknown> {
 
 describe('onboarding retention-prune worker', () => {
   const previousEnv = process.env[ONBOARDING_REQUESTS_RETENTION_ENV_VAR]
+  const previousNoticesEnv = process.env[ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR]
 
   afterEach(() => {
     if (previousEnv === undefined) {
       delete process.env[ONBOARDING_REQUESTS_RETENTION_ENV_VAR]
     } else {
       process.env[ONBOARDING_REQUESTS_RETENTION_ENV_VAR] = previousEnv
+    }
+    if (previousNoticesEnv === undefined) {
+      delete process.env[ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR]
+    } else {
+      process.env[ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR] = previousNoticesEnv
     }
     registerTelemetryErrorReporter(null)
     jest.restoreAllMocks()
@@ -67,7 +75,10 @@ describe('onboarding retention-prune worker', () => {
   })
 
   it('forks em and runs onboarding retention for matching and scheduler-enveloped payloads', async () => {
-    const execute = jest.fn(async () => ({ affectedRows: 4 }))
+    const execute = jest
+      .fn()
+      .mockResolvedValueOnce({ affectedRows: 4 })
+      .mockResolvedValueOnce({ affectedRows: 2 })
     const txEm = { execute } as unknown as EntityManager
     const forkedEm = {
       transactional: jest.fn(async <T>(cb: (em: EntityManager) => Promise<T>) => cb(txEm)),
@@ -108,7 +119,13 @@ describe('onboarding retention-prune worker', () => {
       affected: 4,
       batches: 1,
       disabled: false,
+      totalAffected: 6,
+      errors: [],
     })
+    expect(result?.results.map((entry) => ({ table: entry.table, affected: entry.affected }))).toEqual([
+      { table: ONBOARDING_REQUESTS_TABLE, affected: 4 },
+      { table: ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE, affected: 2 },
+    ])
   })
 
   it('isolates em resolution and database errors in default handle so other modules on retention-prune are not blocked', async () => {
@@ -150,11 +167,70 @@ describe('onboarding retention-prune worker', () => {
     await expect(
       handle(makeJob({ module: ONBOARDING_MODULE_ID }), dbFailingCtx),
     ).resolves.toBeUndefined()
-    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledTimes(2)
     expect(reportError.mock.calls[0]?.[0]).toBe(dbError)
     expect(reportError.mock.calls[0]?.[1]).toMatchObject({
       module: ONBOARDING_MODULE_ID,
       code: 'retention.prune_failed',
+      attributes: { table: ONBOARDING_REQUESTS_TABLE },
     })
+    expect(reportError.mock.calls[1]?.[0]).toBe(dbError)
+    expect(reportError.mock.calls[1]?.[1]).toMatchObject({
+      module: ONBOARDING_MODULE_ID,
+      code: 'retention.prune_failed',
+      attributes: { table: ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE },
+    })
+  })
+
+  it('returns partial results when one rule fails and throws when all rules fail in handleOnboardingRetentionPruneJob', async () => {
+    const partialError = new Error('requests batch failed')
+    const noticesExecute = jest.fn(async () => ({ affectedRows: 3 }))
+    const partialEm = {
+      transactional: jest
+        .fn()
+        .mockRejectedValueOnce(partialError)
+        .mockImplementationOnce(async <T>(cb: (em: EntityManager) => Promise<T>) =>
+          cb({ execute: noticesExecute } as unknown as EntityManager)),
+    } as unknown as EntityManager
+    const partialCtx = {
+      jobId: 'job-partial',
+      attemptNumber: 1,
+      queueName: ONBOARDING_RETENTION_QUEUE,
+      resolve: () => ({ fork: () => partialEm }),
+    }
+
+    const partialResult = await handleOnboardingRetentionPruneJob(
+      makeJob({ module: ONBOARDING_MODULE_ID }),
+      partialCtx,
+      { env: {}, continuationQueue: null, logReport: false },
+    )
+    expect(partialResult).toMatchObject({
+      moduleId: ONBOARDING_MODULE_ID,
+      table: ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE,
+      affected: 3,
+      totalAffected: 3,
+      errors: [{ table: ONBOARDING_REQUESTS_TABLE, error: partialError }],
+    })
+
+    const totalError = new Error('all rules failed')
+    const failingEm = {
+      transactional: jest.fn(async () => {
+        throw totalError
+      }),
+    } as unknown as EntityManager
+    const failingCtx = {
+      jobId: 'job-all-fail',
+      attemptNumber: 1,
+      queueName: ONBOARDING_RETENTION_QUEUE,
+      resolve: () => ({ fork: () => failingEm }),
+    }
+
+    await expect(
+      handleOnboardingRetentionPruneJob(makeJob({ module: ONBOARDING_MODULE_ID }), failingCtx, {
+        env: {},
+        continuationQueue: null,
+        logReport: false,
+      }),
+    ).rejects.toThrow('all rules failed')
   })
 })

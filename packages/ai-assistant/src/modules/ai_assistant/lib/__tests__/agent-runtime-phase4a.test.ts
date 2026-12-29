@@ -3,8 +3,8 @@
  *
  * Verifies that `resolveRuntimeModelOverride` is called once per turn (both
  * `runAiAgentText` and `runAiAgentObject`), that its return value is threaded
- * into `createModelFactory.resolveModel`, and that a repository failure falls
- * open (warn + fall through) without failing the chat turn.
+ * into `createModelFactory.resolveModel`, and that a repository failure
+ * stops the turn before any model can run.
  */
 
 import type { AiAgentDefinition } from '../ai-agent-definition'
@@ -268,7 +268,7 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
       )
     })
 
-    it('falls open when the repo throws — warns and continues without override', async () => {
+    it('refuses chat when operator policy cannot be read', async () => {
       getDefaultMock.mockRejectedValue(new Error('DB connection failed'))
       seedAgentRegistryForTests([
         makeAgent({ id: 'customers.assistant', moduleId: 'customers', defaultModel: 'agent-default' }),
@@ -276,21 +276,13 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
 
       const container = makeContainer(makeFakeEm())
 
-      const response = await runAiAgentText({
+      await expect(runAiAgentText({
         agentId: 'customers.assistant',
         messages: baseMessages as never,
         authContext: baseAuth,
         container: container as never,
-      })
-
-      expect(response).toBeInstanceOf(Response)
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Runtime model override lookup failed'),
-        expect.anything(),
-      )
-      expect(createModelMock).toHaveBeenCalledWith(
-        expect.objectContaining({ modelId: 'agent-default' }),
-      )
+      })).rejects.toMatchObject({ code: 'tenant_allowlist_unavailable' })
+      expect(createModelMock).not.toHaveBeenCalled()
     })
 
     it('skips getDefault when no container is provided', async () => {
@@ -494,7 +486,7 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
       )
     })
 
-    it('falls open on repo failure in object mode', async () => {
+    it('refuses object when operator policy cannot be read', async () => {
       getDefaultMock.mockRejectedValue(new Error('Table not found'))
       seedAgentRegistryForTests([
         makeAgent({ id: 'catalog.extractor', moduleId: 'catalog', defaultModel: 'catalog-default', executionMode: 'object' }),
@@ -502,22 +494,14 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
 
       const container = makeContainer(makeFakeEm())
 
-      const result = await runAiAgentObject({
+      await expect(runAiAgentObject({
         agentId: 'catalog.extractor',
         input: 'extract data',
         authContext: baseAuth,
         container: container as never,
         output: { schemaName: 'ExtractionResult', schema: objectSchema },
-      })
-
-      expect(result.mode).toBe('generate')
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Runtime model override lookup failed'),
-        expect.anything(),
-      )
-      expect(createModelMock).toHaveBeenCalledWith(
-        expect.objectContaining({ modelId: 'catalog-default' }),
-      )
+      })).rejects.toMatchObject({ code: 'tenant_allowlist_unavailable' })
+      expect(createModelMock).not.toHaveBeenCalled()
     })
   })
 })

@@ -50,10 +50,11 @@ test.describe('TC-INBOX-P2-004: Text Submission API Flow', () => {
         'Anna Kowalska',
       ].join('\n'),
       title: 'TC-INBOX-P2-004 text submission test',
-      metadata: { source: 'integration_test', testCase: 'TC-INBOX-P2-004' },
+      metadata: { origin: 'integration_test', testCase: 'TC-INBOX-P2-004' },
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, result.error).toBe(true);
+    expect(result.status).toBe(200);
     expect(result.emailId).toBeTruthy();
     if (result.emailId) createdEmailIds.push(result.emailId);
 
@@ -140,8 +141,7 @@ test.describe('TC-INBOX-P2-004: Text Submission API Flow', () => {
       email: { id: string; metadata?: Record<string, unknown> };
     }>(emailResponse);
     expect(emailBody?.email).toBeTruthy();
-    expect(emailBody!.email.metadata).toBeTruthy();
-    expect(emailBody!.email.metadata!.origin).toBe('TC-INBOX-P2-004');
+    expect(emailBody!.email.metadata).toMatchObject({ ...customMetadata, source: 'text_extract' });
   });
 
   test('text submission with empty text returns 400', async ({ request }) => {

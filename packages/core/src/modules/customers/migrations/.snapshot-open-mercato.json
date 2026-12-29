@@ -3542,6 +3542,23 @@
           "enumItems": [],
           "mappedType": "integer"
         },
+        "closed_at": {
+          "name": "closed_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
         "closure_outcome": {
           "name": "closure_outcome",
           "type": "text",
@@ -3952,6 +3969,15 @@
         }
       },
       "indexes": [
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_deals_closed_at_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_deals_closed_at_idx\" on \"customer_deals\" (\"tenant_id\", \"organization_id\", \"closed_at\") where \"deleted_at\" is null and \"closed_at\" is not null"
+        },
         {
           "columnNames": [
             "organization_id",

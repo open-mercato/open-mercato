@@ -1,3 +1,4 @@
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Workflow Start Validation API
  *
@@ -12,9 +13,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import * as startValidator from '../../../lib/start-validator'
 import {
   workflowsTag,
@@ -24,7 +24,7 @@ import {
 } from '../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { reportError } from '@open-mercato/telemetry'
+import { reportErrorSafely } from '../../../lib/report-error-safely'
 
 const logger = createLogger('workflows')
 
@@ -47,11 +47,11 @@ const validateStartInputSchema = z.object({
  * Validates if a workflow can be started with the given context.
  * Returns 200 with validation result (canStart: true/false, errors, validatedRules)
  */
-export async function POST(request: NextRequest) {
+export async function POST(request: NextRequest, routeContext?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, routeContext)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -59,7 +59,7 @@ export async function POST(request: NextRequest) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -68,7 +68,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const body = await request.json()
+    const body = await readJsonSafe(request)
     const validation = validateStartInputSchema.safeParse(body)
 
     if (!validation.success) {
@@ -101,7 +101,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error validating workflow start', { err: error })
-    reportError(error, { module: 'workflows', code: 'workflows.start_validation_failed' })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.start_validation_failed' })
     return NextResponse.json(
       { error: 'Failed to validate workflow start' },
       { status: 500 }

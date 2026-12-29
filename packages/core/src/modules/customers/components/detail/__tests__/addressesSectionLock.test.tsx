@@ -133,6 +133,13 @@ describe('customers AddressesSection adapter — optimistic-lock header', () => 
     expect(withScopedApiRequestHeadersMock.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
   })
 
+  test('preserves explicit clears in the request body', async () => {
+    const adapter = renderSection()
+    await adapter.update({ id: 'addr-1', payload: { ...payload, country: null, postalCode: null }, updatedAt: UPDATED_AT })
+    const [, options] = apiCallOrThrowMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(String(options.body))).toMatchObject({ country: null, postalCode: null })
+  })
+
   test('delete attaches the version header from the address updatedAt', async () => {
     const adapter = renderSection()
     await adapter.delete({ id: 'addr-1', updatedAt: UPDATED_AT })

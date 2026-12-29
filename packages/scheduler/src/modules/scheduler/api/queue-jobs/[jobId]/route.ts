@@ -2,7 +2,8 @@ import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { checkLiveInstallationSuperAdmin } from '@open-mercato/shared/lib/auth/installationSuperAdmin'
+import { type AuthContext, getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -50,15 +51,15 @@ function isSchedulerOwnedQueue(queueName: string): boolean {
  */
 export async function GET(
   req: NextRequest,
-  { params }: { params: { jobId: string } }
+  context: { params: { jobId: string }; auth?: AuthContext }
 ) {
   const { translate } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth?.sub) {
     return NextResponse.json({ error: translate('scheduler.error.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
-  const { jobId } = params
+  const { jobId } = context.params
 
   // Validate query params with Zod schema
   const queryResult = queueJobQuerySchema.safeParse({
@@ -98,6 +99,9 @@ export async function GET(
       }, { status: 400 })
     }
 
+    const container = await createRequestContainer()
+    const { auth: scopedAuth, organizationScope } = await resolveScheduleRequestScope({ container, auth, request: req })
+    const showDetails = await checkLiveInstallationSuperAdmin(container, auth)
     let deniedStatus: 403 | 404 | null = null
     const job = await inspectSchedulerQueueJob({
       queueName,
@@ -114,7 +118,6 @@ export async function GET(
           return false
         }
 
-        const container = await createRequestContainer()
         const em = container.resolve<EntityManager>('em')
         // Load by id alone, then apply isolation to the loaded row. Folding the
         // actor's tenant/org into the lookup would make system-scoped schedules
@@ -125,12 +128,6 @@ export async function GET(
           deniedStatus = 404
           return false
         }
-
-        const { auth: scopedAuth, organizationScope } = await resolveScheduleRequestScope({
-          container,
-          auth,
-          request: req,
-        })
 
         const access = resolveScheduleAccess(schedule, scopedAuth, organizationScope)
         if (access === 'not_found') {
@@ -167,16 +164,16 @@ export async function GET(
     return NextResponse.json({
       id: job.id,
       name: job.name,
-      data: job.data,
+      data: showDetails ? job.data : {},
       state: job.state,
-      progress: job.progress,
-      returnvalue: job.returnvalue,
-      failedReason: job.failedReason,
-      stacktrace: job.stacktrace,
+      progress: typeof job.progress === 'number' ? job.progress : null,
+      returnvalue: showDetails ? job.returnvalue : null,
+      failedReason: showDetails ? job.failedReason : null,
+      stacktrace: showDetails ? job.stacktrace : null,
       attemptsMade: job.attemptsMade,
       processedOn: job.processedOn,
       finishedOn: job.finishedOn,
-      logs: job.logs,
+      logs: showDetails ? job.logs : [],
     })
   } catch (error: unknown) {
     logger.error('Error fetching job', { err: error })
