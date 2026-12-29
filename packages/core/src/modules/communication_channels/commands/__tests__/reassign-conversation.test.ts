@@ -607,7 +607,11 @@ describe('reassignConversationCommand undo', () => {
       em,
       expect.anything(),
       { id: 'conv-1', channelId: 'channel-1', tenantId: TENANT, organizationId: null },
-      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      {
+        lockMode: LockMode.PESSIMISTIC_WRITE,
+        refresh: true,
+        fields: ['id', 'assignedUserId', 'tenantId', 'organizationId', 'updatedAt'],
+      },
       expect.anything(),
     )
     expect(mockFindOne).toHaveBeenNthCalledWith(

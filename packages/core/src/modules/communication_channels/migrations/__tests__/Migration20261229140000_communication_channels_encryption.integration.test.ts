@@ -415,12 +415,37 @@ describeWithPostgres('communication_channels encryption migration, at-rest stora
       await writeEm.persist([conv, orgMsg, nullOrgMsg, link]).flush()
 
       // 1) Raw SQL confirms ciphertext at rest, plaintext channel_metadata, keyed v2: hash
-      const [rawConv] = await orm.em.getConnection().execute<Array<{ subject: string }>>(
-        `select subject from external_conversations where id = ?`,
+      const [rawConv] = await orm.em.getConnection().execute<Array<{ subject: string; updated_at: Date }>>(
+        `select subject, updated_at from external_conversations where id = ?`,
         [conv.id],
       )
       expect(isEncryptedPayloadShape(rawConv.subject)).toBe(true)
       expect(rawConv.subject).not.toContain('Confidential')
+
+      // Partial-loaded assignment update must not touch or re-encrypt subject ciphertext
+      const assignEm = orm.em.fork()
+      const partialConv = await findOneWithDecryption(
+        assignEm,
+        ExternalConversation,
+        { id: conv.id, tenantId, organizationId: orgId },
+        { fields: ['id', 'assignedUserId', 'tenantId', 'organizationId', 'updatedAt'], refresh: true },
+        { tenantId, organizationId: orgId, encryptionService },
+      )
+      expect(partialConv).toBeDefined()
+      const assignedUserId = randomUUID()
+      partialConv!.assignedUserId = assignedUserId
+      await assignEm.flush()
+      const [rawConvAfterAssign] = await orm.em.getConnection().execute<
+        Array<{ subject: string; assigned_user_id: string | null; updated_at: Date }>
+      >(
+        `select subject, assigned_user_id, updated_at from external_conversations where id = ?`,
+        [conv.id],
+      )
+      expect(rawConvAfterAssign.assigned_user_id).toBe(assignedUserId)
+      expect(rawConvAfterAssign.subject).toBe(rawConv.subject)
+      expect(new Date(rawConvAfterAssign.updated_at).getTime()).toBeGreaterThanOrEqual(
+        new Date(rawConv.updated_at).getTime(),
+      )
 
       const [rawMsg] = await orm.em.getConnection().execute<
         Array<{ sender_identifier: string; sender_display_name: string; sender_identifier_hash: string }>
