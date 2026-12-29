@@ -125,6 +125,9 @@ function buildSecurityHeaders({ allowLoopbackFraming, extraFrameAncestorOrigins 
 
 const nextConfig: NextConfig & { agentRules?: boolean } = {
   distDir: '.mercato/next',
+  // Disable the built-in Next.js image optimizer (`/_next/image`) so public
+  // uploads served from local API routes cannot reach Next.js image decoders.
+  images: { unoptimized: true },
   // `yarn ci` (scripts/ci.mjs) runs `tsc` in its typecheck step and sets this
   // flag for its build step only: Next's in-build type check would re-run it
   // while the compiled graph is still in memory, which OOMs a 7 GB CI runner.

@@ -109,6 +109,9 @@ function buildSecurityHeaders({ allowLoopbackFraming, extraFrameAncestorOrigins 
 
 const nextConfig: NextConfig & { agentRules?: boolean } = {
   distDir: '.mercato/next',
+  // Disable the built-in Next.js image optimizer (`/_next/image`) so public
+  // uploads served from local API routes cannot reach Next.js image decoders.
+  images: { unoptimized: true },
   // Next 16.3+ has `next dev` auto-generate AGENTS.md/CLAUDE.md pointing agents
   // at node_modules/next/dist/docs. This repo owns its own agent-instruction
   // chain with a ratcheted byte budget (yarn agents:check-budget), so the
