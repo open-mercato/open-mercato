@@ -190,7 +190,7 @@ export function ActionCard({
           <CheckCircle className="h-5 w-5 text-status-success-icon flex-shrink-0" />
           <span className="text-sm font-medium">{label}</span>
         </div>
-        <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {renderDescription('text-muted-foreground')}
         {action.executionError && (
           <div className="mt-2 space-y-2">
             <p className="text-xs text-status-warning-text">{executionMessage(action.executionError)}</p>
@@ -218,7 +218,7 @@ export function ActionCard({
           <span className="text-sm font-medium line-through">{label}</span>
           <span className="text-xs text-muted-foreground">{t('inbox_ops.status.rejected', 'Rejected')}</span>
         </div>
-        <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {renderDescription('text-muted-foreground')}
       </div>
     )
   }
@@ -294,7 +294,7 @@ export function ActionCard({
           <span className="text-sm font-medium">{label}</span>
           <span className="text-xs text-muted-foreground">{statusLabel}</span>
         </div>
-        <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {renderDescription('text-muted-foreground')}
         {external && (
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onEdit(action)}>
             {t('inbox_ops.action.resume', 'Resume review')}
@@ -312,7 +312,7 @@ export function ActionCard({
   const hasNameIssue = hasContactNameIssue(action)
 
   return (
-    <div className="border rounded-lg p-3 md:p-4">
+    <div className="border rounded-lg p-3 md:p-4 bg-card">
       <div className="flex items-center gap-2 mb-2">
         <Icon className="h-5 w-5 text-primary flex-shrink-0" />
         <span className="text-sm font-medium">{label}</span>

@@ -41,7 +41,7 @@ test('TC-INBOX-022: proposal page shows structured action payloads, addresses, m
       id: actionIds[0],
       sortOrder: 0,
       actionType: 'update_order',
-      description: 'Add a thank-you note to order ORD-022',
+      description: 'Add a thank-you note to the order',
       payload: {
         orderNumber: 'ORD-022',
         quantityChanges: [
@@ -205,7 +205,7 @@ test('TC-INBOX-022: proposal page shows structured action payloads, addresses, m
       await expect(page.getByText('Changes to apply').first()).toBeVisible()
 
       // update_order payload values visible; model oldQuantity & oldDate hidden
-      await expect(page.getByText('ORD-022')).toBeVisible()
+      await expect(page.getByText('ORD-022', { exact: true })).toBeVisible()
       await expect(page.getByText('Precision Valve 022')).toBeVisible()
       await expect(page.getByText('500', { exact: true })).toBeVisible()
       await expect(page.getByText('2026-09-20')).toBeVisible()

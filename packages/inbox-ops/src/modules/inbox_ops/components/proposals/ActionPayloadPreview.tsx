@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
+import { cn } from '@open-mercato/shared/lib/utils'
 import {
   Table,
   TableBody,
@@ -71,7 +72,7 @@ function PreviewField({
   return (
     <div className="flex flex-wrap gap-1 [overflow-wrap:anywhere]">
       <span className="text-muted-foreground">{label}:</span>
-      <span className={`${multiline ? 'whitespace-pre-wrap break-words' : 'break-words'} ${mono ? 'font-mono' : ''} text-foreground`}>
+      <span className={cn(multiline ? 'whitespace-pre-wrap break-words' : 'break-words', mono && 'font-mono', 'text-foreground')}>
         {value}
       </span>
     </div>
