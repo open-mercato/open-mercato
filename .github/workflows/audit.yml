@@ -61,6 +61,7 @@ jobs:
       matrix:
         branch:
           - main
+          - release/v0.11.x
           - release/v0.10.x
           - release/v0.9.x
     steps:
