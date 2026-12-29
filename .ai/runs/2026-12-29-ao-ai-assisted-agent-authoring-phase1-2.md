@@ -42,12 +42,12 @@ Implement Phase 1 (additive OSS seams in `@open-mercato/ai-assistant` and `@open
 
 ### Phase 1: OSS Seams (Launcher Visibility, Conversation Context, Budget-Abort Alert & Docs)
 
-- [ ] 1.1 Add `showInLauncher` and `conversationId` to `ai-agent-definition.ts`
-- [ ] 1.2 Thread `conversationId` in `agent-runtime.ts` and `McpToolContext.sessionId` in `agent-tools.ts`
-- [ ] 1.3 Serialize `showInLauncher` in `GET /api/ai_assistant/ai/agents`
-- [ ] 1.4 Update `AiAssistantLauncher.tsx` for `pickerAgents` filtering and deep-link preservation
-- [ ] 1.5 Add budget-abort warning alert, `onNewConversation`, and 5-locale i18n keys in `useAiChat.ts` / `AiChat.tsx`
-- [ ] 1.6 Update AI docs, add compatibility record, and add Phase 1 unit tests
+- [x] 1.1 Add `showInLauncher` and `conversationId` to `ai-agent-definition.ts` — 86205101201
+- [x] 1.2 Thread `conversationId` in `agent-runtime.ts` and `McpToolContext.sessionId` in `agent-tools.ts` — 86205101201
+- [x] 1.3 Serialize `showInLauncher` in `GET /api/ai_assistant/ai/agents` — 86205101201
+- [x] 1.4 Update `AiAssistantLauncher.tsx` for `pickerAgents` filtering and deep-link preservation — 86205101201
+- [x] 1.5 Add budget-abort warning alert, `onNewConversation`, and 5-locale i18n keys in `useAiChat.ts` / `AiChat.tsx` — 86205101201
+- [x] 1.6 Update AI docs, add compatibility record, and add Phase 1 unit tests — 86205101201
 
 ### Phase 2: Shared Schema/Catalog Helpers, Patch Tools & Built-In `agent_orchestrator.author`
 
