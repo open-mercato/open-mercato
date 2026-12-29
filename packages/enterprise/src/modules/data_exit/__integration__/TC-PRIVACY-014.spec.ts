@@ -301,6 +301,9 @@ test('TC-PRIVACY-014: uncovered fixture app module is reported under notCovered 
       const container = createContainer()
       container.register({
         em: asValue(activeEm),
+        rbacService: asValue({
+          loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }),
+        }),
         moduleConfigService: asValue({ getRecord: async () => ({ value: twoPersonApproval }) }),
         authPrivacyHandler: asValue({
           findSubjects: async () => [{ kind: 'auth:user', id: subjectUser.id }],

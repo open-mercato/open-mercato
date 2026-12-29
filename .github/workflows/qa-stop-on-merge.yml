@@ -1,7 +1,11 @@
 name: Stop QA slot on merge
 
+# pull_request_target runs this file from the default branch, whatever the PR's base branch, so
+# a pull request cannot change the steps that read the Dokploy key, and the dokploy-qa
+# environment can allow only `main`. No job checks out or executes pull request code.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target
 on:
-  pull_request:
+  pull_request_target:
     types: [closed]
 
 permissions:
@@ -10,9 +14,11 @@ permissions:
   issues: read
 
 jobs:
-  stop-qa:
-    if: ${{ github.event.action == 'closed' }}
+  detect-slot:
+    if: ${{ !github.event.repository.fork }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    outputs:
+      slot: ${{ steps.slot.outputs.slot }}
 
     steps:
       - name: Detect QA slot label
@@ -44,46 +50,59 @@ jobs:
         if: ${{ steps.slot.outputs.slot == '' }}
         run: echo "No qa:qa1/qa:qa2/qa:qa3/qa:qa4 label -> nothing to stop."
 
+  stop-qa:
+    needs: detect-slot
+    if: ${{ needs.detect-slot.outputs.slot != '' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: dokploy-qa
+
+    steps:
       - name: Resolve Dokploy applicationId
-        if: ${{ steps.slot.outputs.slot != '' }}
         id: app
         shell: bash
+        env:
+          SLOT: ${{ needs.detect-slot.outputs.slot }}
+          QA1_APP_ID: ${{ vars.DOKPLOY_APP_ID_QA1 }}
+          QA2_APP_ID: ${{ vars.DOKPLOY_APP_ID_QA2 }}
+          QA3_APP_ID: ${{ vars.DOKPLOY_APP_ID_QA3 }}
+          QA4_APP_ID: ${{ vars.DOKPLOY_APP_ID_QA4 }}
         run: |
           set -euo pipefail
-          case "${{ steps.slot.outputs.slot }}" in
+          case "$SLOT" in
             qa1)
-              APP_ID="${{ vars.DOKPLOY_APP_ID_QA1 }}"
+              APP_ID="$QA1_APP_ID"
               ;;
             qa2)
-              APP_ID="${{ vars.DOKPLOY_APP_ID_QA2 }}"
+              APP_ID="$QA2_APP_ID"
               ;;
             qa3)
-              APP_ID="${{ vars.DOKPLOY_APP_ID_QA3 }}"
+              APP_ID="$QA3_APP_ID"
               ;;
             qa4)
-              APP_ID="${{ vars.DOKPLOY_APP_ID_QA4 }}"
+              APP_ID="$QA4_APP_ID"
               ;;
             *)
-              echo "Unknown slot: ${{ steps.slot.outputs.slot }}" >&2
+              echo "Unknown slot: $SLOT" >&2
               exit 1
               ;;
           esac
 
           if [[ -z "$APP_ID" ]]; then
-            echo "Missing Dokploy app id for slot=${{ steps.slot.outputs.slot }}" >&2
+            echo "Missing Dokploy app id for slot=$SLOT" >&2
             exit 1
           fi
 
           echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
 
       - name: Get expected image from PR comments
-        if: ${{ steps.slot.outputs.slot != '' }}
         id: expected
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          SLOT: ${{ needs.detect-slot.outputs.slot }}
         with:
           script: |
             const pr = context.payload.pull_request.number;
-            const slot = "${{ steps.slot.outputs.slot }}";
+            const slot = process.env.SLOT;
             const markerPrefix = `<!-- dokploy-qa slot=${slot} image=`;
             const markerSuffix = ` -->`;
 
@@ -94,7 +113,11 @@ jobs:
               per_page: 100,
             });
 
+            // Anyone can comment, so trust only markers posted by qa-deploy.yml with GITHUB_TOKEN.
             for (let i = comments.length - 1; i >= 0; i--) {
+              const author = comments[i].user;
+              if (author?.login !== "github-actions[bot]" || author?.type !== "Bot") continue;
+
               const body = comments[i].body || "";
               const start = body.indexOf(markerPrefix);
               if (start === -1) continue;
@@ -114,7 +137,6 @@ jobs:
             core.setFailed(`No dokploy-qa marker found for slot=${slot} in PR comments. Refusing to stop.`);
 
       - name: Get current Dokploy application config and compare dockerImage
-        if: ${{ steps.slot.outputs.slot != '' }}
         id: current
         shell: bash
         env:
@@ -155,7 +177,7 @@ jobs:
           APP_ID: ${{ steps.app.outputs.app_id }}
         run: |
           set -euo pipefail
-          curl -fsS -X POST "${DOKPLOY_URL}/api/application.stop" \
+          curl -fsS -o /dev/null -X POST "${DOKPLOY_URL}/api/application.stop" \
             -H "x-api-key: ${DOKPLOY_API_KEY}" \
             -H "Content-Type: application/json" \
             -d "{\"applicationId\":\"${APP_ID}\"}"

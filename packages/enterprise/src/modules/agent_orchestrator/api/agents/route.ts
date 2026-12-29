@@ -2,11 +2,11 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveRequestOrganizationId } from '../../lib/requestOrganization'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { listAgentEntries, ensureAgentsLoaded } from '../../lib/sdk/defineAgent'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { listStaticAgents, resolveAgentRegistry } from '../../lib/sdk/agentRegistry'
 import { resolveAgentDefinitionSource } from '../../lib/sdk/agentDefinitionSource'
 import { resolveAgentOutcomeJsonSchema } from '../../lib/sdk/agentOutcomeContract'
 import { getAgentPresentationMaps } from '../../lib/settings/agentSettings'
@@ -41,7 +41,7 @@ const agentItemSchema = z.object({
   // the agent declared no narrowing (it may propose anything in the catalogue);
   // an empty array means nothing survived the intersection.
   allowedActions: z.array(z.string()).nullable(),
-  runtime: z.enum(['native', 'opencode', 'external']),
+  runtime: z.enum(['native', 'external']),
   /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
   externalRunner: z.string().nullable(),
   // Where the agent is authored (`file` = an agents/<id>/ directory), independent
@@ -49,6 +49,7 @@ const agentItemSchema = z.object({
   source: z.enum(['code', 'file']),
   tools: z.array(z.string()),
   skills: z.array(z.string()),
+  acceptedMediaTypes: z.array(z.enum(['image', 'pdf', 'file'])),
   // Declared invoke features — returned to agents.manage holders only; feature
   // names are never echoed to other callers.
   requiredFeatures: z.array(z.string()).optional(),
@@ -94,23 +95,31 @@ const errorSchema = z.object({ error: z.string() })
 
 const AGENTS_MANAGE_FEATURE = 'agent_orchestrator.agents.manage'
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  await ensureAgentsLoaded()
+type HandlerContext = { auth?: AuthContext | null }
 
-  // Per-tenant presentation overrides. Best-effort: a missing scope or a settings
-  // read failure must not break the registry listing — agents still render with
-  // their initials fallback and no tags.
+export async function GET(req: Request, ctx: HandlerContext = {}) {
+  const auth = ctx.auth ?? null
+  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // Resolve container and organization scope once per request and reuse for
+  // presentation overrides, scoped registry listing, ACL, and principal state.
+  let container: Awaited<ReturnType<typeof createRequestContainer>> | null = null
+  let scope: Awaited<ReturnType<typeof resolveOrganizationScopeForRequest>> | null = null
+  let selectedOrganizationId: string | null = null
   let iconByAgent = new Map<string, string>()
   let tagsByAgent = new Map<string, string[]>()
   if (auth.tenantId) {
+    container = await createRequestContainer()
+    scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    selectedOrganizationId = scope?.selectedId ?? null
+    // Per-tenant presentation overrides. Best-effort: a missing scope or a
+    // settings read failure must not break the registry listing — agents still
+    // render with their initials fallback and no tags.
     try {
-      const container = await createRequestContainer()
-      const organizationId = await resolveRequestOrganizationId({ req, auth, container })
-      if (organizationId) {
+      const presentationOrgId = scope ? (resolveSingleOrganizationIdOrDeny(scope, auth) ?? null) : null
+      if (presentationOrgId) {
         const em = (container.resolve('em') as EntityManager).fork()
-        const maps = await getAgentPresentationMaps(em, { tenantId: auth.tenantId, organizationId })
+        const maps = await getAgentPresentationMaps(em, { tenantId: auth.tenantId, organizationId: presentationOrgId })
         iconByAgent = maps.icons
         tagsByAgent = maps.tags
       }
@@ -120,22 +129,31 @@ export async function GET(req: Request) {
     }
   }
 
-  const entries = listAgentEntries()
+  const entries =
+    auth.tenantId && selectedOrganizationId && container
+      ? await resolveAgentRegistry(container).list({
+          tenantId: auth.tenantId,
+          organizationId: selectedOrganizationId,
+        })
+      : await listStaticAgents()
   const needsAcl = entries.some((entry) => (entry.requiredFeatures ?? []).length > 0 || Boolean(entry.principal))
   let acl: InvokerAcl | null = null
   let isManager = false
   let principalStates: Map<string, AgentPrincipalState> | null = null
   if (needsAcl) {
-    const container = await createRequestContainer()
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = scope?.selectedId ?? null
-    acl = await loadInvokerAcl(container, invokerFromAuth(auth), {
+    const aclContainer = container ?? (await createRequestContainer())
+    let organizationId = selectedOrganizationId
+    if (!scope && !auth.tenantId) {
+      const aclScope = await resolveOrganizationScopeForRequest({ container: aclContainer, auth, request: req })
+      organizationId = aclScope?.selectedId ?? null
+    }
+    acl = await loadInvokerAcl(aclContainer, invokerFromAuth(auth), {
       tenantId: auth.tenantId ?? null,
       organizationId,
     })
     isManager = authorizeFeatures([AGENTS_MANAGE_FEATURE], { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin })
     if (isManager) {
-      const em = (container.resolve('em') as EntityManager).fork()
+      const em = (aclContainer.resolve('em') as EntityManager).fork()
       principalStates = await loadAgentPrincipalStates(
         em,
         { tenantId: auth.tenantId ?? null, organizationId },
@@ -158,6 +176,7 @@ export async function GET(req: Request) {
       source: resolveAgentDefinitionSource(entry),
       tools: entry.tools,
       skills: entry.skills,
+      acceptedMediaTypes: entry.acceptedMediaTypes ? [...entry.acceptedMediaTypes] : [],
       ...(isManager ? { requiredFeatures: entry.requiredFeatures ? [...entry.requiredFeatures] : [] } : {}),
       ...(principalStates ? { principal: summarizeAgentPrincipal(entry, principalStates.get(entry.id)) } : {}),
       invocable,

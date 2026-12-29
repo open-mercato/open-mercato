@@ -14,6 +14,7 @@
  */
 
 import { parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { readProcessOutcome, type ProcessOutcome } from '../lib/tasks/outcome'
 import { shortCaseId } from './subjectRef'
 
 /** Mirrors `ProcessInstanceStatus` (spec §Data Models → status derivation). */
@@ -66,6 +67,8 @@ export type ProcessProjection = {
   waitingSince: string | null
   openedAt: string | null
   lastActivityAt: string | null
+  outcome?: ProcessOutcome | null
+  outcomeHref?: string | null
 }
 
 /** Maps a process status → state-pill tone (shared by the list + detail). */
@@ -113,6 +116,8 @@ export type ProcessListRow = {
   subjectValueMinor: number | null
   subjectCurrency?: string | null
   subjectFraud: boolean
+  outcome: ProcessOutcome | null
+  outcomeHref: string | null
 }
 
 /** One stepper stage — labels come from the workflow definition. */
@@ -454,6 +459,8 @@ export function buildSampleProcessList(): ProcessListRow[] {
       openedAt: isoAgo(2 * DAY_MS + 4 * HOUR_MS),
       subjectValueMinor: 1840000,
       subjectFraud: false,
+      outcome: null,
+      outcomeHref: null,
     },
     {
       id: 'CASE-2026-04211',
@@ -468,6 +475,8 @@ export function buildSampleProcessList(): ProcessListRow[] {
       openedAt: isoAgo(1 * DAY_MS + 9 * HOUR_MS),
       subjectValueMinor: 4200000,
       subjectFraud: true,
+      outcome: null,
+      outcomeHref: null,
     },
     {
       id: 'CASE-2026-04188',
@@ -482,6 +491,8 @@ export function buildSampleProcessList(): ProcessListRow[] {
       openedAt: isoAgo(5 * HOUR_MS),
       subjectValueMinor: 890000,
       subjectFraud: false,
+      outcome: null,
+      outcomeHref: null,
     },
     {
       id: 'CASE-2026-04172',
@@ -496,6 +507,8 @@ export function buildSampleProcessList(): ProcessListRow[] {
       openedAt: isoAgo(3 * HOUR_MS),
       subjectValueMinor: 123000,
       subjectFraud: false,
+      outcome: null,
+      outcomeHref: null,
     },
     {
       id: 'CASE-2026-04155',
@@ -510,6 +523,8 @@ export function buildSampleProcessList(): ProcessListRow[] {
       openedAt: isoAgo(1 * DAY_MS + 6 * HOUR_MS),
       subjectValueMinor: 6750000,
       subjectFraud: false,
+      outcome: null,
+      outcomeHref: null,
     },
     {
       id: 'CASE-2026-04140',
@@ -524,6 +539,8 @@ export function buildSampleProcessList(): ProcessListRow[] {
       openedAt: isoAgo(2 * HOUR_MS),
       subjectValueMinor: 520000,
       subjectFraud: false,
+      outcome: null,
+      outcomeHref: null,
     },
   ]
 }
@@ -620,6 +637,8 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
     waitingSince: str(item.waiting_since) ?? str(item.waitingSince),
     openedAt: str(item.opened_at) ?? str(item.openedAt),
     lastActivityAt: str(item.last_activity_at) ?? str(item.lastActivityAt),
+    outcome: readProcessOutcome(item),
+    outcomeHref: str(item.outcome_href) ?? str(item.outcomeHref),
   }
 }
 
@@ -644,5 +663,7 @@ export function mapProcessListRow(item: Record<string, unknown>): ProcessListRow
     subjectValueMinor: projection.subjectValueMinor,
     subjectCurrency: projection.subjectCurrency ?? null,
     subjectFraud: projection.subjectFraud ?? false,
+    outcome: projection.outcome ?? null,
+    outcomeHref: projection.outcomeHref ?? null,
   }
 }
