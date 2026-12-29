@@ -25,7 +25,7 @@ import {
 import { extractProposalPayloadSchema, validateOutcomeSchemaClient } from './schemaValidation'
 import type { AuthoringConfirmKind } from './AuthoringConfirmDialog'
 
-const EMPTY_CATALOG: AuthoringCatalogDto = { tools: [], skills: [], allowedActions: [], providers: [] }
+const EMPTY_CATALOG: AuthoringCatalogDto = { tools: [], skills: [], allowedActions: [], providers: [], resolvedDefault: null }
 
 export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: string) {
   const t = useT()

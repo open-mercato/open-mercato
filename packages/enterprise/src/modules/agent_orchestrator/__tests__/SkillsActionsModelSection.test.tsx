@@ -1,0 +1,115 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import * as React from 'react'
+import { screen } from '@testing-library/react'
+import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import en from '../i18n/en.json'
+import { SkillsActionsModelSection } from '../components/authoring/SkillsActionsModelSection'
+import { initialCreateForm, type AuthoringCatalogDto } from '../components/authoring/types'
+
+const dict = en as Record<string, string>
+
+const baseCatalog: AuthoringCatalogDto = {
+  tools: [],
+  skills: [],
+  allowedActions: [],
+  providers: [
+    {
+      id: 'openai',
+      label: 'OpenAI',
+      defaultModel: 'gpt-5-mini',
+      models: [
+        { id: 'gpt-5-mini', label: 'GPT-5 Mini' },
+        { id: 'gpt-4o-mini', label: 'GPT-4o Mini' },
+      ],
+    },
+    {
+      id: 'anthropic',
+      label: 'Anthropic',
+      defaultModel: 'claude-sonnet-4-6',
+      models: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' }],
+    },
+  ],
+  resolvedDefault: {
+    providerId: 'openai',
+    modelId: 'gpt-4o-mini',
+    source: 'tenant_override',
+  },
+}
+
+describe('SkillsActionsModelSection provider/model defaults', () => {
+  it('uses neutral default labels and displays resolvedDefault when provider is unset', () => {
+    renderWithProviders(
+      <SkillsActionsModelSection
+        form={initialCreateForm()}
+        catalog={baseCatalog}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={jest.fn()}
+        onAllowedActionsChange={jest.fn()}
+      />,
+      { dict },
+    )
+
+    expect(screen.getByTestId('provider-select').textContent).toContain('Use default provider')
+    expect(screen.getByTestId('model-select').textContent).toContain('Use default model')
+    expect((screen.getByTestId('model-select') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('model-resolved-default').textContent).toBe(
+      'Currently resolves to: openai / gpt-4o-mini',
+    )
+  })
+
+  it('omits the resolved default helper when provider is unset and catalog.resolvedDefault is null', () => {
+    renderWithProviders(
+      <SkillsActionsModelSection
+        form={initialCreateForm()}
+        catalog={{ ...baseCatalog, resolvedDefault: null }}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={jest.fn()}
+        onAllowedActionsChange={jest.fn()}
+      />,
+      { dict },
+    )
+
+    expect(screen.queryByTestId('model-resolved-default')).toBeNull()
+  })
+
+  it('shows the selected provider default model when provider is chosen and model is unset', () => {
+    renderWithProviders(
+      <SkillsActionsModelSection
+        form={{ ...initialCreateForm(), defaultProvider: 'anthropic', defaultModel: null }}
+        catalog={baseCatalog}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={jest.fn()}
+        onAllowedActionsChange={jest.fn()}
+      />,
+      { dict },
+    )
+
+    expect((screen.getByTestId('model-select') as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByTestId('model-select').textContent).toContain('Use default model')
+    expect(screen.getByTestId('model-resolved-default').textContent).toBe(
+      'Currently resolves to: anthropic / claude-sonnet-4-6',
+    )
+  })
+
+  it('hides the resolved default helper when both provider and model are explicitly set', () => {
+    renderWithProviders(
+      <SkillsActionsModelSection
+        form={{ ...initialCreateForm(), defaultProvider: 'openai', defaultModel: 'gpt-4o-mini' }}
+        catalog={baseCatalog}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={jest.fn()}
+        onAllowedActionsChange={jest.fn()}
+      />,
+      { dict },
+    )
+
+    expect(screen.queryByTestId('model-resolved-default')).toBeNull()
+  })
+})

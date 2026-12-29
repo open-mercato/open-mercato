@@ -14,6 +14,7 @@ import {
   isProviderAllowedInEffective,
   isProviderModelAllowedInEffective,
   type EffectiveAllowlist,
+  type TenantAllowlistSnapshot,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-allowlist'
 import {
   isResourceLockEnabled,
@@ -294,6 +295,7 @@ export async function resolveEffectiveModelAllowlist(params: {
 }): Promise<{
   knownProviderIds: string[]
   effective: EffectiveAllowlist
+  tenantSnapshot: TenantAllowlistSnapshot | null
 }> {
   const knownProviderIds = llmProviderRegistry.list().map((provider) => provider.id)
   const repo = new AiTenantModelAllowlistRepository(params.em)
@@ -306,7 +308,7 @@ export async function resolveEffectiveModelAllowlist(params: {
     knownProviderIds,
     tenantSnapshot,
   )
-  return { knownProviderIds, effective }
+  return { knownProviderIds, effective, tenantSnapshot }
 }
 
 export async function assertModelAllowlist(params: {

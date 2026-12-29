@@ -8,6 +8,8 @@ import { loadAllModuleTools } from '@open-mercato/ai-assistant/modules/ai_assist
 import { getToolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
 import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
+import { AiAgentRuntimeOverrideRepository } from '@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiAgentRuntimeOverrideRepository'
+import { createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import {
   isProviderAllowedInEffective,
   isProviderModelAllowedInEffective,
@@ -185,18 +187,59 @@ export async function GET(req: Request, ctx: AgentDefHandlerContext = {}) {
       const filteredModels = baseModels.filter((m) =>
         isProviderModelAllowedInEffective(allowlistState.effective, provider.id, m.id),
       )
+      const defaultModel =
+        provider.defaultModel && filteredModels.some((m) => m.id === provider.defaultModel)
+          ? provider.defaultModel
+          : filteredModels[0]?.id ?? null
       return {
         id: provider.id,
         label: provider.name || provider.id,
+        defaultModel,
         models: filteredModels,
       }
     })
+
+  let resolvedDefault: {
+    providerId: string
+    modelId: string
+    source: string
+  } | null = null
+  try {
+    const overrideRepo = new AiAgentRuntimeOverrideRepository(em)
+    const overrideRow = await overrideRepo.getDefault({
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
+      agentId: null,
+    })
+    const tenantOverride = overrideRow
+      ? {
+          providerId: overrideRow.providerId ?? null,
+          modelId: overrideRow.modelId ?? null,
+          baseURL: overrideRow.baseUrl ?? null,
+        }
+      : undefined
+    const factory = createModelFactory(resolved.container)
+    const defaultResolution = factory.resolveModel({
+      moduleId: 'agent_orchestrator',
+      tenantAllowlist: allowlistState.tenantSnapshot,
+      tenantOverride,
+    })
+    resolvedDefault = {
+      providerId: defaultResolution.providerId,
+      modelId: defaultResolution.modelId,
+      source: defaultResolution.source,
+    }
+  } catch {
+    // Best-effort preview: unconfigured providers or unavailable runtime settings leave resolvedDefault null.
+    resolvedDefault = null
+  }
 
   return NextResponse.json({
     tools,
     skills,
     allowedActions,
     providers,
+    resolvedDefault,
   })
 }
 
@@ -240,9 +283,17 @@ export const openApi: OpenApiRouteDoc = {
               z.object({
                 id: z.string(),
                 label: z.string(),
+                defaultModel: z.string().nullable().optional(),
                 models: z.array(z.object({ id: z.string(), label: z.string() })),
               }),
             ),
+            resolvedDefault: z
+              .object({
+                providerId: z.string(),
+                modelId: z.string(),
+                source: z.string(),
+              })
+              .nullable(),
           }),
         },
       ],

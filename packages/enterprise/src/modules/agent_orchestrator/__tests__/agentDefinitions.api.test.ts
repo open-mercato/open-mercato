@@ -12,6 +12,10 @@ const mockLoadActionVocabulary = jest.fn(async () => ({
   available: true,
 }))
 const mockFindOneWithDecryption = jest.fn()
+const mockGetRuntimeOverrideDefault = jest.fn(async () => null)
+const mockResolveModel = jest.fn(() => {
+  throw new Error('No provider configured')
+})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
@@ -58,6 +62,18 @@ jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiT
   AiTenantModelAllowlistRepository: jest.fn().mockImplementation(() => ({
     getSnapshot: jest.fn(async () => null),
   })),
+}))
+
+jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiAgentRuntimeOverrideRepository', () => ({
+  AiAgentRuntimeOverrideRepository: jest.fn().mockImplementation(() => ({
+    getDefault: (...args: unknown[]) => mockGetRuntimeOverrideDefault(...args),
+  })),
+}))
+
+jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory', () => ({
+  createModelFactory: () => ({
+    resolveModel: (...args: unknown[]) => mockResolveModel(...args),
+  }),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -117,6 +133,10 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
     jest.clearAllMocks()
     mockToolsMap.clear()
     mockSkillsList.length = 0
+    mockGetRuntimeOverrideDefault.mockResolvedValue(null)
+    mockResolveModel.mockImplementation(() => {
+      throw new Error('No provider configured')
+    })
     delete process.env[OPTIMISTIC_LOCK_ENV_VAR]
     process.env.OM_AGENT_API_ENABLED = 'true'
     mockResolveOrganizationScopeForRequest.mockResolvedValue({
@@ -281,6 +301,7 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
       tools: Array<{ id: string }>
       skills: Array<{ id: string }>
       allowedActions: Array<{ id: string; risk: string | null }>
+      resolvedDefault: { providerId: string; modelId: string; source: string } | null
     }
     expect(body.tools.map((t) => t.id)).toEqual(['customers_search'])
     expect(body.skills.map((s) => s.id)).toEqual(['allowed.skill'])
@@ -290,6 +311,62 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
         expect.objectContaining({ id: 'SEND_EMAIL', kind: 'activity', risk: null }),
       ]),
     )
+    expect(body.resolvedDefault).toBeNull()
+  })
+
+  it('catalog returns resolvedDefault from runtime override and model factory when configured', async () => {
+    mockGetRuntimeOverrideDefault.mockResolvedValueOnce({
+      providerId: 'openai',
+      modelId: 'gpt-4o-mini',
+      baseUrl: null,
+    })
+    mockResolveModel.mockReturnValueOnce({
+      providerId: 'openai',
+      modelId: 'gpt-4o-mini',
+      source: 'tenant_override',
+    })
+
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (token: string) => {
+        if (token === 'em') return { fork: () => ({}) }
+        if (token === 'rbacService') {
+          return {
+            loadAcl: async () => ({
+              isSuperAdmin: true,
+              features: ['*'],
+            }),
+          }
+        }
+        return null
+      },
+    })
+
+    const res = await getCatalog(new Request('http://localhost/api/agent_orchestrator/agent-definitions/catalog'), {
+      auth: AUTH,
+    })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      resolvedDefault: { providerId: string; modelId: string; source: string } | null
+    }
+    expect(mockGetRuntimeOverrideDefault).toHaveBeenCalledWith({
+      tenantId: TENANT,
+      organizationId: ORG,
+      agentId: null,
+    })
+    expect(mockResolveModel).toHaveBeenCalledWith({
+      moduleId: 'agent_orchestrator',
+      tenantAllowlist: null,
+      tenantOverride: {
+        providerId: 'openai',
+        modelId: 'gpt-4o-mini',
+        baseURL: null,
+      },
+    })
+    expect(body.resolvedDefault).toEqual({
+      providerId: 'openai',
+      modelId: 'gpt-4o-mini',
+      source: 'tenant_override',
+    })
   })
 
   it('GET /agents omits sampleInput for source=ui and GET /agents/:id redacts instructions/sampleInput for non-authors only', async () => {

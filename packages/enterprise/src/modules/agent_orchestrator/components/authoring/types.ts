@@ -84,7 +84,14 @@ export interface CatalogAllowedActionItem {
 export interface CatalogProviderItem {
   id: string
   label: string
+  defaultModel?: string | null
   models: Array<{ id: string; label: string }>
+}
+
+export interface ResolvedModelDefaultDto {
+  providerId: string
+  modelId: string
+  source: string
 }
 
 export interface AuthoringCatalogDto {
@@ -92,6 +99,7 @@ export interface AuthoringCatalogDto {
   skills: CatalogSkillItem[]
   allowedActions: CatalogAllowedActionItem[]
   providers: CatalogProviderItem[]
+  resolvedDefault?: ResolvedModelDefaultDto | null
 }
 
 export type VisualFieldType = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object'

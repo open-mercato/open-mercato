@@ -11,7 +11,7 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { AgentDefinitionFormState, AuthoringCatalogDto } from './types'
 
-const TENANT_DEFAULT = '__tenant_default__'
+const DEFAULT_OPTION = '__default__'
 const MAX_SKILLS = 20
 const MAX_ALLOWED_ACTIONS = 50
 
@@ -48,8 +48,20 @@ export function SkillsActionsModelSection({
     [catalog.providers, form.defaultProvider],
   )
 
+  const resolvedDefaultPreview = React.useMemo(() => {
+    if (!form.defaultProvider) {
+      return catalog.resolvedDefault
+        ? { providerId: catalog.resolvedDefault.providerId, modelId: catalog.resolvedDefault.modelId }
+        : null
+    }
+    if (!form.defaultModel && activeProvider?.defaultModel) {
+      return { providerId: activeProvider.id, modelId: activeProvider.defaultModel }
+    }
+    return null
+  }, [form.defaultProvider, form.defaultModel, catalog.resolvedDefault, activeProvider])
+
   const handleProviderChange = (value: string) => {
-    const nextProvider = value === TENANT_DEFAULT ? null : value
+    const nextProvider = value === DEFAULT_OPTION ? null : value
     onChange('defaultProvider', nextProvider)
     if (!nextProvider) {
       onChange('defaultModel', null)
@@ -183,51 +195,61 @@ export function SkillsActionsModelSection({
         <h2 className="text-base font-semibold text-foreground">
           {t('agent_orchestrator.authoring.sections.modelAndSample', 'Model settings & sample input')}
         </h2>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label>{t('agent_orchestrator.authoring.fields.defaultProvider', 'Provider')}</Label>
-            <Select
-              value={form.defaultProvider ?? TENANT_DEFAULT}
-              disabled={disabled}
-              onValueChange={handleProviderChange}
-            >
-              <SelectTrigger data-testid="provider-select">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={TENANT_DEFAULT}>
-                  {t('agent_orchestrator.authoring.model.useTenantDefault', 'Use tenant default')}
-                </SelectItem>
-                {catalog.providers.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.label}
+        <div className="space-y-2">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>{t('agent_orchestrator.authoring.fields.defaultProvider', 'Provider')}</Label>
+              <Select
+                value={form.defaultProvider ?? DEFAULT_OPTION}
+                disabled={disabled}
+                onValueChange={handleProviderChange}
+              >
+                <SelectTrigger data-testid="provider-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={DEFAULT_OPTION}>
+                    {t('agent_orchestrator.authoring.model.useDefaultProvider', 'Use default provider')}
                   </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5">
-            <Label>{t('agent_orchestrator.authoring.fields.defaultModel', 'Model')}</Label>
-            <Select
-              value={form.defaultModel ?? TENANT_DEFAULT}
-              disabled={disabled || !form.defaultProvider}
-              onValueChange={(v) => onChange('defaultModel', v === TENANT_DEFAULT ? null : v)}
-            >
-              <SelectTrigger data-testid="model-select">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={TENANT_DEFAULT}>
-                  {t('agent_orchestrator.authoring.model.useProviderDefault', 'Use provider default')}
-                </SelectItem>
-                {(activeProvider?.models ?? []).map((m) => (
-                  <SelectItem key={m.id} value={m.id}>
-                    {m.label}
+                  {catalog.providers.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t('agent_orchestrator.authoring.fields.defaultModel', 'Model')}</Label>
+              <Select
+                value={form.defaultModel ?? DEFAULT_OPTION}
+                disabled={disabled || !form.defaultProvider}
+                onValueChange={(v) => onChange('defaultModel', v === DEFAULT_OPTION ? null : v)}
+              >
+                <SelectTrigger data-testid="model-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={DEFAULT_OPTION}>
+                    {t('agent_orchestrator.authoring.model.useDefaultModel', 'Use default model')}
                   </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+                  {(activeProvider?.models ?? []).map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {m.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
+          {resolvedDefaultPreview ? (
+            <p className="text-xs text-muted-foreground" data-testid="model-resolved-default">
+              {t('agent_orchestrator.authoring.model.currentlyResolvesTo', 'Currently resolves to: {provider} / {model}', {
+                provider: resolvedDefaultPreview.providerId,
+                model: resolvedDefaultPreview.modelId,
+              })}
+            </p>
+          ) : null}
         </div>
 
         <div className="grid gap-4 sm:grid-cols-3">
