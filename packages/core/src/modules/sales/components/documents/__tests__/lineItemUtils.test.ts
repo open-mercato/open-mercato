@@ -11,9 +11,15 @@ import {
   resolveMoneyDecimalPlaces,
   roundAutoFilledAmount,
   roundMoney,
+  selectSuggestedUnitCodes,
   toExactAmount,
   translateLineItemServerError,
 } from '../lineItemUtils'
+import deSalesMessages from '../../../i18n/de.json'
+import enSalesMessages from '../../../i18n/en.json'
+import esSalesMessages from '../../../i18n/es.json'
+import koSalesMessages from '../../../i18n/ko.json'
+import plSalesMessages from '../../../i18n/pl.json'
 
 describe('translateLineItemServerError', () => {
   it.each([
@@ -36,6 +42,69 @@ describe('translateLineItemServerError', () => {
     expect(translateLineItemServerError('Something went wrong.', t)).toBe(
       'Something went wrong.',
     )
+  })
+
+  it('hints available unit codes for uom.unit_not_found when provided', () => {
+    const t = (
+      key: string,
+      fallback?: string,
+      params?: Record<string, string | number>,
+    ) => {
+      const template = `${key}:${fallback ?? ''}`
+      return params
+        ? Object.entries(params).reduce(
+            (acc, [name, value]) => acc.replace(`{{${name}}}`, String(value)),
+            template,
+          )
+        : template
+    }
+
+    const result = translateLineItemServerError('uom.unit_not_found', t, {
+      availableUnits: ['box', 'kg', 'pc', 'hour', 'm', 'l', 'pallet', 'PC'],
+    })
+
+    expect(result).toContain('sales.documents.items.errors.uom.unitNotFoundWithAvailable:')
+    expect(result).toContain('pc, kg, m, l, hour, box')
+    expect(result).not.toContain('pallet')
+  })
+
+  it('falls back to unitNotFound copy when availableUnits has no usable codes', () => {
+    const t = (key: string, fallback?: string) => `${key}:${fallback ?? ''}`
+
+    const result = translateLineItemServerError('uom.unit_not_found', t, {
+      availableUnits: [' ', null, undefined],
+    })
+
+    expect(result).toContain('sales.documents.items.errors.uom.unitNotFound:')
+    expect(result).toContain('pc')
+  })
+})
+
+describe('selectSuggestedUnitCodes', () => {
+  it('prioritizes canonical common units, deduplicates, and caps output', () => {
+    expect(
+      selectSuggestedUnitCodes(['set', 'pallet', 'kg', 'PC', 'pc', 'm', 'l', 'hour', 'box']),
+    ).toEqual(['PC', 'kg', 'm', 'l', 'hour', 'box'])
+  })
+
+  it('sorts custom-only unit codes alphabetically when canonical units are absent', () => {
+    expect(selectSuggestedUnitCodes(['tray', 'crate', 'bag'])).toEqual(['bag', 'crate', 'tray'])
+  })
+})
+
+describe('sales custom-line unit placeholder and error locales (#10677)', () => {
+  it.each([
+    ['en', enSalesMessages],
+    ['pl', plSalesMessages],
+    ['de', deSalesMessages],
+    ['es', esSalesMessages],
+    ['ko', koSalesMessages],
+  ] as const)('locale %s uses canonical pc placeholder and hints accepted units', (_locale, messages) => {
+    expect(messages['sales.documents.items.quantityUnitPlaceholder']).toContain('pc')
+    expect(messages['sales.documents.items.quantityUnitPlaceholder']).not.toMatch(/szt\.|Stk\.|\bud\b/i)
+    expect(messages['sales.documents.items.quantityUnitPlaceholderExample']).toContain('{{unit}}')
+    expect(messages['sales.documents.items.errors.uom.unitNotFound']).toContain('pc')
+    expect(messages['sales.documents.items.errors.uom.unitNotFoundWithAvailable']).toContain('{{units}}')
   })
 })
 
