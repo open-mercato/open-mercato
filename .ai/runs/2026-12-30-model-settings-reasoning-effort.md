@@ -40,6 +40,8 @@ Add first-class, provider-agnostic `reasoningEffort` (`'none' | 'low' | 'medium'
 
 ## Progress
 
+PR: #14896
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared Call Contract & Provider Translation
@@ -60,5 +62,5 @@ Add first-class, provider-agnostic `reasoningEffort` (`'none' | 'low' | 'medium'
 
 ### Phase 4: Validation & Review
 
-- [ ] 4.1 Run validation gate across affected packages and app
-- [ ] 4.2 Finalize PR metadata and run `om-auto-review-pr` autofix pass
+- [x] 4.1 Run validation gate across affected packages and app — e1529b09bf4
+- [x] 4.2 Finalize PR metadata and run `om-auto-review-pr` autofix pass — e1529b09bf4
