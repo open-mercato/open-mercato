@@ -2,6 +2,7 @@
 import { createContext, useContext, useMemo, type PropsWithChildren } from 'react'
 import type { Locale } from './config'
 import { getSupportedLocales } from './locale-set'
+import { formatMessage } from './format'
 
 export type Dict = Record<string, string>
 
@@ -42,19 +43,6 @@ function getI18nContext() {
 
 const I18nContext = getI18nContext()
 
-function format(template: string, params?: TranslateParams) {
-  if (!params) return template
-  return template.replace(/\{\{(\w+)\}\}|\{(\w+)\}/g, (_, doubleKey, singleKey) => {
-    const key = doubleKey ?? singleKey
-    if (!key) return _
-    const value = params[key]
-    if (value === undefined) {
-      return doubleKey ? `{{${key}}}` : `{${key}}`
-    }
-    return String(value)
-  })
-}
-
 export function I18nProvider({ children, locale, dict, localeLocked, supportedLocales }: PropsWithChildren<{ locale: Locale; dict: Dict; localeLocked?: boolean; supportedLocales?: readonly Locale[] }>) {
   // A nested provider (the backend layout mounts one inside the root layout's)
   // shadows the whole subtree, so a prop it does not pass would otherwise be
@@ -81,7 +69,7 @@ export function I18nProvider({ children, locale, dict, localeLocked, supportedLo
       }
 
       const template = dict[key] ?? fallback ?? key
-      return format(template, resolvedParams)
+      return formatMessage(template, resolvedParams)
     },
   }), [locale, dict, localeLocked, supportedLocales, outer])
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>

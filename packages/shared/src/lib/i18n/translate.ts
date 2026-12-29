@@ -1,17 +1,7 @@
 import type { Dict, TranslateFn, TranslateParams } from './context'
+import { formatMessage } from './format'
 
 export type TranslateWithFallbackFn = (key: string, fallback?: string, params?: TranslateParams) => string
-
-function format(template: string, params?: TranslateParams) {
-  if (!params) return template
-  return template.replace(/\{\{(\w+)\}\}|\{(\w+)\}/g, (match, doubleKey, singleKey) => {
-    const key = doubleKey ?? singleKey
-    if (!key) return match
-    const value = params[key]
-    if (value === undefined) return match
-    return String(value)
-  })
-}
 
 export function createTranslator(dict: Dict): TranslateFn {
   const translator = ((key: string, fallbackOrParams?: string | TranslateParams, params?: TranslateParams) => {
@@ -26,7 +16,7 @@ export function createTranslator(dict: Dict): TranslateFn {
     }
 
     const template = dict[key] ?? fallback ?? key
-    return format(template, resolvedParams)
+    return formatMessage(template, resolvedParams)
   }) as TranslateFn
 
   return translator
@@ -41,7 +31,7 @@ export function translateWithFallback(
   const value = params ? t(key, params) : t(key)
   if (value !== key) return value
   if (fallback === undefined) return key
-  return format(fallback, params)
+  return formatMessage(fallback, params)
 }
 
 export function createTranslatorWithFallback(translate: TranslateFn): TranslateWithFallbackFn {

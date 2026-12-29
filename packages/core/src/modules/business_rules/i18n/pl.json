@@ -1,5 +1,5 @@
 {
-  "businessRules.notifications.rule.executionFailed.body": "Reguła \"{ruleName}\" nie powiodła się{entityType, select, other { na {entityType}}: {errorMessage}",
+  "businessRules.notifications.rule.executionFailed.body": "Reguła \"{ruleName}\" nie powiodła się{entityType, select, other { na {entityType}}}: {errorMessage}",
   "businessRules.notifications.rule.executionFailed.title": "Reguła Biznesowa Nie Powiodła Się",
   "business_rules.actions.create": "Utwórz Regułę",
   "business_rules.actions.toggleEnabled": "Kliknij, aby przełączyć włączone/wyłączone",
