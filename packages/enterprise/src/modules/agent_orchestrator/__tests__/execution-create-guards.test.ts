@@ -70,7 +70,10 @@ describe('registry and legacy operations for new executions', () => {
       headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
       body: JSON.stringify({ input: {} }),
     })
-    const response = await post(request, { params: Promise.resolve({ id }) })
+    const response = await post(request, {
+      params: Promise.resolve({ id }),
+      auth: { sub: 'user', tenantId: 'tenant', orgId: 'org' },
+    } as never)
 
     expect(response.status).toBe(status)
     const registryContext = expect.objectContaining({ operation: 'create', resourceKind, resourceId })
@@ -129,7 +132,10 @@ describe('registry and legacy operations for new executions', () => {
     const response = await post(executionRequest({
       input: { text: 'original' },
       callSettings: { maxOutputTokens: 512 },
-    }), { params: Promise.resolve({ id }) })
+    }), {
+      params: Promise.resolve({ id }),
+      auth: { sub: 'user', tenantId: 'tenant', orgId: 'org' },
+    } as never)
 
     expect(response.status).toBe(200)
     expect(validate).toHaveBeenCalledWith(expect.objectContaining({
@@ -149,7 +155,10 @@ describe('registry and legacy operations for new executions', () => {
     ['rerun', rerun, sourceRunId],
   ] as const)('%s rejects invalid transformed settings before execution', async (_name, post, id) => {
     const { mutate, afterSuccess } = prepareGuardedExecution(runKind, { callSettings: { temperature: 99 } })
-    const response = await post(executionRequest({ input: {} }), { params: Promise.resolve({ id }) })
+    const response = await post(executionRequest({ input: {} }), {
+      params: Promise.resolve({ id }),
+      auth: { sub: 'user', tenantId: 'tenant', orgId: 'org' },
+    } as never)
 
     expect(response.status).toBe(422)
     expect(mutate).not.toHaveBeenCalled()

@@ -264,7 +264,7 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
       agentId: 'deals.health_check',
       input: SOURCE_INPUT,
     })
-    const res = await rerunPost(makeRequest(), { params })
+    const res = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body).toEqual({ runId: NEW_RUN_ID })
@@ -289,7 +289,7 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
       id: RUN_ID, tenantId: TENANT, organizationId: ORG, agentId: 'deals.health_check', input: SOURCE_INPUT,
     })
     run.mockRejectedValueOnce(new AttachmentStorageConfigurationError(reason))
-    const response = await rerunPost(makeRequest(), { params })
+    const response = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(response.status).toBe(503)
     expect(await response.json()).toEqual({
       error: 'Localized storage unavailable', code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID', reason,
@@ -309,14 +309,14 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
     error.name = 'AgentPolicyError'
     ;(error as Error & { code?: string }).code = 'runtime_override_disabled'
     run.mockRejectedValueOnce(error)
-    const res = await rerunPost(makeRequest(), { params })
+    const res = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(400)
     expect(await res.json()).toMatchObject({ code: 'runtime_override_disabled' })
   })
 
   it('404s an unknown or cross-org run without invoking the runtime', async () => {
     const { run } = await setup(null)
-    const res = await rerunPost(makeRequest(), { params })
+    const res = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(404)
     expect(run).not.toHaveBeenCalled()
   })
