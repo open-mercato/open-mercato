@@ -2062,6 +2062,7 @@
   "customers.deals.timeline.columns.month": "Monat",
   "customers.deals.timeline.columns.quarter": "Quartal",
   "customers.deals.timeline.columns.week": "Woche",
+  "customers.deals.timeline.drawer.action.backToTimeline": "Zurück zur Zeitachse",
   "customers.deals.timeline.drawer.action.changeStage": "Phase ändern",
   "customers.deals.timeline.drawer.action.markLost": "Als verloren markieren",
   "customers.deals.timeline.drawer.action.markWon": "Als gewonnen markieren",

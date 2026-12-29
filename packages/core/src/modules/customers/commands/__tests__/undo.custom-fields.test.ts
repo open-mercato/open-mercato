@@ -698,7 +698,9 @@ describe('customers commands undo custom fields', () => {
       const unchangedDeal = { ...existingDeal }
       await expect(undo()).rejects.toMatchObject(missingAfterLock
         ? { status: 404, body: { error: '[translated] Missing deal' } }
-        : { status: 403 })
+        : foreignTenant
+          ? { status: 404 }
+          : { status: 403 })
       expect(existingDeal).toEqual(unchangedDeal)
       expect(em.create).not.toHaveBeenCalled()
       expect(em.persist).not.toHaveBeenCalled()

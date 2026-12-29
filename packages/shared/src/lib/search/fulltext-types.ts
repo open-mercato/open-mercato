@@ -44,6 +44,11 @@ export type FullTextSearchQuery = {
   entityTypes?: EntityId[]
   limit?: number
   offset?: number
+  /**
+   * Optional allowlist of searchable field names to match against (additive, 2026-12-27).
+   * Omit (`undefined`) to search all indexed fields; an empty list fails closed (`[]`).
+   */
+  fields?: readonly string[]
 }
 
 // =============================================================================
@@ -94,6 +99,12 @@ export type FullTextSearchDriverConfig = {
 
 export interface FullTextSearchDriver {
   readonly id: FullTextSearchDriverId
+  /**
+   * Whether `search()` enforces `FullTextSearchQuery.fields` inside its query
+   * (additive, 2026-12-27). Absent or `false` makes `FullTextSearchStrategy` fail closed when
+   * `options.fields` is provided.
+   */
+  readonly supportsFieldFilter?: boolean
 
   // Lifecycle methods (mandatory)
   ensureReady(): Promise<void>

@@ -27,6 +27,7 @@ describe('Forms staff attachment download content-type', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     getAuthFromRequest.mockResolvedValue({
+      sub: 'user-1',
       tenantId: 'tenant-1',
       orgId: 'org-1',
       userId: 'user-1',

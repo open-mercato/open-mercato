@@ -2062,6 +2062,7 @@
   "customers.deals.timeline.columns.month": "Month",
   "customers.deals.timeline.columns.quarter": "Quarter",
   "customers.deals.timeline.columns.week": "Week",
+  "customers.deals.timeline.drawer.action.backToTimeline": "Back to timeline",
   "customers.deals.timeline.drawer.action.changeStage": "Change stage",
   "customers.deals.timeline.drawer.action.markLost": "Mark lost",
   "customers.deals.timeline.drawer.action.markWon": "Mark won",

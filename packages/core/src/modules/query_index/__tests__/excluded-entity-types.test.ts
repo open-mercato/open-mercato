@@ -65,8 +65,13 @@ describe('query-index excluded entity types', () => {
         .resolves.toMatchObject({ refused: 'configured-entity-exclusion' })
       expect(touched).toEqual([])
 
+      process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${EXCLUDED_TYPE},-customers:customer_interaction`
+      expect(isQueryIndexEntityExcluded(EXCLUDED_TYPE)).toBe(true)
+      expect(isQueryIndexEntityExcluded('customers:customer_interaction')).toBe(false)
+
       delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
       expect(isQueryIndexEntityExcluded(EXCLUDED_TYPE)).toBe(true)
+      expect(isQueryIndexEntityExcluded('customers:customer_interaction')).toBe(true)
       expect(isQueryIndexEntityExcluded('example:configured')).toBe(false)
     } finally {
       environment.restore()

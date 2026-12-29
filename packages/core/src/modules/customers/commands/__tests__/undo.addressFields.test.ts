@@ -366,7 +366,7 @@ describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves a
     }
     const handler = commandRegistry.get(`customers.${kind === 'person' ? 'people' : 'companies'}.delete`) as CommandHandler
 
-    await expect(handler.prepare!({ body: { id: ENTITY_ID } }, context)).rejects.toMatchObject({ status: 403 })
+    await expect(handler.prepare!({ body: { id: ENTITY_ID } }, context)).rejects.toMatchObject({ status: foreignScope === 'tenant' ? 404 : 403 })
 
     expect(decryptEntityPayload.mock.calls.some(([entityId]) => entityId !== 'customers:customer_entity')).toBe(false)
   })

@@ -304,6 +304,7 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
     const warnings = await collectAgentInvokeGrantWarnings(container, {
       definition: definition.definition,
       grantedFeatures: definition.grantedFeatures,
+      scope: { tenantId: definition.tenantId, organizationId: definition.organizationId },
     })
 
     return NextResponse.json(

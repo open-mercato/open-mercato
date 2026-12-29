@@ -2,7 +2,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, sql, type RawBuilder } from 'kysely'
 import { BasicQueryEngine } from '../engine'
 import { normalizeFilters } from '../join-utils'
-import { buildNotIlikePredicate, prepareNotIlikeFilters, type NegatedTextContext } from '../not-ilike'
+import {
+  buildNotIlikePredicate,
+  ENCRYPTED_NEGATION_UNSUPPORTED_ERROR_CODE,
+  EncryptedNegationUnsupportedError,
+  prepareNotIlikeFilters,
+  type NegatedTextContext,
+} from '../not-ilike'
 import { resolveSearchConfig } from '../../search/config'
 import { hashToken, tokenizeStrictQuery } from '../../search/tokenize'
 import { hashSearchTokenCandidates, type SearchTokenKeyMaterial } from '../../search/tokenKey'
@@ -92,7 +98,16 @@ describe('BasicQueryEngine text negation', () => {
 
   test('rejects unavailable encrypted token search instead of comparing ciphertext', async () => {
     await expect(valueFor('%Daniel%', ['display_name'], false)).rejects.toThrow(TypeError)
+    await expect(valueFor('%Daniel%', ['display_name'], false)).rejects.toBeInstanceOf(EncryptedNegationUnsupportedError)
+    await expect(valueFor('%Daniel%', ['display_name'], false)).rejects.toMatchObject({
+      code: ENCRYPTED_NEGATION_UNSUPPORTED_ERROR_CODE,
+      reason: 'search_disabled',
+    })
     await expect(valueFor('%x%', null)).rejects.toThrow(TypeError)
+    await expect(valueFor('%x%', null)).rejects.toMatchObject({
+      code: ENCRYPTED_NEGATION_UNSUPPORTED_ERROR_CODE,
+      reason: 'unindexable_term',
+    })
   })
 
   test('encrypted negation uses tokenizeStrictQuery: single hash for Lina and partial-aware deduplication for lin lina', async () => {

@@ -64,3 +64,54 @@ test('jobs that read secrets run inside an environment', () => {
 
   assert.deepEqual(unprotected, [])
 })
+
+const refGuards = {
+  'Branch `main`': /^github\.ref == 'refs\/heads\/main'(?: && [^|]+)?$/,
+  'Tags `v*`': /^startsWith\(github\.ref, 'refs\/tags\/v'\)$/,
+  'Branches `main` and `release/v*`':
+    /^(?:github\.ref == 'refs\/heads\/main'|startsWith\(github\.ref, 'refs\/heads\/release\/v'\))$/,
+}
+const environmentJobs = workflows.flatMap(({ file, workflow }) =>
+  Object.entries(workflow.jobs)
+    .filter(([, job]) => job.environment)
+    .map(([jobName, job]) => ({ file, jobName, job, workflow, environment: job.environment.name ?? job.environment })),
+)
+const environmentSettings = new Map(
+  [...readFileSync('CONTRIBUTING.md', 'utf8')
+    .split('| Environment | Allowed refs | Required reviewers | Environment secrets | Jobs |')[1]
+    .split('\n\n')[0]
+    .matchAll(/^ *\| `([^`]+)` \| ([^|]+) \| ([^|]+) \| ([^|]+) \|/gm)]
+    .map(([, name, refs, , secrets]) => [name, { refs, secrets: [...secrets.matchAll(/`(\w+)`/g)].map(([, secret]) => secret) }]),
+)
+
+function runsOnlyFromMain(on) {
+  return Object.entries(on).every(([event, config]) =>
+    event === 'pull_request_target' ||
+    (event === 'push' && !config.tags && config.branches?.length === 1 && config.branches[0] === 'main'))
+}
+
+test('environment jobs run only from the refs their environment allows', () => {
+  const unguarded = environmentJobs
+    .filter(({ job, workflow, environment }) =>
+      !runsOnlyFromMain(workflow.on) && !refGuards[environmentSettings.get(environment)?.refs]?.test(job.if ?? ''))
+    .map(({ file, jobName }) => `${file}:${jobName}`)
+
+  assert.deepEqual(unguarded, [])
+})
+
+test('CONTRIBUTING.md lists every environment and the secrets its jobs read', () => {
+  const secretsByEnvironment = new Map()
+  for (const { environment, job } of environmentJobs) {
+    const secrets = secretsByEnvironment.get(environment) ?? new Set()
+    for (const [, secret] of JSON.stringify(job).matchAll(/\bsecrets\.(\w+)/g)) {
+      if (secret !== 'GITHUB_TOKEN') secrets.add(secret)
+    }
+    secretsByEnvironment.set(environment, secrets)
+  }
+
+  const sorted = (entries) => entries.map(([name, secrets]) => [name, [...secrets].sort()]).sort()
+  assert.deepEqual(
+    sorted([...environmentSettings].map(([name, { secrets }]) => [name, secrets])),
+    sorted([...secretsByEnvironment]),
+  )
+})

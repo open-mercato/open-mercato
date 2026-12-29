@@ -49,6 +49,7 @@ const EXPECTED_ENTITIES = [
   'ai_assistant:ai_chat_conversation',
   'ai_assistant:ai_chat_conversation_participant',
   'ai_assistant:ai_chat_message',
+  'ai_assistant:ai_mcp_tool_policy',
   'ai_assistant:ai_moderation_flag',
   'ai_assistant:ai_pending_action',
   'ai_assistant:ai_tenant_model_allowlist',
@@ -135,6 +136,7 @@ describe('ai_assistant data-exit GDPR return declaration', () => {
       'ai_agent_mutation_policy_overrides',
       'ai_agent_prompt_overrides',
       'ai_agent_runtime_overrides',
+      'ai_mcp_tool_policies',
       'ai_tenant_model_allowlists',
       'ai_token_usage_daily',
     ])
@@ -151,7 +153,7 @@ describe('ai_assistant data-exit GDPR return declaration', () => {
   it('covers 100% of ai_assistant ORM entities and snapshot tables with strict tenant/org scoping and safe allowlists', () => {
     const { entities, snapshotTables } = loadAiAssistantOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(14)
+    expect(entities).toHaveLength(15)
 
     const declaredEntities = aiAssistantDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities).sort()).toEqual(EXPECTED_ENTITIES)
@@ -681,5 +683,31 @@ describe('ai_assistant data-exit GDPR return declaration', () => {
     )
     expect(unexpectedObjectInArrayCol.omittedFields).toEqual(['allowed_providers'])
     expect(JSON.stringify(unexpectedObjectInArrayCol.projected)).not.toContain('OMIT_OBJECT_IN_ARRAY_COL')
+
+    const mcpPolicyResult = projectGdprReturnRecord(
+      {
+        id: '11111111-2222-4333-8444-555555555555',
+        tenant_id: TENANT_ID,
+        organization_id: ORG_ID,
+        tool_name: 'staff.start_timer',
+        mutation_mode: 'direct',
+        updated_by_user_id: USER_ID,
+        created_at: '2026-12-23T10:00:00.000Z',
+        updated_at: '2026-12-23T10:05:00.000Z',
+        deleted_at: null,
+      },
+      aiAssistantDataExit.gdprReturn!.entities!['ai_assistant:ai_mcp_tool_policy'],
+    )
+    expect(mcpPolicyResult.projected).toEqual({
+      id: '11111111-2222-4333-8444-555555555555',
+      organization_id: ORG_ID,
+      tool_name: 'staff.start_timer',
+      mutation_mode: 'direct',
+      updated_by_user_id: USER_ID,
+      created_at: '2026-12-23T10:00:00.000Z',
+      updated_at: '2026-12-23T10:05:00.000Z',
+      deleted_at: null,
+    })
+    expect(mcpPolicyResult.omittedFields).toEqual(['tenant_id'])
   })
 })

@@ -1575,6 +1575,10 @@ const searchTokensBackfill: ModuleCli = {
         encryptionService: encryptionService ?? undefined,
         eventBus,
       })
+      if (result.skippedReason === 'search-disabled') {
+        console.log('Search tokens backfill skipped: search tokens are disabled (OM_SEARCH_ENABLED=false).')
+        return
+      }
       if (entityType && result.entitiesProcessed === 0) {
         console.error(`No search-token backfill targets matched --entity "${entityType}".`)
         process.exitCode = 1
@@ -1796,6 +1800,10 @@ const searchTokensRekey: ModuleCli = {
         encryptionService: encryptionService ?? undefined,
         eventBus,
       })
+      if (result.skippedReason === 'search-disabled') {
+        console.log('Search tokens rekey skipped: search tokens are disabled (OM_SEARCH_ENABLED=false).')
+        return
+      }
       if (entityType && result.entitiesScanned === 0) {
         console.error(`No search-token rekey targets matched --entity "${entityType}".`)
         process.exitCode = 1

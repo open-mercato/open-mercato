@@ -2062,6 +2062,7 @@
   "customers.deals.timeline.columns.month": "Miesiąc",
   "customers.deals.timeline.columns.quarter": "Kwartał",
   "customers.deals.timeline.columns.week": "Tydzień",
+  "customers.deals.timeline.drawer.action.backToTimeline": "Wróć do osi czasu",
   "customers.deals.timeline.drawer.action.changeStage": "Zmień etap",
   "customers.deals.timeline.drawer.action.markLost": "Oznacz jako przegraną",
   "customers.deals.timeline.drawer.action.markWon": "Oznacz jako wygraną",

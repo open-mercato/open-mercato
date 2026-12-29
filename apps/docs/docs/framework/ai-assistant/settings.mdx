@@ -269,6 +269,12 @@ Removing this feature from a role hides the page and returns 403 on the API. The
 
 New chats pick up all changes on the next agent dispatch — no server restart, no cache flush.
 
+## Azure OpenAI (Native Responses API Adapter)
+
+Azure (`azure`) is implemented as a **native** Responses-API adapter rather than an OpenAI-compatible Chat Completions preset. Using the Responses API allows Azure deployments to support provider-executed built-ins such as `web_search` (which the Chat Completions surface cannot express).
+
+Note that Azure's native search is **Grounding with Bing**, which is billed separately and falls outside Microsoft's Data Protection Addendum — queries leave the tenant's geo boundary. The `model-native` health check surfaces this boundary explicitly.
+
 ## MUST rules
 
 - MUST NOT hand-edit the `ai_agent_prompt_overrides` table to change an existing row. Always insert a new version.

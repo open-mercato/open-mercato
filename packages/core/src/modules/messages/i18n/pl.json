@@ -161,6 +161,7 @@
   "messages.errors.invalidComposePayload": "Nieprawidłowe dane wiadomości",
   "messages.errors.invalidContext": "Brakuje kontekstu wiadomości.",
   "messages.errors.invalidListQuery": "Nieprawidłowe parametry żądania",
+  "messages.errors.invalidRecipients": "Co najmniej jeden odbiorca jest nieprawidłowy.",
   "messages.errors.invalidResendPayload": "Nieprawidłowe żądanie ponownej wysyłki",
   "messages.errors.loadAttachmentOptionsFailed": "Nie udało się załadować załączników.",
   "messages.errors.loadAttachmentsFailed": "Nie udało się załadować załączników.",
