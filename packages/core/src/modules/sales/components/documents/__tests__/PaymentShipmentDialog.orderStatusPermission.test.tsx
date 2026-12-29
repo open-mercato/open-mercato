@@ -362,4 +362,148 @@ describe('PaymentDialog & ShipmentDialog order-status permission gating (issue #
       lineStatusEntryId: '88888888-8888-4888-8888-888888888888',
     })
   })
+
+  it('fails closed when chrome policy is failed and in edit mode even with sales.orders.manage', async () => {
+    mockChromePolicy = { state: 'failed' }
+    const { unmount } = render(
+      <PaymentDialog
+        open
+        mode="create"
+        currencyCode="USD"
+        orderId="order-1"
+        organizationId="org-1"
+        tenantId="tenant-1"
+        onOpenChange={() => {}}
+      />,
+    )
+    await act(async () => {})
+    expect(capturedFields.map((field) => field.id)).not.toContain('documentStatusEntryId')
+    expect(capturedGroups.map((group) => group.id)).not.toContain('statusChanges')
+    unmount()
+
+    render(
+      <ShipmentDialog
+        open
+        mode="create"
+        shipment={null}
+        lines={baseLines}
+        orderId="order-1"
+        currencyCode="USD"
+        organizationId="org-1"
+        tenantId="tenant-1"
+        computeAvailable={() => 2}
+        shippingAddressSnapshot={baseAddress}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />,
+    )
+    await act(async () => {})
+    expect(capturedFields.map((field) => field.id)).not.toContain('documentStatusEntryId')
+    expect(capturedFields.map((field) => field.id)).not.toContain('lineStatusEntryId')
+    expect(capturedGroups.map((group) => group.id)).not.toContain('statusChanges')
+
+    mockApiCall.mockClear()
+    mockChromePolicy = { state: 'ready', features: ['sales.orders.manage', 'sales.payments.manage', 'sales.shipments.manage'] }
+
+    render(
+      <PaymentDialog
+        open
+        mode="edit"
+        payment={{ id: 'pay-1', amount: '10', currencyCode: 'USD' }}
+        currencyCode="USD"
+        orderId="order-1"
+        organizationId="org-1"
+        tenantId="tenant-1"
+        onOpenChange={() => {}}
+      />,
+    )
+    await act(async () => {})
+    expect(capturedFields.map((field) => field.id)).not.toContain('documentStatusEntryId')
+    expect(capturedGroups.map((group) => group.id)).not.toContain('statusChanges')
+
+    render(
+      <ShipmentDialog
+        open
+        mode="edit"
+        shipment={{ id: 'shp-1', shipmentNumber: 'SHP-1', items: [{ id: 'si-1', orderLineId: 'line-1', quantity: 1 }] }}
+        lines={baseLines}
+        orderId="order-1"
+        currencyCode="USD"
+        organizationId="org-1"
+        tenantId="tenant-1"
+        computeAvailable={() => 2}
+        shippingAddressSnapshot={baseAddress}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />,
+    )
+    await act(async () => {})
+    expect(capturedFields.map((field) => field.id)).not.toContain('documentStatusEntryId')
+    expect(capturedFields.map((field) => field.id)).not.toContain('lineStatusEntryId')
+    expect(capturedGroups.map((group) => group.id)).not.toContain('statusChanges')
+    expect(
+      mockApiCall.mock.calls.some(
+        ([url]) =>
+          String(url).startsWith('/api/sales/order-statuses') ||
+          String(url).startsWith('/api/sales/order-line-statuses'),
+      ),
+    ).toBe(false)
+  })
+
+  it('fetches /api/sales/order-statuses and /api/sales/order-line-statuses only once when ShipmentDialog opens', async () => {
+    mockChromePolicy = { state: 'ready', features: ['sales.orders.manage', 'sales.shipments.manage'] }
+    let resolveLineStatuses: ((value: unknown) => void) | null = null
+    mockApiCall.mockImplementation((url: unknown) => {
+      const target = String(url)
+      if (target.startsWith('/api/sales/order-statuses')) {
+        return Promise.resolve({
+          ok: true,
+          result: { items: [{ id: 'order-status-1', value: 'confirmed', label: 'Confirmed' }] },
+        })
+      }
+      if (target.startsWith('/api/sales/order-line-statuses')) {
+        return new Promise((resolve) => {
+          resolveLineStatuses = resolve
+        })
+      }
+      return Promise.resolve({ ok: true, result: { items: [] } })
+    })
+
+    render(
+      <ShipmentDialog
+        open
+        mode="create"
+        shipment={null}
+        lines={baseLines}
+        orderId="order-1"
+        currencyCode="USD"
+        organizationId="org-1"
+        tenantId="tenant-1"
+        computeAvailable={() => 2}
+        shippingAddressSnapshot={baseAddress}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(
+        mockApiCall.mock.calls.filter(([url]) => String(url).startsWith('/api/sales/order-statuses')),
+      ).toHaveLength(1)
+    })
+    await act(async () => {
+      resolveLineStatuses?.({
+        ok: true,
+        result: { items: [{ id: 'line-status-1', value: 'packed', label: 'Packed' }] },
+      })
+    })
+    await waitFor(() => {
+      expect(
+        mockApiCall.mock.calls.filter(([url]) => String(url).startsWith('/api/sales/order-line-statuses')),
+      ).toHaveLength(1)
+    })
+    expect(
+      mockApiCall.mock.calls.filter(([url]) => String(url).startsWith('/api/sales/order-statuses')),
+    ).toHaveLength(1)
+  })
 })

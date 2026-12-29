@@ -1126,6 +1126,16 @@ const updatePaymentCommand: CommandHandler<
   id: 'sales.payments.update',
   async prepare(rawInput, ctx) {
     const parsed = paymentUpdateSchema.parse(rawInput ?? {})
+    const requestsOrderStatusWrite =
+      parsed.documentStatusEntryId !== undefined || parsed.lineStatusEntryId !== undefined
+    if (requestsOrderStatusWrite && parsed.tenantId && parsed.organizationId) {
+      ensureTenantScope(ctx, parsed.tenantId, 'sales.payments.not_found')
+      ensureOrganizationScope(ctx, parsed.organizationId)
+      await ensureOrderStatusWritePermission(ctx, {
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+      })
+    }
     if (!parsed.id) return {}
     const em = ctx.container.resolve('em') as EntityManager
     const scope = ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId, organizationId: ctx.auth?.orgId ?? null } : undefined

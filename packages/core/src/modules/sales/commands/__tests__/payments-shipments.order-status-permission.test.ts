@@ -51,7 +51,9 @@ jest.mock('../../lib/dictionaries', () => ({
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 const TENANT_ID = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+const OTHER_TENANT_ID = '99999999-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
 const ORG_ID = 'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb'
+const OTHER_ORG_ID = 'bbbbbbbb-cccc-4bbb-abbb-bbbbbbbbbbbb'
 const ORDER_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const PAYMENT_ID = 'dddddddd-dddd-4ddd-9ddd-dddddddddddd'
 const SHIPMENT_ID = 'eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee'
@@ -119,19 +121,33 @@ function buildHarness(options: {
   allowOrderManage?: boolean
   withRequest?: boolean
   withSub?: boolean
+  homeOrgId?: string
+  selectedOrganizationId?: string
+  organizationIds?: string[]
 } = {}) {
-  const { allowOrderManage = false, withRequest = true, withSub = true } = options
+  const {
+    allowOrderManage = false,
+    withRequest = true,
+    withSub = true,
+    homeOrgId = ORG_ID,
+    selectedOrganizationId = ORG_ID,
+    organizationIds = [ORG_ID],
+  } = options
   const tx = buildTx()
   const em = {
     ...buildTx(),
     transactional: jest.fn(async (callback: (trx: unknown) => Promise<unknown>) => callback(tx)),
+  }
+  const rootEm = {
+    ...buildTx(),
+    fork: jest.fn().mockReturnValue(em),
   }
   const userHasAllFeatures = jest.fn(async (_sub: string, features: string[]) =>
     features.includes('sales.orders.manage') ? allowOrderManage : true,
   )
   const container = {
     resolve: jest.fn((name: string) => {
-      if (name === 'em') return { fork: jest.fn().mockReturnValue(em) }
+      if (name === 'em') return rootEm
       if (name === 'rbacService') return { userHasAllFeatures }
       return {}
     }),
@@ -141,14 +157,14 @@ function buildHarness(options: {
     auth: {
       ...(withSub ? { sub: USER_ID } : {}),
       tenantId: TENANT_ID,
-      orgId: ORG_ID,
+      orgId: homeOrgId,
     },
-    selectedOrganizationId: ORG_ID,
-    organizationIds: [ORG_ID],
+    selectedOrganizationId,
+    organizationIds,
     ...(withRequest ? { request: {} as Request } : {}),
     organizationScope: null,
   } as never
-  return { ctx, em, tx, userHasAllFeatures }
+  return { ctx, em, rootEm, tx, userHasAllFeatures }
 }
 
 describe('payment and shipment order-status write permission (issue #14656)', () => {
@@ -363,4 +379,60 @@ describe('payment and shipment order-status write permission (issue #14656)', ()
     expect(line.status).toBe('packed')
     expect(line.statusEntryId).toBe(TARGET_LINE_STATUS_ID)
   })
+
+  it.each([
+    ['sales.payments.update', PAYMENT_ID],
+    ['sales.shipments.update', SHIPMENT_ID],
+  ] as const)(
+    'rejects %s in prepare() with 403 before snapshot lookup for foreign-tenant and unknown ids',
+    async (commandId, recordId) => {
+      const foreignRecord = {
+        id: recordId,
+        tenantId: OTHER_TENANT_ID,
+        organizationId: OTHER_ORG_ID,
+      }
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValue(foreignRecord)
+      const { ctx, rootEm, userHasAllFeatures } = buildHarness({ allowOrderManage: false })
+      rootEm.findOne.mockResolvedValue(foreignRecord)
+
+      for (const field of statusFieldCases) {
+        userHasAllFeatures.mockClear()
+        ;(findOneWithDecryption as jest.Mock).mockClear()
+        rootEm.findOne.mockClear()
+
+        await expect(
+          commandRegistry.get(commandId)!.prepare!({ ...scope, id: recordId, ...field[1] }, ctx),
+        ).rejects.toMatchObject({ status: 403 })
+
+        expect(userHasAllFeatures).toHaveBeenCalledTimes(1)
+        expect(userHasAllFeatures).toHaveBeenCalledWith(USER_ID, ['sales.orders.manage'], scope)
+        expect(findOneWithDecryption).not.toHaveBeenCalled()
+        expect(rootEm.findOne).not.toHaveBeenCalled()
+      }
+    },
+  )
+
+  it.each(commandCases)(
+    'evaluates sales.orders.manage against target organizationId rather than auth.orgId in %s',
+    async (commandId, makeInput) => {
+      const { ctx, userHasAllFeatures } = buildHarness({
+        allowOrderManage: false,
+        homeOrgId: ORG_ID,
+        selectedOrganizationId: OTHER_ORG_ID,
+        organizationIds: [ORG_ID, OTHER_ORG_ID],
+      })
+      const input = {
+        ...makeInput({ documentStatusEntryId: TARGET_ORDER_STATUS_ID }),
+        organizationId: OTHER_ORG_ID,
+      }
+
+      await expect(commandRegistry.get(commandId)!.execute!(input, ctx)).rejects.toMatchObject({ status: 403 })
+
+      expect(userHasAllFeatures).toHaveBeenCalledTimes(1)
+      expect(userHasAllFeatures).toHaveBeenCalledWith(USER_ID, ['sales.orders.manage'], {
+        tenantId: TENANT_ID,
+        organizationId: OTHER_ORG_ID,
+      })
+    },
+  )
 })

@@ -1057,6 +1057,16 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
   id: 'sales.shipments.update',
   async prepare(rawInput, ctx) {
     const parsed = shipmentUpdateSchema.parse(rawInput ?? {})
+    const requestsOrderStatusWrite =
+      parsed.documentStatusEntryId !== undefined || parsed.lineStatusEntryId !== undefined
+    if (requestsOrderStatusWrite && parsed.tenantId && parsed.organizationId) {
+      ensureTenantScope(ctx, parsed.tenantId, 'sales.shipments.not_found')
+      ensureOrganizationScope(ctx, parsed.organizationId)
+      await ensureOrderStatusWritePermission(ctx, {
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+      })
+    }
     if (!parsed.id) return {}
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadShipmentSnapshot(em, parsed.id)
@@ -1096,12 +1106,6 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       }
       ensureSameScope(initialShipment, input.organizationId, input.tenantId)
       const initialOrder = initialShipment.order as SalesOrder
-      if (requestsOrderStatusWrite && (!input.tenantId || !input.organizationId)) {
-        await ensureOrderStatusWritePermission(ctx, {
-          tenantId: initialOrder.tenantId ?? initialShipment.tenantId,
-          organizationId: initialOrder.organizationId ?? initialShipment.organizationId,
-        })
-      }
       if (input.orderId && input.orderId !== initialOrder.id) {
         throw new CrudHttpError(400, { error: 'sales.shipments.invalid_order' })
       }

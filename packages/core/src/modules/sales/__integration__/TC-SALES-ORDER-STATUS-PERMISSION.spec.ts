@@ -1,7 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  apiRequestWithSelectedOrg,
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
@@ -26,18 +36,33 @@ async function createStatusFixture(
   path: '/api/sales/order-statuses' | '/api/sales/order-line-statuses',
   value: string,
   label: string,
+  selectedOrgId?: string,
 ): Promise<string> {
-  const response = await apiRequest(request, 'POST', path, {
-    token,
-    data: { value, label },
-  })
+  const response = selectedOrgId
+    ? await apiRequestWithSelectedOrg(request, 'POST', path, {
+        token,
+        selectedOrgId,
+        data: { value, label },
+      })
+    : await apiRequest(request, 'POST', path, {
+        token,
+        data: { value, label },
+      })
   const body = await readJson(response)
   expect(response.status(), `POST ${path}: ${JSON.stringify(body).slice(0, 300)}`).toBe(201)
   return expectId(body.id, `Created ${path} id`)
 }
 
-async function readOrder(request: APIRequestContext, token: string, orderId: string): Promise<JsonRecord> {
-  const response = await apiRequest(request, 'GET', `/api/sales/orders?id=${encodeURIComponent(orderId)}&page=1&pageSize=1`, { token })
+async function readOrder(
+  request: APIRequestContext,
+  token: string,
+  orderId: string,
+  selectedOrgId?: string,
+): Promise<JsonRecord> {
+  const path = `/api/sales/orders?id=${encodeURIComponent(orderId)}&page=1&pageSize=1`
+  const response = selectedOrgId
+    ? await apiRequestWithSelectedOrg(request, 'GET', path, { token, selectedOrgId })
+    : await apiRequest(request, 'GET', path, { token })
   expect(response.status(), 'GET /api/sales/orders should return 200').toBe(200)
   const items = ((await readJson(response)).items ?? []) as JsonRecord[]
   const match = items.find((item) => item.id === orderId) ?? items[0]
@@ -45,13 +70,40 @@ async function readOrder(request: APIRequestContext, token: string, orderId: str
   return match!
 }
 
-async function readOrderLine(request: APIRequestContext, token: string, orderId: string, lineId: string): Promise<JsonRecord> {
-  const response = await apiRequest(request, 'GET', `/api/sales/order-lines?orderId=${encodeURIComponent(orderId)}&page=1&pageSize=20`, { token })
+async function readOrderLine(
+  request: APIRequestContext,
+  token: string,
+  orderId: string,
+  lineId: string,
+  selectedOrgId?: string,
+): Promise<JsonRecord> {
+  const path = `/api/sales/order-lines?orderId=${encodeURIComponent(orderId)}&page=1&pageSize=20`
+  const response = selectedOrgId
+    ? await apiRequestWithSelectedOrg(request, 'GET', path, { token, selectedOrgId })
+    : await apiRequest(request, 'GET', path, { token })
   expect(response.status(), 'GET /api/sales/order-lines should return 200').toBe(200)
   const items = ((await readJson(response)).items ?? []) as JsonRecord[]
   const match = items.find((item) => item.id === lineId)
   expect(match, `Order line ${lineId} should exist`).toBeTruthy()
   return match!
+}
+
+async function deleteScopedSalesEntityIfExists(
+  request: APIRequestContext,
+  token: string | null,
+  path: string,
+  id: string | null,
+  selectedOrgId: string,
+): Promise<void> {
+  if (!token || !id) return
+  try {
+    await apiRequestWithSelectedOrg(request, 'DELETE', `${path}?id=${encodeURIComponent(id)}`, {
+      token,
+      selectedOrgId,
+    })
+  } catch {
+    return
+  }
 }
 
 async function countSubresources(
@@ -425,6 +477,248 @@ test.describe('TC-SALES-ORDER-STATUS-PERMISSION: payment and shipment status wri
       await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)
       await narrowActor?.cleanup()
       await managerActor?.cleanup()
+    }
+  })
+
+  test('enforces sales.orders.manage in selected non-home organization when home org grants order management', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminToken = await getAuthToken(request, 'admin')
+    const { tenantId, organizationId: homeOrgId } = getTokenContext(adminToken)
+    const suffix = randomUUID().slice(0, 8)
+    let otherOrgId: string | null = null
+    let narrowRoleId: string | null = null
+    let homeManageRoleId: string | null = null
+    let userId: string | null = null
+    let homeOrderId: string | null = null
+    let otherOrderId: string | null = null
+    let homeInitialStatusId: string | null = null
+    let homeTargetStatusId: string | null = null
+    let otherInitialStatusId: string | null = null
+    let otherTargetStatusId: string | null = null
+    let otherInitialLineStatusId: string | null = null
+    let otherTargetLineStatusId: string | null = null
+
+    try {
+      otherOrgId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA Sales Status Scope ${suffix}`,
+        tenantId,
+      })
+      narrowRoleId = await createRoleFixture(request, superadminToken, {
+        name: `qa-sales-multiorg-narrow-${suffix}`,
+        tenantId,
+      })
+      homeManageRoleId = await createRoleFixture(request, superadminToken, {
+        name: `qa-sales-multiorg-home-mgr-${suffix}`,
+        tenantId,
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: narrowRoleId,
+        features: [
+          'sales.orders.view',
+          'sales.payments.manage',
+          'sales.shipments.manage',
+          'sales.settings.view',
+          'currencies.view',
+        ],
+        organizations: [homeOrgId, otherOrgId],
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: homeManageRoleId,
+        features: ['sales.orders.manage'],
+        organizations: [homeOrgId],
+      })
+
+      const email = `qa-sales-multiorg-${suffix}@acme.com`
+      const password = `QaPass!${suffix}`
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: homeOrgId,
+        roles: [narrowRoleId, homeManageRoleId],
+        name: `QA Sales MultiOrg ${suffix}`,
+      })
+      const actorToken = await getAuthToken(request, email, password)
+      expect(getTokenContext(actorToken).organizationId).toBe(homeOrgId)
+
+      homeInitialStatusId = await createStatusFixture(
+        request,
+        superadminToken,
+        '/api/sales/order-statuses',
+        `qa_mo_home_init_${suffix}`,
+        `QA MO Home Init ${suffix}`,
+        homeOrgId,
+      )
+      homeTargetStatusId = await createStatusFixture(
+        request,
+        superadminToken,
+        '/api/sales/order-statuses',
+        `qa_mo_home_target_${suffix}`,
+        `QA MO Home Target ${suffix}`,
+        homeOrgId,
+      )
+      otherInitialStatusId = await createStatusFixture(
+        request,
+        superadminToken,
+        '/api/sales/order-statuses',
+        `qa_mo_other_init_${suffix}`,
+        `QA MO Other Init ${suffix}`,
+        otherOrgId,
+      )
+      otherTargetStatusId = await createStatusFixture(
+        request,
+        superadminToken,
+        '/api/sales/order-statuses',
+        `qa_mo_other_target_${suffix}`,
+        `QA MO Other Target ${suffix}`,
+        otherOrgId,
+      )
+      otherInitialLineStatusId = await createStatusFixture(
+        request,
+        superadminToken,
+        '/api/sales/order-line-statuses',
+        `qa_mo_other_linit_${suffix}`,
+        `QA MO Other Line Init ${suffix}`,
+        otherOrgId,
+      )
+      otherTargetLineStatusId = await createStatusFixture(
+        request,
+        superadminToken,
+        '/api/sales/order-line-statuses',
+        `qa_mo_other_ltgt_${suffix}`,
+        `QA MO Other Line Target ${suffix}`,
+        otherOrgId,
+      )
+
+      const homeOrderRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/orders', {
+        token: superadminToken,
+        selectedOrgId: homeOrgId,
+        data: {
+          currencyCode: 'USD',
+          statusEntryId: homeInitialStatusId,
+          lines: [
+            {
+              currencyCode: 'USD',
+              name: `QA Home Org line ${suffix}`,
+              quantity: 1,
+              unitPriceNet: 40,
+              unitPriceGross: 40,
+            },
+          ],
+        },
+      })
+      expect(homeOrderRes.status()).toBe(201)
+      homeOrderId = expectId((await readJson(homeOrderRes)).id, 'Home org order id')
+
+      const otherOrderRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/orders', {
+        token: superadminToken,
+        selectedOrgId: otherOrgId,
+        data: {
+          currencyCode: 'USD',
+          statusEntryId: otherInitialStatusId,
+          lines: [
+            {
+              currencyCode: 'USD',
+              name: `QA Other Org line ${suffix}`,
+              quantity: 2,
+              unitPriceNet: 30,
+              unitPriceGross: 30,
+              statusEntryId: otherInitialLineStatusId,
+            },
+          ],
+        },
+      })
+      expect(otherOrderRes.status()).toBe(201)
+      otherOrderId = expectId((await readJson(otherOrderRes)).id, 'Other org order id')
+
+      const otherLinesRes = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/sales/order-lines?orderId=${encodeURIComponent(otherOrderId)}&page=1&pageSize=10`,
+        { token: superadminToken, selectedOrgId: otherOrgId },
+      )
+      expect(otherLinesRes.status()).toBe(200)
+      const otherLineId = expectId((((await readJson(otherLinesRes)).items ?? []) as JsonRecord[])[0]?.id, 'Other org line id')
+
+      // Selected org != home org: home org grants sales.orders.manage, otherOrg does NOT.
+      const otherPayCreateDenied = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/payments', {
+        token: actorToken,
+        selectedOrgId: otherOrgId,
+        data: { orderId: otherOrderId, amount: 10, currencyCode: 'USD', documentStatusEntryId: otherTargetStatusId },
+      })
+      expect(otherPayCreateDenied.status(), 'POST /api/sales/payments must enforce sales.orders.manage in selected non-home org').toBe(403)
+
+      const otherPayCreateOk = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/payments', {
+        token: actorToken,
+        selectedOrgId: otherOrgId,
+        data: { orderId: otherOrderId, amount: 10, currencyCode: 'USD', paymentReference: `MO-PAY-${suffix}` },
+      })
+      expect(otherPayCreateOk.status(), 'POST /api/sales/payments without order status should succeed in selected non-home org').toBe(201)
+      const otherPaymentId = expectId((await readJson(otherPayCreateOk)).id, 'Other org payment id')
+
+      const otherPayUpdateDenied = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/payments', {
+        token: actorToken,
+        selectedOrgId: otherOrgId,
+        data: { id: otherPaymentId, documentStatusEntryId: otherTargetStatusId },
+      })
+      expect(otherPayUpdateDenied.status(), 'PUT /api/sales/payments must return 403 in selected non-home org').toBe(403)
+
+      const otherShipCreateDenied = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/shipments', {
+        token: actorToken,
+        selectedOrgId: otherOrgId,
+        data: { orderId: otherOrderId, items: [{ orderLineId: otherLineId, quantity: 1 }], documentStatusEntryId: otherTargetStatusId },
+      })
+      expect(otherShipCreateDenied.status(), 'POST /api/sales/shipments must return 403 in selected non-home org').toBe(403)
+
+      const otherShipCreateOk = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/shipments', {
+        token: actorToken,
+        selectedOrgId: otherOrgId,
+        data: { orderId: otherOrderId, items: [{ orderLineId: otherLineId, quantity: 1 }], shipmentNumber: `MO-SHP-${suffix}` },
+      })
+      expect(otherShipCreateOk.status(), 'POST /api/sales/shipments without order status should succeed in selected non-home org').toBe(201)
+      const otherShipmentId = expectId((await readJson(otherShipCreateOk)).id, 'Other org shipment id')
+
+      const otherShipUpdateDenied = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/shipments', {
+        token: actorToken,
+        selectedOrgId: otherOrgId,
+        data: { id: otherShipmentId, lineStatusEntryId: otherTargetLineStatusId },
+      })
+      expect(otherShipUpdateDenied.status(), 'PUT /api/sales/shipments with lineStatusEntryId must return 403 in selected non-home org').toBe(403)
+
+      expect(readStatusEntryId(await readOrder(request, superadminToken, otherOrderId, otherOrgId))).toBe(otherInitialStatusId)
+      expect(readStatusEntryId(await readOrderLine(request, superadminToken, otherOrderId, otherLineId, otherOrgId))).toBe(otherInitialLineStatusId)
+
+      // Positive control: the same user in homeOrg (where sales.orders.manage IS granted) can update order status via payment.
+      const homePayCreateAllowed = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/payments', {
+        token: actorToken,
+        selectedOrgId: homeOrgId,
+        data: { orderId: homeOrderId, amount: 15, currencyCode: 'USD', documentStatusEntryId: homeTargetStatusId },
+      })
+      expect(homePayCreateAllowed.status(), 'POST /api/sales/payments with documentStatusEntryId should succeed in authorized home org').toBe(201)
+      const homePaymentId = expectId((await readJson(homePayCreateAllowed)).id, 'Home org payment id')
+      expect(readStatusEntryId(await readOrder(request, superadminToken, homeOrderId, homeOrgId))).toBe(homeTargetStatusId)
+
+      // Oracle control: under otherOrg (without sales.orders.manage), targeting a real payment id from homeOrg must still fail 403 before prepare() snapshot lookup.
+      const crossOrgOracleCheck = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/payments', {
+        token: actorToken,
+        selectedOrgId: otherOrgId,
+        data: { id: homePaymentId, documentStatusEntryId: otherTargetStatusId },
+      })
+      expect(crossOrgOracleCheck.status(), 'PUT /api/sales/payments must fail 403 before prepare() lookup even for another org payment id').toBe(403)
+    } finally {
+      if (otherOrgId) {
+        await deleteScopedSalesEntityIfExists(request, superadminToken, '/api/sales/orders', otherOrderId, otherOrgId)
+        await deleteScopedSalesEntityIfExists(request, superadminToken, '/api/sales/order-statuses', otherInitialStatusId, otherOrgId)
+        await deleteScopedSalesEntityIfExists(request, superadminToken, '/api/sales/order-statuses', otherTargetStatusId, otherOrgId)
+        await deleteScopedSalesEntityIfExists(request, superadminToken, '/api/sales/order-line-statuses', otherInitialLineStatusId, otherOrgId)
+        await deleteScopedSalesEntityIfExists(request, superadminToken, '/api/sales/order-line-statuses', otherTargetLineStatusId, otherOrgId)
+      }
+      await deleteScopedSalesEntityIfExists(request, superadminToken, '/api/sales/orders', homeOrderId, homeOrgId)
+      await deleteScopedSalesEntityIfExists(request, superadminToken, '/api/sales/order-statuses', homeInitialStatusId, homeOrgId)
+      await deleteScopedSalesEntityIfExists(request, superadminToken, '/api/sales/order-statuses', homeTargetStatusId, homeOrgId)
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, narrowRoleId)
+      await deleteRoleIfExists(request, superadminToken, homeManageRoleId)
+      await deleteOrganizationIfExists(request, superadminToken, otherOrgId)
     }
   })
 })

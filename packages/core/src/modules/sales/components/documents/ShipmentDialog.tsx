@@ -942,17 +942,14 @@ export function ShipmentDialog({
     if (!documentStatuses.length) {
       void loadDocumentStatuses()
     }
+  }, [canChangeOrderStatus, documentStatuses.length, loadDocumentStatuses, open])
+
+  React.useEffect(() => {
+    if (!open || !canChangeOrderStatus) return
     if (!lineStatuses.length) {
       void loadLineStatuses()
     }
-  }, [
-    canChangeOrderStatus,
-    documentStatuses.length,
-    lineStatuses.length,
-    loadDocumentStatuses,
-    loadLineStatuses,
-    open,
-  ])
+  }, [canChangeOrderStatus, lineStatuses.length, loadLineStatuses, open])
 
   React.useEffect(() => {
     if (shipment?.shippingMethodId) {
