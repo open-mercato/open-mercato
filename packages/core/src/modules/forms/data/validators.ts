@@ -77,7 +77,7 @@ export const submissionStartInputSchema = z
     locale: localeSchema.optional(),
     distribution_id: z.string().uuid().optional(),
     distributionId: z.string().uuid().optional(),
-    slug: z.string().min(1).max(200).optional(),
+    slug: z.string().trim().min(1).max(200).optional(),
   })
   .refine(
     (value) => !value.distribution_id || !value.distributionId || value.distribution_id === value.distributionId,

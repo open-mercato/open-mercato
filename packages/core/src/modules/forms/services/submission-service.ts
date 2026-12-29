@@ -842,9 +842,12 @@ export class SubmissionService {
           submission.submitMetadata && typeof submission.submitMetadata.distributionId === 'string'
             ? submission.submitMetadata.distributionId
             : undefined
+        const nextMetadata = { ...args.submitMetadata }
+        delete nextMetadata.distributionId
+        delete nextMetadata.distribution_id
         submission.submitMetadata = existingDistributionId
-          ? { ...args.submitMetadata, distributionId: existingDistributionId }
-          : args.submitMetadata
+          ? { ...nextMetadata, distributionId: existingDistributionId }
+          : nextMetadata
       }
       await trx.flush()
       return submission

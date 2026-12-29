@@ -576,13 +576,15 @@ describe('portal sign-in link limits (#14657)', () => {
     expect(startAgain.status).toBe(409)
     await expect(startAgain.json()).resolves.toMatchObject({ error: 'ALREADY_SUBMITTED' })
 
-    // Submitting the pre-started second draft is ALSO refused with 409 and rolls back responseCount.
+    // Submitting the pre-started second draft is ALSO refused with 409 without reserving a slot.
+    const reserveSpy = jest.spyOn(activeDistributionService, 'reserveResponseSlot')
     const submit2 = await portalSubmit(
       buildSubmitRequest('https://example.test/api/forms/form-submissions/sub/submit', draft2.revision.id),
       { params: { id: draft2.submission.id } },
     )
     expect(submit2.status).toBe(409)
     await expect(submit2.json()).resolves.toMatchObject({ error: 'ALREADY_SUBMITTED' })
+    expect(reserveSpy).not.toHaveBeenCalled()
     expect((await harness.readDistribution(distId))?.responseCount).toBe(1)
     expect((await harness.readSubmission(draft2.submission.id))?.status).toBe('draft')
 
@@ -649,7 +651,7 @@ describe('portal sign-in link limits (#14657)', () => {
     }))
     expect(startOne.status).toBe(201)
 
-    // Unknown distributionId returns 404.
+    // Unknown distributionId returns 404; whitespace-only slug returns 422.
     const unknownDist = await portalStart(buildStartRequest({
       form_key: FORM_KEY,
       subject_type: 'customer',
@@ -657,6 +659,14 @@ describe('portal sign-in link limits (#14657)', () => {
       distributionId: randomUUID(),
     }))
     expect(unknownDist.status).toBe(404)
+
+    const blankSlug = await portalStart(buildStartRequest({
+      form_key: FORM_KEY,
+      subject_type: 'customer',
+      subject_id: CUSTOMER_A_ID,
+      slug: '   ',
+    }))
+    expect(blankSlug.status).toBe(422)
   })
 
   it('preserves unrestricted portal start and submit when a form has NO sign-in distributions', async () => {

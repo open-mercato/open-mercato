@@ -283,7 +283,7 @@ test.describe('TC-FORMS-DIST-004: sign-in link limits enforced for signed-in cus
       ).toBe(409)
       expect(singleRepeatStartBody?.error).toBe('ALREADY_SUBMITTED')
 
-      // Different customer can still start and submit via the same link.
+      // Different customer can still start and submit via the customer-session public submit path.
       const singleOtherStartRes = await portalCall(request, 'POST', '/api/forms/form-submissions', {
         cookies: cookies2,
         data: {
@@ -298,13 +298,13 @@ test.describe('TC-FORMS-DIST-004: sign-in link limits enforced for signed-in cus
       const singleOtherSubmitRes = await portalCall(
         request,
         'POST',
-        `/api/forms/form-submissions/${singleOtherStart!.submission!.id}/submit`,
+        `/api/forms/public/submissions/${singleOtherStart!.submission!.id}/submit`,
         {
           cookies: cookies2,
           data: { base_revision_id: singleOtherStart!.revision!.id },
         },
       )
-      expect(singleOtherSubmitRes.status(), 'different customer should still be allowed to submit').toBe(200)
+      expect(singleOtherSubmitRes.status(), 'different customer should still be allowed to submit via customer-session public submit').toBe(200)
 
       const singleDistAfter = await readDistribution(request, adminToken, singleDist.id)
       expect(singleDistAfter?.responseCount, 'two distinct customers should bring responseCount to 2').toBe(2)

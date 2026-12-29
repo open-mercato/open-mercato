@@ -502,33 +502,25 @@ export class DistributionService {
     if (!formVersion) return null
 
     const recordedDistributionId = readSubmissionDistributionId(args.submission.submitMetadata)
-    let reservedDistribution: FormDistribution | null = null
+    let lockedDistribution: FormDistribution | null = null
 
     if (recordedDistributionId) {
-      const target = await trx.findOne(FormDistribution, {
-        id: recordedDistributionId,
-        formId: formVersion.formId,
-        organizationId: args.organizationId,
-        tenantId: args.tenantId,
-        deletedAt: null,
-      })
+      const target = await trx.findOne(
+        FormDistribution,
+        {
+          id: recordedDistributionId,
+          formId: formVersion.formId,
+          organizationId: args.organizationId,
+          tenantId: args.tenantId,
+          deletedAt: null,
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
       if (!target) {
         throw new DistributionServiceError('GONE', 'Distribution is not available.', 410)
       }
-      await this.reserveResponseSlot(
-        {
-          distributionId: target.id,
-          organizationId: args.organizationId,
-          tenantId: args.tenantId,
-        },
-        trx,
-      )
-      reservedDistribution = await trx.findOne(FormDistribution, {
-        id: target.id,
-        organizationId: args.organizationId,
-        tenantId: args.tenantId,
-        deletedAt: null,
-      })
+      this.assertDistributionAvailable(target)
+      lockedDistribution = target
     } else {
       const signInDistributions = await trx.find(
         FormDistribution,
@@ -546,21 +538,20 @@ export class DistributionService {
       }
       let firstUnavailableError: DistributionServiceError | null = null
       for (const candidate of signInDistributions) {
-        try {
-          await this.reserveResponseSlot(
-            {
-              distributionId: candidate.id,
-              organizationId: args.organizationId,
-              tenantId: args.tenantId,
-            },
-            trx,
-          )
-          reservedDistribution = await trx.findOne(FormDistribution, {
+        const lockedCandidate = await trx.findOne(
+          FormDistribution,
+          {
             id: candidate.id,
             organizationId: args.organizationId,
             tenantId: args.tenantId,
             deletedAt: null,
-          })
+          },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        )
+        if (!lockedCandidate) continue
+        try {
+          this.assertDistributionAvailable(lockedCandidate)
+          lockedDistribution = lockedCandidate
           break
         } catch (error) {
           if (isDistributionServiceError(error) && error.code === 'GONE') {
@@ -570,20 +561,16 @@ export class DistributionService {
           throw error
         }
       }
-      if (!reservedDistribution) {
+      if (!lockedDistribution) {
         throw firstUnavailableError ?? new DistributionServiceError('GONE', 'Distribution is not available.', 410)
       }
     }
 
-    if (!reservedDistribution) {
-      throw new DistributionServiceError('GONE', 'Distribution is not available.', 410)
-    }
-
-    if (!reservedDistribution.allowMultipleSubmissions) {
+    if (!lockedDistribution.allowMultipleSubmissions) {
       await this.assertCustomerHasNotSubmitted(
         {
           formId: formVersion.formId,
-          distributionId: reservedDistribution.id,
+          distributionId: lockedDistribution.id,
           organizationId: args.organizationId,
           tenantId: args.tenantId,
           subjectType: args.submission.subjectType,
@@ -594,12 +581,21 @@ export class DistributionService {
       )
     }
 
+    await this.reserveResponseSlot(
+      {
+        distributionId: lockedDistribution.id,
+        organizationId: args.organizationId,
+        tenantId: args.tenantId,
+      },
+      trx,
+    )
+
     args.submission.submitMetadata = {
       ...(args.submission.submitMetadata ?? {}),
-      distributionId: reservedDistribution.id,
+      distributionId: lockedDistribution.id,
     }
 
-    return reservedDistribution
+    return lockedDistribution
   }
 
   // --------------------------------------------------------------------------
