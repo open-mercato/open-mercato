@@ -2,8 +2,12 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CustomerUserRole, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { adminUpdateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -13,6 +17,61 @@ import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer
 export const metadata = {}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+async function authorizeAdminUserScope(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  req: Request,
+  requiredFeatures: string[],
+): Promise<
+  | { ok: true; rbacService: RbacService; rbacOrganizationId: string | null }
+  | { ok: false; response: NextResponse }
+> {
+  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  if (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0) {
+    return { ok: false, response: NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 }) }
+  }
+  if (organizationScope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    const headers = req.method === 'GET'
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+      : undefined
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          ok: false,
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422, ...(headers ? { headers } : {}) },
+      ),
+    }
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    return { ok: false, response: NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 }) }
+  }
+  const effectiveTenantId = organizationScope.tenantId ?? auth.tenantId ?? null
+  if (!effectiveTenantId) {
+    return { ok: false, response: NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 }) }
+  }
+  const rbacOrganizationId = organizationScope.selectedId
+    ?? (Array.isArray(organizationScope.filterIds) && organizationScope.filterIds.length === 1
+      ? organizationScope.filterIds[0]
+      : null)
+  const rbacService = container.resolve('rbacService') as RbacService
+  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, requiredFeatures, {
+    tenantId: effectiveTenantId,
+    organizationId: rbacOrganizationId,
+  })
+  if (!hasAccess) {
+    return { ok: false, response: NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 }) }
+  }
+  return { ok: true, rbacService, rbacOrganizationId }
+}
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
   if (!UUID_RE.test(params.id)) {
@@ -25,11 +84,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const authorized = await authorizeAdminUserScope(container, auth, req, ['customer_accounts.view'])
+  if (!authorized.ok) return authorized.response
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
@@ -43,6 +99,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   })
   if (!lookup.ok) return lookup.response
   const user = lookup.user
+  if (user.organizationId !== authorized.rbacOrganizationId) {
+    const hasTargetAccess = await authorized.rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], {
+      tenantId: user.tenantId,
+      organizationId: user.organizationId,
+    })
+    if (!hasTargetAccess) {
+      return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+    }
+  }
   const userScope = { tenantId: user.tenantId, organizationId: user.organizationId }
 
   const userRoles = await findWithDecryption(
@@ -106,11 +171,8 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const authorized = await authorizeAdminUserScope(container, auth, req, ['customer_accounts.manage'])
+  if (!authorized.ok) return authorized.response
 
   let body: unknown
   try {
@@ -136,6 +198,15 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     mutation: true,
   })
   if (!lookup.ok) return lookup.response
+  if (lookup.user.organizationId !== authorized.rbacOrganizationId) {
+    const hasTargetAccess = await authorized.rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], {
+      tenantId: lookup.user.tenantId,
+      organizationId: lookup.user.organizationId,
+    })
+    if (!hasTargetAccess) {
+      return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+    }
+  }
 
   return runAdminMutation({
     req, container, auth, organizationId: lookup.user.organizationId,
@@ -151,11 +222,8 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const authorized = await authorizeAdminUserScope(container, auth, req, ['customer_accounts.manage'])
+  if (!authorized.ok) return authorized.response
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
@@ -170,6 +238,15 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     includePendingDeletionCleanup: true,
   })
   if (!lookup.ok) return lookup.response
+  if (lookup.user.organizationId !== authorized.rbacOrganizationId) {
+    const hasTargetAccess = await authorized.rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], {
+      tenantId: lookup.user.tenantId,
+      organizationId: lookup.user.organizationId,
+    })
+    if (!hasTargetAccess) {
+      return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+    }
+  }
 
   return runAdminMutation({
     req, container, auth, organizationId: lookup.user.organizationId,
@@ -212,6 +289,7 @@ const getMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 
@@ -226,6 +304,7 @@ const putMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 
@@ -238,6 +317,7 @@ const deleteMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 

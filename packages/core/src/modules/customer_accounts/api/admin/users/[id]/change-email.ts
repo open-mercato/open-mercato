@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
@@ -14,6 +15,7 @@ import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { adminChangeEmailSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import {
@@ -131,10 +133,39 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   }
 
   const container = await createRequestContainer()
+  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  if (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0) {
+    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+  }
+  if (organizationScope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        ok: false,
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      { status: 422 },
+    )
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+  }
+  const effectiveTenantId = organizationScope.tenantId ?? auth.tenantId ?? null
+  if (!effectiveTenantId) {
+    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+  }
+  const rbacOrganizationId = organizationScope.selectedId
+    ?? (Array.isArray(organizationScope.filterIds) && organizationScope.filterIds.length === 1
+      ? organizationScope.filterIds[0]
+      : null)
   const rbacService = container.resolve('rbacService') as RbacService
   const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    tenantId: effectiveTenantId,
+    organizationId: rbacOrganizationId,
   })
   if (!hasAccess) {
     return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
@@ -155,10 +186,6 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     )
   }
 
-  if (!auth.tenantId || !auth.orgId) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
-
   const em = container.resolve('em') as EntityManager
   const { translate } = await resolveTranslations()
 
@@ -174,6 +201,15 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   })
   if (!lookup.ok) return lookup.response
   const existing = lookup.user
+  if (existing.organizationId !== rbacOrganizationId) {
+    const hasTargetAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], {
+      tenantId: existing.tenantId,
+      organizationId: existing.organizationId,
+    })
+    if (!hasTargetAccess) {
+      return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+    }
+  }
   const scope = { tenantId: existing.tenantId, organizationId: existing.organizationId }
   if (existing.anonymizedAt) {
     return NextResponse.json(
@@ -400,6 +436,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found in tenant/organization scope', schema: errorSchema },
     { status: 409, description: 'Email already taken in tenant, user is anonymized, or optimistic-lock conflict', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 

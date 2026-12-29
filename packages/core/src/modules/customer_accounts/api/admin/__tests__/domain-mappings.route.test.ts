@@ -20,6 +20,7 @@ const mockUserHasAllFeatures = jest.fn()
 const mockFind = jest.fn()
 const mockResolveFeatureOrganizationAccess = jest.fn()
 const mockFilterOrganizationIds = jest.fn()
+const mockResolveOrganizationScope = jest.fn()
 const mockGuard = jest.fn()
 const mockAfterSuccess = jest.fn()
 const mockCreateRequestContainer = jest.fn()
@@ -43,6 +44,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFind(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScope(...args),
 }))
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -117,6 +122,12 @@ beforeEach(() => {
     },
   }))
   mockGetAuth.mockResolvedValue({ sub: userId, tenantId, orgId: organizationA })
+  mockResolveOrganizationScope.mockResolvedValue({
+    selectedId: organizationA,
+    filterIds: [organizationA],
+    allowedIds: [organizationA, organizationB],
+    tenantId,
+  })
   mockUserHasAllFeatures.mockImplementation(async (_userId: string, _features: string[], scope: { organizationId: string }) => (
     scope.organizationId === organizationA
   ))
@@ -159,11 +170,17 @@ describe('domain mapping list authorization', () => {
     expect(mockFilterOrganizationIds).toHaveBeenCalledWith(organizations)
     expect(mockFind).toHaveBeenNthCalledWith(2,
       expect.anything(), expect.anything(), expect.objectContaining({ tenantId, organizationId: { $in: [organizationA] }, deletedAt: null }),
-      { orderBy: { createdAt: 'desc' } }, { tenantId, organizationId: null },
+      { orderBy: { createdAt: 'desc' } }, { tenantId, organizationId: organizationA },
     )
   })
 
-  it('keeps unrestricted access tenant-scoped without organization enumeration', async () => {
+  it('keeps unrestricted access tenant-scoped without organization enumeration under All organizations', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId,
+    })
     mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true })
     mockFind.mockResolvedValue([mapping(), mapping(organizationB)])
 
@@ -178,6 +195,103 @@ describe('domain mapping list authorization', () => {
     )
   })
 
+  it('narrows unrestricted access to the selected organization from om_selected_org', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: organizationB,
+      filterIds: [organizationB],
+      allowedIds: null,
+      tenantId,
+    })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true })
+    mockFind.mockResolvedValue([mapping(organizationB)])
+
+    const response = await GET(new Request(baseUrl))
+
+    expect(response.status).toBe(200)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(userId, [feature], { tenantId, organizationId: organizationB })
+    expect(mockFind).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), expect.objectContaining({ tenantId, organizationId: { $in: [organizationB] }, deletedAt: null }),
+      { orderBy: { createdAt: 'desc' } }, { tenantId, organizationId: organizationB },
+    )
+  })
+
+  it('authorizes GET against a non-home selected organization without requiring the feature in home auth.orgId', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: organizationB,
+      filterIds: [organizationB],
+      allowedIds: [organizationB],
+      tenantId,
+    })
+    mockUserHasAllFeatures.mockImplementation(async (_sub: string, _features: string[], scope: { organizationId: string }) => (
+      scope.organizationId === organizationB
+    ))
+    mockFilterOrganizationIds.mockReturnValue([organizationB])
+    mockFind.mockResolvedValueOnce([{ id: organizationB, ancestorIds: [] }]).mockResolvedValueOnce([mapping(organizationB)])
+
+    const response = await GET(new Request(baseUrl))
+
+    expect(response.status).toBe(200)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(userId, [feature], { tenantId, organizationId: organizationB })
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalledWith(userId, [feature], { tenantId, organizationId: organizationA })
+  })
+
+  it('returns 422 and expires om_selected_org on GET when selectionRejected is true', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [organizationA],
+      allowedIds: [organizationA],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const response = await GET(new Request(baseUrl))
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(mockFind).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 without expiring om_selected_org on POST and DELETE when selectionRejected is true', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [organizationA],
+      allowedIds: [organizationA],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const postRes = await POST(createRequest(organizationA))
+    expect(postRes.status).toBe(422)
+    expect(await postRes.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(postRes.headers.get('set-cookie')).toBeNull()
+    expect(mockService.register).not.toHaveBeenCalled()
+
+    const deleteRes = await DELETE(new Request(`${baseUrl}?id=${mappingId}`, { method: 'DELETE' }))
+    expect(deleteRes.status).toBe(422)
+    expect(await deleteRes.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(deleteRes.headers.get('set-cookie')).toBeNull()
+    expect(mockService.remove).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 on GET, POST, and DELETE when organization scope is explicitly empty', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId,
+    })
+
+    expect((await GET(new Request(baseUrl))).status).toBe(403)
+    expect((await POST(createRequest(organizationA))).status).toBe(403)
+    expect((await DELETE(new Request(`${baseUrl}?id=${mappingId}`, { method: 'DELETE' }))).status).toBe(403)
+    expect(mockFind).not.toHaveBeenCalled()
+    expect(mockService.register).not.toHaveBeenCalled()
+    expect(mockService.remove).not.toHaveBeenCalled()
+  })
+
   it('uses an empty organization constraint when bulk authorization denies every organization', async () => {
     mockFilterOrganizationIds.mockReturnValue([])
 
@@ -187,7 +301,7 @@ describe('domain mapping list authorization', () => {
     expect((await response.json()).domainMappings).toEqual([])
     expect(mockFind).toHaveBeenLastCalledWith(
       expect.anything(), expect.anything(), expect.objectContaining({ tenantId, organizationId: { $in: [] }, deletedAt: null }),
-      { orderBy: { createdAt: 'desc' } }, { tenantId, organizationId: null },
+      { orderBy: { createdAt: 'desc' } }, { tenantId, organizationId: organizationA },
     )
   })
 

@@ -233,26 +233,75 @@ describe('admin customer-user actions — target organization scope', () => {
     expect(mockEmit).not.toHaveBeenCalled()
   })
 
-  it('returns 403 before creating a reset token when the organization selection was rejected', async () => {
+  it('returns 422 without expiring cookie before creating a reset token when the organization selection was rejected', async () => {
     mockResolveOrganizationScope.mockResolvedValue({ ...organizationScope([foreignOrgId]), selectionRejected: true })
 
     const res = await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })
 
-    expect(res.status).toBe(403)
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(res.headers.get('set-cookie')).toBeNull()
     expect(mockEmFindOne).not.toHaveBeenCalled()
     expect(mockCreatePasswordReset).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
   })
 
-  it('returns 403 before verifying the email when the organization selection was rejected', async () => {
+  it('returns 422 without expiring cookie before verifying the email when the organization selection was rejected', async () => {
     mockResolveOrganizationScope.mockResolvedValue({ ...organizationScope([foreignOrgId]), selectionRejected: true })
 
     const res = await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })
 
-    expect(res.status).toBe(403)
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(res.headers.get('set-cookie')).toBeNull()
     expect(mockEmFindOne).not.toHaveBeenCalled()
     expect(mockEmNativeUpdate).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 for both actions when the organization scope is explicitly empty', async () => {
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope([]))
+
+    expect((await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })).status).toBe(403)
+    expect((await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })).status).toBe(403)
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+    expect(mockCreatePasswordReset).not.toHaveBeenCalled()
+    expect(mockEmNativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('allows both actions when manage is granted only in the selected non-home organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope([foreignOrgId]))
+    mockUserHasAllFeatures.mockImplementation(grantFeaturesOnlyIn(foreignOrgId))
+
+    const resetRes = await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })
+    expect(resetRes.status).toBe(200)
+
+    const verifyRes = await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })
+    expect(verifyRes.status).toBe(200)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalledWith(
+      adminId,
+      expect.anything(),
+      expect.objectContaining({ organizationId: orgId }),
+    )
+  })
+
+  it('returns 403 for a home-org user under All organizations when manage is only granted in another organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [orgId, foreignOrgId],
+      allowedIds: [orgId, foreignOrgId],
+      tenantId,
+    })
+    mockEmFindOne.mockResolvedValue(localUser)
+    mockUserHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === null || scope.organizationId === foreignOrgId,
+    )
+
+    expect((await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })).status).toBe(403)
+    expect((await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })).status).toBe(403)
+    expect(mockCreatePasswordReset).not.toHaveBeenCalled()
+    expect(mockEmNativeUpdate).not.toHaveBeenCalled()
   })
 
   it('clears the pending password and revokes sessions when staff verifies a local account', async () => {

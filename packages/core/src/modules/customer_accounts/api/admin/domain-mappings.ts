@@ -10,6 +10,8 @@ import { RbacService } from '@open-mercato/core/modules/auth/services/rbacServic
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -17,6 +19,10 @@ import { registerDomainSchema } from '@open-mercato/core/modules/customer_accoun
 import type { DomainMappingService, ResolveResult } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 import { DomainMapping } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import {
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   DOMAIN_LIMIT_MESSAGE,
   DOMAIN_UNAVAILABLE_MESSAGE,
@@ -70,44 +76,119 @@ function serializeRecord(record: DomainMapping) {
   }
 }
 
+async function resolveDomainMappingRequestScope(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  req: Request,
+): Promise<
+  | { ok: true; scope: OrganizationScope; tenantId: string }
+  | { ok: false; response: NextResponse }
+> {
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
+    return { ok: false, response: NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 }) }
+  }
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    const headers = req.method === 'GET'
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+      : undefined
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          ok: false,
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422, ...(headers ? { headers } : {}) },
+      ),
+    }
+  }
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return { ok: false, response: NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 }) }
+  }
+  const tenantId = scope.tenantId ?? auth.tenantId
+  if (!tenantId) {
+    return { ok: false, response: NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 }) }
+  }
+  return { ok: true, scope, tenantId }
+}
+
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
   const container = await createRequestContainer()
-  const rbac = container.resolve('rbacService') as RbacService
-  const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-  })
-  if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+  const resolvedScope = await resolveDomainMappingRequestScope(container, auth, req)
+  if (!resolvedScope.ok) return resolvedScope.response
+  const { scope: organizationScope, tenantId } = resolvedScope
 
+  const rbac = container.resolve('rbacService') as RbacService
   const url = new URL(req.url)
-  const orgFilter = url.searchParams.get('organizationId')
-  if (orgFilter && !await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
-    tenantId: auth.tenantId,
-    organizationId: orgFilter,
-  })) {
-    return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
-  }
+  const orgFilter = url.searchParams.get('organizationId')?.trim() || null
 
   const em = container.resolve('em') as EntityManager
-  const where: FilterQuery<DomainMapping> = { tenantId: auth.tenantId, ...liveDomainMappings() }
+  const where: FilterQuery<DomainMapping> = { tenantId, ...liveDomainMappings() }
+  let decryptionOrgId: string | null = null
+
   if (orgFilter) {
+    if (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(orgFilter)) {
+      return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+    }
+    const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
+      tenantId,
+      organizationId: orgFilter,
+    })
+    if (!allowed) {
+      return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+    }
     where.organizationId = orgFilter
+    decryptionOrgId = orgFilter
   } else {
-    const featureAccess = await rbac.resolveFeatureOrganizationAccess(auth.sub, [FEATURE], { tenantId: auth.tenantId })
-    if (!featureAccess.unrestricted) {
+    const rbacOrganizationId = organizationScope.selectedId
+      ?? (Array.isArray(organizationScope.filterIds) && organizationScope.filterIds.length === 1
+        ? organizationScope.filterIds[0]
+        : null)
+    if (rbacOrganizationId) {
+      const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
+        tenantId,
+        organizationId: rbacOrganizationId,
+      })
+      if (!allowed) {
+        return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+      }
+    }
+
+    const featureAccess = await rbac.resolveFeatureOrganizationAccess(auth.sub, [FEATURE], { tenantId })
+    if (featureAccess.unrestricted) {
+      if (Array.isArray(organizationScope.filterIds)) {
+        where.organizationId = { $in: organizationScope.filterIds }
+        decryptionOrgId = organizationScope.selectedId
+      }
+    } else {
       const organizations = await findWithDecryption(em, Organization, {
-        tenant: auth.tenantId,
+        tenant: tenantId,
         deletedAt: null,
-      }, { fields: ['id', 'ancestorIds'] }, { tenantId: auth.tenantId })
-      where.organizationId = { $in: featureAccess.filterOrganizationIds(organizations) }
+      }, { fields: ['id', 'ancestorIds'] }, { tenantId })
+      const featureAuthorizedIds = featureAccess.filterOrganizationIds(organizations)
+      const scopedIds = Array.isArray(organizationScope.filterIds)
+        ? featureAuthorizedIds.filter((id) => organizationScope.filterIds!.includes(id))
+        : featureAuthorizedIds
+      if (!rbacOrganizationId && scopedIds.length === 0) {
+        return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+      }
+      where.organizationId = { $in: scopedIds }
+      decryptionOrgId = organizationScope.selectedId
     }
   }
+
   const records = await findWithDecryption(em, DomainMapping, where, { orderBy: { createdAt: 'desc' } }, {
-    tenantId: auth.tenantId,
-    organizationId: orgFilter,
+    tenantId,
+    organizationId: decryptionOrgId,
   })
 
   return NextResponse.json({
@@ -138,13 +219,20 @@ export async function POST(req: Request) {
   if (!auth || !auth.tenantId) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveDomainMappingRequestScope(container, auth, req)
+  if (!resolvedScope.ok) return resolvedScope.response
+  const { scope: organizationScope, tenantId } = resolvedScope
+
   const rbac = container.resolve('rbacService') as RbacService
 
   const body = await readJsonSafe(req, {})
   const parsed = registerDomainSchema.safeParse(body)
   if (!parsed.success) return invalidPayloadResponse(parsed.error)
+  if (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(parsed.data.organizationId)) {
+    return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+  }
   const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
-    tenantId: auth.tenantId,
+    tenantId,
     organizationId: parsed.data.organizationId,
   })
   if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
@@ -159,7 +247,7 @@ export async function POST(req: Request) {
     container,
     req,
     auth: {
-      tenantId: auth.tenantId,
+      tenantId,
       organizationId: parsed.data.organizationId,
       userId: auth.sub,
     },
@@ -192,7 +280,7 @@ export async function POST(req: Request) {
   try {
     entity = await service.register({
       ...registrationInput,
-      tenantId: auth.tenantId,
+      tenantId,
     })
   } catch (err: unknown) {
     if (isUniqueViolation(err) || hasDomainMappingErrorCode(err, 'domain_registration_conflict')) {
@@ -228,6 +316,10 @@ export async function DELETE(req: Request) {
   if (!auth || !auth.tenantId) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveDomainMappingRequestScope(container, auth, req)
+  if (!resolvedScope.ok) return resolvedScope.response
+  const { scope: organizationScope, tenantId } = resolvedScope
+
   const rbac = container.resolve('rbacService') as RbacService
 
   const url = new URL(req.url)
@@ -235,10 +327,13 @@ export async function DELETE(req: Request) {
   if (!id) return NextResponse.json({ ok: false, error: 'id is required' }, { status: 400 })
 
   const service = container.resolve('domainMappingService') as DomainMappingService
-  const existing = await service.findById(id, { tenantId: auth.tenantId })
+  const existing = await service.findById(id, { tenantId })
   if (!existing) return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
+  if (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(existing.organizationId)) {
+    return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+  }
   const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
-    tenantId: auth.tenantId,
+    tenantId,
     organizationId: existing.organizationId,
   })
   if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
@@ -247,7 +342,7 @@ export async function DELETE(req: Request) {
     container,
     req,
     auth: {
-      tenantId: auth.tenantId,
+      tenantId,
       organizationId: existing.organizationId,
       userId: auth.sub,
     },
@@ -263,7 +358,7 @@ export async function DELETE(req: Request) {
 
   try {
     await service.remove(id, {
-      tenantId: auth.tenantId,
+      tenantId,
       expectedUpdatedAt: readOptimisticLockExpected(req),
       container,
     })
@@ -324,6 +419,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     POST: {
@@ -349,6 +445,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 409, description: 'Conflict', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     DELETE: {
@@ -360,6 +457,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Bad request', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },
