@@ -69,9 +69,9 @@ Add an `AsyncLocalStorage`-backed mock and record-replay seam for `CALL_API` wor
 
 ### Phase 2: Executor, Test-Step, and Public Exports
 
-- [ ] 2.1 Wire mock and record-replay interception into activity executor and registry
-- [ ] 2.2 Add optional Zod-validated apiMocks support to test-step route and OpenAPI
-- [ ] 2.3 Expose clean public exports for workflows API mock context
+- [x] 2.1 Wire mock and record-replay interception into activity executor and registry — d8f2408253c
+- [x] 2.2 Add optional Zod-validated apiMocks support to test-step route and OpenAPI — 095bd1456f5
+- [x] 2.3 Expose clean public exports for workflows API mock context — e863ee45db7
 
 ### Phase 3: Comprehensive Unit Tests & Verification
 
