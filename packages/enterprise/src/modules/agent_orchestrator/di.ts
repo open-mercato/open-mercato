@@ -6,6 +6,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
+  createAgentDefinitionsPrivacyHandler,
   createAgentDelegationsPrivacyHandler,
   createAgentOrchestratorPrivacyHandler,
   type WorkflowTerminalDeleter,
@@ -18,6 +19,7 @@ import {
   AgentSpan,
   AgentToolCall,
   AgentCorrection,
+  AgentDefinition,
   AgentEvalCase,
   AgentEvalAssertion,
   AgentEvalCaseRun,
@@ -115,6 +117,7 @@ function registerLegacy(container: AppContainer) {
     AgentSpan: asValue(AgentSpan),
     AgentToolCall: asValue(AgentToolCall),
     AgentCorrection: asValue(AgentCorrection),
+    AgentDefinition: asValue(AgentDefinition),
     AgentEvalCase: asValue(AgentEvalCase),
     AgentEvalAssertion: asValue(AgentEvalAssertion),
     AgentEvalSuiteRun: asValue(AgentEvalSuiteRun),
@@ -262,6 +265,9 @@ function registerLegacy(container: AppContainer) {
     ),
     agentDelegationsPrivacyHandler: asScopedService((scope) =>
       createAgentDelegationsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    agentDefinitionsPrivacyHandler: asScopedService((scope) =>
+      createAgentDefinitionsPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),
     [AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY]: asScopedService((scope) =>
       createAgentArtifactDataExitService(scope),

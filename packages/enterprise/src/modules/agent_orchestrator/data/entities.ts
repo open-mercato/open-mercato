@@ -37,8 +37,8 @@ export function isActiveAgentRunStatus(status: string): boolean {
   return (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(status)
 }
 
-/** Distinguishes production traffic from eval replays across runs and proposals. */
-export type AgentRunSource = 'runtime' | 'eval'
+/** Distinguishes production traffic, eval replays, and draft dry-runs across runs and proposals. */
+export type AgentRunSource = 'runtime' | 'eval' | 'draft'
 
 /** Policy family of an `agent_guardrail_sets` row. */
 export type AgentGuardrailSetKind = 'grounding' | 'integrity'
@@ -1311,7 +1311,7 @@ export type AgentProposalAutoDispositionBlock =
   | 'trace_incomplete'
   | 'policy'
 
-export type AgentProposalSource = 'runtime' | 'eval'
+export type AgentProposalSource = 'runtime' | 'eval' | 'draft'
 
 @Entity({ tableName: 'agent_proposals' })
 @Index({ name: 'agent_proposals_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
@@ -2734,4 +2734,150 @@ export class AgentTraceExport {
 
   @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
+}
+
+export type AgentDefinitionLifecycle = 'draft' | 'published' | 'archived'
+export type AgentDefinitionResultKind = 'research' | 'proposal'
+
+/**
+ * Versioned organization-scoped UI-defined agent definition (`custom.<slug>`).
+ * Supports coexisting `published` and `draft` versions plus historical `archived`
+ * rows per `(tenant_id, organization_id, agent_id)`. Sensitive authoring fields
+ * (`instructions`, `sample_input`) are encrypted at rest via `encryption.ts`.
+ */
+@Entity({ tableName: 'agent_definitions' })
+@Unique({
+  name: 'agent_definitions_scope_agent_version_uq',
+  properties: ['tenantId', 'organizationId', 'agentId', 'version'],
+})
+@Index({
+  name: 'agent_definitions_one_published_uq',
+  expression:
+    `create unique index "agent_definitions_one_published_uq" on "agent_definitions" ("tenant_id", "organization_id", "agent_id") where "lifecycle" = 'published' and "deleted_at" is null`,
+})
+@Index({
+  name: 'agent_definitions_one_draft_uq',
+  expression:
+    `create unique index "agent_definitions_one_draft_uq" on "agent_definitions" ("tenant_id", "organization_id", "agent_id") where "lifecycle" = 'draft' and "deleted_at" is null`,
+})
+@Index({
+  name: 'agent_definitions_org_lifecycle_idx',
+  expression:
+    `create index "agent_definitions_org_lifecycle_idx" on "agent_definitions" ("tenant_id", "organization_id", "lifecycle", "updated_at" desc) where "deleted_at" is null`,
+})
+export class AgentDefinition {
+  [OptionalProps]?:
+    | 'lifecycle'
+    | 'tools'
+    | 'skills'
+    | 'allowedActions'
+    | 'facts'
+    | 'defaultProvider'
+    | 'defaultModel'
+    | 'modelSettings'
+    | 'maxSteps'
+    | 'sampleInput'
+    | 'requiredFeatures'
+    | 'createdByUserId'
+    | 'publishedByUserId'
+    | 'publishedAt'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'agent_id', type: 'varchar', length: 120 })
+  agentId!: string
+
+  @Property({ name: 'slug', type: 'varchar', length: 64 })
+  slug!: string
+
+  @Property({ name: 'version', type: 'int' })
+  version!: number
+
+  @Property({ name: 'lifecycle', type: 'varchar', length: 20, default: 'draft' })
+  lifecycle: AgentDefinitionLifecycle = 'draft'
+
+  @Property({ name: 'definition_hash', type: 'varchar', length: 80 })
+  definitionHash!: string
+
+  @Property({ name: 'label', type: 'varchar', length: 160 })
+  label!: string
+
+  @Property({ name: 'description', type: 'text' })
+  description!: string
+
+  @Property({ name: 'agent_type', type: 'varchar', length: 32 })
+  agentType!: AgentType
+
+  @Property({ name: 'result_kind', type: 'varchar', length: 20 })
+  resultKind!: AgentDefinitionResultKind
+
+  @Property({ name: 'instructions', type: 'text' })
+  instructions!: string
+
+  @Property({ name: 'tools', type: 'jsonb' })
+  tools: string[] = []
+
+  @Property({ name: 'skills', type: 'jsonb' })
+  skills: string[] = []
+
+  @Property({ name: 'allowed_actions', type: 'jsonb', nullable: true })
+  allowedActions?: string[] | null
+
+  @Property({ name: 'facts', type: 'jsonb', nullable: true })
+  facts?: unknown[] | null
+
+  @Property({ name: 'outcome_schema', type: 'jsonb' })
+  outcomeSchema!: Record<string, unknown>
+
+  @Property({ name: 'default_provider', type: 'varchar', length: 64, nullable: true })
+  defaultProvider?: string | null
+
+  @Property({ name: 'default_model', type: 'varchar', length: 160, nullable: true })
+  defaultModel?: string | null
+
+  @Property({ name: 'model_settings', type: 'jsonb', nullable: true })
+  modelSettings?: Record<string, unknown> | null
+
+  @Property({ name: 'max_steps', type: 'int', nullable: true })
+  maxSteps?: number | null
+
+  @Property({ name: 'sample_input', type: 'jsonb', nullable: true })
+  sampleInput?: unknown | null
+
+  @Property({ name: 'required_features', type: 'jsonb' })
+  requiredFeatures: string[] = ['agent_orchestrator.agents.run']
+
+  @Property({ name: 'created_by_user_id', type: 'uuid', nullable: true })
+  createdByUserId?: string | null
+
+  @Property({ name: 'published_by_user_id', type: 'uuid', nullable: true })
+  publishedByUserId?: string | null
+
+  @Property({ name: 'published_at', type: Date, nullable: true })
+  publishedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({
+    name: 'updated_at',
+    type: Date,
+    onCreate: () => new Date(),
+    onUpdate: (def: AgentDefinition) =>
+      new Date(Math.max(Date.now(), (def.updatedAt instanceof Date ? def.updatedAt.getTime() : 0) + 1)),
+  })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
 }

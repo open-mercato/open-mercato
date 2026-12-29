@@ -1,6 +1,10 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { runAiAgentObject } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime'
+import {
+  defineAiAgent,
+  type AiAgentDefinition,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import { createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import type { AiChatRequestContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/attachment-bridge-types'
 import type {
@@ -13,6 +17,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getToolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
 import { resolveAgentEffectiveTools, type AgentRegistryEntry } from '../sdk/defineAgent'
+import { loadActionVocabulary } from './actionVocabulary'
 import { resolveAgentDefinitionHash, resolveRunAgentVersion } from '../trace/definitionHash'
 import { buildAgentRunManifestInput, captureManifestTraceparent } from '../trace/runManifestEntry'
 import type { RunManifestCapture, RunManifestInput } from '../trace/runManifest'
@@ -703,6 +708,27 @@ export class NativeAgentRunner {
       let repairReason: StructuredOutputRepairReason | null = null
       let primaryRawText: string | undefined
 
+      const uiAgentDefinition: AiAgentDefinition | undefined =
+        entry.definitionSource === 'ui'
+          ? defineAiAgent({
+              id: entry.id,
+              moduleId: entry.moduleId || 'agent_orchestrator',
+              label: entry.label,
+              description: entry.description,
+              systemPrompt: entry.effectiveInstructions ?? entry.instructions,
+              allowedTools: entry.effectiveTools ?? entry.tools,
+              executionMode: 'object',
+              readOnly: true,
+              mutationPolicy: 'read-only',
+              ...(entry.defaultProvider ? { defaultProvider: entry.defaultProvider } : {}),
+              ...(entry.defaultModel ? { defaultModel: entry.defaultModel } : {}),
+              ...(entry.modelSettings ? { modelSettings: entry.modelSettings } : {}),
+              ...(entry.loop ? { loop: entry.loop } : {}),
+              output: { schemaName: entry.id.replace(/\W+/g, '_'), schema: entry.modelSchema ?? entry.schema },
+              ...(entry.requiredFeatures ? { requiredFeatures: entry.requiredFeatures } : {}),
+            })
+          : undefined
+
       try {
         // Bind this run's id as the current in-process run so a `delegate_agent`
         // tool call (from a sub-agent-capable agent) can stamp `parent_run_id` on
@@ -717,6 +743,7 @@ export class NativeAgentRunner {
                 runWithProviderBudget({ providerId, deadlineAtMs, abortSignal: runAbort.signal }, async () => {
                   const objectResult = await runAiAgentObject({
                     agentId,
+                    ...(uiAgentDefinition ? { agentDefinition: uiAgentDefinition } : {}),
                     input: renderedInput,
                     authContext,
                     container: this.container,
@@ -942,6 +969,7 @@ export class NativeAgentRunner {
                   runWithProviderBudget({ providerId, deadlineAtMs, abortSignal: runAbort.signal }, async () => {
                     const repairResult = await runAiAgentObject({
                       agentId,
+                      ...(uiAgentDefinition ? { agentDefinition: uiAgentDefinition } : {}),
                       input: repairPrompt,
                       authContext,
                       container: this.container,
@@ -1184,6 +1212,33 @@ export class NativeAgentRunner {
       })
 
       result = shapeResult(entry.resultKind, parsed.data, agentId)
+
+      // Live-path allowedActions enforcement for UI-defined proposal agents (pre-persistence).
+      // Scoped strictly to `entry.definitionSource === 'ui'` so static code/file agents keep
+      // their existing executeProposal / action_vocabulary behavior untouched.
+      if (entry.definitionSource === 'ui' && result.kind === 'proposal' && entry.allowedActions != null) {
+        const vocabulary = await loadActionVocabulary()
+        if (!vocabulary.available) {
+          throw new AgentOutputInvalidError(
+            agentId,
+            'action vocabulary is unavailable; refusing to persist UI agent proposal',
+          )
+        }
+        const allowed = new Set(entry.allowedActions)
+        for (const option of result.proposal.options) {
+          for (const action of option.actions) {
+            const inAllowed = allowed.has(action.type)
+            const inCatalogue =
+              vocabulary.commandIds.has(action.type) || vocabulary.activityTypeIds.has(action.type)
+            if (!inAllowed || !inCatalogue) {
+              throw new AgentOutputInvalidError(
+                agentId,
+                `proposed action "${action.type}" is not permitted by allowedActions or the active action catalogue`,
+              )
+            }
+          }
+        }
+      }
 
       await completeRun(this.commandBus, commandCtx, {
         runId,

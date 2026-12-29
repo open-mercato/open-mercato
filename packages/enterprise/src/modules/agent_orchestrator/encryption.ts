@@ -128,6 +128,15 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'note' },
     ],
   },
+  {
+    // UI-defined agent definitions store authored system prompts and sample
+    // Playground payloads, both sensitive organization/authoring content.
+    entityId: 'agent_orchestrator:agent_definition',
+    fields: [
+      { field: 'instructions' },
+      { field: 'sample_input' },
+    ],
+  },
 ]
 
 export default defaultEncryptionMaps

@@ -343,8 +343,30 @@ export interface AgentRegistryEntry {
   subAgents: string[]
   label: string
   description: string
-  /** System prompt the agent runs with. */
+  /** System prompt the agent runs with (authored instructions). */
   instructions: string
+  /**
+   * Skill-merged system prompt passed to the runtime for UI-defined agents
+   * (authored `instructions` + declared skills' instructions). Undefined for
+   * code/file agents whose merged prompt lives on `defineAiAgent`.
+   */
+  effectiveInstructions?: string
+  /**
+   * Deduplicated union of authored `tools` + each declared skill's read-only
+   * tools for UI-defined agents. Undefined for code/file agents.
+   */
+  effectiveTools?: string[]
+  /**
+   * Canonical `sha256:` content hash computed for UI-defined agents (including
+   * skill instructions/tools). Returned directly by `resolveAgentDefinitionHash`.
+   */
+  definitionHash?: string
+  /** Version number for UI-defined DB agents; undefined for code/file agents. */
+  version?: number
+  /** True when a persisted UI agent references a removed/invalid tool or skill. */
+  stale?: boolean
+  /** Diagnostic reason attached alongside `stale: true`. */
+  staleReason?: string
   defaultProvider?: string
   defaultModel?: string
   /** Validated agent-level model-call defaults (see DefineAgentInput). */
@@ -627,8 +649,11 @@ export function getAgentEntry(id: string): AgentRegistryEntry | undefined {
  */
 export function resolveAgentEffectiveTools(
   entry: Pick<AgentRegistryEntry, 'tools' | 'skills' | 'subAgents'> &
-    Partial<Pick<AgentRegistryEntry, 'id' | 'definitionSource'>>,
+    Partial<Pick<AgentRegistryEntry, 'id' | 'definitionSource' | 'effectiveTools'>>,
 ): string[] {
+  if (Array.isArray(entry.effectiveTools)) {
+    return [...entry.effectiveTools]
+  }
   const skillTools = entry.skills.flatMap((skillId) => getSkillEntry(skillId)?.tools ?? [])
   const fileSkillTools =
     entry.definitionSource === 'file' && entry.id && listAgentSkillIds(entry.id).length > 0

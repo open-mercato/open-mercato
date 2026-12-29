@@ -16,7 +16,12 @@ import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
 import type { DispositionOnResult } from '../disposition/autoApprovalPolicy'
 import type { AgentDispositionReview } from '@open-mercato/core/modules/workflows/lib/agent-disposition-task'
-import type { AgentRunInvokerKind, PersistedRunInputAttachment } from '../../data/entities'
+import type {
+  AgentProposalSource,
+  AgentRunInvokerKind,
+  AgentRunSource,
+  PersistedRunInputAttachment,
+} from '../../data/entities'
 import type { IntegrityOutcome } from '../guardrails/integrity/summary'
 import type {
   AiAgentCallSettings,
@@ -85,13 +90,20 @@ export type AgentRunCtx = {
    */
   onRunPersisted?: (runId: string) => void
   /**
-   * Marks the whole run tree as production traffic or an eval replay. Threaded
-   * into BOTH the AgentRun and any AgentProposal the run produces, so a replay's
-   * records are born tagged rather than patched afterwards — there is no window in
-   * which an eval proposal looks like operator work, and nested sub-agent
-   * delegations inherit the tag automatically because they inherit this ctx.
+   * Marks the whole run tree as production traffic, an eval replay, or a draft
+   * dry-run. Threaded into BOTH the AgentRun and any AgentProposal the run
+   * produces, so non-production records are born tagged rather than patched
+   * afterwards — there is no window in which an eval/draft proposal looks like
+   * operator work, and nested sub-agent delegations inherit the tag
+   * automatically because they inherit this ctx.
    */
-  source?: 'runtime' | 'eval'
+  source?: AgentRunSource
+  /**
+   * Selects which UI-defined agent version to resolve (`'published'` default,
+   * or `'draft'` for Playground dry-runs). When `'draft'`, `agentRuntime.run`
+   * resolves via `agentRegistry.getDraft(...)` and stamps `source: 'draft'`.
+   */
+  lifecycle?: 'published' | 'draft'
   /**
    * The identity whose ACL decides whether this agent may be invoked, distinct
    * from the execution identity. Absent ⇒ derived from `userId` as
@@ -328,8 +340,8 @@ export async function createRun(
     workflowInstanceId?: string | null
     stepId?: string | null
     invocationId?: string | null
-    /** `eval` marks a replay so it never skews the agent's production metrics. */
-    source?: 'runtime' | 'eval'
+    /** `eval` / `draft` mark non-production runs so they never skew production metrics. */
+    source?: AgentRunSource
     /** The agent's declared type (authoring fact); null when it declares none. */
     agentType?: AgentType | null
     /** Explicit published agent version; wins over the definition-hash short version. */
@@ -516,8 +528,8 @@ export type CreateProposalInput = {
   stepId: string | null
   /** Output-phase guardrail verdict checks attached at creation (Phase 1). */
   guardResults?: GuardResults | null
-  /** `eval` keeps a replay proposal out of the operator caseload permanently. */
-  source?: 'runtime' | 'eval'
+  /** `eval` / `draft` keep non-production proposals out of the operator caseload permanently. */
+  source?: AgentProposalSource
 }
 
 export async function createProposal(

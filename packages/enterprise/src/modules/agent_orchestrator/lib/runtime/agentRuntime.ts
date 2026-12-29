@@ -67,11 +67,11 @@ export class AgentRuntimeService {
 
   async run(agentId: string, input: unknown, ctx: AgentRunCtx): Promise<AgentResult> {
     const agentRegistry = resolveAgentRegistry(this.container)
-    const entry = await agentRegistry.get(
-      agentId,
-      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-      { includeSensitive: true },
-    )
+    const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+    const entry =
+      ctx.lifecycle === 'draft'
+        ? await agentRegistry.getDraft(agentId, scope)
+        : await agentRegistry.get(agentId, scope, { includeSensitive: true })
     if (!entry) throw new AgentNotFoundError(agentId)
     await enforceAgentInvocable(this.container, entry, ctx)
     if (entry.runtime === 'external') {
@@ -90,7 +90,12 @@ export class AgentRuntimeService {
       )
     }
     const runAs = ctx.runAs ?? (await resolveRunAsForAgent(this.container, { agentId, entry, ctx }))
-    const runCtx: AgentRunCtx = runAs && !ctx.runAs ? { ...ctx, runAs } : ctx
+    const effectiveSource = ctx.lifecycle === 'draft' ? 'draft' : ctx.source
+    const runCtx: AgentRunCtx = {
+      ...ctx,
+      ...(runAs && !ctx.runAs ? { runAs } : {}),
+      ...(effectiveSource !== undefined ? { source: effectiveSource } : {}),
+    }
 
     // Runtime no-bypass enforcement (Wave 4 Phase 3, layer B-b). When the run is
     // bound to a provisioned agent principal (the caller's `ctx.runAs`, or the

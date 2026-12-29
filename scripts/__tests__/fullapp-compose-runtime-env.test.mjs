@@ -105,6 +105,7 @@ for (const relPath of [
       const service = content.split(new RegExp(`^  ${serviceName}:\\n`, 'm'))[1]?.split(/^(?:  \w[\w-]*|\w[\w-]*):/m)[0]
       assert.ok(service, `${relPath} must define the ${serviceName} service`)
       assert.match(service, /^      OM_MCP_MUTATION_MODE: \$\{OM_MCP_MUTATION_MODE:-approval\}$/m, `${relPath} must default the mode to approval on ${serviceName}`)
+      assert.match(service, /^      OM_MCP_MAX_MUTATION_MODE: \$\{OM_MCP_MAX_MUTATION_MODE:-\}$/m, `${relPath} must forward OM_MCP_MAX_MUTATION_MODE on ${serviceName}`)
     }
   })
 }
@@ -120,6 +121,7 @@ for (const relPath of [
       const service = content.split(new RegExp(`^  ${serviceName}:\\n`, 'm'))[1]?.split(/^(?:  \w[\w-]*|\w[\w-]*):/m)[0]
       assert.ok(service, `${relPath} must define the ${serviceName} service`)
       assert.match(service, /^      OM_MCP_MUTATION_MODE: \$\{OM_MCP_MUTATION_MODE:-\}$/m, `${relPath} must forward the mode to ${serviceName}`)
+      assert.match(service, /^      OM_MCP_MAX_MUTATION_MODE: \$\{OM_MCP_MAX_MUTATION_MODE:-\}$/m, `${relPath} must forward OM_MCP_MAX_MUTATION_MODE on ${serviceName}`)
     }
   })
 }

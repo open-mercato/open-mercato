@@ -12,7 +12,8 @@
     "watch": "node watch.mjs",
     "mcp:dev": "mercato ai_assistant mcp:dev",
     "mcp:serve": "mercato ai_assistant mcp:serve-http",
-    "test": "jest --config jest.config.cjs --forceExit"
+    "test": "jest --config jest.config.cjs --forceExit",
+    "test:pg-integration": "node ../../node_modules/cross-env/dist/bin/cross-env.js OM_PG_INTEGRATION=1 node ../../node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand 'src/modules/ai_assistant/.+\\.pg\\.test\\.ts$'"
   },
   "exports": {
     ".": {
