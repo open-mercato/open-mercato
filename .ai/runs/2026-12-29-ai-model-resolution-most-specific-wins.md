@@ -70,8 +70,8 @@ Change AI model resolution precedence in `@open-mercato/ai-assistant` to follow 
 
 ### Phase 2: Update Settings UI copy, locales, and documentation
 
-- [ ] 2.1 Update Settings UI copy, i18n locales, comments, and AGENTS.md
-- [ ] 2.2 Add unreleased upgrade note fragment
+- [x] 2.1 Update Settings UI copy, i18n locales, comments, and AGENTS.md — ad8cab4d7cf
+- [x] 2.2 Add unreleased upgrade note fragment — cfeca5d9cd2
 
 ### Phase 3: Update and expand tests & run validation
 
