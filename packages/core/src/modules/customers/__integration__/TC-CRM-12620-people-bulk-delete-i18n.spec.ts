@@ -14,6 +14,17 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
  * "Person not found" 404 error when a selected person was already deleted.
  */
 
+async function dismissEnterpriseGdprNoticeIfVisible(page: Page) {
+  const gdprRegion = page.getByRole('region', { name: /RODO|GDPR/i }).first()
+  if (await gdprRegion.isVisible().catch(() => false)) {
+    const dismissButton = gdprRegion.getByRole('button', { name: /Rozumiem|Got it|Zamknij|Close/i }).first()
+    if (await dismissButton.isVisible().catch(() => false)) {
+      await dismissButton.click().catch(() => undefined)
+      await expect(gdprRegion).toBeHidden().catch(() => undefined)
+    }
+  }
+}
+
 async function selectPeopleAndOpenBulkDelete(
   page: Page,
   marker: string,
@@ -21,6 +32,7 @@ async function selectPeopleAndOpenBulkDelete(
   actionLabel: string,
 ) {
   await page.goto(`/backend/customers/people?search=${encodeURIComponent(marker)}`)
+  await dismissEnterpriseGdprNoticeIfVisible(page)
   for (const name of names) {
     const row = page.getByRole('row', { name: new RegExp(name) })
     await expect(row).toBeVisible()
@@ -60,7 +72,7 @@ test.describe('TC-CRM-12620: People bulk delete pluralization and localized not-
     expect(plUpdateBody?.error).toBe('Nie znaleziono osoby')
   })
 
-  test('renders Polish plural forms for 1, 2, and 5 people and localized stale-delete error', async ({
+  test('renders Polish plural forms for 1, 2, and 5 people', async ({
     page,
     request,
     baseURL,
@@ -85,9 +97,8 @@ test.describe('TC-CRM-12620: People bulk delete pluralization and localized not-
     }
 
     try {
-      await acknowledgeGlobalNotices(page)
+      await acknowledgeGlobalNotices(page, baseURL)
       await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'pl' })
-      // Ensure auth cookie is active via login if session cookie requires full login
       await page.goto(`/backend/customers/people?search=${encodeURIComponent(marker)}`)
       if (page.url().includes('/login')) {
         await login(page, 'admin')
@@ -119,15 +130,49 @@ test.describe('TC-CRM-12620: People bulk delete pluralization and localized not-
       await fiveDialog.getByRole('button', { name: 'Potwierdź', exact: true }).click()
       await expect(page.getByText('Usunięto 5 osób', { exact: true })).toBeVisible()
       await expect(page.getByText('Usuń 5 osób', { exact: true })).toBeVisible()
+    } finally {
+      for (const id of createdIds) {
+        await deleteEntityIfExists(request, token, '/api/customers/people', id)
+      }
+    }
+  })
 
-      // 4) Stale delete race: 2 selected, 1 deleted in another session before confirm
-      const staleGroup = await createPeople('stale', 2)
-      await selectPeopleAndOpenBulkDelete(page, `${marker}-stale`, staleGroup.map((p) => p.name), 'Usuń zaznaczone')
+  test('surfaces localized Polish not-found error on stale bulk delete', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    const token = await getAuthToken(request, 'admin')
+    const marker = `TC12620STALE-${randomUUID().slice(0, 8)}`
+    const createdIds: string[] = []
+
+    try {
+      await acknowledgeGlobalNotices(page, baseURL)
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'pl' })
+      await page.goto(`/backend/customers/people?search=${encodeURIComponent(marker)}`)
+      if (page.url().includes('/login')) {
+        await login(page, 'admin')
+        await page.context().addCookies([{ name: 'locale', value: 'pl', url: baseURL! }])
+      }
+
+      const staleNames: string[] = []
+      for (let i = 1; i <= 2; i += 1) {
+        const name = `${marker}-p${i}`
+        const id = await createPersonFixture(request, token, {
+          firstName: marker,
+          lastName: `P${i}`,
+          displayName: name,
+        })
+        createdIds.push(id)
+        staleNames.push(name)
+      }
+
+      await selectPeopleAndOpenBulkDelete(page, marker, staleNames, 'Usuń zaznaczone')
       const staleDialog = page.locator('dialog[open]')
       await expect(staleDialog).toContainText('Usunąć 2 osoby?')
 
       // Simulate deletion from another tab/session before confirming
-      const preDelete = await apiRequest(request, 'DELETE', `/api/customers/people?id=${staleGroup[1].id}`, { token })
+      const preDelete = await apiRequest(request, 'DELETE', `/api/customers/people?id=${createdIds[1]}`, { token })
       expect(preDelete.ok()).toBe(true)
 
       await staleDialog.getByRole('button', { name: 'Potwierdź', exact: true }).click()
@@ -166,7 +211,7 @@ test.describe('TC-CRM-12620: People bulk delete pluralization and localized not-
     }
 
     try {
-      await acknowledgeGlobalNotices(page)
+      await acknowledgeGlobalNotices(page, baseURL)
       await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       await page.goto(`/backend/customers/people?search=${encodeURIComponent(marker)}`)
       if (page.url().includes('/login')) {
