@@ -60,7 +60,6 @@ describe('agent_orchestrator schema, stacked migration, and snapshot sync', () =
       'agent_eval_assertions',
       'agent_eval_results',
       'agent_metric_rollups',
-      'agent_run_sessions',
       'agent_guardrail_checks',
       'agent_guardrail_sets',
       'agent_principals',
@@ -117,7 +116,6 @@ describe('agent_orchestrator schema, stacked migration, and snapshot sync', () =
       ['agent_orchestrator:agent_run', ['error_message']],
       ['agent_orchestrator:agent_proposal', ['disposition_reason']],
       ['agent_orchestrator:agent_correction', ['proposed_value', 'corrected_value', 'reason']],
-      ['agent_orchestrator:agent_run_session', ['outcome']],
       ['agent_orchestrator:agent_tool_call', ['error_message']],
     ]
     for (const [entityId, fields] of expected) {
@@ -187,10 +185,6 @@ describe('agent_orchestrator schema, stacked migration, and snapshot sync', () =
     expect(piIndexes.has('process_instances_waiting_since_idx')).toBe(true)
     expect(piIndexes.has('process_instances_subject_fraud_idx')).toBe(true)
     expect(piIndexes.has('process_instances_subject_type_idx')).toBe(true)
-
-    const arsIndexes = indexNamesOf(tableOf(snapshot, 'agent_run_sessions'))
-    expect(arsIndexes.has('agent_run_sessions_token_idx')).toBe(false)
-    expect(arsIndexes.has('agent_run_sessions_tenant_org_idx')).toBe(true)
   })
 
   it('indexes the org-scoped query paths of traces, agent proposals, case corrections and child runs', () => {

@@ -19,8 +19,8 @@ export const createAgentProposalSchema = z.object({
   stepId: z.string().nullable().optional(),
   /** Output-phase guardrail verdict checks (Phase 1). Null when guardrails are off. */
   guardResults: guardResultsSchema.nullable().optional(),
-  /** `eval` keeps a replay proposal out of the operator caseload; it is never disposed. */
-  source: z.enum(['runtime', 'eval']).optional(),
+  /** `eval` and `draft` keep replay/dry-run proposals out of the operator caseload; they are never disposed. */
+  source: z.enum(['runtime', 'eval', 'draft']).optional(),
 })
 export type CreateAgentProposalInput = z.infer<typeof createAgentProposalSchema>
 

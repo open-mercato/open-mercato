@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 import dns from 'node:dns/promises'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -375,93 +374,7 @@ export function checkDefenderExclusion(repoRoot) {
   )
 }
 
-// Verifies a container can reach a host port through host.docker.internal —
-// the linchpin of the hybrid topology (OpenCode container -> host MCP). Two
-// probes: (1) with the same extra_hosts pin compose.infra.yml uses (unless
-// OM_HOST_GATEWAY overrides it), (2) with the engine's NATIVE resolution.
-// On Rancher Desktop/WSL2 the pin can point at the WSL distro instead of the
-// Windows host while native resolution is correct — the fix is OM_HOST_GATEWAY.
-function probeContainerToHost(mcpPort, addHost) {
-  const args = ['run', '--rm']
-  if (addHost) args.push('--add-host', addHost)
-  args.push('busybox:1.37', 'sh', '-c', `wget -q -O- -T 5 http://host.docker.internal:${mcpPort}/health 2>/dev/null || nslookup host.docker.internal 2>&1`)
-  const run = spawnSync('docker', args, { encoding: 'utf8', timeout: 60000, windowsHide: true })
-  const output = `${run.stdout ?? ''}${run.stderr ?? ''}`.trim()
-  return {
-    ran: !run.error,
-    mcpAnswered: run.status === 0 && output.includes('"status"'),
-    resolvedIp: output.match(/Address:\s+(\d+\.\d+\.\d+\.\d+)/)?.[1] ?? null,
-    output,
-  }
-}
-
-export function hostIpCandidates(interfaces = os.networkInterfaces()) {
-  const named = Object.entries(interfaces ?? {})
-  // WSL vEthernet adapters first — the usual winner on Rancher Desktop/WSL2.
-  named.sort(([a], [b]) => Number(/wsl/i.test(b)) - Number(/wsl/i.test(a)))
-  const ips = []
-  for (const [, addresses] of named) {
-    for (const address of addresses ?? []) {
-      const family = address?.family
-      if ((family === 'IPv4' || family === 4) && !address.internal) ips.push(address.address)
-    }
-  }
-  return [...new Set(ips)]
-}
-
-// Find a host.docker.internal mapping that actually reaches this machine:
-// the compose default pin first (correct on Docker Desktop and native Linux),
-// then every host IPv4. Callers must ensure something answers on mcpPort.
-export function detectHostGateway(mcpPort, { probeImpl = probeContainerToHost, candidates = hostIpCandidates() } = {}) {
-  const pinned = probeImpl(mcpPort, 'host.docker.internal:host-gateway')
-  if (!pinned.ran || /unable to find image|error response from daemon|cannot connect to the docker daemon/i.test(pinned.output ?? '')) {
-    return { status: 'skip' }
-  }
-  if (pinned.mcpAnswered) return { status: 'pin-ok' }
-  for (const ip of candidates) {
-    const probe = probeImpl(mcpPort, `host.docker.internal:${ip}`)
-    if (probe.mcpAnswered) return { status: 'use-ip', ip }
-  }
-  return { status: 'unreachable' }
-}
-
-export function checkContainerToHost(repoRoot, { mcpPort }) {
-  const docker = detectDocker()
-  if (!docker.ok) return null
-  const pin = `host.docker.internal:${process.env.OM_HOST_GATEWAY?.trim() || 'host-gateway'}`
-  const pinned = probeContainerToHost(mcpPort, pin)
-  if (!pinned.ran) return result('container-host', 'Container → host connectivity', 'warn', 'probe container could not run')
-  if (pinned.mcpAnswered) {
-    return result('container-host', 'Container → host connectivity', 'pass', `host.docker.internal:${mcpPort}/health responded (mapping: ${pin})`)
-  }
-  const native = probeContainerToHost(mcpPort, null)
-  if (native.mcpAnswered) {
-    return result('container-host', 'Container → host connectivity', 'fail', `the compose extra_hosts pin (${pin}) does NOT reach the host, but the engine's native host.docker.internal DOES${native.resolvedIp ? ` (${native.resolvedIp})` : ''} — common on Rancher Desktop/WSL2`, {
-      guide: [`Set OM_HOST_GATEWAY=${native.resolvedIp ?? '<the engine-native IP>'} in the root .env, then restart the opencode container.`],
-    })
-  }
-  if (pinned.resolvedIp || native.resolvedIp) {
-    const isWindows = process.platform === 'win32'
-    const firewallRule = `New-NetFirewallRule -DisplayName "Open Mercato MCP dev" -Direction Inbound -Action Allow -Protocol TCP -LocalPort ${mcpPort} -Profile Any`
-    return result('container-host', 'Container → host connectivity', 'warn', `host.docker.internal resolves${pinned.resolvedIp ? ` (${pinned.resolvedIp})` : ''} but the MCP port did not answer — MCP is not running yet, or a host firewall blocks the container→host hop`, {
-      guide: [
-        'If the stack is not running yet, start it (yarn om) and re-run the doctor.',
-        isWindows
-          ? `Windows Firewall drops the container→host hop over the WSL/vEthernet adapter. Allow it (elevated PowerShell): ${firewallRule}`
-          : 'Windows: allow node.exe inbound on the MCP port for Private networks (the first-run firewall prompt).',
-        `Linux (ufw): sudo ufw allow from 172.16.0.0/12 to any port ${mcpPort} proto tcp`,
-      ],
-      it: isWindows
-        ? [`Approve an inbound firewall rule for the local dev MCP server: ${firewallRule}`]
-        : [],
-    })
-  }
-  return result('container-host', 'Container → host connectivity', 'fail', 'host.docker.internal does not resolve inside containers', {
-    guide: ['Set OPENCODE_MCP_URL in .env to a host IP the containers can reach, e.g. http://<your-lan-ip>:' + mcpPort + '/mcp.'],
-  })
-}
-
-export async function runDoctor(repoRoot, { company = null, stackRunning = false, includeContainerProbe = false, mode = 'hybrid' } = {}) {
+export async function runDoctor(repoRoot, { company = null, stackRunning = false, mode = 'hybrid' } = {}) {
   const ports = resolveStackPorts(repoRoot)
   const checks = [
     checkNodeVersion(),
@@ -481,7 +394,6 @@ export async function runDoctor(repoRoot, { company = null, stackRunning = false
     checkClonePath(repoRoot),
     checkDefenderExclusion(repoRoot),
   ]
-  if (includeContainerProbe) checks.push(checkContainerToHost(repoRoot, { mcpPort: ports.mcp }))
   for (const custom of company?.checks ?? []) {
     try {
       const res = await custom.run({ repoRoot, ports })

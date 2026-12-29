@@ -90,9 +90,10 @@ describe('AO ai-assistant agent run dispatcher', () => {
     registeredEntries.clear()
     assistantAgentIds.clear()
     registeredEntries.set('test.research', registryEntry('test.research'))
-    registeredEntries.set('test.file', registryEntry('test.file', { runtime: 'opencode' }))
+    registeredEntries.set('test.external', registryEntry('test.external', { runtime: 'external', externalRunner: 'voice' }))
     registeredEntries.set('test.disabled', registryEntry('test.disabled'))
     assistantAgentIds.add('test.research')
+    assistantAgentIds.add('test.external')
     assistantAgentIds.add('other.assistant_agent')
   })
 
@@ -107,7 +108,7 @@ describe('AO ai-assistant agent run dispatcher', () => {
   it('reports registered agents available and unknown or override-disabled ones unavailable', async () => {
     const { dispatcher } = buildRuntime(async () => ({ kind: 'research', data: null }))
     await expect(dispatcher.isAvailable('test.research')).resolves.toBe(true)
-    await expect(dispatcher.isAvailable('test.file')).resolves.toBe(true)
+    await expect(dispatcher.isAvailable('test.external')).resolves.toBe(true)
     await expect(dispatcher.isAvailable('unknown.agent')).resolves.toBe(false)
     await expect(dispatcher.isAvailable('test.disabled')).resolves.toBe(false)
   })

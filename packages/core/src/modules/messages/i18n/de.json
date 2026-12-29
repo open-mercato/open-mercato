@@ -161,6 +161,7 @@
   "messages.errors.invalidComposePayload": "Ungültige Nachrichtendaten",
   "messages.errors.invalidContext": "Nachrichtenkontext fehlt.",
   "messages.errors.invalidListQuery": "Ungültige Anfrageparameter",
+  "messages.errors.invalidRecipients": "Ein oder mehrere Empfänger sind ungültig.",
   "messages.errors.invalidResendPayload": "Ungültige Anfrage zum erneuten Senden",
   "messages.errors.loadAttachmentOptionsFailed": "Anhänge konnten nicht geladen werden.",
   "messages.errors.loadAttachmentsFailed": "Anhänge konnten nicht geladen werden.",

@@ -171,24 +171,27 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
 
   const threadSenders = threadSenderIds.length > 0
-    ? await findWithDecryption(
+    ? (await findWithDecryption(
         em,
         User,
-        { id: { $in: Array.from(new Set(threadSenderIds)) } },
+        { id: { $in: Array.from(new Set(threadSenderIds)) }, tenantId: scope.tenantId },
         undefined,
         { tenantId: scope.tenantId, organizationId: scope.organizationId }
-      )
+      )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
     : []
 
   const threadSenderMap = new Map(threadSenders.map((user) => [user.id, user]))
 
-  const senderUser = await findOneWithDecryption(
+  const rawSenderUser = await findOneWithDecryption(
     em,
     User,
-    { id: message.senderUserId },
+    { id: message.senderUserId, tenantId: scope.tenantId },
     undefined,
     { tenantId: scope.tenantId, organizationId: scope.organizationId }
   )
+  const senderUser = rawSenderUser && (rawSenderUser.tenantId === undefined || rawSenderUser.tenantId === scope.tenantId)
+    ? rawSenderUser
+    : null
 
   const senderName = typeof senderUser?.name === 'string' && senderUser.name.trim().length
     ? senderUser.name.trim()

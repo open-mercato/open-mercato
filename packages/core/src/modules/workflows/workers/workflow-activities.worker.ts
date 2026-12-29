@@ -13,6 +13,7 @@ import type { WorkflowActivityJob } from '../lib/activity-queue-types'
 import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { createActivityWorkerHandler } from '../lib/activity-worker-handler'
+import { resolveWorkflowActivitiesConcurrency } from '../lib/worker-concurrency'
 
 // Worker metadata for auto-discovery.
 // NOTE: `queue` MUST be a string literal (or locally-declared const) so the
@@ -21,13 +22,11 @@ import { createActivityWorkerHandler } from '../lib/activity-worker-handler'
 // another module breaks auto-discovery and silently drops the worker from
 // `modules.generated.ts`.
 const WORKFLOW_ACTIVITIES_QUEUE = 'workflow-activities'
-const DEFAULT_CONCURRENCY = 1
-const envConcurrency = process.env.WORKERS_WORKFLOW_ACTIVITIES_CONCURRENCY
 
 export const metadata: WorkerMeta = {
   queue: WORKFLOW_ACTIVITIES_QUEUE,
   id: 'workflows:workflow-activities',
-  concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,
+  concurrency: resolveWorkflowActivitiesConcurrency(),
 }
 
 type HandlerContext = { resolve: <T = unknown>(name: string) => T; container?: AwilixContainer }

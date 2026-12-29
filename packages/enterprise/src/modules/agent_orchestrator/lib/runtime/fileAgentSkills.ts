@@ -6,17 +6,16 @@
  * committed manifest (`generated/file-agents.generated.ts`) and registered here by
  * `ensureAgentsLoaded()` at load time.
  *
- * The native OpenCode SKILL.md files are the primary delivery path; this map +
- * `load_skill` is the fallback, and also the only carrier for TEMPLATE.md /
- * examples that native skills may not bundle.
+ * File-agent skill registry populated at load time and served by `load_skill`,
+ * including TEMPLATE.md and examples.
  */
 
 /**
  * One executable script carried as plain data (Phase 5). `name` is the script
  * file's basename without extension (e.g. `scripts/score.ts` → `score`); `source`
  * is the raw TS/JS source, run server-side in the Code Mode `isolated-vm`
- * sandbox by the `run_skill_script` MCP tool — NEVER copied to the OpenCode
- * container. The script is a pure function of its `args` (no fs/net/imports).
+ * sandbox by `run_skill_script`. The script is a pure function of its `args`
+ * (no fs/net/imports).
  */
 export type SkillScript = {
   name: string

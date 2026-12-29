@@ -142,6 +142,7 @@ function seed(storeFor: (entity: unknown) => Array<Record<string, unknown>>) {
     agentId: 'deals.health_check',
     workflowInstanceId: null,
     stepId: null,
+    source: 'runtime',
     disposition: 'pending',
     dispositionByUserId: null,
     dispositionRule: null,

@@ -61,13 +61,19 @@ export async function fireTimer(
   const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
 
   // Branch-scoped timer: the instance is FORKED and the branch is PAUSED at the
-  // WAIT_FOR_TIMER step. Claim the branch atomically first and log TIMER_FIRED
-  // only inside the winning transaction so cancelled/stale timers never log
-  // bogus fire events or resume a later wait step.
+  // WAIT_FOR_TIMER step. Atomically claim and resume the branch plus record
+  // TIMER_FIRED inside one transaction so duplicate deliveries write nothing,
+  // then drive the parallel loop after commit.
   if (branchInstanceId) {
-    const { resumeBranch } = await import('./parallel-handler')
     const firedAt = new Date().toISOString()
-    const runBranchTimer = async (trx: EntityManager): Promise<boolean> => {
+    const { resumeBranch } = await import('./parallel-handler')
+    const transactionalEm = em as EntityManager & {
+      transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
+    }
+    const runInTx = <T>(cb: (trx: EntityManager) => Promise<T>): Promise<T> =>
+      typeof transactionalEm.transactional === 'function' ? transactionalEm.transactional(cb) : cb(em)
+
+    const resumed = await runInTx(async (trx) => {
       const didResume = await resumeBranch(trx, {
         instanceId,
         branchInstanceId,
@@ -75,8 +81,12 @@ export async function fireTimer(
         organizationId,
         exitStepInstanceId: stepInstanceId,
         exitOutput: { firedAt },
+        requireActiveExitStep: Boolean(stepInstanceId),
+        expectedStepType: 'WAIT_FOR_TIMER',
+        expectedBranchStatuses: ['PAUSED'],
       })
       if (!didResume) return false
+
       await eventLogger.logWorkflowEvent(trx, {
         workflowInstanceId: instanceId,
         stepInstanceId,
@@ -88,14 +98,7 @@ export async function fireTimer(
         organizationId,
       })
       return true
-    }
-    const transactionalEm = em as EntityManager & {
-      transactional?: <TResult>(callback: (trx: EntityManager) => Promise<TResult>) => Promise<TResult>
-    }
-    const resumed =
-      typeof transactionalEm.transactional === 'function'
-        ? await transactionalEm.transactional((trx) => runBranchTimer(trx))
-        : await runBranchTimer(em)
+    })
     if (resumed) {
       await workflowExecutor.executeWorkflow(em, container, instanceId, { userId })
     }

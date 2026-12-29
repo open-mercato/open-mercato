@@ -782,6 +782,13 @@ describe('messages /api/messages/[id] PATCH', () => {
 
     const em = {
       fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: draftMessage.tenantId }))
+        }
+        return []
+      }),
       findOne: jest.fn().mockResolvedValue(draftMessage),
     }
     const commandBus = {
@@ -1010,6 +1017,13 @@ describe('messages /api/messages/[id] PATCH send on a channel thread (#6432)', (
     const lockedDraft = { ...commandDraft, visibility: options.lockedVisibility ?? commandDraft.visibility }
     const em = {
       fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: draftMessage.tenantId }))
+        }
+        return []
+      }),
       findOne: jest.fn().mockResolvedValue(draftMessage),
       begin: jest.fn(async () => undefined),
       flush: jest.fn(async () => undefined),
@@ -1462,6 +1476,13 @@ describe('messages /api/messages/[id] optimistic locking', () => {
     }
     const em = {
       fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: draftMessage.tenantId }))
+        }
+        return []
+      }),
       findOne: jest.fn().mockResolvedValue(draftMessage),
     }
     const commandBus = {
@@ -2049,5 +2070,113 @@ describe('messages /api/messages/[id] PATCH scheduled send', () => {
     const unavailable = await patch({ scheduledAt: inMinutes(30) })
     expect(unavailable.status).toBe(422)
     expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('messages /api/messages/[id] GET — tenant-scoped sender User lookups (#14638)', () => {
+  const detailTenantId = '11111111-1111-4111-8111-111111111111'
+  const detailOrgId = '22222222-2222-4222-8222-222222222222'
+  const detailUserId = '33333333-3333-4333-8333-333333333333'
+  const detailMsgId = '44444444-4444-4444-8444-444444444444'
+  const foreignSenderId = '55555555-5555-4555-8555-555555555555'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    hasOrganizationAccessMock.mockReturnValue(true)
+  })
+
+  it('filters senderUser and threadSenders by tenantId without deletedAt and ignores foreign-tenant rows', async () => {
+    const message = {
+      id: detailMsgId,
+      threadId: detailMsgId,
+      parentMessageId: null,
+      senderUserId: foreignSenderId,
+      type: 'default',
+      visibility: 'internal',
+      sourceEntityType: null,
+      sourceEntityId: null,
+      externalEmail: null,
+      externalName: null,
+      subject: 'Detail test',
+      body: 'Body',
+      bodyFormat: 'text',
+      priority: 'normal',
+      status: 'sent',
+      isDraft: false,
+      sentAt: new Date('2026-06-01T10:00:00Z'),
+      updatedAt: new Date('2026-06-01T10:00:00Z'),
+      tenantId: detailTenantId,
+      organizationId: detailOrgId,
+      deletedAt: null,
+    }
+    const em = {
+      fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === MessageRecipient) {
+          return [{ messageId: detailMsgId, recipientUserId: detailUserId, recipientType: 'to', status: 'read', readAt: null, deletedAt: null }]
+        }
+        if (entity === MessageObject) return []
+        return []
+      }),
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === MessageRecipient) {
+          return { messageId: detailMsgId, recipientUserId: detailUserId, recipientType: 'to', status: 'read', readAt: null, deletedAt: null }
+        }
+        return null
+      }),
+    }
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Message) return message
+      if (entity === User) {
+        return { id: foreignSenderId, tenantId: 'other-tenant', name: 'Foreign User', email: 'foreign@other.test' }
+      }
+      return null
+    })
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Message) return [message]
+      if (entity === User) {
+        return [{ id: foreignSenderId, tenantId: 'other-tenant', name: 'Foreign User', email: 'foreign@other.test' }]
+      }
+      if (entity === MessageExternalParticipant) return []
+      return []
+    })
+
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: {
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return em
+            if (name === 'rbacService') return { userHasAllFeatures: jest.fn(async () => true) }
+            return null
+          },
+        },
+        auth: { sub: detailUserId, tenantId: detailTenantId, orgId: detailOrgId },
+      },
+      scope: { tenantId: detailTenantId, organizationId: detailOrgId, userId: detailUserId },
+    })
+
+    const response = await GET(
+      new Request(`https://example.test/api/messages/${detailMsgId}`),
+      { params: { id: detailMsgId } },
+    )
+    expect(response.status).toBe(200)
+    const body = await response.json() as {
+      senderName: string | null
+      senderEmail: string | null
+      thread: Array<{ senderName: string | null; senderEmail: string | null }>
+    }
+    expect(body.senderName).toBeNull()
+    expect(body.senderEmail).toBeNull()
+    expect(body.thread[0]).toMatchObject({ senderName: null, senderEmail: null })
+
+    const senderLookup = findOneWithDecryptionMock.mock.calls.find(([, entity]) => entity === User)
+    expect(senderLookup).toBeDefined()
+    expect(senderLookup![2]).toEqual({ id: foreignSenderId, tenantId: detailTenantId })
+    expect(senderLookup![2]).not.toHaveProperty('deletedAt')
+
+    const threadSenderLookup = findWithDecryptionMock.mock.calls.find(([, entity]) => entity === User)
+    expect(threadSenderLookup).toBeDefined()
+    expect(threadSenderLookup![2]).toEqual({ id: { $in: [foreignSenderId] }, tenantId: detailTenantId })
+    expect(threadSenderLookup![2]).not.toHaveProperty('deletedAt')
   })
 })
