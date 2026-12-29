@@ -110,7 +110,16 @@ export async function resolveLoginMfaAdmission(
       status: 'challenge',
       challengeId: challenge.challengeId,
       availableMethods: challenge.availableMethods,
+<<<<<<< HEAD
       pendingToken: issueStaffSessionToken(identity, { stage: 'pending' }),
+=======
+      pendingToken: issueStaffSessionToken(identity, {
+        stage: 'pending',
+        challengeId: challenge.challengeId,
+        existingDeviceId: options.existingDeviceId,
+        recordsPasswordAttempt: Boolean(options.signIn),
+      }),
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
     }
   } catch (error) {
     if (isNoMfaMethodsConfiguredError(error)) return { status: 'not_required' }

@@ -375,7 +375,13 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     return {
       auth: { sub: userId, tenantId, orgId: organizationId, mfa_pending: true },
       mfaService,
-      mfaVerificationService: { verifyRecoveryCode: mfaService.verifyRecoveryCode.bind(mfaService) },
+      mfaVerificationService: {
+        verifyRecoveryCode: mfaService.verifyRecoveryCode.bind(mfaService),
+        verifyStaffRecoveryChallenge: async (subjectId: string, code: string) =>
+          (await mfaService.verifyRecoveryCode(subjectId, code))
+            ? { status: 'verified' as const }
+            : { status: 'invalid' as const, attemptsRemaining: 4 },
+      },
     } as unknown as Awaited<ReturnType<typeof resolveMfaRequestContext>>
   }
 
@@ -394,7 +400,7 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
 
     expect(responses.map((response) => response.status).sort()).toEqual([200, 401, 401, 401])
     for (const response of responses.filter((response) => response.status === 401)) {
-      expect(await response.json()).toEqual({ error: 'Invalid recovery code.' })
+      expect(await response.json()).toEqual({ error: 'Invalid recovery code.', attemptsRemaining: 4 })
     }
     expect(issueVerifiedMfaToken).toHaveBeenCalledTimes(1)
     expect(emitted).toHaveBeenCalledTimes(1)
