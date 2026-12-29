@@ -1,4 +1,11 @@
+<<<<<<< HEAD
 import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
+=======
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { Message, MessageExternalParticipant, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
+import { linkAttachmentsToMessage } from '@open-mercato/core/modules/messages/lib/attachments'
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
 
 type RegisteredCommand = {
   id: string
@@ -73,8 +80,19 @@ function createHarness(messageOverrides: Partial<Message> = {}, recipients: Arra
   }
   const emFork = {
     flush: jest.fn(async () => {}),
+<<<<<<< HEAD
     find: jest.fn(async () => []),
     findOne: jest.fn(async () => null),
+=======
+    find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+      if (entity === User) {
+        const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+        return ids.map((id) => ({ id, tenantId }))
+      }
+      return []
+    }),
+    findOne: jest.fn(async (): Promise<Message | null> => null),
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
     nativeDelete: jest.fn(async () => {}),
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
     persist: jest.fn(),
