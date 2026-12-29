@@ -69,12 +69,23 @@ export const submissionSubjectSchema = z.object({
 /**
  * Body for `POST /api/form-submissions` — runtime start.
  */
-export const submissionStartInputSchema = z.object({
-  form_key: formKeySchema,
-  subject_type: z.string().min(1).max(64),
-  subject_id: z.string().uuid(),
-  locale: localeSchema.optional(),
-})
+export const submissionStartInputSchema = z
+  .object({
+    form_key: formKeySchema,
+    subject_type: z.string().min(1).max(64),
+    subject_id: z.string().uuid(),
+    locale: localeSchema.optional(),
+    distribution_id: z.string().uuid().optional(),
+    distributionId: z.string().uuid().optional(),
+    slug: z.string().min(1).max(200).optional(),
+  })
+  .refine(
+    (value) => !value.distribution_id || !value.distributionId || value.distribution_id === value.distributionId,
+    {
+      message: 'Conflicting "distribution_id" and "distributionId" values.',
+      path: ['distributionId'],
+    },
+  )
 
 export type SubmissionStartInput = z.infer<typeof submissionStartInputSchema>
 

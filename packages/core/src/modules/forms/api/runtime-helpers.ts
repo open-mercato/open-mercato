@@ -92,8 +92,11 @@ export function buildSubmitMetadata(
   const forwardedFor = req.headers.get('x-forwarded-for')
   const ip = forwardedFor?.split(',')[0]?.trim() || req.headers.get('x-real-ip') || null
   const userAgent = req.headers.get('user-agent') || null
+  const sanitizedClientMetadata = clientMetadata ? { ...clientMetadata } : {}
+  delete sanitizedClientMetadata.distributionId
+  delete sanitizedClientMetadata.distribution_id
   return {
-    ...(clientMetadata ?? {}),
+    ...sanitizedClientMetadata,
     ip,
     userAgent,
     serverSubmittedAt: new Date().toISOString(),

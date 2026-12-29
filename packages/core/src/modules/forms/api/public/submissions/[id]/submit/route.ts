@@ -8,10 +8,12 @@
  * from the invitation) INSIDE the submit transaction after submission checks
  * succeed, then mark the invitation submitted. A capped distribution returns
  * 410 without mutating the submission, and rejected submits (409 STALE_BASE,
- * 422 INVALID_STATUS, etc.) never consume a response slot. Customer-session
- * submits skip the reserve/mark-invitation steps — those are anonymous-distribution
- * concerns. A customer-session submit of a submission the caller started themselves
- * must carry their own subject (`lib/portal-subject-policy.ts`).
+ * 422 INVALID_STATUS, etc.) never consume a response slot. For customer-session
+ * submits, any sign-in distribution governing the form reserves its response
+ * slot and checks `allowMultipleSubmissions` inside the same submit transaction
+ * (forms without sign-in links remain unrestricted). A customer-session submit
+ * of a submission the caller started themselves must carry their own subject
+ * (`lib/portal-subject-policy.ts`).
  */
 
 import { NextResponse, type NextRequest } from 'next/server'
@@ -102,6 +104,19 @@ export async function POST(
         organizationId: principal.organizationId,
         tenantId: principal.tenantId,
       }, trx)
+    } else if (principal.source === 'customer') {
+      const distributionService = container.resolve('formsDistributionService') as DistributionService
+      ctx.beforeSubmissionCommit = async (trx, submission) => {
+        const resolved = await distributionService.reservePortalResponseSlot(
+          {
+            submission,
+            organizationId: principal.organizationId,
+            tenantId: principal.tenantId,
+          },
+          trx,
+        )
+        if (resolved) distribution = resolved
+      }
     }
 
     const submission = await executeSubmissionCommand(ctx, 'submit', {
