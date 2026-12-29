@@ -743,8 +743,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       </StatusBadge>
                       {parentRunId ? (
                         <span data-testid="trace-detail-subagent-badge">
-                          <Tag variant="neutral" className="gap-1">
-                            <CornerDownRight className="size-3" aria-hidden="true" />
+                          <Tag variant="neutral" leading={<CornerDownRight className="size-3" aria-hidden="true" />}>
                             {t('agent_orchestrator.traces.badge.subAgent', 'Sub-agent')}
                           </Tag>
                         </span>

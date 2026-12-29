@@ -461,8 +461,7 @@ export default function AgentTracesPage() {
                 <span className="truncate text-sm font-medium text-foreground" data-testid="trace-row-agent-label">{label ?? row.original.agentId}</span>
                 {childCount > 0 ? (
                   <span className="shrink-0" data-testid="trace-row-child-count-badge">
-                    <Tag variant="brand" className="gap-1">
-                      <GitBranch className="size-3" aria-hidden="true" />
+                    <Tag variant="brand" leading={<GitBranch className="size-3" aria-hidden="true" />}>
                       {childCount === 1
                         ? t('agent_orchestrator.traces.badge.subAgentCountOne', '1 sub-agent')
                         : t('agent_orchestrator.traces.badge.subAgentCount', '{count} sub-agents', { count: childCount })}
@@ -471,8 +470,7 @@ export default function AgentTracesPage() {
                 ) : null}
                 {isChildRun ? (
                   <span className="shrink-0" data-testid="trace-row-subagent-badge">
-                    <Tag variant="neutral" className="gap-1">
-                      <CornerDownRight className="size-3" aria-hidden="true" />
+                    <Tag variant="neutral" leading={<CornerDownRight className="size-3" aria-hidden="true" />}>
                       {t('agent_orchestrator.traces.badge.subAgent', 'Sub-agent')}
                     </Tag>
                   </span>

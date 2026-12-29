@@ -183,8 +183,7 @@ export function RunHierarchySection({
                           </Tag>
                         ) : null}
                         {stepRun.parentRunId ? (
-                          <Tag variant="neutral" className="gap-1">
-                            <GitBranch className="size-3" aria-hidden="true" />
+                          <Tag variant="neutral" leading={<GitBranch className="size-3" aria-hidden="true" />}>
                             {t('agent_orchestrator.traces.badge.subAgent', 'Sub-agent')}
                           </Tag>
                         ) : null}
