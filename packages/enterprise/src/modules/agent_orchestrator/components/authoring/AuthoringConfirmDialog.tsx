@@ -14,7 +14,7 @@ import {
 import { Kbd, KbdShortcut } from '@open-mercato/ui/primitives/kbd'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
-export type AuthoringConfirmKind = 'publish' | 'archive' | 'discard'
+export type AuthoringConfirmKind = 'publish' | 'archive' | 'discard' | 'delete'
 
 type AuthoringConfirmDialogProps = {
   open: boolean
@@ -49,7 +49,9 @@ export function AuthoringConfirmDialog({
       ? t('agent_orchestrator.authoring.confirm.publishTitle', 'Publish version v{version}?', { version: version ?? 1 })
       : kind === 'archive'
         ? t('agent_orchestrator.authoring.confirm.archiveTitle', 'Archive {agentId}?', { agentId })
-        : t('agent_orchestrator.authoring.confirm.discardTitle', 'Discard active draft?')
+        : kind === 'delete'
+          ? t('agent_orchestrator.authoring.confirm.deleteTitle', 'Delete archived agent {agentId}?', { agentId })
+          : t('agent_orchestrator.authoring.confirm.discardTitle', 'Discard active draft?')
 
   const description =
     kind === 'publish'
@@ -63,17 +65,25 @@ export function AuthoringConfirmDialog({
             'Archiving removes this agent from live execution. Any live workflows invoking {agentId} via INVOKE_AGENT will fail until a version is published again.',
             { agentId },
           )
-        : t(
-            'agent_orchestrator.authoring.confirm.discardDescription',
-            'This soft-deletes the unpublished draft while keeping any published or archived versions intact.',
-          )
+        : kind === 'delete'
+          ? t(
+              'agent_orchestrator.authoring.confirm.deleteDescription',
+              'This soft-deletes all archived versions of {agentId} and removes it from the agents list.',
+              { agentId },
+            )
+          : t(
+              'agent_orchestrator.authoring.confirm.discardDescription',
+              'This soft-deletes the unpublished draft while keeping any published or archived versions intact.',
+            )
 
   const confirmLabel =
     kind === 'publish'
       ? t('agent_orchestrator.authoring.actions.publish', 'Publish')
       : kind === 'archive'
         ? t('agent_orchestrator.authoring.actions.archive', 'Archive')
-        : t('agent_orchestrator.authoring.actions.discardDraft', 'Discard draft')
+        : kind === 'delete'
+          ? t('agent_orchestrator.authoring.actions.delete', 'Delete')
+          : t('agent_orchestrator.authoring.actions.discardDraft', 'Discard draft')
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (busy) return

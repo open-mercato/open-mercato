@@ -77,6 +77,11 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
                 })}
               </StatusBadge>
             ) : null}
+            {!editor.detail?.published && !editor.detail?.draft && editor.detail?.latestArchived ? (
+              <StatusBadge variant="neutral">
+                {t('agent_orchestrator.agents.source.uiArchived', 'UI · Archived')}
+              </StatusBadge>
+            ) : null}
           </div>
           <h1 className="text-lg font-semibold text-foreground">
             {mode === 'create'
@@ -135,6 +140,19 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
             >
               <Archive className="mr-1.5 size-4" />
               {t('agent_orchestrator.authoring.actions.archive', 'Archive')}
+            </Button>
+          ) : null}
+          {mode === 'edit' && !editor.detail?.published && !editor.detail?.draft && editor.detail?.latestArchived ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={editor.busy}
+              onClick={() => editor.setConfirmKind('delete')}
+              data-testid="delete-archived-button"
+            >
+              <Trash2 className="mr-1.5 size-4" />
+              {t('agent_orchestrator.authoring.actions.delete', 'Delete')}
             </Button>
           ) : null}
         </div>

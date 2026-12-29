@@ -109,6 +109,12 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
         timeout: 15_000,
       })
 
+      // 5b. Agents list renders UI · Draft v1 badge (never UI · Published) for draft-only definitions
+      await page.goto('/backend/agents', { waitUntil: 'domcontentloaded' })
+      const draftListRow = page.locator('tr', { hasText: 'E2E UI Agent' }).first()
+      await expect(draftListRow).toBeVisible({ timeout: 15_000 })
+      await expect(draftListRow.getByTestId('agent-source-badge')).toContainText('UI · Draft v1')
+
       // 6. Visiting /backend/agents/custom.<slug> as author while draft-only redirects to /edit
       await page.goto(`/backend/agents/${encodeURIComponent(agentId)}`, { waitUntil: 'domcontentloaded' })
       await expect(page).toHaveURL(new RegExp(`/backend/agents/${encodeURIComponent(agentId)}/edit`), {
@@ -121,13 +127,28 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
       await page.getByTestId('authoring-confirm-submit-publish').click()
       await expect(page.getByTestId('archive-agent-button')).toBeVisible({ timeout: 15_000 })
 
-      // 8. Archive shows INVOKE_AGENT breakage warning and completes cleanly
+      // 8. Archive shows INVOKE_AGENT breakage warning and transitions editor to archived_only with Delete action
       await page.getByTestId('archive-agent-button').click()
       const archiveDialog = page.getByTestId('authoring-confirm-archive')
       await expect(archiveDialog).toBeVisible()
       await expect(archiveDialog).toContainText(/INVOKE_AGENT/i)
       await page.getByTestId('authoring-confirm-submit-archive').click()
       await expect(archiveDialog).toBeHidden({ timeout: 15_000 })
+      await expect(page.getByTestId('delete-archived-button')).toBeVisible({ timeout: 15_000 })
+
+      // 9. Agents list renders UI · Archived badge for archived-only definitions
+      await page.goto('/backend/agents', { waitUntil: 'domcontentloaded' })
+      const archivedListRow = page.locator('tr', { hasText: 'E2E UI Agent' }).first()
+      await expect(archivedListRow).toBeVisible({ timeout: 15_000 })
+      await expect(archivedListRow.getByTestId('agent-source-badge')).toContainText('UI · Archived')
+
+      // 10. Deleting archived-only definition from /edit redirects cleanly to /backend/agents
+      await page.goto(`/backend/agents/${encodeURIComponent(agentId)}/edit`, { waitUntil: 'domcontentloaded' })
+      await page.getByTestId('delete-archived-button').click()
+      const deleteDialog = page.getByTestId('authoring-confirm-delete')
+      await expect(deleteDialog).toBeVisible()
+      await page.getByTestId('authoring-confirm-submit-delete').click()
+      await expect(page).toHaveURL(/\/backend\/agents$/, { timeout: 15_000 })
 
       expect(consoleErrors, 'No React hydration errors during authoring UI flow').toEqual([])
     } finally {

@@ -7,7 +7,6 @@ import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/te
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { resolveAclFeatureCatalogProviders } from '@open-mercato/shared/lib/auth/featureCatalog'
-import { synthesizeRestrictedEntityFeatures } from '@open-mercato/core/modules/entities/lib/restrictedEntityFeatures'
 import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
 import { AiTenantModelAllowlistRepository } from '@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiTenantModelAllowlistRepository'
 import {
@@ -361,16 +360,6 @@ export async function loadDeclaredAclFeatures(params: {
     }
   } catch {
     // Module registry may not be hydrated in isolated unit tests; AO features remain present.
-  }
-  try {
-    const synthesized = await synthesizeRestrictedEntityFeatures(params.em as never, params.tenantId)
-    for (const item of synthesized) {
-      if (typeof item?.id === 'string' && item.id.trim()) {
-        declared.add(item.id.trim())
-      }
-    }
-  } catch {
-    // Best-effort for isolated environments without custom entity metadata.
   }
   try {
     for (const provider of resolveAclFeatureCatalogProviders(params.container as never)) {

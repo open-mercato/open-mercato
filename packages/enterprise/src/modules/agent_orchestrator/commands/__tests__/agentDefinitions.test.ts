@@ -42,10 +42,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   ],
 }))
 
-jest.mock('@open-mercato/core/modules/entities/lib/restrictedEntityFeatures', () => ({
-  synthesizeRestrictedEntityFeatures: async () => [],
-}))
-
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-loader', () => ({
   loadAllModuleTools: jest.fn(async () => undefined),
 }))

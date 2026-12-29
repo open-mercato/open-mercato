@@ -243,7 +243,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         flash(t('agent_orchestrator.authoring.flash.archived', 'Agent archived'), 'success')
         setConfirmKind(null)
         setReloadKey((k) => k + 1)
-      } else if (confirmKind === 'discard') {
+      } else if (confirmKind === 'discard' || confirmKind === 'delete') {
         const lockTarget = detail?.draft ?? detail?.latestArchived
         await runMutation({
           operation: () =>
@@ -252,7 +252,12 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
             ),
           context: { retryLastMutation },
         })
-        flash(t('agent_orchestrator.authoring.flash.discarded', 'Draft discarded'), 'success')
+        flash(
+          confirmKind === 'delete'
+            ? t('agent_orchestrator.authoring.flash.deleted', 'Agent deleted')
+            : t('agent_orchestrator.authoring.flash.discarded', 'Draft discarded'),
+          'success',
+        )
         setConfirmKind(null)
         const noVersionsLeft = !detail?.published && (!detail?.draft || !detail?.latestArchived)
         if (noVersionsLeft) router.push('/backend/agents')

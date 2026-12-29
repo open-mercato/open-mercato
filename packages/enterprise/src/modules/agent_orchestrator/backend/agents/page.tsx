@@ -328,7 +328,7 @@ export default function AgentsRegistryPage() {
         </StatusBadge>
       ),
     },
-  ], [t])
+  ], [t, locale, definitionsByAgentId])
 
   const tagOptions = React.useMemo(() => collectAgentTagOptions(rows), [rows])
 
