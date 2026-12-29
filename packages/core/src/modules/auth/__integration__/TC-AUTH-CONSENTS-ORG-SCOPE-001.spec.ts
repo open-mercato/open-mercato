@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import {
   apiRequest,
@@ -17,16 +18,101 @@ import {
 import {
   deleteUserAclInDb,
   setUserAclInDb,
+  withClient,
 } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
-  cleanupConsentDataForUser,
-  uniqueStamp,
-  withConsentLogService,
-} from './helpers/consentFixtures'
+  computeConsentEventIntegrityHash,
+  computeConsentStateIntegrityHash,
+  deriveConsentSubjectRef,
+  generateConsentSubjectSalt,
+} from '@open-mercato/core/modules/auth/lib/consentIntegrity'
 
 export const integrationMeta = {
   dependsOnModules: ['auth', 'directory'],
+}
+
+async function seedConsentAndEvent(params: {
+  userId: string
+  tenantId: string
+  organizationId: string
+  consentType: string
+  subjectSalt: string
+  idempotencyKey: string
+  occurredAt: Date
+}): Promise<string> {
+  const subjectRef = deriveConsentSubjectRef(params.subjectSalt, params.userId)
+  const stateHash = computeConsentStateIntegrityHash({
+    userId: params.userId,
+    tenantId: params.tenantId,
+    consentType: params.consentType,
+    isGranted: true,
+    grantedAt: params.occurredAt,
+    withdrawnAt: null,
+    ipAddress: null,
+    source: 'onboarding',
+    documentId: null,
+    documentKind: null,
+    documentVersion: null,
+    documentContentHash: null,
+  })
+  const eventHash = computeConsentEventIntegrityHash({
+    subjectRef,
+    labelKey: null,
+    labelHash: null,
+    tenantId: params.tenantId,
+    consentType: params.consentType,
+    action: 'granted',
+    occurredAt: params.occurredAt,
+    source: 'onboarding',
+    documentId: null,
+    documentKind: null,
+    documentVersion: null,
+    documentContentHash: null,
+  })
+
+  await withClient(async (client) => {
+    const existingSubject = await client.query<{ id: string }>(
+      'select id from consent_subjects where user_id = $1 and tenant_id = $2',
+      [params.userId, params.tenantId],
+    )
+    if (existingSubject.rows.length === 0) {
+      await client.query(
+        `insert into consent_subjects (id, user_id, tenant_id, subject_salt, created_at)
+         values (gen_random_uuid(), $1, $2, $3, now())`,
+        [params.userId, params.tenantId, params.subjectSalt],
+      )
+    }
+    await client.query(
+      `insert into user_consents
+         (id, user_id, tenant_id, organization_id, consent_type, is_granted, granted_at, source, ip_address, integrity_hash, created_at)
+       values (gen_random_uuid(), $1, $2, $3, $4, true, $5, 'onboarding', null, $6, $5)`,
+      [params.userId, params.tenantId, params.organizationId, params.consentType, params.occurredAt, stateHash],
+    )
+    await client.query(
+      `insert into consent_events
+         (id, subject_ref, tenant_id, organization_id, consent_type, action, occurred_at, source, ip_address, idempotency_key, integrity_hash, created_at)
+       values (gen_random_uuid(), $1, $2, $3, $4, 'granted', $5, 'onboarding', null, $6, $7, $5)`,
+      [subjectRef, params.tenantId, params.organizationId, params.consentType, params.occurredAt, params.idempotencyKey, eventHash],
+    )
+  })
+
+  return subjectRef
+}
+
+async function cleanupConsents(userIds: Array<string | null>, subjectRefs: string[]): Promise<void> {
+  const validUserIds = userIds.filter((id): id is string => Boolean(id))
+  const validRefs = Array.from(new Set(subjectRefs.filter(Boolean)))
+  if (validUserIds.length === 0 && validRefs.length === 0) return
+  await withClient(async (client) => {
+    if (validUserIds.length > 0) {
+      await client.query('delete from consent_subjects where user_id = any($1::uuid[])', [validUserIds])
+      await client.query('delete from user_consents where user_id = any($1::uuid[])', [validUserIds])
+    }
+    if (validRefs.length > 0) {
+      await client.query('delete from consent_events where subject_ref = any($1::text[])', [validRefs])
+    }
+  }).catch(() => undefined)
 }
 
 /**
@@ -40,15 +126,11 @@ export const integrationMeta = {
  * the authorized organization scope.
  */
 test.describe('TC-AUTH-CONSENTS-ORG-SCOPE-001: user consents and consent events organization scoping', () => {
-  test.beforeAll(async () => {
-    await withConsentLogService(async () => undefined)
-  })
-
   test('enforces authorized selected organization scope across consents and consent events routes', async ({ request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId } = getTokenContext(adminToken)
-    const stamp = uniqueStamp()
+    const stamp = `${Date.now()}-${randomUUID().replace(/-/g, '').slice(0, 8)}`
     const password = 'StrongSecret123!'
 
     let orgA: string | null = null
@@ -113,47 +195,36 @@ test.describe('TC-AUTH-CONSENTS-ORG-SCOPE-001: user consents and consent events 
       })
 
       // Seed consents & events on targetUserB in BOTH Org B (`terms`) and Org A (`marketing_email`).
-      const recTargetBOrgB = await withConsentLogService((svc) =>
-        svc.record({
-          userId: targetUserBId!,
-          tenantId,
-          organizationId: orgB!,
-          consentType: 'terms',
-          action: 'granted',
-          source: 'onboarding',
-          ipAddress: '198.51.100.11',
-          idempotencyKey: `tc-consents-scope:${stamp}:b:terms`,
-        }),
-      )
-      recordedSubjectRefs.push(recTargetBOrgB.subjectRef)
+      const targetUserBSalt = generateConsentSubjectSalt()
+      recordedSubjectRefs.push(await seedConsentAndEvent({
+        userId: targetUserBId,
+        tenantId,
+        organizationId: orgB,
+        consentType: 'terms',
+        subjectSalt: targetUserBSalt,
+        idempotencyKey: `tc-consents-scope:${stamp}:b:terms`,
+        occurredAt: new Date('2026-12-10T10:00:00.000Z'),
+      }))
+      recordedSubjectRefs.push(await seedConsentAndEvent({
+        userId: targetUserBId,
+        tenantId,
+        organizationId: orgA,
+        consentType: 'marketing_email',
+        subjectSalt: targetUserBSalt,
+        idempotencyKey: `tc-consents-scope:${stamp}:b:marketing-org-a`,
+        occurredAt: new Date('2026-12-10T11:00:00.000Z'),
+      }))
 
-      const recTargetBOrgA = await withConsentLogService((svc) =>
-        svc.record({
-          userId: targetUserBId!,
-          tenantId,
-          organizationId: orgA!,
-          consentType: 'marketing_email',
-          action: 'granted',
-          source: 'onboarding',
-          ipAddress: '198.51.100.12',
-          idempotencyKey: `tc-consents-scope:${stamp}:b:marketing-org-a`,
-        }),
-      )
-      recordedSubjectRefs.push(recTargetBOrgA.subjectRef)
-
-      const recTargetAOrgA = await withConsentLogService((svc) =>
-        svc.record({
-          userId: targetUserAId!,
-          tenantId,
-          organizationId: orgA!,
-          consentType: 'privacy',
-          action: 'granted',
-          source: 'onboarding',
-          ipAddress: '198.51.100.13',
-          idempotencyKey: `tc-consents-scope:${stamp}:a:privacy`,
-        }),
-      )
-      recordedSubjectRefs.push(recTargetAOrgA.subjectRef)
+      const targetUserASalt = generateConsentSubjectSalt()
+      recordedSubjectRefs.push(await seedConsentAndEvent({
+        userId: targetUserAId,
+        tenantId,
+        organizationId: orgA,
+        consentType: 'privacy',
+        subjectSalt: targetUserASalt,
+        idempotencyKey: `tc-consents-scope:${stamp}:a:privacy`,
+        occurredAt: new Date('2026-12-10T12:00:00.000Z'),
+      }))
 
       // Actor with home Org A (list-only) and auth.users.edit ONLY in Org B.
       const crossOrgActorEmail = `qa-consents-scope-actor-${stamp}@example.test`
@@ -212,7 +283,7 @@ test.describe('TC-AUTH-CONSENTS-ORG-SCOPE-001: user consents and consent events 
         expect(consentsOrgBRes.status(), 'selecting authorized Org B must return 200 for consents').toBe(200)
         const consentsOrgBBody = await readJsonSafe<{
           ok?: boolean
-          items?: Array<{ consentType: string; integrityValid: boolean }>
+          items?: Array<{ consentType: string }>
         }>(consentsOrgBRes)
         expect(consentsOrgBBody?.ok).toBe(true)
         const consentTypes = (consentsOrgBBody?.items ?? []).map((item) => item.consentType)
@@ -229,7 +300,7 @@ test.describe('TC-AUTH-CONSENTS-ORG-SCOPE-001: user consents and consent events 
         const eventsOrgBBody = await readJsonSafe<{
           ok?: boolean
           total?: number
-          items?: Array<{ consentType: string; integrityValid: boolean }>
+          items?: Array<{ consentType: string }>
         }>(eventsOrgBRes)
         expect(eventsOrgBBody?.ok).toBe(true)
         expect(eventsOrgBBody?.total).toBe(1)
@@ -298,41 +369,40 @@ test.describe('TC-AUTH-CONSENTS-ORG-SCOPE-001: user consents and consent events 
           expect(res.status(), `${path} with explicitly empty org scope must return 403`).toBe(403)
         }
 
-        // 6. Superadmin selection parity: selecting Org B sees only terms; selecting Org A sees only marketing_email;
+        // 6. Superadmin selection parity across both consents and consent events:
+        //    selecting Org B sees only terms; selecting Org A sees only marketing_email;
         //    selecting all organizations sees both.
-        const saOrgB = await apiRequestWithSelectedOrg(
-          iso,
-          'GET',
+        for (const endpoint of [
           `/api/auth/users/consents?userId=${encodeURIComponent(targetUserBId!)}`,
-          { token: superadminToken, selectedOrgId: orgB! },
-        )
-        expect(saOrgB.status()).toBe(200)
-        const saOrgBBody = await readJsonSafe<{ items?: Array<{ consentType: string }> }>(saOrgB)
-        expect((saOrgBBody?.items ?? []).map((i) => i.consentType)).toEqual(['terms'])
+          `/api/auth/users/consents/events?userId=${encodeURIComponent(targetUserBId!)}&page=1&pageSize=20`,
+        ]) {
+          const saOrgB = await apiRequestWithSelectedOrg(iso, 'GET', endpoint, {
+            token: superadminToken,
+            selectedOrgId: orgB!,
+          })
+          expect(saOrgB.status()).toBe(200)
+          const saOrgBBody = await readJsonSafe<{ items?: Array<{ consentType: string }> }>(saOrgB)
+          expect((saOrgBBody?.items ?? []).map((i) => i.consentType)).toEqual(['terms'])
 
-        const saOrgA = await apiRequestWithSelectedOrg(
-          iso,
-          'GET',
-          `/api/auth/users/consents?userId=${encodeURIComponent(targetUserBId!)}`,
-          { token: superadminToken, selectedOrgId: orgA! },
-        )
-        expect(saOrgA.status()).toBe(200)
-        const saOrgABody = await readJsonSafe<{ items?: Array<{ consentType: string }> }>(saOrgA)
-        expect((saOrgABody?.items ?? []).map((i) => i.consentType)).toEqual(['marketing_email'])
+          const saOrgA = await apiRequestWithSelectedOrg(iso, 'GET', endpoint, {
+            token: superadminToken,
+            selectedOrgId: orgA!,
+          })
+          expect(saOrgA.status()).toBe(200)
+          const saOrgABody = await readJsonSafe<{ items?: Array<{ consentType: string }> }>(saOrgA)
+          expect((saOrgABody?.items ?? []).map((i) => i.consentType)).toEqual(['marketing_email'])
 
-        const saAll = await apiRequestWithSelectedOrg(
-          iso,
-          'GET',
-          `/api/auth/users/consents?userId=${encodeURIComponent(targetUserBId!)}`,
-          { token: superadminToken, selectedOrgId: '__all__' },
-        )
-        expect(saAll.status()).toBe(200)
-        const saAllBody = await readJsonSafe<{ items?: Array<{ consentType: string }> }>(saAll)
-        expect((saAllBody?.items ?? []).map((i) => i.consentType).sort()).toEqual(['marketing_email', 'terms'])
+          const saAll = await apiRequestWithSelectedOrg(iso, 'GET', endpoint, {
+            token: superadminToken,
+            selectedOrgId: '__all__',
+          })
+          expect(saAll.status()).toBe(200)
+          const saAllBody = await readJsonSafe<{ items?: Array<{ consentType: string }> }>(saAll)
+          expect((saAllBody?.items ?? []).map((i) => i.consentType).sort()).toEqual(['marketing_email', 'terms'])
+        }
       })
     } finally {
-      await cleanupConsentDataForUser(targetUserBId, recordedSubjectRefs)
-      await cleanupConsentDataForUser(targetUserAId, [])
+      await cleanupConsents([targetUserBId, targetUserAId], recordedSubjectRefs)
       if (emptyScopeActorId) await deleteUserAclInDb(emptyScopeActorId).catch(() => undefined)
       await deleteUserIfExists(request, superadminToken, emptyScopeActorId).catch(() => undefined)
       await deleteUserIfExists(request, superadminToken, orgBOnlyActorId).catch(() => undefined)
