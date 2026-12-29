@@ -1,6 +1,6 @@
 import Chance from 'chance'
 import { LockMode } from '@mikro-orm/core'
-import { createShippingCarrierService } from '../shipping-service'
+import { createShippingCarrierService, isShippingProviderNotRegisteredError } from '../shipping-service'
 import { CarrierShipment } from '../../data/entities'
 
 const chance = new Chance()
@@ -431,5 +431,24 @@ describe('ShippingCarrierService.refreshTracking is the guarded write path', () 
 
     await expect(service.refreshTracking({ ...makeInput(), ...scope })).rejects.toThrow('Shipment not found')
     expect(em.transactional).not.toHaveBeenCalled()
+  })
+})
+
+describe('ShippingCarrierService with an unregistered provider', () => {
+  afterEach(() => jest.resetAllMocks())
+
+  it('rejects with an error the routes can tell apart from a carrier failure', async () => {
+    const service = createShippingCarrierService({
+      em: makeEm() as any,
+      integrationCredentialsService: makeCredentialsService() as any,
+    })
+
+    const failure = await service
+      .getTracking({ ...makeInput({ providerKey: 'no-such-carrier' }), ...makeScope() })
+      .catch((error: unknown) => error)
+
+    expect(isShippingProviderNotRegisteredError(failure)).toBe(true)
+    expect(failure).toMatchObject({ providerKey: 'no-such-carrier' })
+    expect(isShippingProviderNotRegisteredError(new Error('carrier failed'))).toBe(false)
   })
 })

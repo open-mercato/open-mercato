@@ -385,7 +385,7 @@ export const openApi = {
       responses: [
         { status: 201, description: 'Shipment created' },
         { status: 409, description: 'Idempotency conflict: the idempotency key was reused with a different payload' },
-        { status: 422, description: 'Validation failed' },
+        { status: 422, description: 'Validation failed or unknown shipping provider' },
         { status: 502, description: 'Provider upstream error' },
       ],
     },

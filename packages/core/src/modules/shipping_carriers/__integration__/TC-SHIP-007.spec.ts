@@ -5,8 +5,8 @@ import { getAuthToken, apiRequest } from '@open-mercato/core/modules/core/__inte
  * TC-SHIP-007: Unknown provider returns error
  *
  * Attempts to calculate rates and create a shipment with a nonexistent
- * provider key. Verifies the API returns an error (502 from service layer
- * because no adapter is registered for that provider).
+ * provider key. Verifies the API answers 422 because no adapter is registered
+ * for that provider. Cancelling looks for the shipment first and answers 404.
  */
 test.describe('TC-SHIP-007: Unknown provider returns error', () => {
   test('should return error when calculating rates with unknown provider', async ({ request }) => {
@@ -22,9 +22,10 @@ test.describe('TC-SHIP-007: Unknown provider returns error', () => {
       },
     })
 
-    expect(response.status()).toBeGreaterThanOrEqual(400)
+    expect(response.status()).toBe(422)
     const body = await response.json()
     expect(body.error).toBeTruthy()
+    expect(body.details).toBeUndefined()
   })
 
   test('should return error when creating shipment with unknown provider', async ({ request }) => {
@@ -42,12 +43,13 @@ test.describe('TC-SHIP-007: Unknown provider returns error', () => {
       },
     })
 
-    expect(response.status()).toBeGreaterThanOrEqual(400)
+    expect(response.status()).toBe(422)
     const body = await response.json()
     expect(body.error).toBeTruthy()
+    expect(body.details).toBeUndefined()
   })
 
-  test('should return error when cancelling with unknown provider', async ({ request }) => {
+  test('should return 404 when cancelling an unknown shipment', async ({ request }) => {
     const token = await getAuthToken(request)
 
     const response = await apiRequest(request, 'POST', '/api/shipping-carriers/cancel', {
@@ -58,7 +60,7 @@ test.describe('TC-SHIP-007: Unknown provider returns error', () => {
       },
     })
 
-    expect(response.status()).toBeGreaterThanOrEqual(400)
+    expect(response.status()).toBe(404)
     const body = await response.json()
     expect(body.error).toBeTruthy()
   })
