@@ -820,4 +820,36 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
     expect(encCmdRes).toEqual({ deletedIds: [], retainedIds: [ASSET_OLD_EXPIRED], uncertain: true })
     expect(encryptedCmdIdEm.nativeDelete).not.toHaveBeenCalled()
   })
+
+  it('rejects cross-tenant save and reset commands before checking tenant-wide access', async () => {
+    const saveHandler = saveBrandingProfileCommand
+    const resetHandler = resetBrandingProfileCommand
+    const crossTenantCtx = {
+      container: {
+        resolve: jest.fn((token: string) => {
+          if (token === 'em') return { findOne: jest.fn().mockResolvedValue(null) }
+          if (token === 'rbacService') {
+            return {
+              resolveFeatureOrganizationAccess: jest.fn().mockResolvedValue({
+                unrestricted: true,
+                filterOrganizationIds: () => [],
+              }),
+            }
+          }
+          throw new Error(`Unexpected token: ${token}`)
+        }),
+      },
+      auth: { sub: 'user-1', tenantId: TENANT_A, orgId: null, isSuperAdmin: false },
+      organizationScope: { tenantId: TENANT_A, selectedId: null, filterIds: null, allowedIds: null },
+      selectedOrganizationId: null,
+      organizationIds: null,
+    } as any
+
+    await expect(
+      saveHandler.execute({ tenantId: TENANT_B, primaryColor: '#112233' }, crossTenantCtx),
+    ).rejects.toMatchObject({ status: 404 })
+    await expect(
+      resetHandler.execute({ tenantId: TENANT_B }, crossTenantCtx),
+    ).rejects.toMatchObject({ status: 404 })
+  })
 })

@@ -1,10 +1,17 @@
 import { translationEditorVersion } from '../lib/editor-version'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayCanReplayCheck,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { type Generated, type Kysely, sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isDeepStrictEqual } from 'node:util'
@@ -15,6 +22,7 @@ import {
   type TranslationReindexIntentRecord,
   type TranslationReindexOutboxTable,
 } from '../lib/reindex-outbox'
+import { assertTranslationTargetAccess } from '../lib/target-access'
 
 type TranslationSnapshot = {
   id: string | null
@@ -95,6 +103,153 @@ function hiddenFields(
 function resolveDb(ctx: CommandRuntimeContext): Kysely<TranslationsDatabase> {
   const em = ctx.container.resolve('em') as EntityManager
   return em.getKysely<TranslationsDatabase>()
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function readOptionalNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function extractTranslationRedoInput(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): Record<string, unknown> | null {
+  if (operation !== 'redo') return null
+  const direct = asPlainRecord(input)
+  if (direct && !('undo' in direct)) return direct
+  const payload = asPlainRecord(logEntry.commandPayload)
+  if (payload && '__redoInput' in payload) {
+    return asPlainRecord(payload.__redoInput)
+  }
+  return null
+}
+
+function resolveConsistentTranslationString(values: Array<string | null | undefined>): { ok: boolean; value: string | null } {
+  let resolved: string | null = null
+  for (const raw of values) {
+    const value = readOptionalNonEmptyString(raw)
+    if (!value) continue
+    if (resolved !== null && resolved !== value) return { ok: false, value: null }
+    resolved = value
+  }
+  return { ok: true, value: resolved }
+}
+
+function resolveConsistentTranslationOrgId(values: Array<string | null | undefined>): { ok: boolean; value: string | null } {
+  let seen = false
+  let resolved: string | null = null
+  for (const raw of values) {
+    if (raw === undefined) continue
+    const value = raw === null ? null : readOptionalNonEmptyString(raw)
+    if (!seen) {
+      seen = true
+      resolved = value
+    } else if (resolved !== value) {
+      return { ok: false, value: null }
+    }
+  }
+  return { ok: true, value: resolved }
+}
+
+function resolveTranslationReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof (explicitEm as Partial<EntityManager>).findOne === 'function') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  try {
+    const resolved = ctx.container.resolve('em') as EntityManager | undefined
+    return resolved ?? null
+  } catch {
+    return null
+  }
+}
+
+async function authorizeTranslationReplay(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<void> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  if (ctx.systemActor === true && !ctx.auth) return
+  if (!ctx.auth?.sub) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+
+  const undoPayload = extractUndoPayload<TranslationUndoPayload>(logEntry)
+  const before = undoPayload?.before ?? (asPlainRecord(logEntry.snapshotBefore) as TranslationSnapshot | null)
+  const after = undoPayload?.after ?? (asPlainRecord(logEntry.snapshotAfter) as TranslationSnapshot | null)
+  const redoInput = extractTranslationRedoInput(operation, input, logEntry)
+
+  const entityTypeRes = resolveConsistentTranslationString([
+    readOptionalNonEmptyString(redoInput?.entityType),
+    before?.entityType,
+    after?.entityType,
+  ])
+  const tenantIdRes = resolveConsistentTranslationString([
+    readOptionalNonEmptyString(redoInput?.tenantId),
+    before?.tenantId,
+    after?.tenantId,
+    logEntry.tenantId,
+  ])
+  const orgIdRes = resolveConsistentTranslationOrgId([
+    redoInput && 'organizationId' in redoInput ? (redoInput.organizationId as string | null | undefined) : undefined,
+    before ? before.organizationId : undefined,
+    after ? after.organizationId : undefined,
+    logEntry.organizationId,
+  ])
+  if (!entityTypeRes.ok || !entityTypeRes.value || !tenantIdRes.ok || !tenantIdRes.value || !orgIdRes.ok) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+
+  ensureTenantScope(ctx, tenantIdRes.value)
+  if (orgIdRes.value !== null) {
+    ensureOrganizationScope(ctx, orgIdRes.value)
+  }
+
+  const em = resolveTranslationReplayEm(ctx, explicitEm)
+  if (!em) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+
+  await assertTranslationTargetAccess({
+    container: ctx.container,
+    em,
+    auth: ctx.auth,
+    entityType: entityTypeRes.value,
+    tenantId: tenantIdRes.value,
+    organizationId: orgIdRes.value,
+    action: 'manage',
+  })
+}
+
+const canReplayTranslation: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
+  try {
+    await authorizeTranslationReplay({ operation, ctx, logEntry, em })
+    return true
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
+  }
+}
+
+const authorizeTranslationCommandReplay = async (
+  args: CommandReplayAuthorizationArgs<SaveInput | DeleteInput>,
+): Promise<void> => {
+  await authorizeTranslationReplay({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
 }
 
 function toTranslationSnapshot(row: TranslationRow): TranslationSnapshot {
@@ -232,7 +387,11 @@ async function saveTranslation(input: SaveInput, ctx: CommandRuntimeContext, rep
 
 const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before: TranslationSnapshot | null; snapshot: TranslationSnapshot | null }> = {
   id: 'translations.translation.save',
-  replayAuthorization: { features: ['translations.manage'] },
+  replayAuthorization: {
+    features: ['translations.manage'],
+    canReplay: canReplayTranslation,
+  },
+  authorizeReplay: authorizeTranslationCommandReplay,
 
   async prepare(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)
@@ -359,7 +518,11 @@ async function deleteTranslation(input: DeleteInput, ctx: CommandRuntimeContext,
 
 const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; before: TranslationSnapshot | null }> = {
   id: 'translations.translation.delete',
-  replayAuthorization: { features: ['translations.manage'] },
+  replayAuthorization: {
+    features: ['translations.manage'],
+    canReplay: canReplayTranslation,
+  },
+  authorizeReplay: authorizeTranslationCommandReplay,
 
   async prepare(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)

@@ -7,6 +7,7 @@ import { invalidateTenantBrandingCache } from '@open-mercato/shared/lib/branding
 import type { BrandStyle } from '@open-mercato/shared/lib/branding/brand-style'
 import type { CommandHandler, CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -386,6 +387,7 @@ export const saveBrandingProfileCommand: CommandHandler<
   replayAuthorization: { features: ['branding_profiles.manage'], tenantWide: true },
   authorizeReplay: authorizeBrandingReplay,
   async prepare(input, ctx) {
+    ensureTenantScope(ctx, input.tenantId)
     const em = resolveCommandEm(ctx)
     const existing = await findOneWithDecryption(
       em,
@@ -398,10 +400,11 @@ export const saveBrandingProfileCommand: CommandHandler<
   },
   async execute(input, ctx) {
     const tenantId = input.tenantId
+    ensureTenantScope(ctx, tenantId)
     await requireTenantWideWriteAccess({
       container: ctx.container,
       userId: ctx.auth?.sub,
-      tenantId: ctx.auth?.tenantId ?? tenantId,
+      tenantId,
       features: ['branding_profiles.manage'],
       systemActor: ctx.systemActor === true && !ctx.auth,
     })
@@ -689,6 +692,7 @@ export const resetBrandingProfileCommand: CommandHandler<
   replayAuthorization: { features: ['branding_profiles.manage'], tenantWide: true },
   authorizeReplay: authorizeBrandingReplay,
   async prepare(input, ctx) {
+    ensureTenantScope(ctx, input.tenantId)
     const em = resolveCommandEm(ctx)
     const existing = await findOneWithDecryption(
       em,
@@ -701,10 +705,11 @@ export const resetBrandingProfileCommand: CommandHandler<
   },
   async execute(input, ctx) {
     const tenantId = input.tenantId
+    ensureTenantScope(ctx, tenantId)
     await requireTenantWideWriteAccess({
       container: ctx.container,
       userId: ctx.auth?.sub,
-      tenantId: ctx.auth?.tenantId ?? tenantId,
+      tenantId,
       features: ['branding_profiles.manage'],
       systemActor: ctx.systemActor === true && !ctx.auth,
     })

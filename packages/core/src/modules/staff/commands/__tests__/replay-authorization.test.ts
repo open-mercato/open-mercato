@@ -1174,4 +1174,123 @@ describe('staff commands replay authorization', () => {
       }
     })
   })
+
+  describe('staff.leave-requests API key denial, report per-project access, and claim/release redo', () => {
+    it('denies API key callers with staff.leave_requests.manage on leave request replay', async () => {
+      const apiKeyEnv = buildCtx({
+        userId: USER_MANAGER,
+        featuresByUser: { [USER_MANAGER]: ['staff.leave_requests.manage'] },
+        fixture: {},
+      })
+      apiKeyEnv.ctx.auth = { ...apiKeyEnv.ctx.auth!, isApiKey: true }
+      const leaveLog: CommandUndoLogEntry = {
+        commandId: 'staff.leave-requests.update',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceId: RECORD_ID,
+        commandPayload: {
+          undo: {
+            before: { id: RECORD_ID, tenantId: TENANT_ID, organizationId: ORG_ID, memberId: MEMBER_OWNER },
+            after: { id: RECORD_ID, tenantId: TENANT_ID, organizationId: ORG_ID, memberId: MEMBER_OWNER },
+          },
+        },
+      }
+      await expectDenied({
+        commandId: 'staff.leave-requests.update',
+        operation: 'undo',
+        logEntry: leaveLog,
+        ...apiKeyEnv,
+      })
+    })
+
+    it('enforces per-project access on staff.timesheets.reports.{create,update,delete}', async () => {
+      const reportLog: CommandUndoLogEntry = {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceId: RECORD_ID,
+        commandPayload: {
+          undo: {
+            before: { id: RECORD_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectIds: [PROJECT_A] },
+            after: { id: RECORD_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectIds: [PROJECT_A] },
+          },
+        },
+      }
+      const unassigned = buildCtx({
+        userId: USER_OWNER,
+        featuresByUser: { [USER_OWNER]: ['staff.timesheets.reports.manage'] },
+        fixture: { projectMembers: [] },
+      })
+      const manager = buildCtx({
+        userId: USER_MANAGER,
+        featuresByUser: { [USER_MANAGER]: ['staff.timesheets.reports.manage', 'staff.timesheets.projects.manage'] },
+        fixture: { projectMembers: [] },
+      })
+
+      for (const commandId of [
+        'staff.timesheets.reports.create',
+        'staff.timesheets.reports.update',
+        'staff.timesheets.reports.delete',
+      ]) {
+        await expectDenied({ commandId, operation: 'undo', logEntry: { ...reportLog, commandId }, ...unassigned })
+        await expectAuthorized({ commandId, operation: 'undo', logEntry: { ...reportLog, commandId }, ...manager })
+      }
+    })
+
+    it('does not let staff.timesheets.tasks.manage bypass assigner/assignee checks on claim/release redo', async () => {
+      const fixture: StoreFixture = {
+        teamMembers: [
+          { id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+          { id: MEMBER_OTHER, userId: USER_OTHER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+        ],
+        projectMembers: [
+          {
+            id: 'pm-a',
+            staffMemberId: MEMBER_OTHER,
+            timeProjectId: PROJECT_A,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            status: 'active',
+            assignedStartDate: null,
+            assignedEndDate: null,
+            deletedAt: null,
+          },
+        ],
+        timeTasks: [
+          {
+            id: TASK_ID,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            timeProjectId: PROJECT_A,
+            assigneeStaffMemberId: MEMBER_OWNER,
+            deletedAt: null,
+          },
+        ],
+      }
+      const releaseLog: CommandUndoLogEntry = {
+        commandId: 'staff.timesheets.tasks.release',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceId: TASK_ID,
+        commandPayload: {
+          undo: {
+            taskId: TASK_ID,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            previousAssigneeStaffMemberId: MEMBER_OWNER,
+            nextAssigneeStaffMemberId: null,
+          },
+          __redoInput: { taskId: TASK_ID },
+        },
+      }
+      const nonAssigneeManager = buildCtx({
+        userId: USER_OTHER,
+        featuresByUser: {
+          [USER_OTHER]: ['staff.timesheets.tasks.view', 'staff.timesheets.tasks.manage'],
+        },
+        fixture,
+      })
+      await expectAuthorized({ commandId: 'staff.timesheets.tasks.release', operation: 'undo', logEntry: releaseLog, ...nonAssigneeManager })
+      await expectDenied({ commandId: 'staff.timesheets.tasks.release', operation: 'redo', logEntry: releaseLog, ...nonAssigneeManager })
+    })
+  })
 })

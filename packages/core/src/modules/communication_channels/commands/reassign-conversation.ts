@@ -11,6 +11,7 @@ import type {
   CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -558,9 +559,16 @@ async function evaluateReassignConversationReplayAccess(params: {
   if (!orgRes.ok) return false
   const organizationId = orgRes.value
 
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' && ctx.auth.tenantId.trim().length > 0
+    ? ctx.auth.tenantId.trim()
+    : null
+  if (!actorTenantId || actorTenantId !== tenantId) return false
   try {
     ensureTenantScope(ctx, tenantId)
   } catch {
+    return false
+  }
+  if (ctx.organizationScope?.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
     return false
   }
   if (organizationId !== null) {
@@ -570,10 +578,9 @@ async function evaluateReassignConversationReplayAccess(params: {
       return false
     }
   } else {
-    const allowedUnrestricted = ctx.auth?.isSuperAdmin === true
-      || (ctx.organizationScope
-        ? ctx.organizationScope.allowedIds === null
-        : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) === null)
+    const allowedUnrestricted = ctx.organizationScope
+      ? ctx.organizationScope.allowedIds === null
+      : (ctx.auth?.isSuperAdmin === true || (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) === null)
     if (!allowedUnrestricted) return false
   }
 

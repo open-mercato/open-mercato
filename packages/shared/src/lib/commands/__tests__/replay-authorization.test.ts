@@ -697,4 +697,89 @@ describe('replay-authorization evaluator', () => {
     expect(scope.personalNullOrgSelfReplay).toBe(false)
     expect(scope.effectiveOrganizationId).toBe(ORG_B_ID)
   })
+
+  test('selfUndoFeatures unions with undoFeatures so delete-only callers can undo their own creation log', async () => {
+    const handler: CommandHandler = {
+      id: 'warranty_claims.claim.create',
+      execute: async () => ({}),
+      replayAuthorization: {
+        features: ['warranty_claims.claim.create'],
+        selfUndoFeatures: ['warranty_claims.claim.create'],
+        undoFeatures: ['warranty_claims.claim.delete'],
+      },
+    }
+    const deleteOnlyRbac: ReplayRbacService = {
+      userHasAllFeaturesWithEntityManager: jest.fn(async (_em, _u, required) =>
+        required.every((f) => f === 'warranty_claims.claim.delete'),
+      ),
+    }
+    const res = await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ actorUserId: USER_ID }),
+      ctx: makeContext({}, deleteOnlyRbac),
+      em: fakeEm,
+    })
+    expect(res.allowed).toBe(true)
+  })
+
+  test('explicit logEntry.tenantId: null is not coerced to ctx.auth.tenantId and hits I1 global superadmin guard', async () => {
+    const handler: CommandHandler = {
+      id: 'feature_toggles.global.update',
+      execute: async () => ({}),
+      replayAuthorization: { features: ['feature_toggles.manage'] },
+    }
+    const nonSuperAdminRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['feature_toggles.manage'],
+        organizations: null,
+      }),
+      resolveFeatureOrganizationAccessWithEntityManager: jest.fn().mockResolvedValue({
+        unrestricted: true,
+        filterOrganizationIds: () => [],
+      }),
+    }
+    const res = await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ tenantId: null, organizationId: null }),
+      ctx: makeContext({}, nonSuperAdminRbac),
+      em: fakeEm,
+    })
+    expect(res.allowed).toBe(false)
+    expect(res.resolvedScope?.tenantId).toBeNull()
+  })
+
+  test('includeDeletedOrganization skips recordedParentOrganizationId fallback when targetDeleted is explicitly false', async () => {
+    const handler: CommandHandler = {
+      id: 'directory.organizations.update',
+      execute: async () => ({}),
+      replayAuthorization: {
+        features: ['directory.organizations.manage'],
+        resolveScope: () => ({
+          tenantId: TENANT_ID,
+          organizationId: ORG_B_ID,
+          includeDeletedOrganization: true,
+          recordedParentOrganizationId: PARENT_ORG_ID,
+          targetDeleted: false,
+        }),
+      },
+    }
+    const parentOnlyRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn(async (_em, _u, scope) => ({
+        isSuperAdmin: false,
+        features: scope.organizationId === PARENT_ORG_ID ? ['directory.organizations.manage'] : [],
+        organizations: [PARENT_ORG_ID],
+      })),
+    }
+    const res = await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: null }),
+      ctx: makeContext({}, parentOnlyRbac),
+      em: fakeEm,
+    })
+    expect(res.allowed).toBe(false)
+  })
 })

@@ -84,6 +84,7 @@ export interface ResolvedReplayScope {
   readonly personalNullOrgSelfReplay: boolean
   readonly includeDeletedOrganization: boolean
   readonly recordedParentOrganizationId: string | null
+  readonly targetDeleted?: boolean
 }
 
 export type ReplayAuthorizationDenialReason =
@@ -180,7 +181,9 @@ export async function resolveEffectiveReplayScope(args: {
 }): Promise<ResolvedReplayScope> {
   const { policy, operation, ctx, logEntry, em } = args
   const defaultScope: CommandReplayScope = {
-    tenantId: normalizeScopeId(logEntry.tenantId) ?? normalizeScopeId(ctx.auth?.tenantId),
+    tenantId: logEntry.tenantId === undefined
+      ? normalizeScopeId(ctx.auth?.tenantId)
+      : normalizeScopeId(logEntry.tenantId),
     organizationId: normalizeScopeId(logEntry.organizationId),
   }
 
@@ -205,6 +208,7 @@ export async function resolveEffectiveReplayScope(args: {
       tenantWide: resolved?.tenantWide === true,
       includeDeletedOrganization: resolved?.includeDeletedOrganization === true,
       recordedParentOrganizationId: normalizeScopeId(resolved?.recordedParentOrganizationId),
+      targetDeleted: typeof resolved?.targetDeleted === 'boolean' ? resolved.targetDeleted : undefined,
       personalNullOrgSelfReplay: resolved?.personalNullOrgSelfReplay === true,
     }
   }
@@ -236,6 +240,7 @@ export async function resolveEffectiveReplayScope(args: {
     personalNullOrgSelfReplay,
     includeDeletedOrganization: rawScope.includeDeletedOrganization === true,
     recordedParentOrganizationId: rawScope.recordedParentOrganizationId ?? null,
+    targetDeleted: rawScope.targetDeleted,
   }
 }
 
@@ -446,22 +451,39 @@ export async function evaluateCommandReplayAuthorization(
   }
 
   // 8. Select feature requirement for operation
-  const selectedRequirement = operation === 'undo'
-    ? (policy.selfUndoFeatures !== undefined && actionLogBelongsToAuth(logEntry, auth)
-        ? policy.selfUndoFeatures
-        : (policy.undoFeatures ?? policy.features))
-    : (policy.redoFeatures ?? policy.features)
-
-  if (selectedRequirement === undefined) {
-    if (policy.requireSuperAdmin !== true) {
+  let featureSets: readonly (readonly string[])[] | null = null
+  if (operation === 'undo' && policy.selfUndoFeatures !== undefined && actionLogBelongsToAuth(logEntry, auth)) {
+    const selfSets = normalizeReplayFeatureRequirement(policy.selfUndoFeatures)
+    if (!selfSets) {
       return { allowed: false, reason: 'invalid_feature_requirement', resolvedScope }
+    }
+    const fallbackRequirement = policy.undoFeatures ?? policy.features
+    if (fallbackRequirement !== undefined) {
+      const fallbackSets = normalizeReplayFeatureRequirement(fallbackRequirement)
+      if (!fallbackSets) {
+        return { allowed: false, reason: 'invalid_feature_requirement', resolvedScope }
+      }
+      featureSets = [...selfSets, ...fallbackSets]
+    } else {
+      featureSets = selfSets
     }
   } else {
-    const featureSets = normalizeReplayFeatureRequirement(selectedRequirement)
-    if (!featureSets) {
-      return { allowed: false, reason: 'invalid_feature_requirement', resolvedScope }
+    const selectedRequirement = operation === 'undo'
+      ? (policy.undoFeatures ?? policy.features)
+      : (policy.redoFeatures ?? policy.features)
+    if (selectedRequirement === undefined) {
+      if (policy.requireSuperAdmin !== true) {
+        return { allowed: false, reason: 'invalid_feature_requirement', resolvedScope }
+      }
+    } else {
+      featureSets = normalizeReplayFeatureRequirement(selectedRequirement)
+      if (!featureSets) {
+        return { allowed: false, reason: 'invalid_feature_requirement', resolvedScope }
+      }
     }
+  }
 
+  if (featureSets !== null) {
     let featureAllowed = false
     if (resolvedScope.isTenantWide) {
       if (!resolvedScope.tenantId) {
@@ -510,7 +532,7 @@ export async function evaluateCommandReplayAuthorization(
       featureAllowed = aclSatisfiesAnyFeatureSet(targetAcl, featureSets, {
         organizationId: resolvedScope.effectiveOrganizationId,
       })
-      if (!featureAllowed && resolvedScope.recordedParentOrganizationId) {
+      if (!featureAllowed && resolvedScope.recordedParentOrganizationId && resolvedScope.targetDeleted !== false) {
         const parentAcl = await loadLiveAcl(rbac, em, userId, {
           tenantId: resolvedScope.tenantId,
           organizationId: resolvedScope.recordedParentOrganizationId,

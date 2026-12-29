@@ -1539,11 +1539,25 @@ function buildRepoIndex(): RepoIndex {
           let writeHandlersEntity: string | null = null
           const spreadProps = new Map<string, ts.ObjectLiteralElementLike>()
           const collectSpreads = (obj: ts.ObjectLiteralExpression, depth = 0): void => {
-            if (depth > 4) return
+            if (depth > 4) {
+              unparsedRegistrations.push({
+                file,
+                line,
+                text: `spread depth exceeded in registerCommand: ${obj.getText().slice(0, 120)}`,
+              })
+              return
+            }
             for (const prop of obj.properties) {
               if (!ts.isSpreadAssignment(prop)) continue
               const spreadExpr = unwrap(prop.expression)
-              if (!spreadExpr) continue
+              if (!spreadExpr) {
+                unparsedRegistrations.push({
+                  file,
+                  line,
+                  text: `unresolved spread in registerCommand: ${prop.getText().slice(0, 120)}`,
+                })
+                continue
+              }
               if (ts.isCallExpression(spreadExpr)) {
                 const sExpr = unwrap(spreadExpr.expression)
                 const sCallee = sExpr && ts.isIdentifier(sExpr) ? sExpr.text : null
@@ -1557,7 +1571,19 @@ function buildRepoIndex(): RepoIndex {
                       const rn = getPropName(rp)
                       if (rn) spreadProps.set(rn, rp)
                     }
+                  } else {
+                    unparsedRegistrations.push({
+                      file,
+                      line,
+                      text: `unresolvable spread call return in registerCommand: ${prop.getText().slice(0, 120)}`,
+                    })
                   }
+                } else {
+                  unparsedRegistrations.push({
+                    file,
+                    line,
+                    text: `unrecognized spread call in registerCommand: ${prop.getText().slice(0, 120)}`,
+                  })
                 }
               } else if (ts.isIdentifier(spreadExpr) && ctx.consts.has(spreadExpr.text)) {
                 const target = unwrap(ctx.consts.get(spreadExpr.text))
@@ -1567,7 +1593,19 @@ function buildRepoIndex(): RepoIndex {
                     const tn = getPropName(tp)
                     if (tn) spreadProps.set(tn, tp)
                   }
+                } else {
+                  unparsedRegistrations.push({
+                    file,
+                    line,
+                    text: `non-literal const spread in registerCommand: ${prop.getText().slice(0, 120)}`,
+                  })
                 }
+              } else {
+                unparsedRegistrations.push({
+                  file,
+                  line,
+                  text: `unresolved spread in registerCommand: ${prop.getText().slice(0, 120)}`,
+                })
               }
             }
           }
@@ -1648,7 +1686,11 @@ function buildRepoIndex(): RepoIndex {
         } else if (callee === 'registerDictionaryEntryCommands' && node.arguments.length >= 1) {
           const cfg = unwrap(node.arguments[0])
           if (!cfg || !ts.isObjectLiteralExpression(cfg)) {
-            unparsedRegistrations.push(`${file}:${line} (non-object registerDictionaryEntryCommands config)`)
+            unparsedRegistrations.push({
+              file,
+              line,
+              text: 'non-object registerDictionaryEntryCommands config',
+            })
           } else {
             const reqNode = getPropertyInit(cfg, 'requiredFeatures')
             const authNode = getPropertyInit(cfg, 'replayAuthorization')
@@ -1667,7 +1709,11 @@ function buildRepoIndex(): RepoIndex {
                   ]
                 : []
             if (prefixes.length === 0) {
-              unparsedRegistrations.push(`${file}:${line} (dynamic registerDictionaryEntryCommands commandPrefix)`)
+              unparsedRegistrations.push({
+                file,
+                line,
+                text: 'dynamic registerDictionaryEntryCommands commandPrefix',
+              })
             }
             const policy: ParsedPolicy | null =
               auth ??
@@ -2003,6 +2049,9 @@ function checkOperationParity(params: {
   if (action === 'update') {
     checkPair('undo', undoGroups, routeFeatures)
     checkPair('redo', redoGroups, routeFeatures)
+    if (policy.selfUndoFeatures !== undefined) {
+      checkPair('selfUndo', selfUndoGroups, routeFeatures)
+    }
   } else if (action === 'create') {
     checkPair('redo', redoGroups, routeFeatures)
     const hasDistinctDelete = Boolean(
@@ -2021,11 +2070,17 @@ function checkOperationParity(params: {
       }
     } else {
       checkPair('undo', undoGroups, routeFeatures)
+      if (policy.selfUndoFeatures !== undefined) {
+        checkPair('selfUndo', selfUndoGroups, routeFeatures)
+      }
     }
   } else if (action === 'delete') {
     const expectedUndo = companionCreateFeatures ?? routeFeatures
     checkPair('redo', redoGroups, routeFeatures)
     checkPair('undo', undoGroups, expectedUndo)
+    if (policy.selfUndoFeatures !== undefined) {
+      checkPair('selfUndo', selfUndoGroups, expectedUndo)
+    }
   }
 
   return issues
@@ -2286,7 +2341,7 @@ describe('command replayAuthorization CI guard', () => {
               errors.push(`${commandId} @ ${entry.path} (${rec.file}): stricter-route must have declarative policy`)
               continue
             }
-            const opGroups: Array<{ label: string; groups: string[][] | undefined }> = [
+            const opGroups: Array<{ label: string; groups: FeatureGroups | undefined }> = [
               { label: 'undo', groups: rec.policy.undoFeatures ?? rec.policy.features },
               { label: 'redo', groups: rec.policy.redoFeatures ?? rec.policy.features },
               ...(rec.policy.selfUndoFeatures ? [{ label: 'selfUndo', groups: rec.policy.selfUndoFeatures }] : []),
@@ -2366,6 +2421,15 @@ describe('command replayAuthorization CI guard', () => {
             const expectedNorm = JSON.stringify(normalizeGroups(expected.policy.features))
             if (actualNorm !== expectedNorm) {
               errors.push(`ROUTELESS_COMMAND_INVENTORY[${commandId}] (${rec.file}): policy mismatch (expected ${expectedNorm}, got ${actualNorm})`)
+            }
+            if (rec.policy.undoFeatures !== undefined) {
+              errors.push(`ROUTELESS_COMMAND_INVENTORY[${commandId}] (${rec.file}): unexpected undoFeatures override on declarative routeless entry`)
+            }
+            if (rec.policy.redoFeatures !== undefined) {
+              errors.push(`ROUTELESS_COMMAND_INVENTORY[${commandId}] (${rec.file}): unexpected redoFeatures override on declarative routeless entry`)
+            }
+            if (rec.policy.selfUndoFeatures !== undefined) {
+              errors.push(`ROUTELESS_COMMAND_INVENTORY[${commandId}] (${rec.file}): unexpected selfUndoFeatures override on declarative routeless entry`)
             }
           }
         }

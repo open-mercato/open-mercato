@@ -413,6 +413,49 @@ describe('calendar_sync replay authorization (#13937)', () => {
       const otherFallbackCtx = createCtx({ userId: OTHER_USER_ID, em: linkFallbackEm, rbacService: createRbacService(features) })
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: ownerFallbackCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: otherFallbackCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+
+      // 5. Legacy multi-attendee fallback denies non-owner if ANY sibling link is redacted
+      const multiLinkEm = {
+        findOne: jest.fn(async () => null),
+        find: jest.fn(async () => [
+          {
+            id: LINK_ID,
+            interactionId: INTERACTION_ID,
+            tenantId: TENANT_A,
+            organizationId: ORG_A,
+            isPrivate: false,
+            deletedAt: null,
+            connection: {
+              id: CONN_ID,
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              userId: OTHER_USER_ID,
+              shareEventDetails: true,
+              deletedAt: null,
+            },
+          },
+          {
+            id: '99999999-9999-4999-8999-999999999999',
+            interactionId: INTERACTION_ID,
+            tenantId: TENANT_A,
+            organizationId: ORG_A,
+            isPrivate: true,
+            deletedAt: null,
+            connection: {
+              id: '88888888-8888-4888-8888-888888888888',
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              userId: OWNER_ID,
+              shareEventDetails: false,
+              deletedAt: null,
+            },
+          },
+        ]),
+      } as never
+      const otherMultiCtx = createCtx({ userId: OTHER_USER_ID, em: multiLinkEm, rbacService: createRbacService(features) })
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: otherMultiCtx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
     })
   })
 

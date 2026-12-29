@@ -524,4 +524,50 @@ describe('planner availability replay authorization', () => {
       })).resolves.toMatchObject({ allowed: false })
     }
   })
+
+  it('denies self-only undo on weekly and date-specific replace when a live rule was reassigned or escalated to unavailability', async () => {
+    const weeklyHandler = commandRegistry.get('planner.availability.weekly.replace')!
+    const dateSpecificHandler = commandRegistry.get('planner.availability.date-specific.replace')!
+    const ownSnap = {
+      id: RULE_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      subjectType: 'member',
+      subjectId: SELF_MEMBER_ID,
+      kind: 'availability',
+      timezone: 'UTC',
+      rrule: 'DTSTART:20261228T090000Z\nDURATION:PT8H',
+    }
+    const reassignedLive = {
+      ...ownSnap,
+      subjectId: OTHER_MEMBER_ID,
+      kind: 'unavailability',
+    }
+    const logEntry: CommandUndoLogEntry = {
+      id: 'log-replace-reassigned',
+      resourceId: SELF_MEMBER_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: { undo: { before: [ownSnap], after: [ownSnap] } },
+    }
+    const selfHarness = makeHarness({ manageAvailability: false, liveRule: reassignedLive })
+    ;(selfHarness.em as { find: jest.Mock }).find = jest.fn().mockResolvedValue([reassignedLive])
+
+    for (const handler of [weeklyHandler, dateSpecificHandler]) {
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: selfHarness.ctx,
+        logEntry,
+      })).rejects.toMatchObject({ status: 403 })
+      await expect(evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'undo',
+        logEntry,
+        ctx: selfHarness.ctx,
+        em: selfHarness.em,
+        mode: 'preview',
+      })).resolves.toMatchObject({ allowed: false })
+    }
+  })
 })

@@ -101,18 +101,26 @@ export function AuditLogsActions({
     record: auditRecordName(item) || formatResource(item, noneLabel, t),
   }), [t, noneLabel])
   const latestPerResource = React.useMemo(() => {
-    const map = new Map<string, string>()
-    let fallback: string | null = null
+    const map = new Map<string, { id: string; ts: number }>()
+    let fallback: { id: string; ts: number } | null = null
     for (const item of actionItems) {
       if (!item.undoToken || item.strippedAt || item.executionState !== 'done') continue
+      const parsedTs = Date.parse(item.createdAt)
+      const ts = Number.isFinite(parsedTs) ? parsedTs : Number.NEGATIVE_INFINITY
       const key = buildResourceKey(item)
       if (key) {
-        if (!map.has(key)) map.set(key, item.id)
-      } else if (!fallback) {
-        fallback = item.id
+        const existing = map.get(key)
+        if (!existing || ts > existing.ts) {
+          map.set(key, { id: item.id, ts })
+        }
+      } else if (!fallback || ts > fallback.ts) {
+        fallback = { id: item.id, ts }
       }
     }
-    return { map, fallback }
+    return {
+      map: new Map(Array.from(map.entries(), ([k, v]) => [k, v.id])),
+      fallback: fallback?.id ?? null,
+    }
   }, [actionItems])
   const latestUndoneId = React.useMemo(() => {
     const undone = actionItems.filter((item) => item.executionState === 'undone' && !item.strippedAt)

@@ -529,4 +529,113 @@ describe('directory.organizations replay authorization', () => {
       updateHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry: foreignLog }),
     ).rejects.toMatchObject({ status: 403 })
   })
+
+  it('keeps tenantWide: true on root-org create resolveScope even when liveRow was later reparented, and does not fork em in canReplay', async () => {
+    const reparentedRoot = makeOrg(ROOT_ORG, { parentId: PARENT_ORG })
+    const { ctx, em } = makeContext({
+      orgs: [reparentedRoot],
+      allowedIds: null,
+      aclOrganizations: null,
+    })
+    const createRootLog: CommandUndoLogEntry = {
+      id: 'log-root-reparented',
+      commandId: 'directory.organizations.create',
+      resourceId: ROOT_ORG,
+      tenantId: TENANT_A,
+      commandPayload: {
+        undo: {
+          after: {
+            id: ROOT_ORG,
+            tenantId: TENANT_A,
+            name: 'Root Org',
+            parentId: null,
+            childParents: [],
+          },
+        },
+      },
+    }
+    const resolved = await resolveEffectiveReplayScope({
+      policy: createHandler.replayAuthorization,
+      operation: 'undo',
+      ctx,
+      logEntry: createRootLog,
+      em,
+    })
+    expect(resolved.isTenantWide).toBe(true)
+    expect(resolved.organizationId).toBeNull()
+    expect(resolved.targetDeleted).toBe(false)
+
+    const forkSpy = em.fork as jest.Mock
+    forkSpy.mockClear()
+    const preview = await evaluateCommandReplayAuthorization({
+      handler: createHandler,
+      operation: 'undo',
+      logEntry: createRootLog,
+      ctx,
+      em,
+      mode: 'preview',
+    })
+    expect(preview.allowed).toBe(true)
+    expect(forkSpy).not.toHaveBeenCalled()
+  })
+
+  it('handles create redo snapshotAfter fallback without childParents and checks parent scope on delete redo', async () => {
+    const child = makeOrg(CHILD_ORG, { parentId: PARENT_ORG })
+    const parent = makeOrg(PARENT_ORG)
+    const { ctx: childOnlyCtx, em: childOnlyEm } = makeContext({
+      orgs: [child, parent],
+      allowedIds: [CHILD_ORG],
+      aclOrganizations: [CHILD_ORG],
+      managedOrganizationIds: [CHILD_ORG],
+    })
+    const deleteLog: CommandUndoLogEntry = {
+      id: 'log-del-redo-parent',
+      commandId: 'directory.organizations.delete',
+      resourceId: CHILD_ORG,
+      tenantId: TENANT_A,
+      commandPayload: {
+        undo: {
+          before: {
+            id: CHILD_ORG,
+            tenantId: TENANT_A,
+            name: 'Child',
+            parentId: PARENT_ORG,
+            childParents: [],
+          },
+        },
+      },
+    }
+    const delPreview = await evaluateCommandReplayAuthorization({
+      handler: deleteHandler,
+      operation: 'redo',
+      logEntry: deleteLog,
+      ctx: childOnlyCtx,
+      em: childOnlyEm,
+      mode: 'preview',
+    })
+    expect(delPreview.allowed).toBe(false)
+
+    const { ctx: fullCtx } = makeContext({
+      orgs: [child, parent],
+      allowedIds: null,
+      aclOrganizations: null,
+    })
+    const snapshotAfterOnlyLog: CommandUndoLogEntry = {
+      id: 'log-create-redo-view-snap',
+      commandId: 'directory.organizations.create',
+      resourceId: CHILD_ORG,
+      tenantId: TENANT_A,
+      snapshotAfter: {
+        id: CHILD_ORG,
+        tenantId: TENANT_A,
+        name: 'Child',
+        parentId: PARENT_ORG,
+        childIds: [],
+      } as never,
+      commandPayload: {},
+    }
+    await expect(
+      createHandler.authorizeReplay!({ operation: 'redo', input: {}, ctx: fullCtx, logEntry: snapshotAfterOnlyLog }),
+    ).resolves.toBeUndefined()
+  })
 })

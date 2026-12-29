@@ -1603,5 +1603,50 @@ describe('auth command replay authorization', () => {
       expect(aclRestorePreview.allowed).toBe(false)
       expect(aclRestorePreview.reason).toBe('can_replay_denied')
     })
+
+    it('allows unrestricted tenant admin (allowedIds: null, home org A, All Organizations selected) to preview auth.users.update for a user in org B', async () => {
+      const handler = commandRegistry.get('auth.users.update') as CommandHandler
+      const harness = makeHarness({
+        user: userSnapshot({ id: userId, tenantId: tenantA, organizationId: organizationB }),
+      })
+      harness.ctx.organizationScope = {
+        tenantId: tenantA,
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      }
+      harness.ctx.selectedOrganizationId = null
+      harness.ctx.organizationIds = null
+      harness.rbacService.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+      harness.rbacService.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['auth.users.edit'],
+        organizations: null,
+      })
+
+      const updateLog = {
+        id: 'log-unrestricted-orgb',
+        commandId: 'auth.users.update',
+        resourceId: userId,
+        tenantId: tenantA,
+        organizationId: organizationB,
+        commandPayload: {
+          undo: {
+            before: userSnapshot({ id: userId, tenantId: tenantA, organizationId: organizationB, name: 'Before', passwordHash: undefined }),
+            after: userSnapshot({ id: userId, tenantId: tenantA, organizationId: organizationB, name: 'After', passwordHash: undefined }),
+          },
+        },
+      }
+      const preview = await evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'undo',
+        logEntry: updateLog,
+        ctx: harness.ctx,
+        em: harness.em,
+        rbacService: harness.rbacService,
+        mode: 'preview',
+      })
+      expect(preview.allowed).toBe(true)
+    })
   })
 })

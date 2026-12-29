@@ -290,6 +290,12 @@ export interface CommandReplayScope {
    */
   readonly recordedParentOrganizationId?: string | null
   /**
+   * Optional indicator for `includeDeletedOrganization` targets specifying whether the target
+   * organization is currently soft-deleted or absent (`true`) vs live (`false`). When explicitly
+   * `false`, declarative replay authorization will not fall back to `recordedParentOrganizationId`.
+   */
+  readonly targetDeleted?: boolean
+  /**
    * Exempt an org-restricted owner's self-replay of an `organization_id = null` personal record
    * that direct routes explicitly allow (specifically `communication_channels` calendar channels
    * where `channelType === 'calendar' && channel.userId === ctx.auth.sub`). Ignored when

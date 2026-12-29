@@ -304,7 +304,11 @@ function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, 
   return {
     atomicWrite: true,
     atomicReplay: true,
-    authorizeReplay: ({ ctx }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.groups.manage'),
+    authorizeReplay: ({ ctx, logEntry }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.groups.manage', {
+      tenantId: logEntry.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: logEntry.organizationId ?? null,
+      tenantWide: !logEntry.organizationId,
+    }),
     async execute(raw, ctx) {
       const em = writeManager(ctx)
       const { tenantId } = scopeFromContext(ctx)

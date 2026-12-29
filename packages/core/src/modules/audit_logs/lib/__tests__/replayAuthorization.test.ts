@@ -506,5 +506,42 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
       })
       await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
     })
+
+    it('denies mixed-role cross-organization org-scoped replay when undo_tenant/redo_tenant is granted only on org-A and target is org-B', async () => {
+      const harness = createReplayHarness(action)
+      harness.log.actorUserId = 'other-actor'
+      harness.log.organizationId = 'org-b'
+      harness.input.organizationId = null
+      harness.input.targetOrganizationId = 'org-b'
+      harness.input.isTenantWide = false
+      harness.input.includeDeletedOrganization = false
+      harness.userHasAllFeaturesWithEntityManager.mockImplementation(
+        async (_em: unknown, _sub: string, features: string[], scope: { organizationId: string | null }) => {
+          // organizationId: null unions roles across orgs (returns true),
+          // but on org-b the caller only holds selfFeature, NOT tenantFeature.
+          if (scope.organizationId === null) return true
+          if (scope.organizationId === 'org-a') return true
+          if (scope.organizationId === 'org-b') {
+            return features.every((f) => f === `audit_logs.${action}_self`)
+          }
+          return false
+        },
+      )
+
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+    })
+
+    it('does not let personalNullOrgSelfReplay bypass org checks when targetOrganizationId is non-null', () => {
+      expect(
+        isAuditReplayOrganizationAllowed({
+          scope: { filterIds: ['org-a'], allowedIds: ['org-a'] },
+          organizationId: 'org-a',
+          targetOrganizationId: 'org-b',
+          canReplayTenant: false,
+          isTenantWide: false,
+          personalNullOrgSelfReplay: true,
+        }),
+      ).toBe(false)
+    })
   })
 })

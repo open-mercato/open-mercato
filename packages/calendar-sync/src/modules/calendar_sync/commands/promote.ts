@@ -36,6 +36,7 @@ export type PromoteCommandInput = {
 type PromotionResult = {
   interactionId: string
   created: boolean
+  primaryLinkId?: string
   addedPersonIds?: string[]
   attachedLinkId?: string
 }
@@ -145,31 +146,48 @@ async function evaluatePromoteReplayAccess(params: {
   }
 
   const interactionId = after?.interactionId ?? (typeof logEntry.resourceId === 'string' ? logEntry.resourceId : null)
-  const link = after?.attachedLinkId
-    ? await em.findOne(
+  const recordedLinkId = after?.attachedLinkId ?? after?.primaryLinkId ?? null
+  const isLinkAllowed = (candidate: CalendarEventLink): boolean => {
+    if (!candidate.connection || candidate.connection.deletedAt != null) return false
+    if (candidate.connection.tenantId && candidate.connection.tenantId !== tenantId) return false
+    if (candidate.connection.organizationId && candidate.connection.organizationId !== organizationId) return false
+    return (
+      candidate.connection.userId === actorUserId
+      || !isExternalEventRedactedForViewer(
+        { ownerUserId: candidate.connection.userId, isPrivate: candidate.isPrivate },
+        candidate.connection,
+        actorUserId,
+      )
+    )
+  }
+
+  if (recordedLinkId) {
+    const link = await em.findOne(
+      CalendarEventLink,
+      { id: recordedLinkId, tenantId, organizationId, deletedAt: null },
+      { populate: ['connection'] },
+    )
+    if (!link) return false
+    return isLinkAllowed(link)
+  }
+
+  if (!interactionId) return false
+  const links = typeof em.find === 'function'
+    ? await em.find(
         CalendarEventLink,
-        { id: after.attachedLinkId, tenantId, organizationId, deletedAt: null },
+        { interactionId, tenantId, organizationId, deletedAt: null },
         { populate: ['connection'] },
       )
-    : interactionId
-      ? await em.findOne(
+    : (() => {
+        return em.findOne(
           CalendarEventLink,
           { interactionId, tenantId, organizationId, deletedAt: null },
           { populate: ['connection'] },
-        )
-      : null
-  if (!link?.connection || link.connection.deletedAt != null) return false
-  if (link.connection.tenantId && link.connection.tenantId !== tenantId) return false
-  if (link.connection.organizationId && link.connection.organizationId !== organizationId) return false
-
-  return (
-    link.connection.userId === actorUserId
-    || !isExternalEventRedactedForViewer(
-      { ownerUserId: link.connection.userId, isPrivate: link.isPrivate },
-      link.connection,
-      actorUserId,
-    )
-  )
+        ).then((single) => (single ? [single] : []))
+      })()
+  const resolvedLinks = await links
+  if (!resolvedLinks.length) return false
+  return resolvedLinks.every((candidate) => isLinkAllowed(candidate))
 }
 
 const authorizePromoteReplay = async (
@@ -308,8 +326,11 @@ const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
     })
 
     return {
-      interactionId: result.interactionId, created: result.created,
-      addedPersonIds: result.addedPersonIds, attachedLinkId: result.attachedLinkId,
+      interactionId: result.interactionId,
+      created: result.created,
+      primaryLinkId: result.primaryLinkId,
+      addedPersonIds: result.addedPersonIds,
+      attachedLinkId: result.attachedLinkId,
     }
   },
   buildLog: async ({ result, ctx }) => {
@@ -333,6 +354,7 @@ const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
             tenantId,
             organizationId,
             created: result.created,
+            primaryLinkId: result.primaryLinkId,
             addedPersonIds: result.addedPersonIds,
             attachedLinkId: result.attachedLinkId,
           },

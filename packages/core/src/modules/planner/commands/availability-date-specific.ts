@@ -8,7 +8,7 @@ import type {
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
 import { warnOnUnresolvableTimeZone, zonedDateKey, zonedDayBounds, zonedWallTimeToInstant } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
@@ -341,7 +341,52 @@ async function authorizeDateSpecificAvailabilityReplay(params: {
     throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
   }
 
+  const resolvedEm = (em && typeof (em as Partial<EntityManager>).find === 'function')
+    ? (em as EntityManager)
+    : (ctx.transactionalEm ?? (() => {
+        try {
+          const candidate = ctx.container.resolve('em') as EntityManager | undefined
+          return candidate && typeof candidate.find === 'function' ? candidate : null
+        } catch {
+          return null
+        }
+      })())
+  if (!resolvedEm) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+
+  const snapshotIds = Array.from(
+    new Set(
+      allSnapshots
+        .map((snapshot) => readNonEmptyString(snapshot.id))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  )
+  let liveRecords: PlannerAvailabilityRule[] = []
+  if (snapshotIds.length > 0) {
+    liveRecords = await resolvedEm.find(PlannerAvailabilityRule, {
+      id: { $in: snapshotIds },
+      tenantId: { $in: Array.from(tenantIds) },
+      organizationId: { $in: Array.from(organizationIds) },
+    })
+    for (const rule of liveRecords) {
+      if (rule.tenantId) ensureTenantScope(ctx, rule.tenantId)
+      if (rule.organizationId) ensureOrganizationScope(ctx, rule.organizationId)
+      const subjectType = readNonEmptyString(rule.subjectType)
+      const subjectId = readNonEmptyString(rule.subjectId)
+      if (subjectType && subjectId) {
+        subjects.set(`${subjectType}:${subjectId}`, {
+          subjectType,
+          subjectId,
+          tenantId: readNonEmptyString(rule.tenantId) ?? defaultTenantId,
+          organizationId: readNonEmptyString(rule.organizationId) ?? defaultOrgId,
+        })
+      }
+    }
+  }
+
   const requiresUnavailability = allSnapshots.some((snapshot) => snapshot.kind === 'unavailability')
+    || liveRecords.some((rule) => rule.kind === 'unavailability')
     || redoInput?.kind === 'unavailability'
     || redoInput?.isAvailable === false
 
@@ -349,10 +394,12 @@ async function authorizeDateSpecificAvailabilityReplay(params: {
   for (const dateKey of collectDateKeysFromInput(redoInput)) {
     affectedDates.add(dateKey)
   }
-
-  const resolvedEm = (em && typeof (em as Partial<EntityManager>).find === 'function')
-    ? (em as EntityManager)
-    : (ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager))
+  for (const rule of liveRecords) {
+    const window = parseAvailabilityRuleWindow(rule)
+    if (window.repeat === 'once') {
+      affectedDates.add(zonedDateKey(window.startAt, rule.timezone))
+    }
+  }
 
   for (const subject of subjects.values()) {
     const access = await assertAvailabilityWriteAccess(
@@ -396,8 +443,9 @@ async function canReplayDateSpecificAvailability(params: {
       em: params.em,
     })
     return true
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

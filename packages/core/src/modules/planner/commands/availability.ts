@@ -7,7 +7,7 @@ import type {
 } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { PlannerAvailabilityRule } from '../data/entities'
 import {
@@ -231,6 +231,9 @@ async function authorizeAvailabilityRuleReplay(
     ?? readNonEmptyString(logEntry.organizationId)
 
   const resolvedEm = resolveOptionalPlannerEm(ctx, em)
+  if (ruleId && !resolvedEm) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
   const liveRecord = resolvedEm && ruleId && scopedTenantId && scopedOrgId
     ? await resolvedEm.findOne(PlannerAvailabilityRule, {
         id: ruleId,
@@ -328,8 +331,9 @@ async function canReplayAvailabilityRule(
       em: params.em,
     })
     return true
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

@@ -73,7 +73,12 @@ import {
   resolveMessageChannelThreadAccess,
 } from '../lib/channelThreadAccess'
 import { MESSAGE_ENTITY_ID, MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND, SYSTEM_SENDER_USER_ID } from '../lib/constants'
-import { canPostToChannelThread, canUseChannelThreadFallback, canUseMessageEmailFeature } from '../lib/routeHelpers'
+import {
+  canPostToChannelThread,
+  canUseChannelThreadFallback,
+  canUseMessageEmailFeature,
+  resolveReplyParentMessage,
+} from '../lib/routeHelpers'
 import { getMessageTypeOrDefault } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
 import { assertExternalEmailBudget, ExternalEmailBudgetError } from '../lib/externalEmailBudget'
@@ -617,6 +622,29 @@ async function evaluateSenderMessageReplayAccess(
     if (requiresEmail && !(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
       return false
     }
+    if (operation === 'redo') {
+      const parentMessageId = readOptionalString(redoInput?.parentMessageId)
+      if (parentMessageId) {
+        const messageScope = {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          userId: actorUserId,
+        }
+        const resolution = await resolveReplyParentMessage(ctx, messageScope, parentMessageId)
+        if (resolution.status !== 'readable') {
+          return false
+        }
+        const isPublicNonDraft =
+          (redoInput?.visibility === 'public' || after?.message.visibility === 'public')
+          && redoInput?.isDraft !== true
+        if (isPublicNonDraft) {
+          const parentThreadId = resolution.message.threadId ?? resolution.message.id
+          if (!(await canPostToChannelThread(ctx, messageScope, parentThreadId))) {
+            return false
+          }
+        }
+      }
+    }
   } else if (kind === 'reply' || kind === 'forward') {
     // Internal replies/forwards in public threads copy `original.visibility` and do NOT require `messages.email`.
     const requiresEmail =
@@ -738,55 +766,138 @@ async function evaluateUpdateDraftReplayAccess(params: {
   // Conditional messages.email parity with PATCH /api/messages/[id] and updateDraftCommand.execute:
   // required ONLY when sending or scheduling the draft AND (visibility === 'public' || sendViaEmail || senderChannelId).
   // Unsent/unscheduled draft edits do NOT require messages.email even when senderChannelId is stored on the draft.
-  const isSending = storedPayload?.isDraft === false
-    || (storedPayload === null && after?.message.isDraft === false)
-    || (operation === 'undo' && after?.message.isDraft === false)
-  const isScheduling = operation === 'redo'
-    ? (
-        hasScheduledAtValue(storedPayload?.scheduledAt)
-        || (storedPayload?.scheduledAt !== null && (
-          liveMessage?.status === 'scheduled'
-          || (storedPayload === null && (after?.message.status === 'scheduled' || hasScheduledAtValue(after?.message.scheduledAt)))
-        ))
-      )
-    : (
-        hasScheduledAtValue(storedPayload?.scheduledAt)
-        || after?.message.status === 'scheduled'
-        || hasScheduledAtValue(after?.message.scheduledAt)
-        || before?.message.status === 'scheduled'
-        || hasScheduledAtValue(before?.message.scheduledAt)
-      )
+  const messageScope = {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    userId: actorUserId,
+  }
+  if (operation === 'undo') {
+    const beforeScheduled = Boolean(
+      before && (before.message.status === 'scheduled' || hasScheduledAtValue(before.message.scheduledAt)),
+    )
+    const beforeHasEmailDelivery = Boolean(
+      before && (
+        before.message.visibility === 'public'
+        || before.message.sendViaEmail === true
+        || Boolean(before.draftDelivery?.senderChannelId)
+      ),
+    )
+    const beforeNeedsChannelPost = Boolean(
+      before && (
+        before.message.visibility === 'public'
+        || Boolean(before.draftDelivery?.senderChannelId)
+      ),
+    )
+    if (beforeScheduled && beforeHasEmailDelivery) {
+      if (!(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
+        return false
+      }
+      if (beforeNeedsChannelPost) {
+        const beforeThreadId = before!.message.threadId ?? before!.message.id
+        if (!(await canPostToChannelThread(ctx, messageScope, beforeThreadId))) {
+          return false
+        }
+      }
+    }
 
-  if (isSending || isScheduling) {
     const switchingToInternal = storedPayload?.visibility === 'internal'
-    const payloadVisibility = readOptionalString(storedPayload?.visibility)
-    const effectiveVisibility = payloadVisibility
-      ?? (operation === 'undo'
-        ? (after?.message.visibility ?? before?.message.visibility ?? liveMessage?.visibility ?? null)
-        : (liveMessage?.visibility ?? after?.message.visibility ?? before?.message.visibility ?? null))
-    const payloadSendViaEmail = typeof storedPayload?.sendViaEmail === 'boolean'
-      ? storedPayload.sendViaEmail
-      : undefined
-    const effectiveSendViaEmail = payloadSendViaEmail
-      ?? (operation === 'undo'
-        ? (after?.message.sendViaEmail ?? before?.message.sendViaEmail ?? liveMessage?.sendViaEmail ?? false)
-        : (liveMessage?.sendViaEmail ?? after?.message.sendViaEmail ?? before?.message.sendViaEmail ?? false))
     const payloadSenderChannelId = storedPayload && 'senderChannelId' in storedPayload
       ? (storedPayload.senderChannelId === null ? null : readOptionalString(storedPayload.senderChannelId))
       : undefined
-    const effectiveSenderChannelId = switchingToInternal
+    const effectiveAfterSenderChannelId = switchingToInternal
       ? null
       : (payloadSenderChannelId !== undefined
           ? payloadSenderChannelId
-          : (liveMessage?.senderChannelId ?? after?.draftDelivery?.senderChannelId ?? before?.draftDelivery?.senderChannelId ?? null))
+          : (after?.draftDelivery?.senderChannelId ?? liveMessage?.senderChannelId ?? null))
 
-    const hasEmailDelivery =
-      effectiveVisibility === 'public'
-      || effectiveSendViaEmail === true
-      || Boolean(effectiveSenderChannelId)
+    const afterSentOrScheduled = Boolean(
+      storedPayload?.isDraft === false
+      || (after && (
+        after.message.isDraft === false
+        || after.message.status === 'scheduled'
+        || hasScheduledAtValue(after.message.scheduledAt)
+      )),
+    )
+    const afterHasEmailDelivery = Boolean(
+      after?.message.visibility === 'public'
+      || after?.message.sendViaEmail === true
+      || storedPayload?.visibility === 'public'
+      || storedPayload?.sendViaEmail === true
+      || Boolean(effectiveAfterSenderChannelId),
+    )
+    if (afterSentOrScheduled && afterHasEmailDelivery) {
+      if (!(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
+        return false
+      }
+    }
 
-    if (hasEmailDelivery && !(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
-      return false
+    // Legacy snapshot-less undo fallback
+    if (!before && !after) {
+      const fallbackActive = storedPayload?.isDraft === false
+        || hasScheduledAtValue(storedPayload?.scheduledAt)
+        || liveMessage?.status === 'scheduled'
+      if (fallbackActive) {
+        const switchingToInternal = storedPayload?.visibility === 'internal'
+        const effectiveVisibility = readOptionalString(storedPayload?.visibility) ?? liveMessage?.visibility ?? null
+        const effectiveSendViaEmail = typeof storedPayload?.sendViaEmail === 'boolean'
+          ? storedPayload.sendViaEmail
+          : (liveMessage?.sendViaEmail ?? false)
+        const payloadSenderChannelId = storedPayload && 'senderChannelId' in storedPayload
+          ? (storedPayload.senderChannelId === null ? null : readOptionalString(storedPayload.senderChannelId))
+          : undefined
+        const effectiveSenderChannelId = switchingToInternal
+          ? null
+          : (payloadSenderChannelId !== undefined ? payloadSenderChannelId : (liveMessage?.senderChannelId ?? null))
+        if (
+          (effectiveVisibility === 'public' || effectiveSendViaEmail === true || Boolean(effectiveSenderChannelId))
+          && !(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))
+        ) {
+          return false
+        }
+      }
+    }
+  } else {
+    const isSending = storedPayload?.isDraft === false
+      || (storedPayload === null && after?.message.isDraft === false)
+    const isScheduling = hasScheduledAtValue(storedPayload?.scheduledAt)
+      || (storedPayload?.scheduledAt !== null && (
+        liveMessage?.status === 'scheduled'
+        || (storedPayload === null && (after?.message.status === 'scheduled' || hasScheduledAtValue(after?.message.scheduledAt)))
+      ))
+
+    if (isSending || isScheduling) {
+      const switchingToInternal = storedPayload?.visibility === 'internal'
+      const payloadVisibility = readOptionalString(storedPayload?.visibility)
+      const effectiveVisibility = payloadVisibility
+        ?? (liveMessage?.visibility ?? after?.message.visibility ?? before?.message.visibility ?? null)
+      const payloadSendViaEmail = typeof storedPayload?.sendViaEmail === 'boolean'
+        ? storedPayload.sendViaEmail
+        : undefined
+      const effectiveSendViaEmail = payloadSendViaEmail
+        ?? (liveMessage?.sendViaEmail ?? after?.message.sendViaEmail ?? before?.message.sendViaEmail ?? false)
+      const payloadSenderChannelId = storedPayload && 'senderChannelId' in storedPayload
+        ? (storedPayload.senderChannelId === null ? null : readOptionalString(storedPayload.senderChannelId))
+        : undefined
+      const effectiveSenderChannelId = switchingToInternal
+        ? null
+        : (payloadSenderChannelId !== undefined
+            ? payloadSenderChannelId
+            : (liveMessage?.senderChannelId ?? after?.draftDelivery?.senderChannelId ?? before?.draftDelivery?.senderChannelId ?? null))
+
+      const hasEmailDelivery =
+        effectiveVisibility === 'public'
+        || effectiveSendViaEmail === true
+        || Boolean(effectiveSenderChannelId)
+
+      if (hasEmailDelivery && !(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
+        return false
+      }
+      if (isSending && effectiveSenderChannelId) {
+        const targetThreadId = liveMessage?.threadId ?? liveMessage?.id ?? after?.message.threadId ?? after?.message.id ?? before?.message.threadId ?? before?.message.id ?? null
+        if (targetThreadId && !(await canPostToChannelThread(ctx, messageScope, targetThreadId))) {
+          return false
+        }
+      }
     }
   }
 
@@ -856,15 +967,14 @@ async function evaluateDeleteForActorReplayAccess(params: {
 
   if (before?.channelScope) {
     if (normalizeMessageOwnerId(before.channelScope.userId) !== normalizedActorUserId) return false
-    if (before.recipientId) {
-      const state = await em.findOne(MessageChannelInboxState, {
-        id: before.recipientId,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        messageId,
-      })
-      if (state && normalizeMessageOwnerId(state.recipientUserId) !== normalizedActorUserId) return false
-    }
+    if (!before.recipientId) return false
+    const state = await em.findOne(MessageChannelInboxState, {
+      id: before.recipientId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      messageId,
+    })
+    if (!state || normalizeMessageOwnerId(state.recipientUserId) !== normalizedActorUserId) return false
     return true
   }
 
@@ -889,6 +999,7 @@ async function evaluateDeleteForActorReplayAccess(params: {
     const recipient = await em.findOne(MessageRecipient, {
       messageId,
       recipientUserId: actorUserId,
+      deletedAt: null,
     })
     if (recipient) return true
   }

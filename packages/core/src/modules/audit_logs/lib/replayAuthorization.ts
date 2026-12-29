@@ -100,7 +100,7 @@ export function isAuditReplayOrganizationAllowed(input: {
   personalNullOrgSelfReplay?: boolean
 }): boolean {
   if (isExplicitlyEmptyOrganizationScope(input.scope)) return false
-  if (input.personalNullOrgSelfReplay) return true
+  if (input.personalNullOrgSelfReplay && !input.targetOrganizationId && !input.isTenantWide) return true
   if (input.isTenantWide || !input.targetOrganizationId) {
     return input.scope.allowedIds === null
   }
@@ -354,6 +354,61 @@ export async function isAuditReplayScopeAuthorized(
       tenantId,
     })
     return Boolean(access?.unrestricted === true)
+  }
+
+  if (effectiveTargetOrganizationId && tenantId) {
+    const requiredAuditFeatures = requiresTenantFeature
+      ? [input.selfFeature, input.tenantFeature]
+      : [input.selfFeature]
+    const orgScope = { tenantId, organizationId: effectiveTargetOrganizationId }
+    if (useEntityManager && typeof input.rbac.userHasAllFeaturesWithEntityManager === 'function') {
+      if (!input.em) return false
+      return (await input.rbac.userHasAllFeaturesWithEntityManager(
+        input.em,
+        input.auth.sub,
+        requiredAuditFeatures,
+        orgScope,
+      )) === true
+    }
+    if (!useEntityManager && typeof input.rbac.userHasAllFeatures === 'function') {
+      return (await input.rbac.userHasAllFeatures(
+        input.auth.sub,
+        requiredAuditFeatures,
+        orgScope,
+      )) === true
+    }
+    if (typeof input.rbac.userHasAllFeatures === 'function') {
+      return (await input.rbac.userHasAllFeatures(
+        input.auth.sub,
+        requiredAuditFeatures,
+        orgScope,
+      )) === true
+    }
+    if (typeof input.rbac.userHasAllFeaturesWithEntityManager === 'function' && input.em) {
+      return (await input.rbac.userHasAllFeaturesWithEntityManager(
+        input.em,
+        input.auth.sub,
+        requiredAuditFeatures,
+        orgScope,
+      )) === true
+    }
+    const access = await resolveCombinedAuditFeatureAccess({
+      rbac: input.rbac,
+      em: input.em,
+      useEntityManager,
+      userId: input.auth.sub,
+      selfFeature: input.selfFeature,
+      tenantFeature: input.tenantFeature,
+      requiresTenantFeature,
+      tenantId,
+    })
+    if (!access) return false
+    if (access.unrestricted === true) return true
+    return isOrganizationTargetAuthorizedByFeatureAccess(input.em, {
+      tenantId,
+      targetOrganizationId: effectiveTargetOrganizationId,
+      access,
+    })
   }
 
   return true

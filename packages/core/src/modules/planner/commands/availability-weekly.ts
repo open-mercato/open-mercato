@@ -15,7 +15,7 @@ import {
   type PlannerAvailabilityWeeklyReplaceInput,
 } from '../data/validators'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { assertAvailabilityWriteAccess } from '../api/access'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import {
@@ -173,8 +173,9 @@ async function authorizeWeeklyAvailabilityReplay(params: {
   input: unknown
   ctx: CommandRuntimeContext
   logEntry: CommandUndoLogEntry
+  em?: unknown
 }): Promise<void> {
-  const { operation, input, ctx, logEntry } = params
+  const { operation, input, ctx, logEntry, em } = params
   if (ctx.systemActor === true && !ctx.auth) return
   const { translate } = await resolveTranslations()
   if (!ctx.auth?.sub) {
@@ -243,7 +244,50 @@ async function authorizeWeeklyAvailabilityReplay(params: {
     throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
   }
 
+  const snapshotIds = Array.from(
+    new Set(
+      allSnapshots
+        .map((snapshot) => readNonEmptyString(snapshot.id))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  )
+  let liveRecords: PlannerAvailabilityRule[] = []
+  if (snapshotIds.length > 0) {
+    const resolvedEm = (em && typeof (em as Partial<EntityManager>).find === 'function')
+      ? (em as EntityManager)
+      : (ctx.transactionalEm ?? (() => {
+          try {
+            const candidate = ctx.container.resolve('em') as EntityManager | undefined
+            return candidate && typeof candidate.find === 'function' ? candidate : null
+          } catch {
+            return null
+          }
+        })())
+    if (!resolvedEm) {
+      throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+    }
+    liveRecords = await resolvedEm.find(PlannerAvailabilityRule, {
+      id: { $in: snapshotIds },
+      tenantId: { $in: Array.from(tenantIds) },
+      organizationId: { $in: Array.from(organizationIds) },
+    })
+    for (const rule of liveRecords) {
+      if (rule.tenantId) ensureTenantScope(ctx, rule.tenantId)
+      if (rule.organizationId) ensureOrganizationScope(ctx, rule.organizationId)
+      const subjectType = readNonEmptyString(rule.subjectType)
+      const subjectId = readNonEmptyString(rule.subjectId)
+      if (subjectType && subjectId) {
+        subjects.set(`${subjectType}:${subjectId}`, {
+          subjectType,
+          subjectId,
+          organizationId: readNonEmptyString(rule.organizationId) ?? defaultOrgId,
+        })
+      }
+    }
+  }
+
   const requiresUnavailability = allSnapshots.some((snapshot) => snapshot.kind === 'unavailability')
+    || liveRecords.some((rule) => rule.kind === 'unavailability')
   for (const subject of subjects.values()) {
     await assertAvailabilityWriteAccess(
       ctx,
@@ -270,10 +314,12 @@ async function canReplayWeeklyAvailability(params: {
       input: undefined,
       ctx: params.ctx,
       logEntry: params.logEntry,
+      em: params.em,
     })
     return true
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

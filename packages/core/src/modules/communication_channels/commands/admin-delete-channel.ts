@@ -10,6 +10,7 @@ import type {
   CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -194,9 +195,16 @@ async function evaluateAdminDeleteChannelReplayAccess(params: {
   // Admin delete applies strictly to tenant-wide / shared channels (userId == null).
   if (channel.userId != null) return false
 
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' && ctx.auth.tenantId.trim().length > 0
+    ? ctx.auth.tenantId.trim()
+    : null
+  if (!actorTenantId || actorTenantId !== tenantIdRes.value) return false
   try {
     ensureTenantScope(ctx, tenantIdRes.value)
   } catch {
+    return false
+  }
+  if (ctx.organizationScope?.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
     return false
   }
 
@@ -213,11 +221,10 @@ async function evaluateAdminDeleteChannelReplayAccess(params: {
     }
   }
 
-  if (ctx.auth?.isSuperAdmin === true) return true
   if (ctx.organizationScope) {
     return ctx.organizationScope.allowedIds === null
   }
-  return (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) === null
+  return ctx.auth?.isSuperAdmin === true || (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) === null
 }
 
 const authorizeAdminDeleteChannelReplay = async (

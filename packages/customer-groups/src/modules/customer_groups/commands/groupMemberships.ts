@@ -340,7 +340,11 @@ function membershipCommand(operation: MembershipOperation): Omit<CommandHandler<
   return {
     atomicWrite: true,
     atomicReplay: true,
-    authorizeReplay: ({ ctx }) => assertCustomerGroupReplayFeature(ctx, membershipManageFeature),
+    authorizeReplay: ({ ctx, logEntry }) => assertCustomerGroupReplayFeature(ctx, membershipManageFeature, {
+      tenantId: logEntry.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: logEntry.organizationId ?? null,
+      tenantWide: !logEntry.organizationId,
+    }),
     async execute(raw, ctx) {
       const scope = membershipScopeFromContext(ctx)
       const { translate } = await resolveTranslations()

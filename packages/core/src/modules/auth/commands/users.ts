@@ -16,7 +16,7 @@ import {
   buildChanges,
   requireId,
 } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -1698,9 +1698,9 @@ async function canReplayUser(
       { tenantId: null, organizationId: null },
     )
     if (currentUser) {
-      const allowedIds = ctx.organizationScope?.allowedIds
-        ?? ctx.organizationIds
-        ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null)
+      const allowedIds = ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+        ? ctx.organizationScope.allowedIds
+        : (ctx.organizationIds ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null))
       await assertActorCanAccessUserTarget({
         em: resolvedEm,
         rbacService,
@@ -1789,7 +1789,9 @@ async function canReplayUser(
         actorUserId,
         tenantId: ctx.auth?.tenantId ?? null,
         organizationId: ctx.auth?.orgId ?? null,
-        allowedOrganizationIds: ctx.organizationScope?.allowedIds ?? ctx.organizationIds,
+        allowedOrganizationIds: ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+          ? ctx.organizationScope.allowedIds
+          : ctx.organizationIds,
         destinationTenantId: desiredState.tenantId,
         destinationOrganizationId: desiredState.organizationId,
         roles,
@@ -1826,7 +1828,19 @@ async function canReplayUser(
     }
 
     return true
-  } catch {
+  } catch (err) {
+    if (!isCrudHttpError(err)) {
+      createLogger('auth').child({ component: 'users-replay-auth' }).warn('Unexpected error during user replay preview check', {
+        commandKind,
+        operation,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'auth',
+        code: 'auth.user_replay_preview_failed',
+        attributes: { commandKind, operation },
+      })
+    }
     return false
   }
 }
@@ -1890,9 +1904,9 @@ async function authorizeUserReplay(
     : ctx.container.resolve('rbacService') as RbacService
 
   if (rbacService && currentUser) {
-    const allowedIds = ctx.organizationScope?.allowedIds
-      ?? ctx.organizationIds
-      ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null)
+    const allowedIds = ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+      ? ctx.organizationScope.allowedIds
+      : (ctx.organizationIds ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null))
     await assertActorCanAccessUserTarget({
       em,
       rbacService,
@@ -1997,7 +2011,9 @@ async function authorizeUserReplay(
       actorUserId: ctx.auth?.sub,
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.auth?.orgId ?? null,
-      allowedOrganizationIds: ctx.organizationScope?.allowedIds ?? ctx.organizationIds,
+      allowedOrganizationIds: ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+        ? ctx.organizationScope.allowedIds
+        : ctx.organizationIds,
       destinationTenantId: desiredState.tenantId,
       destinationOrganizationId: desiredState.organizationId,
       roles,

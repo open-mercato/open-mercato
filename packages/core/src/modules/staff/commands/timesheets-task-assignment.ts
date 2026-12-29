@@ -237,7 +237,7 @@ async function evaluateTaskAssignmentReplayAccess(params: {
     return false
   }
 
-  if (await hasStaffReplayFeature(ctx, 'staff.timesheets.tasks.manage', scope, replayEm)) {
+  if (operation === 'undo' && await hasStaffReplayFeature(ctx, 'staff.timesheets.tasks.manage', scope, replayEm)) {
     return true
   }
 

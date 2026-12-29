@@ -9,8 +9,10 @@ import type {
   CommandReplayScopeResolver,
   CommandRuntimeContext,
   CommandUndoLogEntry,
+  ReplayRbacService,
 } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -29,6 +31,8 @@ import { pushUnregister } from './push-unregister'
 import { emitCommunicationChannelsEvent } from '../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
+import { getChannelAdapter } from '../lib/registry'
+import { resolveProviderRequiredConnectFeatures } from '../lib/provider-policy'
 
 const logger = createLogger('communication_channels').child({ component: 'delete-channel' })
 
@@ -228,9 +232,16 @@ async function evaluateDeleteChannelReplayAccess(params: {
   if (!channel) return false
   if (channel.tenantId && channel.tenantId !== tenantIdRes.value) return false
 
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' && ctx.auth.tenantId.trim().length > 0
+    ? ctx.auth.tenantId.trim()
+    : null
+  if (!actorTenantId || actorTenantId !== tenantIdRes.value) return false
   try {
     ensureTenantScope(ctx, tenantIdRes.value)
   } catch {
+    return false
+  }
+  if (ctx.organizationScope?.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
     return false
   }
 
@@ -251,26 +262,65 @@ async function evaluateDeleteChannelReplayAccess(params: {
   if (channelOrgId !== null) {
     try {
       ensureOrganizationScope(ctx, channelOrgId)
-      return true
     } catch {
       return false
     }
-  }
-
-  // Personal organization_id = null calendar channel self-replay (I2)
-  if (channel.channelType === 'calendar') {
-    if (ctx.organizationScope?.selectionRejected === true) return false
-    if (Array.isArray(ctx.organizationScope?.allowedIds) && ctx.organizationScope.allowedIds.length === 0) {
+  } else if (channel.channelType !== 'calendar') {
+    if (ctx.organizationScope) {
+      if (ctx.organizationScope.allowedIds !== null) return false
+    } else if (ctx.auth?.isSuperAdmin !== true && (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) !== null) {
       return false
     }
-    return true
   }
 
-  if (ctx.auth?.isSuperAdmin === true) return true
-  if (ctx.organizationScope) {
-    return ctx.organizationScope.allowedIds === null
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(
+    getChannelAdapter(channel.providerKey) ?? { channelType: channel.channelType },
+  )
+  if (extraRequiredFeatures.length > 0) {
+    let rbac: ReplayRbacService | undefined
+    try {
+      rbac = ctx.container.resolve('rbacService') as ReplayRbacService | undefined
+    } catch {
+      return false
+    }
+    if (!rbac || typeof rbac !== 'object') return false
+    if (channelOrgId === null && channel.channelType !== 'calendar') {
+      if (typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function') {
+        const access = await rbac.resolveFeatureOrganizationAccessWithEntityManager(
+          em,
+          actorUserId,
+          extraRequiredFeatures,
+          { tenantId: tenantIdRes.value },
+        )
+        if (access?.unrestricted !== true) return false
+      } else if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+        const access = await rbac.resolveFeatureOrganizationAccess(
+          actorUserId,
+          extraRequiredFeatures,
+          { tenantId: tenantIdRes.value },
+        )
+        if (access?.unrestricted !== true) return false
+      } else {
+        return false
+      }
+    } else {
+      const featureScope = {
+        tenantId: tenantIdRes.value,
+        organizationId: channelOrgId ?? (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null),
+      }
+      if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function') {
+        const ok = await rbac.userHasAllFeaturesWithEntityManager(em, actorUserId, extraRequiredFeatures, featureScope)
+        if (ok !== true) return false
+      } else if (typeof rbac.userHasAllFeatures === 'function') {
+        const ok = await rbac.userHasAllFeatures(actorUserId, extraRequiredFeatures, featureScope)
+        if (ok !== true) return false
+      } else {
+        return false
+      }
+    }
   }
-  return (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) === null
+
+  return true
 }
 
 const authorizeDeleteChannelReplay = async (

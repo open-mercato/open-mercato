@@ -24,7 +24,14 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayCanReplayCheck,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -79,9 +86,16 @@ import {
   ensureTenantScope,
   explicitStaffCommandScope,
   extractUndoPayload,
+  isStaffReplaySystemActor,
+  normalizeStaffReplayId,
+  resolveStaffReplayEm,
+  resolveStaffReplayInputRecord,
+  resolveStaffReplayProjectAccess,
+  resolveStaffReplayScope,
   scopedStaffSnapshotWhere,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
+  throwStaffReplayForbidden,
   type StaffCommandScope,
   type StaffSnapshotScope,
 } from './shared'
@@ -477,9 +491,80 @@ async function readHighestReportSequence(
   )
 }
 
+async function evaluateReportReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em } = params
+  if (isStaffReplaySystemActor(ctx)) return true
+  if (!normalizeStaffReplayId(ctx.auth?.sub)) return false
+
+  const payload = extractUndoPayload<ReportUndoPayload>(logEntry)
+  const before = payload?.before ?? (logEntry.snapshotBefore as ReportSnapshot | null | undefined) ?? null
+  const after = payload?.after ?? (logEntry.snapshotAfter as ReportSnapshot | null | undefined) ?? null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    before?.tenantId ?? after?.tenantId ?? logEntry.tenantId ?? inputRecord?.tenantId ?? ctx.auth?.tenantId,
+    before?.organizationId ?? after?.organizationId ?? logEntry.organizationId ?? inputRecord?.organizationId,
+  )
+  if (!scope) return false
+
+  const replayEm = resolveStaffReplayEm(ctx, em)
+  const reportId =
+    normalizeStaffReplayId(before?.id)
+    ?? normalizeStaffReplayId(after?.id)
+    ?? normalizeStaffReplayId(logEntry.resourceId)
+    ?? normalizeStaffReplayId(inputRecord?.id)
+
+  const projectIds = new Set<string>()
+  const addProjectIds = (raw: unknown) => {
+    if (!Array.isArray(raw)) return
+    for (const entry of raw) {
+      const id = normalizeStaffReplayId(entry)
+      if (id) projectIds.add(id)
+    }
+  }
+  addProjectIds(before?.timeProjectIds)
+  addProjectIds(after?.timeProjectIds)
+  if (operation === 'redo') {
+    addProjectIds(inputRecord?.timeProjectIds)
+  }
+  if (reportId) {
+    const liveIds = await loadReportProjectIds(replayEm, reportId, scope)
+    addProjectIds(liveIds)
+  }
+  if (projectIds.size === 0) return false
+
+  const projectAccess = await resolveStaffReplayProjectAccess(ctx, scope, replayEm)
+  if (projectAccess.canManageAll) return true
+  return Array.from(projectIds).every((projectId) => projectAccess.projectIds.includes(projectId))
+}
+
+const canReplayReport: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
+  evaluateReportReplayAccess({ operation, ctx, logEntry, em })
+
+const authorizeReportReplay = async (args: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
+  const allowed = await evaluateReportReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) await throwStaffReplayForbidden()
+}
+
 const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId: string }> = {
   id: staffTimeReportCommandIds.create,
-  replayAuthorization: { features: ['staff.timesheets.reports.manage'] },
+  replayAuthorization: {
+    features: ['staff.timesheets.reports.manage'],
+    canReplay: canReplayReport,
+  },
+  authorizeReplay: authorizeReportReplay,
   async execute(rawInput, ctx) {
     const parsed = staffTimeReportCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -631,7 +716,11 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
 
 const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId: string }> = {
   id: staffTimeReportCommandIds.update,
-  replayAuthorization: { features: ['staff.timesheets.reports.manage'] },
+  replayAuthorization: {
+    features: ['staff.timesheets.reports.manage'],
+    canReplay: canReplayReport,
+  },
+  authorizeReplay: authorizeReportReplay,
   async prepare(rawInput, ctx) {
     const parsed = staffTimeReportUpdateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -804,7 +893,11 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
 
 const deleteReportCommand: CommandHandler<{ id?: string }, { reportId: string }> = {
   id: staffTimeReportCommandIds.delete,
-  replayAuthorization: { features: ['staff.timesheets.reports.manage'] },
+  replayAuthorization: {
+    features: ['staff.timesheets.reports.manage'],
+    canReplay: canReplayReport,
+  },
+  authorizeReplay: authorizeReportReplay,
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}

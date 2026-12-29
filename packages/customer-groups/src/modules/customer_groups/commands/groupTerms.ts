@@ -152,7 +152,11 @@ export const upsertCustomerGroupTerms: CommandHandler<TermsWriteInput, TermsWrit
   replayAuthorization: { features: ['customer_groups.terms.manage'] },
   atomicWrite: true,
   atomicReplay: true,
-  authorizeReplay: ({ ctx }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.terms.manage'),
+  authorizeReplay: ({ ctx, logEntry }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.terms.manage', {
+    tenantId: logEntry.tenantId ?? ctx.auth?.tenantId ?? null,
+    organizationId: logEntry.organizationId ?? null,
+    tenantWide: !logEntry.organizationId,
+  }),
   async execute(raw, ctx) {
     const input = writeSchema.parse(raw)
     const tenantId = ctx.auth?.tenantId

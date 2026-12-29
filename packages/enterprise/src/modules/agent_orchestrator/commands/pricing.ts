@@ -97,13 +97,21 @@ async function hasLegacyTenantSuperAdminAccess(ctx: CommandRuntimeContext, tenan
   }
 }
 
-async function authorizeOverrideReplay(ctx: CommandRuntimeContext, payload: OverrideUndoPayload | null): Promise<void> {
-  if (!payload?.id || !payload.tenantId) {
+async function authorizeOverrideReplay(
+  ctx: CommandRuntimeContext,
+  payload: OverrideUndoPayload | null,
+  logEntry?: { tenantId?: string | null; organizationId?: string | null },
+): Promise<void> {
+  const tenantId = payload?.tenantId ?? logEntry?.tenantId ?? null
+  if (!payload?.id || !tenantId) {
     throw new CrudHttpError(400, { error: '[internal] price override undo payload is missing' })
   }
-  assertTenant(ctx, payload.tenantId)
-  await assertPricingOverrideWriteAccess(ctx, payload.tenantId)
-  if (payload.organizationId === null && !(await hasLegacyTenantSuperAdminAccess(ctx, payload.tenantId))) {
+  assertTenant(ctx, tenantId)
+  await assertPricingOverrideWriteAccess(ctx, tenantId)
+  const targetOrganizationId = payload.organizationId !== undefined
+    ? payload.organizationId
+    : (logEntry?.organizationId ?? null)
+  if (targetOrganizationId === null && !(await hasLegacyTenantSuperAdminAccess(ctx, tenantId))) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(403, { error: translate('agent_orchestrator.pricing.errors.legacySuperAdminOnly', 'Only a tenant super administrator can modify legacy tenant-wide price overrides.') })
   }
@@ -204,7 +212,7 @@ export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideI
     }
   },
   async authorizeReplay({ ctx, logEntry }) {
-    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry))
+    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry), logEntry)
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)
@@ -279,7 +287,7 @@ export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideI
     }
   },
   async authorizeReplay({ ctx, logEntry }) {
-    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry))
+    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry), logEntry)
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)

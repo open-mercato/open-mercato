@@ -17,7 +17,9 @@ import {
   requireId,
 } from '@open-mercato/shared/lib/commands/helpers'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
-import { CrudHttpError, forbidden, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -1107,7 +1109,19 @@ async function canReplayRole(
     }
 
     return true
-  } catch {
+  } catch (err) {
+    if (!isCrudHttpError(err)) {
+      createLogger('auth').child({ component: 'roles-replay-auth' }).warn('Unexpected error during role replay preview check', {
+        commandKind,
+        operation,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'auth',
+        code: 'auth.role_replay_preview_failed',
+        attributes: { commandKind, operation },
+      })
+    }
     return false
   }
 }

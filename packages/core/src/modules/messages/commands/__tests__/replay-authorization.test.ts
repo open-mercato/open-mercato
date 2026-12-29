@@ -126,9 +126,10 @@ function createCtx(options: {
   const allowedIds = options.allowedIds !== undefined ? options.allowedIds : (orgId ? [orgId] : null)
   return {
     container: {
-      resolve: jest.fn((name: string) => {
+      resolve: jest.fn((name: string, opts?: { allowUnregistered?: boolean }) => {
         if (name === 'em') return em
         if (name === 'rbacService') return rbac
+        if (opts?.allowUnregistered) return undefined
         throw new Error(`Unregistered: ${name}`)
       }),
     } as unknown as CommandRuntimeContext['container'],
@@ -760,6 +761,74 @@ describe('messages replay authorization (#13937)', () => {
         },
       }
       const recipientCtx = createCtx({ userId: RECIPIENT_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.view'] }) })
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em, mode: 'preview' })).allowed).toBe(false)
+    })
+
+    it('update_draft undo requires messages.email when reverting conversion of scheduled public/email draft to internal', async () => {
+      const handler = getHandler('messages.messages.update_draft')
+      const draftRow = makeMessageRow({ isDraft: true, status: 'draft', visibility: 'internal', sendViaEmail: false, scheduledAt: null })
+      const em = createMockEm({ messages: { [MESSAGE_ID]: draftRow } })
+      const before = makeAggregateSnapshot({
+        isDraft: true,
+        status: 'scheduled',
+        visibility: 'public',
+        sendViaEmail: true,
+        scheduledAt: '2026-12-30T10:00:00.000Z',
+      })
+      const after = makeAggregateSnapshot({
+        isDraft: true,
+        status: 'draft',
+        visibility: 'internal',
+        sendViaEmail: false,
+        scheduledAt: null,
+      })
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: SENDER_ID,
+        commandPayload: {
+          undo: { before, after },
+          __redoInput: {
+            messageId: MESSAGE_ID,
+            tenantId: TENANT_A,
+            organizationId: ORG_A,
+            userId: SENDER_ID,
+            visibility: 'internal',
+            sendViaEmail: false,
+            scheduledAt: null,
+          },
+        },
+      }
+      const noEmailCtx = createCtx({ userId: SENDER_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.compose'] }) })
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: noEmailCtx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: noEmailCtx, em, mode: 'preview' })).allowed).toBe(false)
+    })
+
+    it('delete_for_actor fails closed when channelScope inbox state row is missing', async () => {
+      const handler = getHandler('messages.messages.delete_for_actor')
+      const em = createMockEm({ messages: { [MESSAGE_ID]: makeMessageRow() } })
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: RECIPIENT_ID,
+        commandPayload: {
+          undo: {
+            before: {
+              messageId: MESSAGE_ID,
+              recipientId: RECIPIENT_ROW_ID,
+              channelScope: { tenantId: TENANT_A, organizationId: ORG_A, userId: RECIPIENT_ID },
+            },
+          },
+        },
+      }
+      const recipientCtx = createCtx({ userId: RECIPIENT_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.view'] }) })
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: recipientCtx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
       expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em, mode: 'preview' })).allowed).toBe(false)
     })
   })

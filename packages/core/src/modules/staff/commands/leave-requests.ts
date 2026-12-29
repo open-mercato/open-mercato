@@ -396,12 +396,12 @@ async function evaluateLeaveRequestReplayAccess(params: {
   )
   if (!scope) return false
 
+  if (ctx.auth?.isApiKey === true) return false
   const replayEm = resolveStaffReplayEm(ctx, em)
   if (await hasStaffReplayFeature(ctx, 'staff.leave_requests.manage', scope, replayEm)) {
     return true
   }
 
-  if (ctx.auth?.isApiKey === true) return false
   const canSend =
     (await hasStaffReplayFeature(ctx, 'staff.leave_requests.send', scope, replayEm))
     || (await hasStaffReplayFeature(ctx, 'staff.my_leave_requests.send', scope, replayEm))

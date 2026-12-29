@@ -213,7 +213,7 @@ describe('communication_channels replay authorization (#13937)', () => {
         allowedIds: [ORG_A],
         em: calendarEm,
         rbacService: createRbacService({
-          grantedFeatures: ['communication_channels.connect_user_channel'],
+          grantedFeatures: ['communication_channels.connect_user_channel', 'calendar_sync.connect'],
           unrestricted: false,
         }),
       })
@@ -230,6 +230,23 @@ describe('communication_channels replay authorization (#13937)', () => {
       expect(calUndoEval.resolvedScope?.personalNullOrgSelfReplay).toBe(true)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: restrictedOwnerCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: restrictedOwnerCtx, logEntry })).resolves.toBeUndefined()
+
+      // Calendar channel delete requires calendar_sync.connect even when owner holds communication_channels.connect_user_channel
+      if (handler.id === 'communication_channels.channel.delete') {
+        const missingCalendarConnectCtx = createCtx({
+          userId: OWNER_ID,
+          orgId: ORG_A,
+          allowedIds: [ORG_A],
+          em: calendarEm,
+          rbacService: createRbacService({
+            grantedFeatures: ['communication_channels.connect_user_channel'],
+            unrestricted: false,
+          }),
+        })
+        expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: missingCalendarConnectCtx, em: calendarEm, mode: 'preview' })).allowed).toBe(false)
+        await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: missingCalendarConnectCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+        await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: missingCalendarConnectCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+      }
 
       // Non-owner denied on org-less calendar channel
       const otherCtx = createCtx({
@@ -310,7 +327,7 @@ describe('communication_channels replay authorization (#13937)', () => {
         allowedIds: [ORG_B],
         em: calendarEm,
         rbacService: createRbacService({
-          grantedFeatures: ['communication_channels.connect_user_channel'],
+          grantedFeatures: ['communication_channels.connect_user_channel', 'calendar_sync.connect'],
           unrestricted: false,
         }),
       })
