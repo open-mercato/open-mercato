@@ -313,6 +313,29 @@ describe('POST /api/workflows/definitions/[id]/test-step', () => {
       code: 'invalid_endpoint',
       activityType: 'CALL_API',
     })
+
+    const tenantMismatchResponse = await POST(
+      makeRequest({
+        activityType: 'CALL_API',
+        config: { endpoint: '/api/sales/orders', method: 'GET', validateTenantMatch: true },
+        context: {},
+        apiMocks: [
+          {
+            method: 'GET',
+            url: '/api/sales/orders',
+            status: 200,
+            body: { id: 'o-1', tenantId: TENANT_B },
+          },
+        ],
+      }) as never,
+      makeContext(),
+    )
+    expect(tenantMismatchResponse.status).toBe(200)
+    expect(await tenantMismatchResponse.json()).toMatchObject({
+      mockFailed: true,
+      code: 'workflow_api_mock_error',
+      activityType: 'CALL_API',
+    })
   })
 
   it('returns 400 when apiMocks contains invalid mock rules', async () => {

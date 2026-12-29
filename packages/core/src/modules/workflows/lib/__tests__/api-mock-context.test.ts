@@ -850,6 +850,97 @@ describe('workflow API record & replay round-trip + secret redaction', () => {
     expect(recorded[0].error?.message).toContain(WORKFLOW_API_MOCK_REDACTED_VALUE)
   })
 
+  it('records the original request URL across guarded redirects so replay matches deterministically', async () => {
+    const { mockEm, mockContainer } = makeLiveHarness()
+    const instance = makeInstance()
+
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 307,
+        statusText: 'Temporary Redirect',
+        headers: new Headers({ location: '/api/v2/sales/orders/ord-42' }),
+        body: { cancel: jest.fn(async () => undefined) },
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => JSON.stringify({ id: 'ord-42', redirected: true }),
+      } as unknown as Response)
+
+    const recorded: WorkflowApiRecordedFixture[] = []
+
+    const liveResult = await withWorkflowApiMockContext(
+      { mode: 'record', fixtures: recorded },
+      () =>
+        executeCallApi(
+          mockEm,
+          { endpoint: '/api/sales/orders/ord-42', method: 'GET' },
+          makeContext(instance),
+          mockContainer,
+        ),
+    )
+
+    expect(liveResult.body).toEqual({ id: 'ord-42', redirected: true })
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0].pathname).toBe('/api/sales/orders/ord-42')
+
+    mockFetch.mockClear()
+
+    const replayed = await withWorkflowApiMockContext(
+      { mode: 'replay', fixtures: recorded },
+      () =>
+        executeCallApi(
+          mockEm,
+          { endpoint: '/api/sales/orders/ord-42', method: 'GET' },
+          makeContext(instance),
+          makeForbiddenContainer(),
+        ),
+    )
+
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(replayed.body).toEqual({ id: 'ord-42', redirected: true })
+  })
+
+  it('clones reused mock response bodies and strips sticky regex flags across repeated calls', async () => {
+    const { em } = makeDryRunEm()
+    const instance = makeInstance()
+
+    await withWorkflowApiMockContext(
+      {
+        mode: 'mock',
+        mocks: [
+          {
+            method: 'GET',
+            urlPattern: /\/api\/sales\/orders\/[0-9]+/y,
+            match: 'any',
+            status: 200,
+            body: { items: ['a'] },
+          },
+        ],
+      },
+      async () => {
+        const first = await executeCallApi(
+          em,
+          { endpoint: '/api/sales/orders/1', method: 'GET' },
+          makeContext(instance),
+          makeForbiddenContainer(),
+        )
+        ;(first.body as { items: string[] }).items.push('mutated')
+
+        const second = await executeCallApi(
+          em,
+          { endpoint: '/api/sales/orders/2', method: 'GET' },
+          makeContext(instance),
+          makeForbiddenContainer(),
+        )
+        expect(second.body).toEqual({ items: ['a'] })
+      },
+    )
+  })
+
   it('preserves SSRF prevention during record mode', async () => {
     const { mockEm, mockContainer } = makeLiveHarness()
     const instance = makeInstance()

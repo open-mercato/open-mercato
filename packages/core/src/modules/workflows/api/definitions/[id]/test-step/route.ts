@@ -263,9 +263,10 @@ export async function POST(
           })
         }
         if (error instanceof CallApiRefusalError) {
+          const isTenantMismatch = error.message.startsWith('Tenant ID mismatch:')
           return NextResponse.json({
             mockFailed: true,
-            code: 'invalid_endpoint',
+            code: isTenantMismatch ? 'workflow_api_mock_error' : 'invalid_endpoint',
             message: error.message,
             activityType: input.activityType,
             interpolatedConfig,

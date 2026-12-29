@@ -2541,7 +2541,7 @@ export async function executeCallApi(
 
           if (recordOccurrence !== null) {
             recordWorkflowApiCallFixture(
-              { ...recordDescriptor, url: responseUrl.href },
+              recordDescriptor,
               recordOccurrence,
               {
                 status: response.status,

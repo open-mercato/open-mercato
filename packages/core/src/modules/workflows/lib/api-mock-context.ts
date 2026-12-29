@@ -20,6 +20,8 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportErrorSafely } from './report-error-safely'
 import {
   WORKFLOW_API_MOCK_REDACTED_VALUE,
   WORKFLOW_API_MOCK_UNMATCHED_JOURNAL_MAX,
@@ -27,6 +29,8 @@ import {
   type WorkflowApiMockResponse,
   type WorkflowApiMockRuleInput,
 } from './api-mock-schemas'
+
+const logger = createLogger('workflows:api-mock-context')
 
 export {
   WORKFLOW_API_MOCK_MAX_RULES,
@@ -661,7 +665,7 @@ function buildUrlMatcher(rule: WorkflowApiMockRule): {
 
   if (rule.urlPattern !== undefined) {
     if (rule.urlPattern instanceof RegExp) {
-      const regex = new RegExp(rule.urlPattern.source, rule.urlPattern.flags.replace(/g/g, ''))
+      const regex = new RegExp(rule.urlPattern.source, rule.urlPattern.flags.replace(/[gy]/g, ''))
       labels.push(`pattern:${rule.urlPattern.toString()}`)
       checks.push((target) => regex.test(target.fullUrl) || regex.test(target.pathWithSearch))
     } else {
@@ -918,6 +922,17 @@ function recordUnmatched(
   scope.unmatched.push(entry)
 }
 
+function cloneMockBody(body: unknown): unknown {
+  if (body === null || body === undefined || typeof body !== 'object') {
+    return body
+  }
+  try {
+    return structuredClone(body)
+  } catch {
+    return body
+  }
+}
+
 function notifyHit(
   options: Extract<WorkflowApiMockContextOptions, { mode: 'mock' | 'replay' }>,
   event: WorkflowApiMockHitEvent,
@@ -925,8 +940,9 @@ function notifyHit(
   if (!options.observeHit) return
   try {
     options.observeHit(event)
-  } catch {
-    // Observation hooks are best-effort and must never break execution.
+  } catch (error) {
+    logger.warn('Workflow API mock observeHit hook failed', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api_mock_observer_failed' })
   }
 }
 
@@ -937,8 +953,9 @@ function notifyMiss(
   if (!options.observeMiss) return
   try {
     options.observeMiss(event)
-  } catch {
-    // Observation hooks are best-effort and must never break execution.
+  } catch (error) {
+    logger.warn('Workflow API mock observeMiss hook failed', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api_mock_observer_failed' })
   }
 }
 
@@ -1101,7 +1118,7 @@ export function resolveActiveWorkflowApiMockCall(
             status: rule.outcome.response.status,
             statusText: rule.outcome.response.statusText,
             headers: { ...rule.outcome.response.headers },
-            body: rule.outcome.response.body,
+            body: cloneMockBody(rule.outcome.response.body),
           },
         },
       }
@@ -1199,7 +1216,7 @@ export function resolveActiveWorkflowApiMockCall(
           status,
           statusText: fixture.statusText ?? defaultStatusText(status),
           headers: redactWorkflowApiHeaders(fixture.headers),
-          body: fixture.body !== undefined ? fixture.body : null,
+          body: fixture.body !== undefined ? cloneMockBody(fixture.body) : null,
         },
       },
     }
@@ -1313,15 +1330,17 @@ export function recordWorkflowApiCallFixture(
   if (scope.options.sink) {
     try {
       scope.options.sink(fixture)
-    } catch {
-      // Sink errors are best-effort so recording never corrupts live workflow execution.
+    } catch (error) {
+      logger.warn('Workflow API record sink failed', { err: error })
+      reportErrorSafely(error, { module: 'workflows', code: 'workflows.api_mock_sink_failed' })
     }
   }
   if (scope.options.observeRecord) {
     try {
       scope.options.observeRecord(fixture)
-    } catch {
-      // Best-effort observer.
+    } catch (error) {
+      logger.warn('Workflow API observeRecord hook failed', { err: error })
+      reportErrorSafely(error, { module: 'workflows', code: 'workflows.api_mock_observer_failed' })
     }
   }
 
