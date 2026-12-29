@@ -77,6 +77,17 @@ function serializeRecord(record: DomainMapping) {
   }
 }
 
+async function forbiddenResponse(): Promise<NextResponse> {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json(
+    {
+      ok: false,
+      error: translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions'),
+    },
+    { status: 403 },
+  )
+}
+
 async function resolveDomainMappingRequestScope(
   container: Awaited<ReturnType<typeof createRequestContainer>>,
   auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
@@ -87,7 +98,7 @@ async function resolveDomainMappingRequestScope(
 > {
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
-    return { ok: false, response: NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 }) }
+    return { ok: false, response: await forbiddenResponse() }
   }
   if (scope.selectionRejected) {
     const { translate } = await resolveTranslations()
@@ -110,7 +121,7 @@ async function resolveDomainMappingRequestScope(
     }
   }
   if (isExplicitlyEmptyOrganizationScope(scope)) {
-    return { ok: false, response: NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 }) }
+    return { ok: false, response: await forbiddenResponse() }
   }
   const tenantId = scope.tenantId ?? auth.tenantId
   if (!tenantId) {
@@ -138,17 +149,24 @@ export async function GET(req: Request) {
 
   if (orgFilter) {
     if (!uuidSchema.safeParse(orgFilter).success) {
-      return NextResponse.json({ ok: false, error: 'Invalid organizationId' }, { status: 400 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          ok: false,
+          error: translate('customer_accounts.domainMapping.errors.invalidOrganizationId', 'Invalid organization ID'),
+        },
+        { status: 400 },
+      )
     }
     if (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(orgFilter)) {
-      return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+      return forbiddenResponse()
     }
     const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
       tenantId,
       organizationId: orgFilter,
     })
     if (!allowed) {
-      return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+      return forbiddenResponse()
     }
     where.organizationId = orgFilter
     decryptionOrgId = orgFilter
@@ -163,7 +181,7 @@ export async function GET(req: Request) {
         organizationId: rbacOrganizationId,
       })
       if (!allowed) {
-        return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+        return forbiddenResponse()
       }
     }
 
@@ -183,7 +201,7 @@ export async function GET(req: Request) {
         ? featureAuthorizedIds.filter((id) => organizationScope.filterIds!.includes(id))
         : featureAuthorizedIds
       if (!rbacOrganizationId && scopedIds.length === 0) {
-        return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+        return forbiddenResponse()
       }
       where.organizationId = { $in: scopedIds }
       decryptionOrgId = organizationScope.selectedId
@@ -233,13 +251,13 @@ export async function POST(req: Request) {
   const parsed = registerDomainSchema.safeParse(body)
   if (!parsed.success) return invalidPayloadResponse(parsed.error)
   if (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(parsed.data.organizationId)) {
-    return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+    return forbiddenResponse()
   }
   const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
     tenantId,
     organizationId: parsed.data.organizationId,
   })
-  if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+  if (!allowed) return forbiddenResponse()
 
   const registrationGuardInput = {
     resourceKind: 'customer_accounts.domain_mapping',
@@ -330,7 +348,14 @@ export async function DELETE(req: Request) {
   const id = url.searchParams.get('id')
   if (!id) return NextResponse.json({ ok: false, error: 'id is required' }, { status: 400 })
   if (!uuidSchema.safeParse(id).success) {
-    return NextResponse.json({ ok: false, error: 'Invalid id' }, { status: 400 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        ok: false,
+        error: translate('customer_accounts.domainMapping.errors.invalidId', 'Invalid domain mapping ID'),
+      },
+      { status: 400 },
+    )
   }
 
   const service = container.resolve('domainMappingService') as DomainMappingService
@@ -343,7 +368,7 @@ export async function DELETE(req: Request) {
     tenantId,
     organizationId: existing.organizationId,
   })
-  if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+  if (!allowed) return forbiddenResponse()
 
   const guardResult = await runRouteMutationGuards({
     container,

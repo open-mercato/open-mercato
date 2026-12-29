@@ -3,15 +3,11 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import { resolveAuthorizedAdminCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminUserRequestScope'
 
 export const metadata = {}
 
@@ -33,65 +29,17 @@ export async function DELETE(req: Request, { params }: { params: { id: string; s
   }
 
   const container = await createRequestContainer()
-  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  if (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-  if (organizationScope.selectionRejected) {
-    const { translate } = await resolveTranslations()
-    return NextResponse.json(
-      {
-        ok: false,
-        error: translate(
-          'directory.errors.organizationSelectionInvalid',
-          'Your selected organization is no longer available. Please re-select an organization and try again.',
-        ),
-        code: 'organization_selection_invalid',
-      },
-      { status: 422 },
-    )
-  }
-  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-  const effectiveTenantId = organizationScope.tenantId ?? auth.tenantId ?? null
-  if (!effectiveTenantId) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-  const rbacOrganizationId = organizationScope.selectedId
-    ?? (Array.isArray(organizationScope.filterIds) && organizationScope.filterIds.length === 1
-      ? organizationScope.filterIds[0]
-      : null)
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], {
-    tenantId: effectiveTenantId,
-    organizationId: rbacOrganizationId,
-  })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
   const em = container.resolve('em') as EntityManager
-  const lookup = await findAdminScopedCustomerUser({
+  const lookup = await resolveAuthorizedAdminCustomerUser({
     container,
     auth,
     request: req,
     em,
     userId,
     requiredFeatures: ['customer_accounts.manage'],
-    mutation: true,
   })
   if (!lookup.ok) return lookup.response
   const user = lookup.user
-  if (user.organizationId !== rbacOrganizationId) {
-    const hasTargetAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], {
-      tenantId: user.tenantId,
-      organizationId: user.organizationId,
-    })
-    if (!hasTargetAccess) {
-      return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-    }
-  }
   const scope = { tenantId: user.tenantId, organizationId: user.organizationId }
 
   const session = await findOneWithDecryption(

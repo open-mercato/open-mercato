@@ -303,10 +303,18 @@ describe('domain mapping list authorization', () => {
 
     const getRes = await GET(new Request(`${baseUrl}?organizationId=not-a-uuid`))
     expect(getRes.status).toBe(400)
+    expect(await getRes.json()).toEqual({
+      ok: false,
+      error: 'customer_accounts.domainMapping.errors.invalidOrganizationId',
+    })
     expect(mockFind).not.toHaveBeenCalled()
 
     const deleteRes = await DELETE(new Request(`${baseUrl}?id=not-a-uuid`, { method: 'DELETE' }))
     expect(deleteRes.status).toBe(400)
+    expect(await deleteRes.json()).toEqual({
+      ok: false,
+      error: 'customer_accounts.domainMapping.errors.invalidId',
+    })
     expect(mockService.findById).not.toHaveBeenCalled()
     expect(mockService.remove).not.toHaveBeenCalled()
   })
