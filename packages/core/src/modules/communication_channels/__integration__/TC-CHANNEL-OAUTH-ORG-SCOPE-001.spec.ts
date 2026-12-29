@@ -11,6 +11,10 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['communication_channels', 'integrations', 'channel_gmail'],
+}
+
 function extractStateCookieValue(setCookieHeader: string | undefined): string {
   if (!setCookieHeader) return ''
   const match = setCookieHeader.match(/om_cc_oauth_state=([^;]+)/)
