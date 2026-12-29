@@ -112,4 +112,55 @@ describe('SkillsActionsModelSection provider/model defaults', () => {
 
     expect(screen.queryByTestId('model-resolved-default')).toBeNull()
   })
+
+  it('preserves and flags a saved defaultProvider that is no longer configured in catalog.providers', () => {
+    const onChange = jest.fn()
+    renderWithProviders(
+      <SkillsActionsModelSection
+        form={{
+          ...initialCreateForm(),
+          defaultProvider: 'deepinfra',
+          defaultModel: 'meta-llama/Llama-3.3-70B-Instruct',
+        }}
+        catalog={baseCatalog}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={onChange}
+        onAllowedActionsChange={jest.fn()}
+      />,
+      { dict },
+    )
+
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByTestId('provider-select').textContent).toContain('deepinfra (not configured)')
+    expect(screen.getByTestId('model-select').textContent).toContain('meta-llama/Llama-3.3-70B-Instruct')
+    expect((screen.getByTestId('model-select') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('model-provider-unconfigured-notice').textContent).toContain(
+      'Saved provider "deepinfra" is not currently configured.',
+    )
+    expect(screen.queryByTestId('model-resolved-default')).toBeNull()
+  })
+
+  it('preserves a saved defaultModel on a configured provider even if no longer listed in default models', () => {
+    renderWithProviders(
+      <SkillsActionsModelSection
+        form={{
+          ...initialCreateForm(),
+          defaultProvider: 'openai',
+          defaultModel: 'gpt-4-legacy',
+        }}
+        catalog={baseCatalog}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={jest.fn()}
+        onAllowedActionsChange={jest.fn()}
+      />,
+      { dict },
+    )
+
+    expect(screen.getByTestId('provider-select').textContent).toContain('OpenAI')
+    expect((screen.getByTestId('model-select') as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByTestId('model-select').textContent).toContain('gpt-4-legacy')
+    expect(screen.queryByTestId('model-provider-unconfigured-notice')).toBeNull()
+  })
 })

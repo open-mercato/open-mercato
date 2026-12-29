@@ -400,6 +400,8 @@
   "agent_orchestrator.authoring.forbidden": "Sie haben keine Berechtigung zum Erstellen von Agenten.",
   "agent_orchestrator.authoring.loading": "Agenten-Editor wird geladen…",
   "agent_orchestrator.authoring.model.currentlyResolvesTo": "Wird derzeit aufgelöst zu: {provider} / {model}",
+  "agent_orchestrator.authoring.model.providerNotConfigured": "{provider} (nicht konfiguriert)",
+  "agent_orchestrator.authoring.model.providerNotConfiguredNotice": "Der gespeicherte Anbieter „{provider}“ ist derzeit nicht konfiguriert. Er wird beim Speichern beibehalten, oder wählen Sie oben einen konfigurierten Anbieter aus.",
   "agent_orchestrator.authoring.model.useDefaultModel": "Standardmodell verwenden",
   "agent_orchestrator.authoring.model.useDefaultProvider": "Standardanbieter verwenden",
   "agent_orchestrator.authoring.notFound": "Agentendefinition nicht gefunden",

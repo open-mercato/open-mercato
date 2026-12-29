@@ -400,6 +400,8 @@
   "agent_orchestrator.authoring.forbidden": "Nie masz uprawnień do tworzenia agentów.",
   "agent_orchestrator.authoring.loading": "Ładowanie edytora agenta…",
   "agent_orchestrator.authoring.model.currentlyResolvesTo": "Obecnie używa: {provider} / {model}",
+  "agent_orchestrator.authoring.model.providerNotConfigured": "{provider} (nieskonfigurowany)",
+  "agent_orchestrator.authoring.model.providerNotConfiguredNotice": "Zapisany dostawca „{provider}” nie jest obecnie skonfigurowany. Zostanie zachowany przy zapisie — możesz też wybrać skonfigurowanego dostawcę powyżej.",
   "agent_orchestrator.authoring.model.useDefaultModel": "Użyj domyślnego modelu",
   "agent_orchestrator.authoring.model.useDefaultProvider": "Użyj domyślnego dostawcy",
   "agent_orchestrator.authoring.notFound": "Nie znaleziono definicji agenta",

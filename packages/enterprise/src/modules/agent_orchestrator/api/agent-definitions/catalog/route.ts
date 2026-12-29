@@ -171,7 +171,11 @@ export async function GET(req: Request, ctx: AgentDefHandlerContext = {}) {
 
   const providers = llmProviderRegistry
     .list()
-    .filter((provider) => isProviderAllowedInEffective(allowlistState.effective, provider.id))
+    .filter(
+      (provider) =>
+        provider.isConfigured(process.env) &&
+        isProviderAllowedInEffective(allowlistState.effective, provider.id),
+    )
     .map((provider) => {
       const configuredModels = provider.defaultModels ?? []
       const allowlistModels =
@@ -248,7 +252,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Authoring catalog for UI-defined agents',
   methods: {
     GET: {
-      summary: 'Return caller-permitted read-only tools, skills, allowed actions, and allowlisted providers/models',
+      summary: 'Return caller-permitted read-only tools, skills, allowed actions, and configured allowlisted providers/models',
       responses: [
         {
           status: 200,

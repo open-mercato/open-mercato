@@ -400,6 +400,8 @@
   "agent_orchestrator.authoring.forbidden": "You do not have permission to author agents.",
   "agent_orchestrator.authoring.loading": "Loading agent editor…",
   "agent_orchestrator.authoring.model.currentlyResolvesTo": "Currently resolves to: {provider} / {model}",
+  "agent_orchestrator.authoring.model.providerNotConfigured": "{provider} (not configured)",
+  "agent_orchestrator.authoring.model.providerNotConfiguredNotice": "Saved provider \"{provider}\" is not currently configured. It will be preserved on save, or choose a configured provider above.",
   "agent_orchestrator.authoring.model.useDefaultModel": "Use default model",
   "agent_orchestrator.authoring.model.useDefaultProvider": "Use default provider",
   "agent_orchestrator.authoring.notFound": "Agent definition not found",

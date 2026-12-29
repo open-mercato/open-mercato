@@ -400,6 +400,8 @@
   "agent_orchestrator.authoring.forbidden": "에이전트를 작성할 권한이 없습니다.",
   "agent_orchestrator.authoring.loading": "에이전트 편집기 로드 중…",
   "agent_orchestrator.authoring.model.currentlyResolvesTo": "현재 적용 값: {provider} / {model}",
+  "agent_orchestrator.authoring.model.providerNotConfigured": "{provider} (구성되지 않음)",
+  "agent_orchestrator.authoring.model.providerNotConfiguredNotice": "저장된 제공자 \"{provider}\"은(는) 현재 구성되어 있지 않습니다. 저장 시 그대로 유지되며, 위에서 구성된 제공자를 선택할 수도 있습니다.",
   "agent_orchestrator.authoring.model.useDefaultModel": "기본 모델 사용",
   "agent_orchestrator.authoring.model.useDefaultProvider": "기본 제공자 사용",
   "agent_orchestrator.authoring.notFound": "에이전트 정의를 찾을 수 없습니다",

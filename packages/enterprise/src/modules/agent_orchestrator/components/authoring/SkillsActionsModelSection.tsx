@@ -48,6 +48,13 @@ export function SkillsActionsModelSection({
     [catalog.providers, form.defaultProvider],
   )
 
+  const unconfiguredSavedProvider =
+    form.defaultProvider && !activeProvider ? form.defaultProvider : null
+  const missingSavedModel =
+    form.defaultModel && !(activeProvider?.models ?? []).some((m) => m.id === form.defaultModel)
+      ? form.defaultModel
+      : null
+
   const resolvedDefaultPreview = React.useMemo(() => {
     if (!form.defaultProvider) {
       return catalog.resolvedDefault
@@ -211,6 +218,13 @@ export function SkillsActionsModelSection({
                   <SelectItem value={DEFAULT_OPTION}>
                     {t('agent_orchestrator.authoring.model.useDefaultProvider', 'Use default provider')}
                   </SelectItem>
+                  {unconfiguredSavedProvider ? (
+                    <SelectItem value={unconfiguredSavedProvider} disabled>
+                      {t('agent_orchestrator.authoring.model.providerNotConfigured', '{provider} (not configured)', {
+                        provider: unconfiguredSavedProvider,
+                      })}
+                    </SelectItem>
+                  ) : null}
                   {catalog.providers.map((p) => (
                     <SelectItem key={p.id} value={p.id}>
                       {p.label}
@@ -223,7 +237,7 @@ export function SkillsActionsModelSection({
               <Label>{t('agent_orchestrator.authoring.fields.defaultModel', 'Model')}</Label>
               <Select
                 value={form.defaultModel ?? DEFAULT_OPTION}
-                disabled={disabled || !form.defaultProvider}
+                disabled={disabled || !form.defaultProvider || Boolean(unconfiguredSavedProvider)}
                 onValueChange={(v) => onChange('defaultModel', v === DEFAULT_OPTION ? null : v)}
               >
                 <SelectTrigger data-testid="model-select">
@@ -233,6 +247,11 @@ export function SkillsActionsModelSection({
                   <SelectItem value={DEFAULT_OPTION}>
                     {t('agent_orchestrator.authoring.model.useDefaultModel', 'Use default model')}
                   </SelectItem>
+                  {missingSavedModel ? (
+                    <SelectItem value={missingSavedModel} disabled>
+                      {missingSavedModel}
+                    </SelectItem>
+                  ) : null}
                   {(activeProvider?.models ?? []).map((m) => (
                     <SelectItem key={m.id} value={m.id}>
                       {m.label}
@@ -242,7 +261,17 @@ export function SkillsActionsModelSection({
               </Select>
             </div>
           </div>
-          {resolvedDefaultPreview ? (
+          {unconfiguredSavedProvider ? (
+            <Alert status="warning" style="lighter" size="sm" data-testid="model-provider-unconfigured-notice">
+              <AlertDescription>
+                {t(
+                  'agent_orchestrator.authoring.model.providerNotConfiguredNotice',
+                  'Saved provider "{provider}" is not currently configured. It will be preserved on save, or choose a configured provider above.',
+                  { provider: unconfiguredSavedProvider },
+                )}
+              </AlertDescription>
+            </Alert>
+          ) : resolvedDefaultPreview ? (
             <p className="text-xs text-muted-foreground" data-testid="model-resolved-default">
               {t('agent_orchestrator.authoring.model.currentlyResolvesTo', 'Currently resolves to: {provider} / {model}', {
                 provider: resolvedDefaultPreview.providerId,

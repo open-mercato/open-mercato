@@ -12,6 +12,7 @@ const mockLoadActionVocabulary = jest.fn(async () => ({
   available: true,
 }))
 const mockFindOneWithDecryption = jest.fn()
+const mockGetAllowlistSnapshot = jest.fn<Promise<unknown>, [unknown]>(async () => null)
 const mockGetRuntimeOverrideDefault = jest.fn(async () => null)
 const mockResolveModel = jest.fn(() => {
   throw new Error('No provider configured')
@@ -60,7 +61,7 @@ jest.mock('../lib/runtime/actionVocabulary', () => ({
 
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiTenantModelAllowlistRepository', () => ({
   AiTenantModelAllowlistRepository: jest.fn().mockImplementation(() => ({
-    getSnapshot: jest.fn(async () => null),
+    getSnapshot: (arg: unknown) => mockGetAllowlistSnapshot(arg),
   })),
 }))
 
@@ -94,6 +95,7 @@ jest.mock('../lib/guardrails/publicEndpointRateLimit', () => ({
   enforcePublicEndpointRateLimit: jest.fn(async () => null),
 }))
 
+import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
 import { GET as listAgentDefs } from '../api/agent-definitions/route'
 import { PUT as updateAgentDef, DELETE as deleteAgentDef } from '../api/agent-definitions/[agentId]/route'
 import { POST as publishAgentDef } from '../api/agent-definitions/[agentId]/publish/route'
@@ -133,6 +135,7 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
     jest.clearAllMocks()
     mockToolsMap.clear()
     mockSkillsList.length = 0
+    mockGetAllowlistSnapshot.mockResolvedValue(null)
     mockGetRuntimeOverrideDefault.mockResolvedValue(null)
     mockResolveModel.mockImplementation(() => {
       throw new Error('No provider configured')
@@ -367,6 +370,72 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
       modelId: 'gpt-4o-mini',
       source: 'tenant_override',
     })
+  })
+
+  it('catalog filters providers to those both configured in process.env and permitted by effective allowlist', async () => {
+    const isConfiguredOpenai = jest.fn(() => true)
+    const isConfiguredDeepinfra = jest.fn(() => false)
+    const isConfiguredAnthropic = jest.fn(() => true)
+
+    const listSpy = jest.spyOn(llmProviderRegistry, 'list').mockReturnValue([
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        defaultModel: 'gpt-5-mini',
+        defaultModels: [{ id: 'gpt-5-mini', name: 'GPT-5 Mini' }],
+        isConfigured: isConfiguredOpenai,
+      } as never,
+      {
+        id: 'deepinfra',
+        name: 'DeepInfra',
+        defaultModel: 'meta-llama/Llama-3.3-70B-Instruct',
+        defaultModels: [{ id: 'meta-llama/Llama-3.3-70B-Instruct', name: 'Llama 3.3 70B' }],
+        isConfigured: isConfiguredDeepinfra,
+      } as never,
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        defaultModel: 'claude-sonnet-4-6',
+        defaultModels: [{ id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' }],
+        isConfigured: isConfiguredAnthropic,
+      } as never,
+    ])
+
+    mockGetAllowlistSnapshot.mockResolvedValueOnce({
+      allowedProviders: ['openai', 'deepinfra'],
+      allowedModelsByProvider: {},
+    })
+
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (token: string) => {
+        if (token === 'em') return { fork: () => ({}) }
+        if (token === 'rbacService') {
+          return {
+            loadAcl: async () => ({
+              isSuperAdmin: true,
+              features: ['*'],
+            }),
+          }
+        }
+        return null
+      },
+    })
+
+    try {
+      const res = await getCatalog(new Request('http://localhost/api/agent_orchestrator/agent-definitions/catalog'), {
+        auth: AUTH,
+      })
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as {
+        providers: Array<{ id: string; label: string; defaultModel: string | null }>
+      }
+      expect(isConfiguredOpenai).toHaveBeenCalledWith(process.env)
+      expect(isConfiguredDeepinfra).toHaveBeenCalledWith(process.env)
+      expect(isConfiguredAnthropic).toHaveBeenCalledWith(process.env)
+      expect(body.providers.map((p) => p.id)).toEqual(['openai'])
+    } finally {
+      listSpy.mockRestore()
+    }
   })
 
   it('GET /agents omits sampleInput for source=ui and GET /agents/:id redacts instructions/sampleInput for non-authors only', async () => {

@@ -400,6 +400,8 @@
   "agent_orchestrator.authoring.forbidden": "No tiene permiso para crear agentes.",
   "agent_orchestrator.authoring.loading": "Cargando editor de agentes…",
   "agent_orchestrator.authoring.model.currentlyResolvesTo": "Actualmente se resuelve a: {provider} / {model}",
+  "agent_orchestrator.authoring.model.providerNotConfigured": "{provider} (no configurado)",
+  "agent_orchestrator.authoring.model.providerNotConfiguredNotice": "El proveedor guardado \"{provider}\" no está configurado actualmente. Se conservará al guardar, o elige un proveedor configurado arriba.",
   "agent_orchestrator.authoring.model.useDefaultModel": "Usar modelo predeterminado",
   "agent_orchestrator.authoring.model.useDefaultProvider": "Usar proveedor predeterminado",
   "agent_orchestrator.authoring.notFound": "Definición de agente no encontrada",
