@@ -149,6 +149,10 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
         },
       }),
       actionLogService: asValue(new ActionLogService(em)),
+      rbacService: asValue({
+        userHasAllFeatures: async () => true,
+        userHasAllFeaturesWithEntityManager: async () => true,
+      }),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
       salesCalculationService: asValue({
         calculateLine: calculation.calculateLine.bind(calculation),

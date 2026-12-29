@@ -675,19 +675,22 @@ const resolveReassignConversationReplayScope: CommandReplayScopeResolver = async
 }) => {
   const snapshot = extractSnapshotFromLog(logEntry)
   const redoInput = readRedoInput(operation, undefined, logEntry)
-  const tenantId = redoInput?.scope.tenantId
-    ?? snapshot?.tenantId
-    ?? (typeof logEntry.tenantId === 'string' ? logEntry.tenantId : null)
-    ?? ctx.auth?.tenantId
-    ?? null
+  const tenantRes = resolveConsistentUuid([
+    redoInput?.scope.tenantId,
+    snapshot?.tenantId,
+    logEntry.tenantId,
+  ])
+  const orgRes = resolveConsistentNullableUuid([
+    redoInput ? (redoInput.scope.organizationId ?? null) : undefined,
+    snapshot?.mailbox ? (snapshot.mailbox.organizationId ?? null) : undefined,
+    logEntry.organizationId,
+  ])
+  if (!tenantRes.ok || !orgRes.ok) {
+    throw new CrudHttpError(404, { error: await resolveThreadNotFoundMessage() })
+  }
+  const tenantId = tenantRes.value ?? ctx.auth?.tenantId ?? null
   const em = resolveReplayEm(ctx, explicitEm)
-  const snapshotOrgId = snapshot?.mailbox ? (snapshot.mailbox.organizationId ?? null) : undefined
-  const redoOrgId = redoInput ? (redoInput.scope.organizationId ?? null) : undefined
-  const initialOrgId = snapshotOrgId !== undefined
-    ? snapshotOrgId
-    : redoOrgId !== undefined
-      ? redoOrgId
-      : (logEntry.organizationId ?? null)
+  const initialOrgId = orgRes.value
   let mapping: ChannelThreadMapping | null = null
   if (em && tenantId) {
     if (snapshot?.threadMappingId) {

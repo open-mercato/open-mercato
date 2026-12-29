@@ -232,8 +232,24 @@ function makeContext(
         if (token === 'dataEngine') return harness.dataEngine
         if (token === 'actionLogService') return harness.actionLogService
         if (token === 'rbacService') {
-          const loadAcl = async () => ({ isSuperAdmin, organizations: options.aclOrganizations ?? null, features: ['directory.organizations.manage'] })
-          return { loadAcl, loadAclWithEntityManager: loadAcl }
+          const resolveAcl = (scope?: { organizationId?: string | null }) => {
+            const baseOrgs = options.aclOrganizations ? [...options.aclOrganizations] : null
+            const requestedOrgId = scope?.organizationId ?? null
+            if (baseOrgs && requestedOrgId && !baseOrgs.includes(requestedOrgId)) {
+              const allowedViaAncestor = harness.records.some(
+                (record) => record.deletedAt === null
+                  && baseOrgs.includes(record.id)
+                  && Array.isArray(record.descendantIds)
+                  && record.descendantIds.includes(requestedOrgId),
+              )
+              if (allowedViaAncestor) baseOrgs.push(requestedOrgId)
+            }
+            return { isSuperAdmin, organizations: baseOrgs, features: ['directory.organizations.manage'] }
+          }
+          return {
+            loadAcl: async (_userId: string, scope?: { organizationId?: string | null }) => resolveAcl(scope),
+            loadAclWithEntityManager: async (_em: unknown, _userId: string, scope?: { organizationId?: string | null }) => resolveAcl(scope),
+          }
         }
         if (token === 'tenantEncryptionService') return undefined
         throw new Error(`[internal] Unexpected DI token: ${token}`)

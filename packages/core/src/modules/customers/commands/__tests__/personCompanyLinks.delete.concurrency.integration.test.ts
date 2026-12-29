@@ -87,10 +87,11 @@ describeWithPostgres('person-company unlink observes the state committed by a co
       auth: { sub: randomUUID(), tenantId: fixture.tenantId, orgId: fixture.organizationId, roles: [] },
       selectedOrganizationId: fixture.organizationId,
       organizationIds: [fixture.organizationId],
-      container: { hasRegistration: (name: string) => ['em', 'dataEngine', 'actionLogService', 'tenantEncryptionService'].includes(name), resolve: (name: string) => {
+      container: { hasRegistration: (name: string) => ['em', 'dataEngine', 'actionLogService', 'rbacService', 'tenantEncryptionService'].includes(name), resolve: (name: string) => {
         if (name === 'em') return orm.em.fork()
         if (name === 'dataEngine') return {}
         if (name === 'actionLogService') return actionLogService
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true, userHasAllFeaturesWithEntityManager: async () => true }
         if (name === 'tenantEncryptionService') return undefined
         throw new Error(`[internal] Unexpected service ${name}`)
       } },

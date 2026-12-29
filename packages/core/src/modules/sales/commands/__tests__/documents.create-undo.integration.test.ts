@@ -81,6 +81,10 @@ describeWithPostgres('sales document undo against PostgreSQL', () => {
         container: createContainer().register({
           em: asValue(requestEm),
           actionLogService: asValue(new ActionLogService(requestEm)),
+          rbacService: asValue({
+            userHasAllFeatures: async () => true,
+            userHasAllFeaturesWithEntityManager: async () => true,
+          }),
           dataEngine: asValue({ markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn() }),
         }),
         auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
@@ -213,6 +217,10 @@ describeWithPostgres('sales document undo against PostgreSQL', () => {
       container: createContainer().register({
         em: asValue(contextEm),
         actionLogService: asValue(new ActionLogService(contextEm)),
+        rbacService: asValue({
+          userHasAllFeatures: async () => true,
+          userHasAllFeaturesWithEntityManager: async () => true,
+        }),
         dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
       }),
       auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
@@ -287,6 +295,10 @@ describeWithPostgres('sales document undo against PostgreSQL', () => {
         container: createContainer().register({
           em: asValue(requestEm),
           actionLogService: asValue(new ActionLogService(requestEm)),
+          rbacService: asValue({
+            userHasAllFeatures: async () => true,
+            userHasAllFeaturesWithEntityManager: async () => true,
+          }),
           dataEngine: asValue({ markOrmEntityChange: markChange, flushOrmEntityChanges: jest.fn() }),
         }),
         auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },

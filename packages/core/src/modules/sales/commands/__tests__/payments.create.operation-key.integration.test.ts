@@ -127,6 +127,10 @@ describeWithPostgres('sales.payments.create operation key against PostgreSQL', (
       em: asValue(em),
       dataEngine: asValue({ markOrmEntityChange: () => undefined }),
       actionLogService: asValue(new ActionLogService(em)),
+      rbacService: asValue({
+        userHasAllFeatures: async () => true,
+        userHasAllFeaturesWithEntityManager: async () => true,
+      }),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
     })
     return {

@@ -117,6 +117,10 @@ describeWithPostgres('sales order lifecycle events and the update hook against P
       em: asValue(em),
       dataEngine: asValue({ markOrmEntityChange: () => undefined }),
       actionLogService: asValue(new ActionLogService(em)),
+      rbacService: asValue({
+        userHasAllFeatures: async () => true,
+        userHasAllFeaturesWithEntityManager: async () => true,
+      }),
     })
     return {
       container,

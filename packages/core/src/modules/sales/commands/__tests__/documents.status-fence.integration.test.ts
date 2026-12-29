@@ -171,6 +171,10 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
         emitEvent: async () => undefined,
       }),
       actionLogService: asValue(new ActionLogService(em)),
+      rbacService: asValue({
+        userHasAllFeatures: async () => true,
+        userHasAllFeaturesWithEntityManager: async () => true,
+      }),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
       salesCalculationService: asValue(calculation),
       salesDocumentNumberGenerator: asValue({

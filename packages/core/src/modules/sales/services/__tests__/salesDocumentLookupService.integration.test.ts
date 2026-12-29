@@ -113,6 +113,10 @@ describeWithPostgres('salesDocumentLookupService against PostgreSQL', () => {
         flushOrmEntityChanges: async () => undefined,
       }),
       actionLogService: asValue(new ActionLogService(em)),
+      rbacService: asValue({
+        userHasAllFeatures: async () => true,
+        userHasAllFeaturesWithEntityManager: async () => true,
+      }),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
       salesCalculationService: asValue(recordingCalculation),
       salesDocumentNumberGenerator: asValue({
