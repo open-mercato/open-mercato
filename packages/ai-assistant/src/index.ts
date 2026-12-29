@@ -374,6 +374,7 @@ export {
   AiModelFactoryError,
   type AiModelFactory,
   type AiModelFactoryInput,
+  type AiRuntimeModelOverride,
   type AiModelResolution,
   type AiModelFactoryErrorCode,
   type AiModelInstance,
