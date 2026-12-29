@@ -17,6 +17,7 @@ import {
   agentRunSuccessResponseSchema,
   createRunIdObserver,
   callSettingsUnsupportedErrorSchema,
+  runtimeUnsupportedErrorSchema,
   guardrailBlockedErrorSchema,
   runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
@@ -157,8 +158,8 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 422,
           description:
-            'Invalid input or `callSettings`, invalid model output, run wall-clock timeout, `callSettings` sent to an agent whose runtime cannot apply them (`code: "agent_call_settings_unsupported"`, file-defined OpenCode agents) — or a runtime guardrail block, in which case the body carries `code: "guardrail_blocked"` plus the typed `kind`/`phase`/`guardrailSetVersion` reason and `ruleId` (the integrity rule that blocked, null otherwise)',
-          schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema]),
+            'Invalid input or `callSettings`, invalid model output, run wall-clock timeout, `callSettings` sent to an agent whose runtime cannot apply them (`code: "agent_call_settings_unsupported"`, external runtime agents), an unsupported runtime contract (`code: "agent_runtime_unsupported"`), or a runtime guardrail block, in which case the body carries `code: "guardrail_blocked"` plus the typed `kind`/`phase`/`guardrailSetVersion` reason and `ruleId` (the integrity rule that blocked, null otherwise)',
+          schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema, runtimeUnsupportedErrorSchema]),
         },
         { status: 429, description: 'Agent run capacity exhausted (admission control); includes Retry-After', schema: errorSchema },
         {

@@ -1,12 +1,20 @@
 import { POST } from '@open-mercato/core/modules/messages/api/[id]/resend-failed/route'
-import { conflict, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 
 const resolveMessageContextMock = jest.fn()
 const canUseMessageEmailFeatureMock = jest.fn(async () => true)
 
 jest.mock('@open-mercato/core/modules/messages/lib/routeHelpers', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/messages/lib/routeHelpers'),
   resolveMessageContext: (...args: unknown[]) => resolveMessageContextMock(...args),
   canUseMessageEmailFeature: (...args: unknown[]) => canUseMessageEmailFeatureMock(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    t: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
 }))
 
 const MESSAGE_ID = '550e8400-e29b-41d4-a716-446655440001'
@@ -37,9 +45,11 @@ describe('POST /api/messages/[id]/resend-failed', () => {
   }
 
   it('creates the resend message through the command and returns 201', async () => {
-    const response = await POST(request({ participantIds: [PARTICIPANT_ID] }), { params: { id: MESSAGE_ID } })
+    const req = request({ participantIds: [PARTICIPANT_ID] })
+    const response = await POST(req, { params: { id: MESSAGE_ID } })
 
     expect(response.status).toBe(201)
+    expect(resolveMessageContextMock).toHaveBeenCalledWith(req, MESSAGE_ID)
     await expect(response.json()).resolves.toEqual({ id: 'new-1', threadId: 'thread-1' })
     expect(commandBus.execute).toHaveBeenCalledWith(
       'messages.messages.resend_failed',
@@ -48,6 +58,32 @@ describe('POST /api/messages/[id]/resend-failed', () => {
       }),
     )
   })
+
+  it.each(['not-a-uuid', '12345', '550e8400-e29b-41d4-a716-44665544000'])(
+    'rejects malformed message id %s with 404 via resolveMessageContext before running the command',
+    async (invalidId) => {
+      const actualHelpers = jest.requireActual<typeof import('@open-mercato/core/modules/messages/lib/routeHelpers')>(
+        '@open-mercato/core/modules/messages/lib/routeHelpers',
+      )
+      resolveMessageContextMock.mockImplementationOnce((req: Request, messageId?: string) =>
+        actualHelpers.resolveMessageContext(req, messageId),
+      )
+
+      const req = request({})
+      let thrown: unknown
+      try {
+        await POST(req, { params: { id: invalidId } })
+      } catch (error) {
+        thrown = error
+      }
+
+      expect(thrown).toBeInstanceOf(CrudHttpError)
+      expect((thrown as CrudHttpError).status).toBe(404)
+      expect(resolveMessageContextMock).toHaveBeenCalledWith(req, invalidId)
+      expect(canUseMessageEmailFeatureMock).not.toHaveBeenCalled()
+      expect(commandBus.execute).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([
     ['404 for an unknown message', notFound('Message not found'), 404],

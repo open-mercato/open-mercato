@@ -283,9 +283,9 @@ export function findOpenMercatoEndpointOption(
 
 export function isSelectableOpenMercatoApiKeyProfile(key: Pick<
   ApiKey,
-  'name' | 'sessionToken' | 'sessionUserId' | 'sessionSecretEncrypted' | 'opencodeSessionId'
+  'name' | 'sessionToken' | 'sessionUserId' | 'sessionSecretEncrypted'
 > & Partial<Pick<ApiKey, 'sessionTokenHash'>>): boolean {
-  if (isSessionBoundApiKey(key as ApiKey) || key.sessionToken) return false
+  if (isSessionBoundApiKey(key as ApiKey)) return false
   const name = typeof key.name === 'string' ? key.name : ''
   return !RESERVED_API_KEY_NAME_PREFIXES.some((prefix) => name.startsWith(prefix))
 }

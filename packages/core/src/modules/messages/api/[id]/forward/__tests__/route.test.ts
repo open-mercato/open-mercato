@@ -1,3 +1,4 @@
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { POST } from '@open-mercato/core/modules/messages/api/[id]/forward/route'
 
 const resolveMessageContextMock = jest.fn()
@@ -189,6 +190,29 @@ describe('messages /api/messages/[id]/forward', () => {
 
     expect(response.status).toBe(413)
     await expect(response.json()).resolves.toEqual({ error: 'Forward body exceeds maximum length' })
+  })
+
+  it('returns 400 when command throws CrudHttpError for invalid recipients (#14638)', async () => {
+    commandBus.execute.mockRejectedValueOnce(
+      new CrudHttpError(400, {
+        error: 'One or more recipients are invalid.',
+        fieldErrors: { recipients: 'One or more recipients are invalid.' },
+      }),
+    )
+
+    const response = await POST(
+      new Request('http://localhost', {
+        method: 'POST',
+        body: JSON.stringify({ recipients: [{ userId: VALID_USER_UUID }] }),
+      }),
+      { params: { id: 'message-1' } },
+    )
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toEqual({
+      error: 'One or more recipients are invalid.',
+      fieldErrors: { recipients: 'One or more recipients are invalid.' },
+    })
   })
 
   it('rethrows unexpected errors', async () => {

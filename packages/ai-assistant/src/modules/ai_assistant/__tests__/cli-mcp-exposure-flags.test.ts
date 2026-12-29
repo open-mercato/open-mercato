@@ -31,6 +31,10 @@ jest.mock('../lib/mcp-server', () => ({
 jest.mock('../lib/http-server', () => ({
   runMcpHttpServer: (options: unknown) => mockRunMcpHttpServer(options),
   resolveApiKeyListCaller: (container: unknown, secret: string) => mockResolveApiKeyListCaller(container, secret),
+  resolveApiKeyListPrincipal: async (container: unknown, secret: string) => {
+    const caller = await mockResolveApiKeyListCaller(container, secret)
+    return caller ? { caller, tenantId: null, organizationId: null } : null
+  },
 }))
 
 jest.mock('../lib/mcp-dev-server', () => ({
@@ -232,6 +236,9 @@ describe('MCP exposure CLI flags', () => {
         deny: [],
         mutationMode: 'approval',
         includeAgentTools: true,
+        maxMutationMode: null,
+        mutationModeSource: 'env',
+        maxMutationModeSource: null,
       })
     })
 

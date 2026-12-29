@@ -338,6 +338,29 @@ describe('RolesSection', () => {
     expect(await screen.findByText('My roles with this person')).toBeInTheDocument()
   })
 
+  it.each([
+    { entityType: 'person' as const, entityId: 'person-long', expectedPrefix: 'My roles with ' },
+    { entityType: 'company' as const, entityId: 'company-long', expectedPrefix: 'Roles at ' },
+  ])('wraps long unbroken display names in the $entityType roles section title (#10269)', async ({
+    entityType,
+    entityId,
+    expectedPrefix,
+  }) => {
+    const unbrokenName = `QA-${'A'.repeat(70)}`
+    renderWithProviders(
+      <RolesSection
+        entityType={entityType}
+        entityId={entityId}
+        entityName={unbrokenName}
+      />,
+    )
+
+    const title = await screen.findByText(`${expectedPrefix}${unbrokenName}`)
+    expect(title).toHaveClass('min-w-0', 'wrap-anywhere')
+    expect(title.parentElement).toHaveClass('min-w-0')
+    expect(title.parentElement?.parentElement).toHaveClass('min-w-0')
+  })
+
   function mockRolesAndTypes(roles: Array<{ id: string; roleType: string; userId: string }>) {
     readApiResultOrThrowMock.mockImplementation(async (path: string) => {
       if (path === '/api/customers/companies/company-1/roles') return { items: roles }

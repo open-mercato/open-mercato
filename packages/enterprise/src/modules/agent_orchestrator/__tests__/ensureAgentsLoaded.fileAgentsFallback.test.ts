@@ -1,8 +1,8 @@
 /**
  * A native file agent whose read-only definition the ai-assistant registry did
  * not accept — another module already owns the id, or the registry is broken —
- * must NOT run natively: `runAiAgentObject` would either fail or execute that
- * other agent's definition. The loader moves it back to OpenCode instead.
+ * must NOT remain registered: `runAiAgentObject` would either fail or execute
+ * that other agent's definition. The loader evicts it cleanly.
  */
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-registry', () => ({
   loadAgentRegistry: jest.fn(async () => {}),
@@ -18,22 +18,23 @@ jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry', (
 jest.mock('../lib/sdk/outcomeSchema', () => ({
   compileOutcome: () => ({ resultSchema: { _stub: true } }),
 }))
+const registerAgentSkills = jest.fn()
 jest.mock('../lib/runtime/fileAgentSkills', () => ({
-  registerAgentSkills: jest.fn(),
+  registerAgentSkills: (...args: unknown[]) => registerAgentSkills(...args),
 }))
-// The committed manifest, replaced with a single opencode descriptor (no tools).
+// The committed manifest, replaced with a single file-agent descriptor (no tools).
 jest.mock('../generated/file-agents.generated', () => ({
   fileAgentDescriptors: [
     {
-      id: 'demo.opencode_agent',
+      id: 'demo.colliding_file_agent',
       moduleId: 'agent_examples',
       resultKind: 'research',
       outcomeSchema: { type: 'object', properties: {} },
       tools: [],
       skills: [],
       subAgents: [],
-      label: 'Demo OpenCode Agent',
-      description: 'A file-defined agent that runs on OpenCode.',
+      label: 'Demo Colliding File Agent',
+      description: 'A file-defined agent whose id collides in the AI registry.',
       instructions: 'Be helpful.',
       provider: 'anthropic',
       model: 'claude-sonnet-4-5',
@@ -46,11 +47,10 @@ jest.mock('../generated/file-agents.generated', () => ({
 
 import { ensureAgentsLoaded, getAgentEntry } from '../lib/sdk/defineAgent'
 
-test('a file agent whose native definition was rejected falls back to OpenCode', async () => {
+test('a file agent whose native definition was rejected is evicted fail-closed', async () => {
   await ensureAgentsLoaded()
 
-  const entry = getAgentEntry('demo.opencode_agent')
-  expect(entry).toBeDefined()
-  expect(entry?.runtime).toBe('opencode')
-  expect(entry?.definitionSource).toBe('file')
+  const entry = getAgentEntry('demo.colliding_file_agent')
+  expect(entry).toBeUndefined()
+  expect(registerAgentSkills).toHaveBeenCalledWith('demo.colliding_file_agent', [])
 })

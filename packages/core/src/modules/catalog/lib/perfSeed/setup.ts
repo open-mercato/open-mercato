@@ -1,14 +1,30 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CatalogOptionSchemaTemplate,
   CatalogPriceKind,
   CatalogProductCategory,
   CatalogProductTag,
 } from '../../data/entities'
-import { deterministicUuid } from './prng'
+import { seedRecordId } from '@open-mercato/shared/lib/perfSeed'
 import { TAG_GROUPS, TAG_NAMES, type PerfProfile } from './profile'
 import type { CategoryRef, OptionSchemaRef, PriceKindRef, SeedRefs, SeedScope, TagRef } from './types'
+
+export async function validatePerfSeedScope(
+  em: EntityManager,
+  scope: SeedScope,
+): Promise<string | null> {
+  const organization = await findOneWithDecryption(
+    em,
+    Organization,
+    { id: scope.organizationId, tenant: scope.tenantId, isActive: true, deletedAt: null },
+    { fields: ['id'] },
+    scope,
+  )
+  if (!organization) return 'The organization must be active and belong to the selected tenant.'
+  return null
+}
 
 export function perfTagSlugs(profile: PerfProfile): string[] {
   return Array.from({ length: profile.tagCount }, (_, position) => `perf-tag-${String(position + 1).padStart(2, '0')}`)
@@ -120,7 +136,7 @@ function buildCategoryRefsFromIds(
 }
 
 export function buildChannelIds(namespace: string, profile: PerfProfile): string[] {
-  return Array.from({ length: profile.channelCount }, (_, index) => deterministicUuid(namespace, 'channel', index))
+  return Array.from({ length: profile.channelCount }, (_, index) => seedRecordId(namespace, 'channel', index))
 }
 
 export async function ensurePerfOptionSchemas(
@@ -143,7 +159,7 @@ export async function ensurePerfOptionSchemas(
   for (const spec of profile.optionSchemas) {
     if (byCode.has(spec.code)) continue
     const entity = em.create(CatalogOptionSchemaTemplate, {
-      id: deterministicUuid(namespace, 'option-schema', spec.code),
+      id: seedRecordId(namespace, 'option-schema', spec.code),
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       code: spec.code,
@@ -198,7 +214,7 @@ export async function ensurePerfCategories(
   const idBySlug = new Map<string, string>()
   for (const entry of flat) {
     const existingRow = existingBySlug.get(entry.slug)
-    idBySlug.set(entry.slug, existingRow ? existingRow.id : deterministicUuid(namespace, 'category', entry.slug))
+    idBySlug.set(entry.slug, existingRow ? existingRow.id : seedRecordId(namespace, 'category', entry.slug))
   }
   const tree = buildCategoryRefsFromIds(profile, idBySlug)
   const created: CatalogProductCategory[] = []
@@ -253,7 +269,7 @@ export async function ensurePerfTags(
   slugs.forEach((slug, position) => {
     if (bySlug.has(slug)) return
     const tag = em.create(CatalogProductTag, {
-      id: deterministicUuid(namespace, 'tag', slug),
+      id: seedRecordId(namespace, 'tag', slug),
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       slug,
@@ -295,7 +311,7 @@ export async function ensurePerfPriceKinds(
   for (const spec of profile.priceKinds) {
     if (byCode.has(spec.code)) continue
     const entity = em.create(CatalogPriceKind, {
-      id: deterministicUuid(namespace, 'price-kind', spec.code),
+      id: seedRecordId(namespace, 'price-kind', spec.code),
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       code: spec.code,
@@ -335,15 +351,15 @@ export async function ensurePerfPriceKinds(
 
 export function buildPlaceholderRefs(namespace: string, profile: PerfProfile): SeedRefs {
   const flat = flattenCategorySpecs(profile)
-  const idBySlug = new Map(flat.map((entry) => [entry.slug, deterministicUuid(namespace, 'category', entry.slug)]))
+  const idBySlug = new Map(flat.map((entry) => [entry.slug, seedRecordId(namespace, 'category', entry.slug)]))
   const tree = buildCategoryRefsFromIds(profile, idBySlug)
   const tags: TagRef[] = perfTagSlugs(profile).map((slug, position) => ({
-    id: deterministicUuid(namespace, 'tag', slug),
+    id: seedRecordId(namespace, 'tag', slug),
     slug,
     label: perfTagLabel(position),
   }))
   const priceKinds: PriceKindRef[] = profile.priceKinds.map((spec) => ({
-    id: deterministicUuid(namespace, 'price-kind', spec.code),
+    id: seedRecordId(namespace, 'price-kind', spec.code),
     code: spec.code,
     title: spec.title,
     currencyCode: spec.currencyCode,
@@ -355,7 +371,7 @@ export function buildPlaceholderRefs(namespace: string, profile: PerfProfile): S
     priceMultiplier: spec.priceMultiplier,
   }))
   const optionSchemas: OptionSchemaRef[] = profile.optionSchemas.map((spec) => ({
-    id: deterministicUuid(namespace, 'option-schema', spec.code),
+    id: seedRecordId(namespace, 'option-schema', spec.code),
     code: spec.code,
     name: spec.name,
     options: spec.schema.options.map((option) => ({

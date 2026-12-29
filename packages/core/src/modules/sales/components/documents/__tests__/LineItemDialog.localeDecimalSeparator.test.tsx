@@ -417,7 +417,7 @@ describe('LineItemDialog locale decimal separator (issue #5552)', () => {
     await act(async () => {
       await expect(
         capturedSubmit?.(customLineValues('2', '110,70')),
-      ).rejects.toThrow('The specified unit code was not found.')
+      ).rejects.toThrow('The specified unit code is not recognized.')
     })
     expect(mockCreateCrud).toHaveBeenCalledTimes(1)
   })

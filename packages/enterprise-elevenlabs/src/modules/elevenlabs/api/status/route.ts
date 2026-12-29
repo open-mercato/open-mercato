@@ -38,7 +38,11 @@ export async function GET(req: Request) {
       readElevenLabsCredentials(ctx.credentialsService, ctx.scope),
       readRuntimeState(ctx.credentialsService, ctx.scope),
       stateService.isEnabled(ELEVENLABS_INTEGRATION_ID, ctx.scope),
-      areExternalWritesEnabled(),
+      areExternalWritesEnabled({
+        container: ctx.container,
+        tenantId: ctx.scope.tenantId,
+        organizationId: ctx.scope.organizationId,
+      }),
     ])
     const publicBaseUrl = resolvePublicBaseUrl()
     const routeKey = credentialRouteKeyFor(credentials)

@@ -75,6 +75,13 @@ const events = [
     category: 'system' as const,
     clientBroadcast: false,
   },
+  {
+    id: 'ai_assistant.mcp_tool_policy.updated',
+    label: 'MCP Tool Write Policy Updated',
+    entity: 'ai_mcp_tool_policy',
+    category: 'lifecycle' as const,
+    clientBroadcast: false,
+  },
 ] as const
 
 export const eventsConfig = createModuleEvents({
@@ -195,6 +202,14 @@ export interface AiAgentRunCompletedPayload {
   channel: string
   status: string
   conversationId: string | null
+}
+
+export interface AiMcpToolPolicyUpdatedPayload {
+  tenantId: string
+  organizationId: string | null
+  updatedByUserId: string | null
+  updatedAt: string | null
+  changedTools: string[]
 }
 
 export default eventsConfig

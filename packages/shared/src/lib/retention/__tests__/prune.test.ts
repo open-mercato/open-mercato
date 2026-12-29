@@ -16,6 +16,7 @@ import {
   RETENTION_PRUNE_QUEUE,
   retentionContinuationCoalesceKey,
   retentionPruneCoalesceKey,
+  retentionTenantSettingsLockKey,
   runRetentionModulePrune,
   type RetentionContinuationQueue,
   type RetentionTransactionalEntityManager,
@@ -548,6 +549,23 @@ describe('retention prune helpers', () => {
       nowMs = 1_500
       expect(budget.remainingMs()).toBe(0)
       expect(budget.isExhausted()).toBe(true)
+    })
+
+    it('resolves lazy continuation payloads at enqueue time and builds normalized tenant settings lock keys', async () => {
+      expect(retentionTenantSettingsLockKey('  ABC-123  ')).toBe('privacy_retention_settings:abc-123')
+
+      let cursor = 'cursor-1'
+      const enqueue = jest.fn().mockResolvedValue('job-1')
+      await enqueueRetentionContinuation({
+        queue: { enqueue },
+        payload: () => ({ module: 'audit_logs', cursor }),
+        coalesceKey: 'retention-prune:audit_logs',
+      })
+      cursor = 'cursor-2'
+      expect(enqueue).toHaveBeenCalledWith(
+        { module: 'audit_logs', cursor: 'cursor-1' },
+        { coalesce: { key: 'retention-prune:audit_logs' } },
+      )
     })
   })
 })

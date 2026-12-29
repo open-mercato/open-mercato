@@ -132,4 +132,11 @@ describe('TimelineCellPopover reveal', () => {
     await waitFor(() => expect(document.activeElement?.tagName).toBe('UL'))
     expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(2)
   })
+
+  it('exposes an accessible name referencing the lane and period heading', async () => {
+    mockReadApiResultOrThrow.mockImplementation(async () => makePage(1, [makeItem(1)], 1))
+    renderPopover('')
+    await screen.findByRole('button', { name: /Deal 1/ })
+    expect(screen.getByRole('dialog', { name: /Lane\s*Week 46/ })).toBeInTheDocument()
+  })
 })

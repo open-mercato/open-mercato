@@ -210,6 +210,35 @@ describe('eval-set manifest', () => {
     expect(version).toBe(baseline.version)
   })
 
+  it('excludes a wildcard warn assertion suppressed by an agent enabled:false row, while preserving an active wildcard gate (G24-A)', async () => {
+    const seed = baseSeed()
+    seed.get(AgentEvalAssertion)?.push(
+      assertion('16161616-1616-4161-8161-161616161616', 'rationale', {
+        type: 'llm_judge',
+        scorerKey: 'llm_judge',
+        severity: 'warn',
+        appliesTo: AGENT,
+        enabled: false,
+      }),
+      assertion('17171717-1717-4171-8171-171717171717', 'output_present', {
+        type: 'deterministic',
+        scorerKey: 'output_present',
+        severity: 'gate',
+        appliesTo: '*',
+        enabled: true,
+      }),
+      assertion('18181818-1818-4181-8181-181818181818', 'output_present', {
+        type: 'deterministic',
+        scorerKey: 'output_present',
+        severity: 'gate',
+        appliesTo: AGENT,
+        enabled: false,
+      }),
+    )
+    const { manifest } = await freezeManifest(createFakeEm(seed), SCOPE, { agentId: AGENT })
+    expect(manifest.assertions.map((entry) => entry.key)).toEqual(['output_present', 'schema'])
+  })
+
   it('hash is stable across authoring order and object key order', async () => {
     const { manifest, version } = await freezeManifest(createFakeEm(baseSeed()), SCOPE, { agentId: AGENT })
     const shuffled: EvalSetManifest = {

@@ -61,6 +61,9 @@ export function computeFileAgentDefinitionHash(sourceFiles: readonly DefinitionH
 const resolvedHashes = new WeakMap<AgentRegistryEntry, string>()
 
 export function resolveAgentDefinitionHash(entry: AgentRegistryEntry): string {
+  if (typeof entry.definitionHash === 'string' && entry.definitionHash.length > 0) {
+    return entry.definitionHash
+  }
   const cached = resolvedHashes.get(entry)
   if (cached) return cached
   const hash =
