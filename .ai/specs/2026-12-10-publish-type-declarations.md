@@ -84,7 +84,10 @@ shared package build emit `.d.ts` files into `dist/` next to the JavaScript, poi
   file it exports through `@open-mercato/source` (falling back to `types`), so the checked
   design-system and example surface inventories keep naming source files under `node_modules`
   rather than declarations.
-- `turbo.json` adds `scripts/lib/emit-declarations.mjs` to `globalDependencies`.
+- `turbo.json` adds `scripts/lib/emit-declarations.mjs` to `globalDependencies`, and typecheck inputs
+  drop `dist/**/*.d.ts`, which the monorepo no longer reads.
+- The CLI module scanners (`scanner.ts`, `openapi.ts`, `module-extension-facts.ts`, `agent-files.ts`)
+  ignore `.d.ts` files, because they scan `dist` in standalone apps.
 - Enterprise packages (`packages/enterprise` and `packages/enterprise-*`) keep their manifests and
   sources. Only the core team changes them (CONTRIBUTING.md § Enterprise Module Contributions), so
   `buildPackage` emits no declarations for them by default and the metadata guard skips them. Moving
@@ -196,6 +199,10 @@ package level:
   `eudr/lib/evidence.ts`, and `GET` in `workflows/api/instances/[id]/steps/route.ts`.
 - The inbox_ops proposals route moved to `packages/inbox-ops`; its annotation moved with it.
 - The upgrade note is a fragment in `upgrade-notes/unreleased/`.
+- The CLI generators skip `.d.ts` files. In a standalone app they scan `dist`, where
+  `api/get/tenants/lookup.d.ts` was picked up as a route next to `lookup.js`.
+- Turbo typecheck inputs no longer list `dist/**/*.d.ts`: the monorepo type-checks from sources, so
+  a package build must not change the typecheck cache key.
 
 ### 2026-12-10
 - Initial specification and implementation (#7701, design proposed in the issue): declaration emit

@@ -71,6 +71,9 @@ export async function emitDeclarations(packageDir, options = {}) {
         incremental: false,
         composite: false,
         rootDir: packageDir,
+        // A `paths` entry that names a sibling's source makes that file part of this program, and
+        // tsc then writes its declaration into the sibling's src. Resolve siblings by `exports`.
+        paths: {},
         outDir: join(stageDir, 'out'),
       },
       include: existingRoots.flatMap((root) => [

@@ -204,6 +204,24 @@ test('declarations for several source roots land under each root outDir', async 
   assert.equal(fs.existsSync(path.join(packageDir, 'dist/src')), false)
 })
 
+test('a tsconfig path to a sibling source leaves that sibling untouched', async (context) => {
+  const packageDir = createPackage(context)
+  const siblingDir = createPackage(context)
+  const installedSibling = path.join(packageDir, 'node_modules/sibling')
+  fs.writeFileSync(path.join(siblingDir, 'package.json'), JSON.stringify({ name: 'sibling', exports: { '.': { types: './src/index.ts' } } }))
+  fs.mkdirSync(path.dirname(installedSibling), { recursive: true })
+  fs.symlinkSync(siblingDir, installedSibling, 'junction')
+  fs.writeFileSync(path.join(packageDir, 'src/index.ts'), 'export { value } from "sibling"\n')
+  fs.writeFileSync(path.join(packageDir, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { module: 'esnext', moduleResolution: 'bundler', paths: { sibling: [path.join(siblingDir, 'src/index.ts')] } },
+  }))
+
+  await buildPackage(packageDir, { declarations: true })
+
+  assert.ok(fs.existsSync(path.join(packageDir, 'dist/index.d.ts')))
+  assert.deepEqual(fs.readdirSync(path.join(siblingDir, 'src')), ['index.ts'])
+})
+
 test('a public type that cannot be written to a declaration fails the build', async (context) => {
   const packageDir = createPackage(context)
   fs.writeFileSync(path.join(packageDir, 'src/index.ts'), 'export const Widget = class { private secret = 1 }\n')

@@ -58,7 +58,8 @@ describe('kmsReadiness shared exports', () => {
     const pkgPath = path.resolve(__dirname, '../../../../package.json')
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { exports: Record<string, unknown> }
     expect(pkg.exports['./lib/encryption/kmsReadiness']).toEqual({
-      types: './src/lib/encryption/kmsReadiness.ts',
+      '@open-mercato/source': './src/lib/encryption/kmsReadiness.ts',
+      types: './dist/lib/encryption/kmsReadiness.d.ts',
       default: './dist/lib/encryption/kmsReadiness.js',
     })
   })

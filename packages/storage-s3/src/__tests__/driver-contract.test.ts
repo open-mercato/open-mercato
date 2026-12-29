@@ -291,7 +291,8 @@ describe('@open-mercato/storage-s3 package metadata and driver definition', () =
     const exportsMap = packageJson.exports as Record<string, unknown>
     expect(exportsMap['./package.json']).toBe('./package.json')
     expect(exportsMap['./driver']).toEqual({
-      types: './src/driver.ts',
+      '@open-mercato/source': './src/driver.ts',
+      types: './dist/driver.d.ts',
       default: './dist/driver.js',
     })
 
