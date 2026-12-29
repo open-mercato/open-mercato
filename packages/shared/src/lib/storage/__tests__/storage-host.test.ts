@@ -11,8 +11,11 @@ import {
 } from '../storage-driver'
 import {
   getStorageProviderCatalog,
+  isContainerAllowedForOperatorCredentials,
   isEndpointAllowedForOperatorCredentials,
+  readAllowedStorageContainers,
   readDefaultStorageBucket,
+  readDefaultStorageContainer,
   registerLegacyStorageDriver,
   registerStorageCredentialEnhancer,
   resetStorageHostForTests,
@@ -676,5 +679,208 @@ describe('storage-host', () => {
     } finally {
       unregisterReporter()
     }
+  })
+
+  it('restricts Azure Blob container overrides to superadmin, default container, or allowlisted containers', async () => {
+    expect(
+      readDefaultStorageContainer('azure-blob', {
+        OM_STORAGE_AZURE_CONTAINER: 'canonical-azure-container',
+        OM_STORAGE_AZURE_BLOB_CONTAINER: 'fallback-azure-container',
+      }),
+    ).toBe('canonical-azure-container')
+    expect(
+      readDefaultStorageContainer('azure-blob', {
+        OM_STORAGE_AZURE_BLOB_CONTAINER: 'fallback-azure-container',
+      }),
+    ).toBe('fallback-azure-container')
+    expect(
+      readAllowedStorageContainers('azure-blob', {
+        OM_STORAGE_AZURE_ALLOWED_CONTAINERS: 'alpha, beta',
+        OM_STORAGE_AZURE_BLOB_ALLOWED_CONTAINERS: 'beta, gamma',
+      }),
+    ).toEqual(['alpha', 'beta', 'gamma'])
+    expect(
+      isContainerAllowedForOperatorCredentials('azure-blob', 'alpha', {
+        OM_STORAGE_AZURE_ALLOWED_CONTAINERS: 'alpha',
+      }),
+    ).toBe(true)
+    expect(
+      isContainerAllowedForOperatorCredentials('azure-blob', 'other-container', {
+        OM_STORAGE_AZURE_CONTAINER: 'default-container',
+      }),
+    ).toBe(false)
+
+    const azureReg = defineStorageProviderRegistration({
+      packageMetadata: {
+        name: '@open-mercato/enterprise-storage-azure-blob',
+        openMercato: {
+          storageDriver: {
+            contractVersion: 1,
+            id: 'open-mercato/azure-blob',
+            driverKey: 'azure-blob',
+            mode: 'remote',
+            edition: 'enterprise',
+            defaultLabel: 'Azure Blob Storage',
+            credentialModes: ['workload_identity', 'env'],
+            configFields: [
+              {
+                key: 'container',
+                type: 'text',
+                superAdminOrAllowlistedOnly: true,
+                labelKey: 'attachments.partitions.form.containerLabel',
+                defaultLabel: 'Container',
+              },
+              {
+                key: 'credentialsEnvPrefix',
+                type: 'text',
+                superAdminOrAllowlistedOnly: true,
+                labelKey: 'attachments.partitions.form.credentialsEnvPrefixLabel',
+                defaultLabel: 'Credentials env prefix',
+              },
+            ],
+          },
+        },
+      },
+      settings: (env = process.env) => ({
+        container: env.OM_STORAGE_AZURE_CONTAINER || 'operator-default-container',
+        ...(env.OM_STORAGE_AZURE_ALLOWED_CONTAINERS
+          ? { allowedContainers: env.OM_STORAGE_AZURE_ALLOWED_CONTAINERS }
+          : {}),
+      }),
+      load: async () =>
+        defineStorageDriver({
+          contractVersion: 1,
+          id: 'open-mercato/azure-blob',
+          driverKey: 'azure-blob',
+          mode: 'remote',
+          edition: 'enterprise',
+          capabilities: {
+            streamingUpload: true,
+            streamingDownload: true,
+            conditionalCreateOnly: true,
+            signedUrls: true,
+            listObjects: true,
+            pendingUploadCleanup: true,
+          },
+          settingsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+          configSchema: { safeParse: (v) => ({ success: true, data: v as Record<string, unknown> }) },
+          validateConfig: () => true,
+          create: () => makeDummyInstance('azure-blob', 'open-mercato/azure-blob'),
+        }),
+    })
+    registerStorageProviderManifest([azureReg])
+
+    const baseEnv = { OM_ENABLE_ENTERPRISE_MODULES: 'true' }
+
+    // Non-superadmin cannot specify another container
+    const denied = await validatePartitionProviderConfig(
+      'azure-blob',
+      { container: 'operator-other-container' },
+      { isSuperAdmin: false, env: baseEnv },
+    )
+    expect(denied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(denied.fieldErrors?.['configJson.container']).toBeTruthy()
+
+    // Non-string container is also rejected fail-closed
+    const nonStringDenied = await validatePartitionProviderConfig(
+      'azure-blob',
+      { container: ['operator-default-container'] },
+      { isSuperAdmin: false, env: baseEnv },
+    )
+    expect(nonStringDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+
+    // Forged internal container policy fields are rejected at save and runtime
+    for (const forgedPayload of [
+      { container: 'operator-other-container', allowedContainers: ['operator-other-container'] },
+      { container: 'operator-other-container', operatorDefaultContainer: 'operator-other-container' },
+    ]) {
+      const forgedSave = await validatePartitionProviderConfig('azure-blob', forgedPayload, {
+        isSuperAdmin: false,
+        env: baseEnv,
+      })
+      expect(forgedSave).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+      await expect(
+        resolveStorageProvider('azure-blob', { env: baseEnv, config: forgedPayload }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+    }
+
+    // Matching default container (from settings) passes for non-superadmin
+    expect(
+      await validatePartitionProviderConfig(
+        'azure-blob',
+        { container: 'operator-default-container' },
+        { isSuperAdmin: false, env: baseEnv },
+      ),
+    ).toMatchObject({ ok: true, canonicalDriverKey: 'azure-blob' })
+
+    // Omitting container passes for non-superadmin
+    expect(
+      await validatePartitionProviderConfig('azure-blob', {}, { isSuperAdmin: false, env: baseEnv }),
+    ).toMatchObject({ ok: true, canonicalDriverKey: 'azure-blob' })
+
+    // Allowlisted container (primary and alias env vars) passes for non-superadmin
+    expect(
+      await validatePartitionProviderConfig(
+        'open-mercato/azure-blob',
+        { container: 'tenant-approved-container' },
+        {
+          isSuperAdmin: false,
+          env: { ...baseEnv, OM_STORAGE_AZURE_ALLOWED_CONTAINERS: 'tenant-approved-container' },
+        },
+      ),
+    ).toMatchObject({ ok: true, canonicalDriverKey: 'azure-blob' })
+
+    expect(
+      await validatePartitionProviderConfig(
+        'azure-blob',
+        { container: 'alias-approved-container' },
+        {
+          isSuperAdmin: false,
+          env: { ...baseEnv, OM_STORAGE_AZURE_BLOB_ALLOWED_CONTAINERS: 'alias-approved-container' },
+        },
+      ),
+    ).toMatchObject({ ok: true, canonicalDriverKey: 'azure-blob' })
+
+    // Superadmin can save another container
+    expect(
+      await validatePartitionProviderConfig(
+        'azure-blob',
+        { container: 'superadmin-container' },
+        { isSuperAdmin: true, env: baseEnv },
+      ),
+    ).toMatchObject({ ok: true, canonicalDriverKey: 'azure-blob' })
+
+    // Runtime resolveStorageProvider refuses unallowlisted container even with trustedPartitionConfig: true
+    await expect(
+      resolveStorageProvider('azure-blob', {
+        env: baseEnv,
+        trustedPartitionConfig: true,
+        config: { container: 'operator-other-container' },
+      }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+
+    // Runtime resolveStorageProvider allows default, allowlisted, and superadmin containers
+    const defaultDriver = await resolveStorageProvider('azure-blob', {
+      env: baseEnv,
+      config: { container: 'operator-default-container' },
+      isSuperAdmin: false,
+    })
+    expect(defaultDriver.key).toBe('azure-blob')
+
+    const allowDriver = await resolveStorageProvider('azure-blob', {
+      env: { ...baseEnv, OM_STORAGE_AZURE_ALLOWED_CONTAINERS: 'tenant-approved-container' },
+      config: { container: 'tenant-approved-container' },
+      isSuperAdmin: false,
+    })
+    expect(allowDriver.key).toBe('azure-blob')
+
+    // Sync resolution also refuses unallowlisted container once preloaded
+    expect(() =>
+      resolvePreloadedStorageProviderSync('azure-blob', {
+        env: baseEnv,
+        trustedPartitionConfig: true,
+        config: { container: 'operator-other-container' },
+      }),
+    ).toThrow(/requires superadmin privileges or an operator-declared allowlist/)
   })
 })
