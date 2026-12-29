@@ -156,17 +156,17 @@ test('provider guidance distinguishes transactional SMTP from communication-chan
   assert.match(activation, /detached client seam alone is never a production registration/)
 })
 
-test('AI router and skill cover typed tools, MCP/OpenCode Code Mode, and two-tier per-request authorization', () => {
+test('AI router and skill cover typed tools, MCP Code Mode, and two-tier per-request authorization', () => {
   const root = read('shared/AGENTS.md.template')
   const guide = read('guides/ai-workflows.md')
   const skill = read('shared/ai/skills/om-create-ai-agent/SKILL.md')
   const selector = read('shared/ai/skills/om-create-ai-agent/references/surface-selector.md')
   const tools = read('shared/ai/skills/om-create-ai-agent/references/module-agents-and-tools.md')
-  assert.match(root, /MCP\/OpenCode\/Code Mode/)
+  assert.match(root, /MCP\/Code Mode/)
   for (const expected of ['defineAiTool', 'registerMcpTool', 'Zod', 'moduleId', 'requiredFeatures', 'serializable', 'search', 'execute', 'x-api-key', '_sessionToken', 'per-tool ACL']) {
     assert.ok(`${guide}\n${skill}\n${selector}\n${tools}`.includes(expected), `missing AI/MCP contract ${expected}`)
   }
-  assert.match(guide, /Ask before editing OpenCode configuration/)
+  assert.match(guide, /Ask before editing MCP authentication/)
   assert.match(tools, /stateless per HTTP request/)
 })
 
@@ -253,7 +253,7 @@ test('the 256-case catalog routes audited installed-module, runtime, and AI/prov
     'OMH-015': { contexts: ['.ai/guides/modules/content/index.md'], decisions: ['static-content-page', 'localized-copy', 'ssr-friendly-content'] },
     'OMH-039': { contexts: ['.ai/guides/modules/communication_channels/index.md', '.ai/guides/modules/channel_gmail/index.md', '.ai/guides/modules/channel_imap/index.md', '.ai/guides/modules/channel_ms365/index.md', '.ai/guides/modules/channel_resend/index.md', '.ai/guides/modules/channel_ses/index.md', '.ai/guides/modules/channel_smtp/index.md'], decisions: ['email-provider-kind', 'channel-adapter-contract', 'structured-logger-redaction'] },
     'OMH-052': { contexts: ['.ai/guides/modules/attachments/index.md'], decisions: ['attachment-scope-both-or-neither', 'check-attachment-access'] },
-    'OMH-087': { contexts: ['.ai/guides/ai-workflows.md', '.ai/guides/modules/api_keys/index.md', '.ai/guides/modules/configs/index.md', '.ai/guides/modules/dictionaries/index.md', '.ai/guides/modules/gateway_stripe/index.md', '.ai/guides/modules/perspectives/index.md', '.ai/guides/modules/resources/index.md', '.ai/guides/modules/sync_akeneo/index.md', '.ai/guides/modules/sync_excel/index.md', '.ai/guides/modules/dashboards/index.md', '.ai/guides/modules/notifications/index.md', '.ai/guides/modules/messages/index.md', '.ai/guides/modules/inbox_ops/index.md', '.ai/guides/modules/ai_assistant/index.md'], decisions: ['mfa-and-sudo-contributions', 'dashboard-notification-message-inbox-surfaces', 'typed-tool-versus-mcp', 'mcp-opencode-code-mode', 'mcp-two-tier-auth'] },
+    'OMH-087': { contexts: ['.ai/guides/ai-workflows.md', '.ai/guides/modules/api_keys/index.md', '.ai/guides/modules/configs/index.md', '.ai/guides/modules/dictionaries/index.md', '.ai/guides/modules/gateway_stripe/index.md', '.ai/guides/modules/perspectives/index.md', '.ai/guides/modules/resources/index.md', '.ai/guides/modules/sync_akeneo/index.md', '.ai/guides/modules/sync_excel/index.md', '.ai/guides/modules/dashboards/index.md', '.ai/guides/modules/notifications/index.md', '.ai/guides/modules/messages/index.md', '.ai/guides/modules/inbox_ops/index.md', '.ai/guides/modules/ai_assistant/index.md'], decisions: ['mfa-and-sudo-contributions', 'dashboard-notification-message-inbox-surfaces', 'typed-tool-versus-mcp', 'mcp-code-mode', 'mcp-two-tier-auth'] },
     'OMH-026': { contexts: ['.ai/guides/extensions.md'], decisions: ['facts-first-target', 'bound-crud-form-host', 'correlated-roundtrip'] },
     'OMH-027': { contexts: ['.ai/guides/extensions.md'], decisions: ['facts-first-target', 'bound-data-table-host', 'base-prefix-not-mountable'] },
     'OMH-028': { contexts: ['.ai/guides/framework-extension-points.md'], decisions: ['framework-facts-first', 'exact-framework-menu-host'] },

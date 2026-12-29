@@ -35,6 +35,12 @@ type CurrencyRow = { code: string; decimalPlaces: number; symbol: string | null 
 function createCtx(options: {
   existingCount?: number
   selectedOrganizationId?: string | null
+  organizationScope?: {
+    selectedId: string | null
+    filterIds: string[] | null
+    allowedIds: string[] | null
+    tenantId?: string | null
+  } | null
   currencies?: CurrencyRow[]
   withoutCurrencies?: boolean
   request?: Request
@@ -58,7 +64,7 @@ function createCtx(options: {
       },
     },
     auth: { tenantId: TENANT_ID, sub: USER_ID, orgId: ORG_ID },
-    organizationScope: null,
+    organizationScope: options.organizationScope ?? null,
     selectedOrganizationId: options.selectedOrganizationId ?? null,
     organizationIds: null,
     request: options.request,
@@ -134,6 +140,24 @@ describe('credit-account create', () => {
         400,
       )
       expect(body.error).toBe('The selected customer does not exist in this organization.')
+    })
+
+    it('denies home org A with 403 when organizationScope is limited to org B and nothing is selected (#13898)', async () => {
+      const { ctx } = createCtx({
+        organizationScope: {
+          tenantId: TENANT_ID,
+          selectedId: null,
+          filterIds: [SELECTED_ORG_ID],
+          allowedIds: [SELECTED_ORG_ID],
+        },
+        selectedOrganizationId: null,
+      })
+
+      await expectHttpError(
+        beforeCreate({ customerId: CUSTOMER_ID, creditLimit: { amount: '10.00', currencyCode: 'EUR' } }, ctx),
+        403,
+      )
+      expect(findCustomerInScopeMock).not.toHaveBeenCalled()
     })
 
     it.each([

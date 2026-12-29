@@ -5,7 +5,7 @@ description: System map of the unified AI framework — packages, request flow, 
 
 # AI Architecture
 
-The AI framework is a typed, module-owned runtime built on the [Vercel AI SDK](https://sdk.vercel.ai/). It deliberately runs **alongside** the older OpenCode-backed Cmd+K Code Mode chat — the two stacks never share state and never share endpoints.
+The AI framework is a typed, module-owned runtime built on the [Vercel AI SDK](https://sdk.vercel.ai/). It powers every in-app AI surface (`<AiChat>`, `<AiAssistantLauncher>`, Playground, and structured object callers), while standalone MCP servers (`mcp:serve-http`, `mcp:dev`, `mcp:serve`) serve external MCP clients.
 
 Use this page when you want a single map of every piece: packages, request flow, persistence, events, and where the wires cross.
 
@@ -162,8 +162,7 @@ src/modules/ai_assistant/
 ├── workers/
 │   └── pending-action-cleanup/     # TTL worker
 │
-├── backend/config/ai-assistant/    # Agent settings UI (prompt + policy overrides)
-└── frontend/                       # Legacy OpenCode command palette (unchanged)
+└── backend/config/ai-assistant/    # Agent settings UI (prompt + policy overrides)
 ```
 
 ## Where each piece lives in `@open-mercato/ui/ai`
@@ -187,19 +186,9 @@ packages/ui/src/ai/
 └── parts/                      # Mutation approval cards (preview, field-diff, confirm, result)
 ```
 
-## Coexistence with OpenCode Code Mode
+## External MCP Server and Code Mode
 
-OpenCode is the older AI surface that powers the Cmd+K command palette. It shares **nothing** with the new framework at runtime:
-
-| Surface | OpenCode (Cmd+K) | New framework |
-|---------|------------------|---------------|
-| Chat entrypoint | `POST /api/chat` (Code Mode SSE) | `POST /api/ai_assistant/ai/chat?agent=...` |
-| Tool transport | MCP HTTP server :3001 (legacy `registerMcpTool`) | Typed tool packs registered via `defineAiTool` |
-| Mutation gate | None (Code Mode is read-only by design) | `ai_pending_actions` + approval cards |
-| UI | Raycast-style command palette | `<AiChat>`, `<AiAssistantLauncher>`, AI Agent settings |
-| Keyboard | `Cmd+K` (palette), `Cmd+J` (chat) | `Cmd/Ctrl+L` (global launcher) |
-
-Both can be used in the same tenant — one for ad-hoc Code Mode exploration, the other for focused, mutation-capable agents with the approval contract. Disable either by removing the corresponding ACL feature (`ai_assistant.view` / search.global / etc.) from role grants.
+The unified AI framework powers all in-app chat and agent surfaces (`<AiChat>`, `<AiAssistantLauncher>`, `POST /api/ai_assistant/ai/chat`, `POST /api/ai_assistant/ai/run-object`). Separately, `@open-mercato/ai-assistant` continues to provide standalone MCP servers (`mcp:serve-http`, `mcp:dev`, `mcp:serve`) and MCP Code Mode (`search` + `execute` tools) for external MCP clients such as Claude Code or Cursor — see [MCP Server](./mcp).
 
 ## Where to go next
 

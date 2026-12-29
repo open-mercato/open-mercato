@@ -11,7 +11,7 @@ describe('webhooks events route', () => {
     jest.clearAllMocks()
   })
 
-  it('filters webhook and trigger-excluded events from the response', async () => {
+  it('filters webhook, application, query_index, and trigger-excluded events from the response (WHK-21)', async () => {
     getDeclaredEventsMock.mockReturnValue([
       {
         id: 'catalog.product.created',
@@ -25,6 +25,14 @@ describe('webhooks events route', () => {
       {
         id: 'webhooks.delivery.succeeded',
         label: 'Webhook delivery succeeded',
+      },
+      {
+        id: 'application.request.completed',
+        label: 'Application request completed',
+      },
+      {
+        id: 'query_index.coverage.refresh',
+        label: 'Query index coverage refresh',
       },
     ])
 

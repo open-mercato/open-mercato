@@ -137,7 +137,7 @@ function dropTarget(concretePath: string): string | null {
  * the agent declares integrity rules, independent of `OM_AGENT_TRACE_CAPTURE`.
  * `includeSubRuns` adds the calls of `delegate_agent` child runs executed by
  * the NATIVE runner in the same process (forwarded through the run context).
- * Limitation: sub-runs dispatched to another runtime (OpenCode) or another
+ * Limitation: sub-runs dispatched to an external runtime or another
  * process are not visible, and their persisted trace rows are not consulted.
  *
  * `onViolation`: `flag` (default) keeps the output and records it on the check

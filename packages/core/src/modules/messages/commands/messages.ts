@@ -1,7 +1,12 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandRuntimeContext,
+} from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import {
@@ -39,7 +44,7 @@ import {
 import { conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildBatchNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import { notificationTypes } from '../notifications'
@@ -97,6 +102,7 @@ type MessageSentEventPayload = {
   messageId: string
   senderUserId: string
   recipientUserIds: string[]
+  recipientUserId?: string
   sendViaEmail: boolean
   /**
    * The message arrived from an external channel (#6093). Its `senderUserId`
@@ -110,6 +116,37 @@ type MessageSentEventPayload = {
   replyTo?: string
   tenantId: string
   organizationId?: string | null
+}
+
+type RecipientAudienceEntry =
+  | { userId: string; type?: string | null }
+  | { recipientUserId: string; recipientType?: string | null }
+
+/**
+ * Omit BCC recipients from `clientBroadcast` payloads so browsers of `to`/`cc`
+ * recipients never receive BCC user IDs over SSE. When every recipient is BCC,
+ * scope the SSE audience strictly to the sender so an empty `recipientUserIds`
+ * list does not fall back to an organization-wide broadcast.
+ */
+function resolveBroadcastRecipientAudience(
+  recipients: readonly RecipientAudienceEntry[],
+  senderUserId: string,
+): { recipientUserIds: string[]; recipientUserId?: string } {
+  const visibleIds: string[] = []
+  let hasBccRecipients = false
+  for (const recipient of recipients) {
+    const userId = 'userId' in recipient ? recipient.userId : recipient.recipientUserId
+    const type = 'userId' in recipient ? recipient.type : recipient.recipientType
+    if (type === 'bcc') {
+      hasBccRecipients = true
+      continue
+    }
+    visibleIds.push(userId)
+  }
+  if (visibleIds.length === 0 && hasBccRecipients) {
+    return { recipientUserIds: [], recipientUserId: senderUserId }
+  }
+  return { recipientUserIds: visibleIds }
 }
 
 type ContainerWithResolve = {
@@ -127,12 +164,13 @@ async function emitMessageSentEvent(_container: ContainerWithResolve, payload: M
 async function emitDraftSentEvent(
   container: ContainerWithResolve,
   message: Message,
-  recipientUserIds: string[],
+  recipients: readonly RecipientAudienceEntry[],
 ) {
+  const sentAudience = resolveBroadcastRecipientAudience(recipients, message.senderUserId)
   await emitMessageSentEvent(container, {
     messageId: message.id,
     senderUserId: message.senderUserId,
-    recipientUserIds,
+    ...sentAudience,
     sendViaEmail: draftSendsViaEmail(message),
     externalEmail: message.externalEmail ?? null,
     tenantId: message.tenantId,
@@ -334,6 +372,234 @@ type MessageDeleteUndoState = {
 
 function toIso(value: Date | null | undefined): string | null {
   return value ? value.toISOString() : null
+}
+
+function normalizeOwnerId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+async function createMessageReplayForbiddenError() {
+  const fallback = 'Access denied'
+  let message = fallback
+  try {
+    const { translate } = await resolveTranslations()
+    message = translate('messages.errors.accessDenied', fallback)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'messages',
+      code: 'messages.replay_error_translation_failed',
+    })
+    message = fallback
+  }
+  return forbidden(message)
+}
+
+function asMessageAggregateSnapshot(value: unknown): MessageAggregateSnapshot | null {
+  if (!value || typeof value !== 'object') return null
+  const candidate = value as { message?: unknown }
+  if (!candidate.message || typeof candidate.message !== 'object') return null
+  const msg = candidate.message as { id?: unknown; senderUserId?: unknown; tenantId?: unknown }
+  if (typeof msg.id !== 'string' || typeof msg.senderUserId !== 'string') return null
+  return candidate as MessageAggregateSnapshot
+}
+
+async function authorizeMessageSenderReplay(
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+  options: { snapshotKey: 'after' | 'before_or_after' },
+): Promise<void> {
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeOwnerId(ctx.auth?.sub)
+  const actorTenantId = normalizeOwnerId(ctx.auth?.tenantId)
+  if (!actorUserId || !actorTenantId) {
+    throw await createMessageReplayForbiddenError()
+  }
+  const logTenantId = normalizeOwnerId(logEntry.tenantId)
+  if (logTenantId && logTenantId !== actorTenantId) {
+    throw await createMessageReplayForbiddenError()
+  }
+
+  const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
+  const afterSnapshot = asMessageAggregateSnapshot(undo?.after ?? logEntry.snapshotAfter)
+  const beforeSnapshot = options.snapshotKey === 'before_or_after'
+    ? asMessageAggregateSnapshot(undo?.before ?? logEntry.snapshotBefore)
+    : null
+  const snapshots = [beforeSnapshot, afterSnapshot].filter(
+    (item): item is MessageAggregateSnapshot => item !== null,
+  )
+
+  const ownerIds = new Set<string>()
+  const logActorId = normalizeOwnerId(logEntry.actorUserId)
+  if (logActorId) ownerIds.add(logActorId)
+
+  let messageId: string | null = typeof logEntry.resourceId === 'string' && logEntry.resourceId.trim().length > 0
+    ? logEntry.resourceId.trim()
+    : null
+  let scopeTenantId = logEntry.tenantId ?? ctx.auth!.tenantId!
+  let scopeOrganizationId: string | null = logEntry.organizationId ?? null
+
+  for (const snapshot of snapshots) {
+    const snapshotTenantId = normalizeOwnerId(snapshot.message.tenantId)
+    if (snapshotTenantId && snapshotTenantId !== actorTenantId) {
+      throw await createMessageReplayForbiddenError()
+    }
+    const senderId = normalizeOwnerId(snapshot.message.senderUserId)
+    if (senderId) ownerIds.add(senderId)
+    if (snapshot.message.id) messageId = snapshot.message.id
+    if (snapshot.message.tenantId) scopeTenantId = snapshot.message.tenantId
+    scopeOrganizationId = snapshot.message.organizationId ?? null
+  }
+
+  if (operation === 'redo' && input && typeof input === 'object') {
+    const raw = input as Record<string, unknown>
+    const inputTenantId = normalizeOwnerId(typeof raw.tenantId === 'string' ? raw.tenantId : null)
+    if (inputTenantId && inputTenantId !== actorTenantId) {
+      throw await createMessageReplayForbiddenError()
+    }
+    const inputUserId = normalizeOwnerId(typeof raw.userId === 'string' ? raw.userId : null)
+    if (inputUserId) ownerIds.add(inputUserId)
+    if (
+      options.snapshotKey === 'before_or_after'
+      && !messageId
+      && typeof raw.messageId === 'string'
+      && raw.messageId.trim().length > 0
+    ) {
+      messageId = raw.messageId.trim()
+    }
+  }
+
+  for (const ownerId of ownerIds) {
+    if (ownerId !== actorUserId) {
+      throw await createMessageReplayForbiddenError()
+    }
+  }
+
+  if (messageId) {
+    // Isolated read context when authorizeReplay runs outside an ambient transaction.
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    const liveMessage = await findOneWithDecryption(
+      em,
+      Message,
+      { id: messageId, tenantId: scopeTenantId },
+      undefined,
+      { tenantId: scopeTenantId, organizationId: scopeOrganizationId },
+    )
+    if (liveMessage) {
+      const liveSenderId = normalizeOwnerId(liveMessage.senderUserId)
+      if (!liveSenderId || liveSenderId !== actorUserId) {
+        throw await createMessageReplayForbiddenError()
+      }
+      if (
+        await isTechnicalSenderMessage(
+          ctx.container,
+          em,
+          { tenantId: scopeTenantId, organizationId: liveMessage.organizationId ?? null },
+          liveMessage,
+        )
+      ) {
+        throw await createMessageReplayForbiddenError()
+      }
+      ownerIds.add(liveSenderId)
+    }
+  }
+
+  if (ownerIds.size === 0) {
+    throw await createMessageReplayForbiddenError()
+  }
+}
+
+async function authorizeDeleteForActorReplay(
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeOwnerId(ctx.auth?.sub)
+  const actorTenantId = normalizeOwnerId(ctx.auth?.tenantId)
+  if (!actorUserId || !actorTenantId) {
+    throw await createMessageReplayForbiddenError()
+  }
+  const logTenantId = normalizeOwnerId(logEntry.tenantId)
+  if (logTenantId && logTenantId !== actorTenantId) {
+    throw await createMessageReplayForbiddenError()
+  }
+
+  const undo = extractUndoPayload<UndoPayload<MessageDeleteUndoState>>(logEntry)
+  const before = undo?.before ?? (logEntry.snapshotBefore as MessageDeleteUndoState | null | undefined) ?? null
+  const ownerIds = new Set<string>()
+  const logActorId = normalizeOwnerId(logEntry.actorUserId)
+  if (logActorId) ownerIds.add(logActorId)
+
+  if (before?.channelScope) {
+    const scopeTenantId = normalizeOwnerId(before.channelScope.tenantId)
+    if (scopeTenantId && scopeTenantId !== actorTenantId) {
+      throw await createMessageReplayForbiddenError()
+    }
+    const channelUserId = normalizeOwnerId(before.channelScope.userId)
+    if (channelUserId) ownerIds.add(channelUserId)
+  }
+
+  if (operation === 'redo' && input && typeof input === 'object') {
+    const raw = input as Record<string, unknown>
+    const inputTenantId = normalizeOwnerId(typeof raw.tenantId === 'string' ? raw.tenantId : null)
+    if (inputTenantId && inputTenantId !== actorTenantId) {
+      throw await createMessageReplayForbiddenError()
+    }
+    const inputUserId = normalizeOwnerId(typeof raw.userId === 'string' ? raw.userId : null)
+    if (inputUserId) ownerIds.add(inputUserId)
+  }
+
+  for (const ownerId of ownerIds) {
+    if (ownerId !== actorUserId) {
+      throw await createMessageReplayForbiddenError()
+    }
+  }
+
+  if (before && !before.channelScope) {
+    // Isolated read context when authorizeReplay runs outside an ambient transaction.
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    const scopeTenantId = logEntry.tenantId ?? ctx.auth!.tenantId!
+    const scopeOrganizationId = logEntry.organizationId ?? null
+    if (before.recipientId && before.messageId) {
+      const recipient = await em.findOne(MessageRecipient, {
+        id: before.recipientId,
+        messageId: before.messageId,
+      })
+      if (recipient) {
+        const recipientOwnerId = normalizeOwnerId(recipient.recipientUserId)
+        if (!recipientOwnerId || recipientOwnerId !== actorUserId) {
+          throw await createMessageReplayForbiddenError()
+        }
+        ownerIds.add(recipientOwnerId)
+      }
+    } else if (before.messageId) {
+      const liveMessage = await findOneWithDecryption(
+        em,
+        Message,
+        { id: before.messageId, tenantId: scopeTenantId, organizationId: scopeOrganizationId },
+        undefined,
+        { tenantId: scopeTenantId, organizationId: scopeOrganizationId },
+      )
+      if (liveMessage) {
+        const liveSenderId = normalizeOwnerId(liveMessage.senderUserId)
+        if (!liveSenderId || liveSenderId !== actorUserId) {
+          throw await createMessageReplayForbiddenError()
+        }
+        if (
+          await isTechnicalSenderMessage(
+            ctx.container,
+            em,
+            { tenantId: scopeTenantId, organizationId: liveMessage.organizationId ?? null },
+            liveMessage,
+          )
+        ) {
+          throw await createMessageReplayForbiddenError()
+        }
+        ownerIds.add(liveSenderId)
+      }
+    }
+  }
+
+  if (ownerIds.size === 0) {
+    throw await createMessageReplayForbiddenError()
+  }
 }
 
 function toDate(value: string | null | undefined): Date | null {
@@ -701,10 +967,11 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
         organizationId: input.organizationId,
       })
     } else if (!input.isDraft) {
+      const sentAudience = resolveBroadcastRecipientAudience(input.recipients, input.userId)
       await emitMessageSentEvent(ctx.container, {
         messageId,
         senderUserId: input.userId,
-        recipientUserIds: input.recipients.map((recipient) => recipient.userId),
+        ...sentAudience,
         sendViaEmail: input.sendViaEmail,
         inboundFromChannel: input.inboundFromChannel === true,
         externalEmail: responseExternalEmail,
@@ -753,6 +1020,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'after' }),
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
     const after = undo?.after
@@ -766,7 +1034,9 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
       await emitMessageGloballyDeletedEvent(ctx.container, {
         messageId: after.message.id,
         actorUserId: after.message.senderUserId,
-        recipientUserIds: after.recipients.map((recipient) => recipient.recipientUserId),
+        recipientUserIds: after.recipients
+          .filter((recipient) => recipient.recipientType !== 'bcc')
+          .map((recipient) => recipient.recipientUserId),
         tenantId: after.message.tenantId,
         organizationId: after.message.organizationId,
       })
@@ -1184,10 +1454,8 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     })
 
     if (isSending) {
-      const recipientUserIds = input.recipients
-        ? input.recipients.map((recipient) => recipient.userId)
-        : (preloadedRecipients ?? []).map((recipient) => recipient.recipientUserId)
-      await emitDraftSentEvent(ctx.container, message, recipientUserIds)
+      const recipients = input.recipients ?? preloadedRecipients ?? []
+      await emitDraftSentEvent(ctx.container, message, recipients)
     } else if (input.scheduledAt instanceof Date) {
       await emitMessageScheduledEvent({
         messageId: message.id,
@@ -1231,6 +1499,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'before_or_after' }),
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
     const before = undo?.before
@@ -1333,16 +1602,17 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       if (input.replyAll) {
         if (!originalSenderIsTechnical && isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
         for (const recipient of originalRecipients) {
+          if (recipient.recipientType === 'bcc') continue
           if (isReplyRecipient(recipient.recipientUserId)) recipientIds.add(recipient.recipientUserId)
         }
       } else if (!isOriginalAuthor && !originalSenderIsTechnical) {
         if (isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
       } else if (isOriginalAuthor) {
-        for (const recipient of originalRecipients) {
-          if (isReplyRecipient(recipient.recipientUserId)) {
-            recipientIds.add(recipient.recipientUserId)
-            break
-          }
+        const preferredRecipient = originalRecipients.find(
+          (recipient) => recipient.recipientType !== 'bcc' && isReplyRecipient(recipient.recipientUserId),
+        ) ?? originalRecipients.find((recipient) => isReplyRecipient(recipient.recipientUserId))
+        if (preferredRecipient) {
+          recipientIds.add(preferredRecipient.recipientUserId)
         }
       }
 
@@ -1507,6 +1777,7 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'after' }),
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
     const after = undo?.after
@@ -1519,7 +1790,9 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
     await emitMessageGloballyDeletedEvent(ctx.container, {
       messageId: after.message.id,
       actorUserId: after.message.senderUserId,
-      recipientUserIds: after.recipients.map((recipient) => recipient.recipientUserId),
+      recipientUserIds: after.recipients
+        .filter((recipient) => recipient.recipientType !== 'bcc')
+        .map((recipient) => recipient.recipientUserId),
       tenantId: after.message.tenantId,
       organizationId: after.message.organizationId,
     })
@@ -1673,10 +1946,11 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
       responseExternalEmail = newMessage.externalEmail ?? null
     })
 
+    const sentAudience = resolveBroadcastRecipientAudience(input.recipients, input.userId)
     await emitMessageSentEvent(ctx.container, {
       messageId: newMessageId,
       senderUserId: input.userId,
-      recipientUserIds: input.recipients.map((item) => item.userId),
+      ...sentAudience,
       sendViaEmail: input.sendViaEmail,
       externalEmail: responseExternalEmail,
       forwardedFrom: original.id,
@@ -1717,6 +1991,7 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'after' }),
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
     const after = undo?.after
@@ -1729,7 +2004,9 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
     await emitMessageGloballyDeletedEvent(ctx.container, {
       messageId: after.message.id,
       actorUserId: after.message.senderUserId,
-      recipientUserIds: after.recipients.map((recipient) => recipient.recipientUserId),
+      recipientUserIds: after.recipients
+        .filter((recipient) => recipient.recipientType !== 'bcc')
+        .map((recipient) => recipient.recipientUserId),
       tenantId: after.message.tenantId,
       organizationId: after.message.organizationId,
     })
@@ -1810,6 +2087,7 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
       message.deletedAt = new Date()
       await em.flush()
       const recipientUserIds = recipientRows
+        .filter((row) => row.recipientType !== 'bcc')
         .map((row) => row.recipientUserId)
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
       await emitMessageGloballyDeletedEvent(ctx.container, {
@@ -1871,6 +2149,7 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: authorizeDeleteForActorReplay,
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageDeleteUndoState>>(logEntry)
     const before = undo?.before
@@ -2012,6 +2291,7 @@ const resendFailedCommand: CommandHandler<unknown, { id: string; threadId: strin
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'after' }),
   // Same undo as compose: the created message is deleted. Mail already handed to a provider cannot be recalled.
   undo: async (args) => composeMessageCommand.undo?.(args),
 }
@@ -2152,7 +2432,7 @@ async function announceReleasedMessage(
       scope.tenantId,
       `command:${RELEASE_SCHEDULED_COMMAND_ID}:execute`,
     )
-    await emitDraftSentEvent(container, message, recipients.map((recipient) => recipient.recipientUserId))
+    await emitDraftSentEvent(container, message, recipients)
   } catch (error) {
     releaseLogger.warn('Released scheduled message could not be announced', { messageId, err: error })
     reportReleaseError(error, 'messages.scheduled_release_announce_failed', claimed)

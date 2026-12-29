@@ -46,7 +46,7 @@ describe('DefaultApiKeyPrincipalService session role revocation', () => {
       ApiKey,
       expect.objectContaining({ id: key.id, tenantId: scope.tenantId, deletedAt: null }),
       { fields: expect.arrayContaining([
-        'rolesJson', 'expiresAt', 'tenantId', 'sessionUserId', 'sessionTokenHash', 'sessionSecretEncrypted', 'opencodeSessionId',
+        'rolesJson', 'expiresAt', 'tenantId', 'sessionUserId', 'sessionTokenHash', 'sessionSecretEncrypted',
       ]) },
       scope,
     )

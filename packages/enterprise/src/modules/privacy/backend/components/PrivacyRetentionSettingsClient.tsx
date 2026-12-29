@@ -123,6 +123,10 @@ export function PrivacyRetentionSettingsClient({
   }, [t])
 
   const classes = React.useMemo(() => settings?.classes ?? [], [settings])
+  const hasInstallationDefault = React.useMemo(
+    () => classes.some((item) => typeof item.installationDefaultDays === 'number' && item.installationDefaultDays > 0),
+    [classes],
+  )
   const initialValues = React.useMemo(() => toInitialFormValues(settings), [settings])
   const effectiveUpdatedAt = settings?.updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
 
@@ -131,10 +135,32 @@ export function PrivacyRetentionSettingsClient({
       const fieldId = toRetentionFieldId(item.settingKey)
       const fallback = formatFallbackClassLabel(item)
       const label = item.labelKey ? t(item.labelKey, fallback) : fallback
+      const installDefaultDays =
+        typeof item.installationDefaultDays === 'number' && item.installationDefaultDays > 0
+          ? item.installationDefaultDays
+          : null
       const parts: string[] = [
         t('privacy.retention.fields.settingKeyHint', 'Key: {key}', { key: item.settingKey }),
       ]
-      if (item.minDays > 1) {
+      if (installDefaultDays !== null) {
+        if (item.minDays > 1) {
+          parts.push(
+            t(
+              'privacy.retention.fields.inheritedMinimumHint',
+              'Leave empty to inherit installation default ({days} days), enter 0 to keep records indefinitely for this tenant, or enter at least {min} days.',
+              { days: installDefaultDays, min: item.minDays },
+            ),
+          )
+        } else {
+          parts.push(
+            t(
+              'privacy.retention.fields.inheritedHint',
+              'Leave empty to inherit installation default ({days} days), enter 0 to keep records indefinitely for this tenant, or enter a custom period in days.',
+              { days: installDefaultDays },
+            ),
+          )
+        }
+      } else if (item.minDays > 1) {
         parts.push(
           t(
             'privacy.retention.fields.minimumHint',
@@ -161,7 +187,14 @@ export function PrivacyRetentionSettingsClient({
         id: fieldId,
         label: t('privacy.retention.fields.daysLabel', '{label} (days)', { label }),
         type: 'number',
-        placeholder: t('privacy.retention.fields.unsetPlaceholder', 'Unset (keep records)'),
+        placeholder:
+          installDefaultDays !== null
+            ? t(
+                'privacy.retention.fields.inheritedPlaceholder',
+                'Inherited from installation default ({days} days)',
+                { days: installDefaultDays },
+              )
+            : t('privacy.retention.fields.unsetPlaceholder', 'Unset (keep records)'),
         description: parts.join(' '),
       }
     })
@@ -173,15 +206,20 @@ export function PrivacyRetentionSettingsClient({
       {
         id: 'retention_classes',
         title: t('privacy.retention.sectionTitle', 'Registered retention classes'),
-        description: t(
-          'privacy.retention.sectionDescription',
-          'Set the retention period in days for each registered data class in this tenant. Leave a field blank to keep records.',
-        ),
+        description: hasInstallationDefault
+          ? t(
+              'privacy.retention.sectionDescriptionWithDefaults',
+              'Set the retention period in days for each registered data class in this tenant. Leave a field blank to keep records or inherit an active installation default, or enter 0 to keep records indefinitely.',
+            )
+          : t(
+              'privacy.retention.sectionDescription',
+              'Set the retention period in days for each registered data class in this tenant. Leave a field blank to keep records.',
+            ),
         column: 1,
         fields: fields.map((field) => field.id),
       },
     ]
-  }, [fields, t])
+  }, [fields, hasInstallationDefault, t])
 
   const handleSubmit = React.useCallback(
     async (values: RetentionFormValues, context?: CrudFormSubmitContext) => {
@@ -198,13 +236,21 @@ export function PrivacyRetentionSettingsClient({
           )
           continue
         }
-        if (parsed.value !== null) {
-          if (parsed.value < item.minDays) {
-            clientFieldErrors[fieldId] = t(
-              'privacy.retention.errors.minDaysWithFloor',
-              'Retention period must be at least {minDays} days or left unset.',
-              { minDays: item.minDays },
-            )
+        if (parsed.value !== null && parsed.value !== 0) {
+          if (parsed.value < 0 || parsed.value < item.minDays) {
+            const hasInstallDefault =
+              typeof item.installationDefaultDays === 'number' && item.installationDefaultDays > 0
+            clientFieldErrors[fieldId] = hasInstallDefault
+              ? t(
+                  'privacy.retention.errors.minDaysWithInstallDefault',
+                  'Retention period must be at least {minDays} days, 0 to keep records indefinitely, or left empty to inherit the installation default.',
+                  { minDays: item.minDays },
+                )
+              : t(
+                  'privacy.retention.errors.minDaysWithFloor',
+                  'Retention period must be at least {minDays} days or left unset.',
+                  { minDays: item.minDays },
+                )
             continue
           }
           if (parsed.value > PRIVACY_MAX_RETENTION_DAYS) {
@@ -332,7 +378,12 @@ export function PrivacyRetentionSettingsClient({
                 </p>
               ) : (
                 <p className="text-xs text-muted-foreground" data-testid="privacy-retention-updated-at">
-                  {t('privacy.retention.notYetSaved', 'Not yet configured — all classes keep records until a period is set.')}
+                  {hasInstallationDefault
+                    ? t(
+                        'privacy.retention.notYetSavedWithDefaults',
+                        'Not yet configured — classes without an installation default keep records until a period is set.',
+                      )
+                    : t('privacy.retention.notYetSaved', 'Not yet configured — all classes keep records until a period is set.')}
                 </p>
               )}
             </div>
@@ -350,10 +401,15 @@ export function PrivacyRetentionSettingsClient({
 
           <Alert status="information">
             <AlertDescription>
-              {t(
-                'privacy.retention.policyNotice',
-                'Retention is inactive for any class left unset.',
-              )}
+              {hasInstallationDefault
+                ? t(
+                    'privacy.retention.policyNoticeWithDefaults',
+                    'Classes left unset keep records unless an installation default applies. Enter 0 to opt out a tenant from an installation default.',
+                  )
+                : t(
+                    'privacy.retention.policyNotice',
+                    'Retention is inactive for any class left unset.',
+                  )}
             </AlertDescription>
           </Alert>
 

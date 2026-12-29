@@ -98,6 +98,7 @@ describe('listDateFields', () => {
   it('lists the declared dates of deals and flags the default', () => {
     expect(listDateFields(registry, 'customers:deals').map(({ field, isDefault }) => ({ field, isDefault }))).toEqual([
       { field: 'createdAt', isDefault: true },
+      { field: 'closedAt', isDefault: false },
       { field: 'expectedCloseAt', isDefault: false },
     ])
   })

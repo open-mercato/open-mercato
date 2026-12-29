@@ -462,7 +462,7 @@ describe('compileAndImportGenerated', () => {
       fs.writeFileSync(path.join(pkgDir, 'package.json'), '{"exports":"./index.mjs"}')
       fs.writeFileSync(
         path.join(pkgDir, 'index.mjs'),
-        'export const aiTools = [{ name: "agent_orchestrator.submit_outcome", isMutation: false }]\n',
+        'export const aiTools = [{ name: "agent_orchestrator.load_skill", isMutation: false }]\n',
       )
 
       fs.writeFileSync(path.join(libDir, 'tag.ts'), 'export const TAG = "v1"\n')
@@ -562,7 +562,7 @@ describe('compileAndImportGenerated', () => {
         )
         assert.deepEqual(
           first.allAiTools.map((t) => t.name),
-          ['agent_orchestrator.submit_outcome', 'good_app.lookup'],
+          ['agent_orchestrator.load_skill', 'good_app.lookup'],
         )
         assert.equal(first.aiToolConfigEntries[1].tools[0].tag, 'v1')
         assert.deepEqual(first.aiToolOverrideEntries, [
@@ -625,7 +625,7 @@ describe('compileAndImportGenerated', () => {
       const brokenDir = path.join(appRoot, 'src', 'modules', 'broken_neighbor')
       fs.mkdirSync(generatedDir, { recursive: true })
       fs.mkdirSync(brokenDir, { recursive: true })
-      fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(appRoot, 'node_modules'), 'dir')
+      fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(appRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
 
       fs.writeFileSync(path.join(brokenDir, 'ai-tools.ts'), 'export const = invalid syntax\n')
       const relToExample = path

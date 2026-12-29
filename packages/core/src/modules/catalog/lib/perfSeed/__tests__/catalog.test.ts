@@ -1,6 +1,6 @@
-import { buildCatalog, buildManifest, canonicalJson, manifestChecksum } from '../catalog'
+import { buildCatalog, buildManifest, manifestChecksum } from '../catalog'
 import { buildProductBatch, buildServiceBatch, planProduct } from '../generator'
-import { NO_MATCH_TERMS, PERF_V1 } from '../profile'
+import { NO_MATCH_TERMS, PERF_V2 } from '../profile'
 import { emptyManifestCounts, MANIFEST_COUNT_KEYS } from '../types'
 import { buildTestContext, TEST_ANCHOR } from './fixtures'
 
@@ -15,7 +15,7 @@ describe('catalog perf seed manifest', () => {
     expect(manifest).toMatchObject({
       version: 1,
       suite: 'catalog',
-      profile: 'perf-v1',
+      profile: 'perf-v2',
       tier: 'XS',
       seed: 42,
       anchor: TEST_ANCHOR,
@@ -27,12 +27,12 @@ describe('catalog perf seed manifest', () => {
     expect(Object.keys(manifest.counts)).toEqual([...MANIFEST_COUNT_KEYS])
     expect(manifest.checksum).toMatch(/^[0-9a-f]{64}$/)
     expect(manifest.checksum).toBe(
-      manifestChecksum({ suite: 'catalog', profile: 'perf-v1', tier: 'XS', seed: 42, anchor: TEST_ANCHOR, scale: 1, counts }),
+      manifestChecksum({ suite: 'catalog', profile: 'perf-v2', tier: 'XS', seed: 42, anchor: TEST_ANCHOR, scale: 1, counts }),
     )
     expect(
       manifestChecksum({
         suite: 'catalog',
-        profile: 'perf-v1',
+        profile: 'perf-v2',
         tier: 'XS',
         seed: 42,
         anchor: TEST_ANCHOR,
@@ -40,10 +40,6 @@ describe('catalog perf seed manifest', () => {
         counts: { ...counts, products: 501 },
       }),
     ).not.toBe(manifest.checksum)
-  })
-
-  it('serializes canonical JSON with sorted keys', () => {
-    expect(canonicalJson({ b: 1, a: { d: [2, { z: 1, y: 2 }], c: null } })).toBe('{"a":{"c":null,"d":[2,{"y":2,"z":1}]},"b":1}')
   })
 })
 
@@ -55,7 +51,7 @@ describe('catalog perf seed catalog.json', () => {
     expect(catalog).toMatchObject({
       version: 1,
       suite: 'catalog',
-      profile: 'perf-v1',
+      profile: 'perf-v2',
       tier: 'XS',
     })
     expect(Object.keys(catalog.products).sort()).toEqual(['extreme', 'heavy', 'hot', 'light', 'medium', 'recent'])
@@ -64,7 +60,7 @@ describe('catalog perf seed catalog.json', () => {
     expect(Object.keys(catalog.searchTerms).sort()).toEqual(['common', 'noMatch', 'prefix', 'sku', 'unique'])
 
     expect(catalog.products.hot.length).toBeGreaterThan(0)
-    expect(catalog.products.hot.length).toBeLessThanOrEqual(PERF_V1.hotProductCount)
+    expect(catalog.products.hot.length).toBeLessThanOrEqual(PERF_V2.hotProductCount)
     expect(catalog.products.recent.length).toBeGreaterThan(0)
     expect(catalog.variants.ids.length).toBeGreaterThan(0)
     expect(catalog.variants.skus.every((sku) => sku.startsWith('SKU-'))).toBe(true)

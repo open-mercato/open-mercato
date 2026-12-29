@@ -11,6 +11,7 @@ const mockUserHasAllFeatures = jest.fn()
 const mockFindInvitationRoles = jest.fn()
 const mockGetAuthFromRequest = jest.fn()
 const mockSendCustomerInvitationEmail = jest.fn()
+const mockResolveAdminTargetOrganization = jest.fn()
 const mockEm = {
   getMetadata: () => ({ find: () => undefined }),
   findOne: jest.fn(),
@@ -61,6 +62,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: () => 'A pending invitation for this email belongs to another person.' }),
 }))
 
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope', () => ({
+  resolveAdminTargetOrganization: (...args: unknown[]) => mockResolveAdminTargetOrganization(...args),
+}))
+
 function makeInviteRequest(links: { customerEntityId?: string; personEntityId?: string } = {}): Request {
   return new Request('http://localhost/api/customer_accounts/admin/users-invite', {
     method: 'POST',
@@ -87,6 +92,7 @@ describe('admin customer account user invite route', () => {
       tenantId,
       orgId: organizationId,
     })
+    mockResolveAdminTargetOrganization.mockResolvedValue({ ok: true, organizationId })
     mockCreateInvitation.mockResolvedValue({
       invitation: {
         id: '66666666-6666-4666-8666-666666666666',
@@ -265,6 +271,56 @@ describe('admin customer account user invite route', () => {
     const response = await POST(makeInviteRequest())
 
     expect(response.status).toBe(429)
+    expect(mockCreateInvitation).not.toHaveBeenCalled()
+    expect(mockSendCustomerInvitationEmail).not.toHaveBeenCalled()
+  })
+
+  it('scopes RBAC, role lookup, invitation creation, email, and event to the authorized selected organization rather than home auth.orgId', async () => {
+    const selectedOrgId = '88888888-8888-4888-8888-888888888888'
+    mockResolveAdminTargetOrganization.mockResolvedValueOnce({ ok: true, organizationId: selectedOrgId })
+    const { POST, metadata } = await import('../users-invite')
+
+    const response = await POST(makeInviteRequest())
+
+    expect(response.status).toBe(201)
+    expect(metadata).toEqual({
+      GET: { requireAuth: true, requireFeatures: ['customer_accounts.view'] },
+      POST: { requireAuth: true, requireFeatures: ['customer_accounts.invite'] },
+      DELETE: { requireAuth: true, requireFeatures: ['customer_accounts.invite'] },
+    })
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(
+      `api_key:${apiKeyId}`,
+      ['customer_accounts.invite'],
+      { tenantId, organizationId: selectedOrgId },
+    )
+    expect(mockFindInvitationRoles).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      { id: { $in: [roleId] }, tenantId, organizationId: selectedOrgId, deletedAt: null },
+      undefined,
+      { tenantId, organizationId: selectedOrgId },
+    )
+    expect(mockCreateInvitation).toHaveBeenCalledWith(
+      'buyer@example.com',
+      { tenantId, organizationId: selectedOrgId },
+      expect.objectContaining({ roleIds: [roleId] }),
+    )
+    expect(mockSendCustomerInvitationEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId, organizationId: selectedOrgId }),
+    )
+  })
+
+  it('fails closed when the selected organization is rejected without creating an invitation or sending email', async () => {
+    mockResolveAdminTargetOrganization.mockResolvedValueOnce({
+      ok: false,
+      response: NextResponse.json({ ok: false, code: 'organization_selection_invalid' }, { status: 422 }),
+    })
+    const { POST } = await import('../users-invite')
+
+    const response = await POST(makeInviteRequest())
+
+    expect(response.status).toBe(422)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
     expect(mockCreateInvitation).not.toHaveBeenCalled()
     expect(mockSendCustomerInvitationEmail).not.toHaveBeenCalled()
   })
