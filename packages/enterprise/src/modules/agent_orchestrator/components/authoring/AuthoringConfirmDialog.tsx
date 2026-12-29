@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
 import { Kbd, KbdShortcut } from '@open-mercato/ui/primitives/kbd'
+import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
 export type AuthoringConfirmKind = 'publish' | 'archive' | 'discard' | 'delete'
@@ -85,20 +86,29 @@ export function AuthoringConfirmDialog({
           ? t('agent_orchestrator.authoring.actions.delete', 'Delete')
           : t('agent_orchestrator.authoring.actions.discardDraft', 'Discard draft')
 
-  const handleKeyDown = (event: React.KeyboardEvent) => {
-    if (busy) return
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-      event.preventDefault()
-      onConfirm({ includeDraft })
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      onOpenChange(false)
-    }
-  }
+  const handleConfirm = React.useCallback(() => {
+    onConfirm({ includeDraft })
+  }, [includeDraft, onConfirm])
+
+  const handleClose = React.useCallback(() => {
+    onOpenChange(false)
+  }, [onOpenChange])
+
+  const handleKeyDown = useDialogKeyHandler({
+    onConfirm: handleConfirm,
+    onCancel: busy ? undefined : handleClose,
+    disabled: busy,
+  })
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent onKeyDown={handleKeyDown} data-testid={`authoring-confirm-${kind}`}>
+      <DialogContent
+        onKeyDown={handleKeyDown}
+        onEscapeKeyDown={(event) => {
+          if (busy) event.preventDefault()
+        }}
+        data-testid={`authoring-confirm-${kind}`}
+      >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

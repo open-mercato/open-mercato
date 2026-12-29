@@ -97,11 +97,18 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
       expect(jsonVal).toContain('field_2')
       await page.getByTestId('outcome-tab-visual').click()
 
-      // 4. Open ToolPickerDrawer and close with Escape
+      // 4. Open ToolPickerDrawer, open nested module filter select, verify first Escape only closes select and second closes drawer
       await page.getByTestId('browse-tools-button').click()
-      await expect(page.getByTestId('tool-picker-drawer')).toBeVisible()
+      const toolDrawer = page.getByTestId('tool-picker-drawer')
+      await expect(toolDrawer).toBeVisible()
+      const moduleFilter = page.getByTestId('tool-picker-module-filter')
+      await moduleFilter.click()
+      await expect(moduleFilter).toHaveAttribute('aria-expanded', 'true')
       await page.keyboard.press('Escape')
-      await expect(page.getByTestId('tool-picker-drawer')).toBeHidden()
+      await expect(moduleFilter).toHaveAttribute('aria-expanded', 'false')
+      await expect(toolDrawer).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(toolDrawer).toBeHidden()
 
       // 5. Save draft -> redirects to /backend/agents/custom.<slug>/edit
       await page.getByTestId('save-draft-button').click()
@@ -109,9 +116,43 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
         timeout: 15_000,
       })
 
+      // 5a. Stale optimistic-lock conflict surfaces banner, reloads concurrent edit, and successful retry clears banner
+      await expect(page.locator('#agent-def-label')).toHaveValue('E2E UI Agent', { timeout: 15_000 })
+      const currentRes = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
+        token: adminToken,
+      })
+      expect(currentRes.status()).toBe(200)
+      const currentDetail = await readJsonSafe<{ draft?: { updatedAt?: string } | null }>(currentRes)
+      expect(currentDetail?.draft?.updatedAt).toBeTruthy()
+      const concurrentPut = await apiRequest(request, 'PUT', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
+        token: adminToken,
+        headers: { [LOCK_HEADER]: currentDetail!.draft!.updatedAt! },
+        data: { label: 'E2E UI Agent (Concurrent)' },
+      })
+      expect(concurrentPut.status()).toBe(200)
+
+      await page.locator('#agent-def-description').fill('Retried author description')
+      await page.getByTestId('save-draft-button').click()
+      const conflictBanner = page.getByTestId('record-conflict-banner')
+      await expect(conflictBanner).toBeVisible({ timeout: 15_000 })
+      await expect(page.locator('#agent-def-label')).toHaveValue('E2E UI Agent (Concurrent)', { timeout: 15_000 })
+
+      await page.locator('#agent-def-description').fill('Retried author description')
+      await page.getByTestId('save-draft-button').click()
+      await expect(conflictBanner).toBeHidden({ timeout: 15_000 })
+      const afterRetryRes = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
+        token: adminToken,
+      })
+      expect(afterRetryRes.status()).toBe(200)
+      const afterRetryDetail = await readJsonSafe<{ draft?: { label?: string; description?: string } | null }>(
+        afterRetryRes,
+      )
+      expect(afterRetryDetail?.draft?.label).toBe('E2E UI Agent (Concurrent)')
+      expect(afterRetryDetail?.draft?.description).toBe('Retried author description')
+
       // 5b. Agents list renders UI · Draft v1 badge (never UI · Published) for draft-only definitions
       await page.goto('/backend/agents', { waitUntil: 'domcontentloaded' })
-      const draftListRow = page.locator('tr', { hasText: 'E2E UI Agent' }).first()
+      const draftListRow = page.locator('tr', { hasText: 'E2E UI Agent (Concurrent)' }).first()
       await expect(draftListRow).toBeVisible({ timeout: 15_000 })
       await expect(draftListRow.getByTestId('agent-source-badge')).toContainText('UI · Draft v1')
 
@@ -138,7 +179,7 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
 
       // 9. Agents list renders UI · Archived badge for archived-only definitions
       await page.goto('/backend/agents', { waitUntil: 'domcontentloaded' })
-      const archivedListRow = page.locator('tr', { hasText: 'E2E UI Agent' }).first()
+      const archivedListRow = page.locator('tr', { hasText: 'E2E UI Agent (Concurrent)' }).first()
       await expect(archivedListRow).toBeVisible({ timeout: 15_000 })
       await expect(archivedListRow.getByTestId('agent-source-badge')).toContainText('UI · Archived')
 

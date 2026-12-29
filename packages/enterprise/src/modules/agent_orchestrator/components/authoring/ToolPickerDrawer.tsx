@@ -16,6 +16,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@open-mercato/ui/primitives/sheet'
+import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { CatalogToolItem } from './types'
 
@@ -82,20 +83,19 @@ export function ToolPickerDrawer({
     })
   }
 
+  const handleClose = React.useCallback(() => {
+    onOpenChange(false)
+  }, [onOpenChange])
+
   const handleApply = React.useCallback(() => {
     onApply(Array.from(draft).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
     onOpenChange(false)
   }, [draft, onApply, onOpenChange])
 
-  const handleKeyDown = (event: React.KeyboardEvent) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-      event.preventDefault()
-      handleApply()
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      onOpenChange(false)
-    }
-  }
+  const handleKeyDown = useDialogKeyHandler({
+    onConfirm: handleApply,
+    onCancel: handleClose,
+  })
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -128,7 +128,10 @@ export function ToolPickerDrawer({
             />
           </div>
           <Select value={moduleFilter} onValueChange={setModuleFilter}>
-            <SelectTrigger aria-label={t('agent_orchestrator.authoring.tools.moduleFilter', 'Filter by module')}>
+            <SelectTrigger
+              aria-label={t('agent_orchestrator.authoring.tools.moduleFilter', 'Filter by module')}
+              data-testid="tool-picker-module-filter"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

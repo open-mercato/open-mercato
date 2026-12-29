@@ -6,7 +6,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { dismissRecordConflict, surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -191,6 +191,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
           context: { retryLastMutation },
           mutationPayload: payload,
         })
+        dismissRecordConflict()
         flash(t('agent_orchestrator.authoring.flash.created', 'Draft created'), 'success')
         if (created?.agentId) router.push(`/backend/agents/${encodeURIComponent(created.agentId)}/edit`)
       } else if (agentId) {
@@ -207,11 +208,12 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
           context: { retryLastMutation },
           mutationPayload: payload,
         })
+        dismissRecordConflict()
         flash(t('agent_orchestrator.authoring.flash.saved', 'Draft saved'), 'success')
         setReloadKey((k) => k + 1)
       }
     } catch (err) {
-      if (surfaceRecordConflict(err, t)) { setReloadKey((k) => k + 1); return }
+      if (surfaceRecordConflict(err, t, { onRefresh: () => setReloadKey((k) => k + 1) })) { setReloadKey((k) => k + 1); return }
       const errObj = err as {
         message?: string
         fieldErrors?: Record<string, string[]>
@@ -243,6 +245,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
             ),
           context: { retryLastMutation },
         })
+        dismissRecordConflict()
         flash(t('agent_orchestrator.authoring.flash.published', 'Agent published'), 'success')
         setConfirmKind(null)
         setReloadKey((k) => k + 1)
@@ -258,6 +261,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
             ),
           context: { retryLastMutation },
         })
+        dismissRecordConflict()
         flash(t('agent_orchestrator.authoring.flash.archived', 'Agent archived'), 'success')
         setConfirmKind(null)
         setReloadKey((k) => k + 1)
@@ -270,6 +274,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
             ),
           context: { retryLastMutation },
         })
+        dismissRecordConflict()
         flash(
           confirmKind === 'delete'
             ? t('agent_orchestrator.authoring.flash.deleted', 'Agent deleted')
@@ -283,7 +288,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       }
     } catch (err) {
       setConfirmKind(null)
-      if (surfaceRecordConflict(err, t)) {
+      if (surfaceRecordConflict(err, t, { onRefresh: () => setReloadKey((k) => k + 1) })) {
         setReloadKey((k) => k + 1)
         return
       }

@@ -7,7 +7,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { dismissRecordConflict, surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { hasFeature } from '@open-mercato/shared/security/features'
@@ -28,6 +28,7 @@ export function UiAgentHeaderActions({ agentId, onMutated }: UiAgentHeaderAction
   const [detail, setDetail] = React.useState<AgentDefinitionDetailDto | null>(null)
   const [confirmKind, setConfirmKind] = React.useState<AuthoringConfirmKind | null>(null)
   const [busy, setBusy] = React.useState(false)
+  const [reloadKey, setReloadKey] = React.useState(0)
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.agents.detail.ui_actions',
@@ -46,7 +47,7 @@ export function UiAgentHeaderActions({ agentId, onMutated }: UiAgentHeaderAction
     return () => {
       cancelled = true
     }
-  }, [agentId, canAuthor])
+  }, [agentId, canAuthor, reloadKey])
 
   if (!canAuthor) return null
 
@@ -64,6 +65,7 @@ export function UiAgentHeaderActions({ agentId, onMutated }: UiAgentHeaderAction
             ),
           context: { retryLastMutation },
         })
+        dismissRecordConflict()
         flash(t('agent_orchestrator.agentDetail.uiActions.published', 'Draft published'), 'success')
       } else if (confirmKind === 'archive' && detail.published) {
         await runMutation({
@@ -77,13 +79,23 @@ export function UiAgentHeaderActions({ agentId, onMutated }: UiAgentHeaderAction
             ),
           context: { retryLastMutation },
         })
+        dismissRecordConflict()
         flash(t('agent_orchestrator.agentDetail.uiActions.archived', 'Agent archived'), 'success')
       }
       setConfirmKind(null)
+      setReloadKey((k) => k + 1)
       onMutated()
     } catch (err) {
       setConfirmKind(null)
-      if (surfaceRecordConflict(err, t)) {
+      if (
+        surfaceRecordConflict(err, t, {
+          onRefresh: () => {
+            setReloadKey((k) => k + 1)
+            onMutated()
+          },
+        })
+      ) {
+        setReloadKey((k) => k + 1)
         onMutated()
         return
       }

@@ -3,7 +3,9 @@
  */
 
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useAgentDefinitionEditor } from '../components/authoring/useAgentDefinitionEditor'
@@ -45,6 +47,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 }))
 
 const apiCallMock = apiCall as jest.Mock
+const apiCallOrThrowMock = apiCallOrThrow as jest.Mock
 const useBackendChromeMock = useBackendChrome as jest.Mock
 const useOrganizationScopeVersionMock = useOrganizationScopeVersion as jest.Mock
 
@@ -114,11 +117,16 @@ function setChrome(org: { id: string; name: string } | null, isReady = true) {
 describe('useAgentDefinitionEditor', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    dismissRecordConflict()
     useOrganizationScopeVersionMock.mockReturnValue(1)
     apiCallMock.mockImplementation(async (url: string) => {
       if (url.includes('/catalog')) return respond(CATALOG)
       return respond(DETAIL)
     })
+  })
+
+  afterEach(() => {
+    dismissRecordConflict()
   })
 
   it('does not reload, toggle loading, or overwrite dirty form state in edit mode when currentOrganization gets a new object reference with the same id', async () => {
@@ -215,5 +223,91 @@ describe('useAgentDefinitionEditor', () => {
     await waitFor(() => expect(result.current.orgScopeRequired).toBe(true))
     expect(result.current.loading).toBe(false)
     expect(apiCallMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('clears the global record conflict banner after a successful retry save', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const updatedDetail: AgentDefinitionDetailDto = {
+      ...DETAIL,
+      draft: {
+        ...DETAIL.draft!,
+        label: 'Second Author Label',
+        updatedAt: '2026-12-29T10:05:00.000Z',
+      },
+    }
+    let detailCalls = 0
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.includes('/catalog')) return respond(CATALOG)
+      detailCalls += 1
+      return respond(detailCalls === 1 ? DETAIL : updatedDetail)
+    })
+
+    apiCallOrThrowMock
+      .mockRejectedValueOnce(
+        new CrudHttpError(409, {
+          error: 'Record was modified by another user',
+          code: 'optimistic_lock_conflict',
+          currentUpdatedAt: '2026-12-29T10:05:00.000Z',
+          expectedUpdatedAt: '2026-12-29T10:00:00.000Z',
+        }),
+      )
+      .mockResolvedValueOnce({ ok: true, status: 200, result: { item: updatedDetail.draft } })
+
+    const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    act(() => {
+      result.current.updateField('description', 'First author description')
+    })
+
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+
+    expect(getRecordConflictForTest()).not.toBeNull()
+    await waitFor(() => expect(result.current.form.label).toBe('Second Author Label'))
+
+    act(() => {
+      result.current.updateField('description', 'First author description')
+    })
+
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+
+    expect(getRecordConflictForTest()).toBeNull()
+  })
+
+  it('clears an active record conflict banner when a confirm action succeeds', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    apiCallOrThrowMock
+      .mockRejectedValueOnce(
+        new CrudHttpError(409, {
+          error: 'Record was modified by another user',
+          code: 'optimistic_lock_conflict',
+          currentUpdatedAt: '2026-12-29T10:05:00.000Z',
+          expectedUpdatedAt: '2026-12-29T10:00:00.000Z',
+        }),
+      )
+      .mockResolvedValueOnce({ ok: true, status: 200, result: { item: DETAIL.draft } })
+
+    const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    act(() => {
+      result.current.setConfirmKind('publish')
+    })
+    await act(async () => {
+      await result.current.handleConfirmAction({ includeDraft: false })
+    })
+    expect(getRecordConflictForTest()).not.toBeNull()
+
+    act(() => {
+      result.current.setConfirmKind('publish')
+    })
+    await act(async () => {
+      await result.current.handleConfirmAction({ includeDraft: false })
+    })
+    expect(getRecordConflictForTest()).toBeNull()
   })
 })
