@@ -7,15 +7,18 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-import { isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSelectionRejectedByFeatureScope, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
-import { CustomerInteraction, CustomerTodoLink } from '../../data/entities'
+import { CustomerEntity, CustomerInteraction, CustomerTodoLink } from '../../data/entities'
 import { interactionInjectedFieldsSchema, todoLinkWithTodoCreateSchema } from '../../data/validators'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
@@ -148,17 +151,133 @@ function collectTodoCustomValues(
   return Object.keys(direct).length > 0 ? direct : undefined
 }
 
+type TodoOrganizationScope = OrganizationScope | null | undefined
+
+async function assertValidWriteOrganizationScope(
+  scope: TodoOrganizationScope,
+  selectedOrganizationId: string | null,
+): Promise<string | null> {
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    throw forbidden()
+  }
+  if (scope?.selectionRejected) {
+    if (isSelectionRejectedByFeatureScope(scope)) {
+      throw forbidden()
+    }
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(422, {
+      error: translate(
+        'api.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    })
+  }
+  const normalizedSelected = typeof selectedOrganizationId === 'string' && selectedOrganizationId.trim().length > 0
+    ? selectedOrganizationId.trim()
+    : null
+  if (normalizedSelected && (
+    (Array.isArray(scope?.allowedIds) && !scope.allowedIds.includes(normalizedSelected))
+    || (Array.isArray(scope?.filterIds) && !scope.filterIds.includes(normalizedSelected))
+  )) {
+    throw forbidden()
+  }
+  return normalizedSelected
+}
+
+async function resolveTodoCreateOrganizationId(input: {
+  em: EntityManager
+  container: { resolve: (name: string) => unknown }
+  auth: { sub?: string | null; tenantId: string; isSuperAdmin?: boolean }
+  scope: TodoOrganizationScope
+  selectedOrganizationId: string | null
+  organizationIds: readonly string[] | null
+  entityId: string
+}): Promise<string> {
+  const validatedSelected = await assertValidWriteOrganizationScope(input.scope, input.selectedOrganizationId)
+  if (validatedSelected) return validatedSelected
+
+  const isUnrestricted = isUnrestrictedOrganizationScope({
+    isSuperAdmin: input.auth.isSuperAdmin === true,
+    allowedOrganizationIds: input.scope?.allowedIds,
+  })
+  const filterIds = Array.isArray(input.scope?.filterIds)
+    ? input.scope.filterIds
+    : Array.isArray(input.organizationIds)
+      ? input.organizationIds
+      : null
+
+  if (isUnrestricted || (filterIds && filterIds.length > 0)) {
+    const entity = await input.em.findOne(
+      CustomerEntity,
+      {
+        id: input.entityId,
+        tenantId: input.auth.tenantId,
+        deletedAt: null,
+        ...(filterIds ? { organizationId: { $in: [...filterIds] } } : {}),
+      },
+      { fields: ['id', 'organizationId'] },
+    )
+    const entityOrgId = typeof entity?.organizationId === 'string' && entity.organizationId.trim().length > 0
+      ? entity.organizationId.trim()
+      : null
+    if (entityOrgId) {
+      if (Array.isArray(input.scope?.allowedIds) && !input.scope.allowedIds.includes(entityOrgId)) {
+        throw forbidden()
+      }
+      if (input.auth.isSuperAdmin !== true) {
+        const actorSub = typeof input.auth.sub === 'string' && input.auth.sub.trim().length > 0
+          ? input.auth.sub.trim()
+          : null
+        if (!actorSub) {
+          throw forbidden()
+        }
+        let rbac: RbacService | null = null
+        try {
+          rbac = (input.container.resolve('rbacService') as RbacService | undefined) ?? null
+        } catch {
+          rbac = null
+        }
+        if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
+          throw forbidden()
+        }
+        const allowed = await rbac.userHasAllFeatures(actorSub, ['customers.interactions.manage'], {
+          tenantId: input.auth.tenantId,
+          organizationId: entityOrgId,
+        })
+        if (!allowed) {
+          throw forbidden()
+        }
+      }
+      return entityOrgId
+    }
+  }
+
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(400, {
+    error: translate('customers.errors.organization_required', 'Organization context is required'),
+  })
+}
+
 async function findLegacyTodoLink(
   em: EntityManager,
   target: { linkId?: string; todoId?: string },
   tenantId: string,
+  organizationIds: readonly string[] | null,
+  isUnrestricted: boolean,
 ): Promise<CustomerTodoLink | null> {
+  if (!isUnrestricted && (!organizationIds || organizationIds.length === 0)) {
+    return null
+  }
+  const orgFilter = !isUnrestricted && organizationIds
+    ? { organizationId: { $in: [...organizationIds] } }
+    : {}
   if (target.linkId) {
-    const byLinkId = await em.findOne(CustomerTodoLink, { id: target.linkId, tenantId }, { populate: ['entity'] })
+    const byLinkId = await em.findOne(CustomerTodoLink, { id: target.linkId, tenantId, ...orgFilter }, { populate: ['entity'] })
     if (byLinkId) return byLinkId
   }
   if (target.todoId) {
-    return await em.findOne(CustomerTodoLink, { todoId: target.todoId, tenantId }, { populate: ['entity'] })
+    return await em.findOne(CustomerTodoLink, { todoId: target.todoId, tenantId, ...orgFilter }, { populate: ['entity'] })
   }
   return null
 }
@@ -170,7 +289,11 @@ async function ensureCanonicalTodoBridge(
   commandContext: Parameters<CommandBus['execute']>[1]['ctx'],
   link: CustomerTodoLink,
 ): Promise<string> {
-  const existing = await em.findOne(CustomerInteraction, { id: link.todoId, tenantId: link.tenantId })
+  const existing = await em.findOne(CustomerInteraction, {
+    id: link.todoId,
+    tenantId: link.tenantId,
+    organizationId: link.organizationId,
+  })
   if (existing) return existing.id
 
   const detailMap = await resolveLegacyTodoDetails(
@@ -214,13 +337,21 @@ async function resolveCanonicalTodoTargetId(
   commandContext: Parameters<CommandBus['execute']>[1]['ctx'],
   target: { todoId?: string; linkId?: string },
   tenantId: string,
+  organizationIds: readonly string[] | null,
+  isUnrestricted: boolean,
 ): Promise<string> {
+  if (!isUnrestricted && (!organizationIds || organizationIds.length === 0)) {
+    throw notFound('Todo not found')
+  }
+  const orgFilter = !isUnrestricted && organizationIds
+    ? { organizationId: { $in: [...organizationIds] } }
+    : {}
   if (target.todoId) {
-    const interaction = await em.findOne(CustomerInteraction, { id: target.todoId, tenantId })
+    const interaction = await em.findOne(CustomerInteraction, { id: target.todoId, tenantId, ...orgFilter })
     if (interaction) return interaction.id
   }
 
-  const legacyLink = await findLegacyTodoLink(em, target, tenantId)
+  const legacyLink = await findLegacyTodoLink(em, target, tenantId, organizationIds, isUnrestricted)
   if (!legacyLink) {
     if (!target.todoId) throw notFound('Todo not found')
     return target.todoId
@@ -373,20 +504,30 @@ export async function GET(request: Request): Promise<Response> {
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    const { commandContext, container, auth, selectedOrganizationId } = await resolveCustomersRequestContext(request)
+    const { commandContext, container, em, auth, selectedOrganizationId, scope, organizationIds } =
+      await resolveCustomersRequestContext(request)
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
     }
     const commandBus = container.resolve('commandBus') as CommandBus
     let body = todoCreateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
+    const targetOrganizationId = await resolveTodoCreateOrganizationId({
+      em,
+      container,
+      auth,
+      scope,
+      selectedOrganizationId,
+      organizationIds,
+      entityId: body.entityId,
+    })
     const guardUserId = resolveGuardUserId(auth)
     const guardResult = await runRouteMutationGuards({
       container,
       req: request,
       auth: {
         tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
+        organizationId: targetOrganizationId,
         userId: guardUserId,
       },
       input: {
@@ -408,7 +549,7 @@ export async function POST(request: Request): Promise<Response> {
     const { result, logEntry } = await commandBus.execute('customers.interactions.create', {
       input: {
         tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId ?? auth.orgId,
+        organizationId: targetOrganizationId,
         entityId: body.entityId,
         interactionType: 'task',
         title: body.title,
@@ -427,7 +568,9 @@ export async function POST(request: Request): Promise<Response> {
                 : null,
         } : {}),
       },
-      ctx: commandContext,
+      ctx: targetOrganizationId === selectedOrganizationId
+        ? commandContext
+        : { ...commandContext, selectedOrganizationId: targetOrganizationId },
     })
     await guardResult.runAfterSuccess()
 
@@ -478,11 +621,17 @@ export async function POST(request: Request): Promise<Response> {
 
 export async function PUT(request: Request): Promise<Response> {
   try {
-    const { commandContext, container, em, auth, selectedOrganizationId } = await resolveCustomersRequestContext(request)
+    const { commandContext, container, em, auth, selectedOrganizationId, scope, organizationIds } =
+      await resolveCustomersRequestContext(request)
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
     }
+    const validatedSelectedOrganizationId = await assertValidWriteOrganizationScope(scope, selectedOrganizationId)
+    const isUnrestricted = isUnrestrictedOrganizationScope({
+      isSuperAdmin: auth.isSuperAdmin === true,
+      allowedOrganizationIds: scope?.allowedIds,
+    })
     const commandBus = container.resolve('commandBus') as CommandBus
     const queryEngine = container.resolve('queryEngine') as QueryEngine
     let body = todoUpdateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
@@ -492,7 +641,7 @@ export async function PUT(request: Request): Promise<Response> {
       req: request,
       auth: {
         tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
+        organizationId: validatedSelectedOrganizationId,
         userId: guardUserId,
       },
       input: {
@@ -520,6 +669,8 @@ export async function PUT(request: Request): Promise<Response> {
             linkId: body.linkId,
           },
           auth.tenantId,
+          organizationIds,
+          isUnrestricted,
         )
     const customValues = collectTodoCustomValues(body as Record<string, unknown>)
     const nextDone = normalizeTodoStatusInput(body)
@@ -583,11 +734,17 @@ export async function PUT(request: Request): Promise<Response> {
 
 export async function DELETE(request: Request): Promise<Response> {
   try {
-    const { commandContext, container, em, auth, selectedOrganizationId } = await resolveCustomersRequestContext(request)
+    const { commandContext, container, em, auth, selectedOrganizationId, scope, organizationIds } =
+      await resolveCustomersRequestContext(request)
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
     }
+    const validatedSelectedOrganizationId = await assertValidWriteOrganizationScope(scope, selectedOrganizationId)
+    const isUnrestricted = isUnrestrictedOrganizationScope({
+      isSuperAdmin: auth.isSuperAdmin === true,
+      allowedOrganizationIds: scope?.allowedIds,
+    })
     const commandBus = container.resolve('commandBus') as CommandBus
     const queryEngine = container.resolve('queryEngine') as QueryEngine
     const body = todoDeleteBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
@@ -597,7 +754,7 @@ export async function DELETE(request: Request): Promise<Response> {
       req: request,
       auth: {
         tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
+        organizationId: validatedSelectedOrganizationId,
         userId: guardUserId,
       },
       input: {
@@ -622,6 +779,8 @@ export async function DELETE(request: Request): Promise<Response> {
             todoId: body.todoId ?? body.id,
           },
           auth.tenantId,
+          organizationIds,
+          isUnrestricted,
         )
 
     const { logEntry } = await commandBus.execute('customers.interactions.delete', {
