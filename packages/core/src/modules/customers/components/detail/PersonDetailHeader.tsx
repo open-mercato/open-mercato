@@ -161,8 +161,9 @@ export function PersonDetailHeader({
 
   return (
     <div className="rounded-lg border bg-card p-6">
-      <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
-        <div className="flex min-w-0 gap-5">
+      <div className="flex flex-col gap-5 xl:flex-row xl:flex-wrap xl:items-start xl:justify-between">
+        {/* The basis keeps room for the name: actions that do not fit move to the next line. */}
+        <div className="flex min-w-0 gap-5 xl:flex-1 xl:basis-96">
           <PersonDetailHeaderAvatar data={data} displayName={displayName} />
           <div className="min-w-0 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -240,7 +241,7 @@ export function PersonDetailHeader({
         </div>
 
         {/* Right side: actions */}
-        <div className="flex w-full shrink-0 items-center justify-start gap-2 sm:w-auto sm:justify-end">
+        <div className="flex w-full max-w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end xl:ml-auto">
           {actions}
           {canSendMessage ? (
             <SendObjectMessageDialog

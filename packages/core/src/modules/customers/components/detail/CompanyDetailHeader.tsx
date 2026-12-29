@@ -142,11 +142,11 @@ export function CompanyDetailHeader({
   return (
     <div className="rounded-lg border bg-card" data-testid="company-detail-header">
       {/* Top row: avatar + company info + account manager + actions */}
-      <div className="flex flex-col gap-4 px-6 pt-6 pb-3 sm:flex-row sm:items-start sm:gap-5">
+      <div className="flex flex-col gap-4 px-6 pt-6 pb-3 sm:flex-row sm:flex-wrap sm:items-start sm:gap-5">
         <CompanyDetailHeaderAvatar data={data} displayName={displayName} />
 
-        {/* Company info */}
-        <div className="min-w-0 flex-1">
+        {/* Company info. The basis keeps room for the name: actions that do not fit move to the next line. */}
+        <div className="min-w-0 flex-1 sm:basis-80">
           <h1 className="truncate text-2xl font-bold text-foreground">{displayName}</h1>
           {subtitle && (
             <p className="mt-0.5 text-sm text-muted-foreground">{subtitle}</p>
@@ -243,7 +243,7 @@ export function CompanyDetailHeader({
         </div>
 
         {/* Right side: actions */}
-        <div className="flex w-full shrink-0 flex-col items-start gap-3 sm:w-auto sm:items-end">
+        <div className="flex w-full max-w-full flex-col items-start gap-3 sm:ml-auto sm:w-auto sm:items-end">
           <div className="flex w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
             {actions}
             {canSendMessage ? (
