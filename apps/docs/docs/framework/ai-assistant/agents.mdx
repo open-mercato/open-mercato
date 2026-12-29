@@ -64,6 +64,7 @@ The generator aggregates every module's agents into `apps/mercato/.mercato/gener
 | `requiredFeatures` | no | ACL features gated at the dispatcher route. |
 | `acceptedMediaTypes` | no | Subset of `image` \| `pdf` \| `file`. |
 | `executionMode` | no (default `chat`) | `chat` or `object`. See below. |
+| `showInLauncher` | no (default `true`) | Controls whether this agent appears in the global topbar `AiAssistantLauncher` (`Cmd/Ctrl+L`) picker. Set `false` for editor-bound or surface-specific assistants; direct `<AiChat>` mounts, `/backend/config/ai-assistant/agents`, Playground, `POST /api/ai_assistant/ai/chat`, and `openAiConversation` deep links remain available. |
 | `output` | no | Structured-output schema when `executionMode === 'object'`. |
 | `mcpTool` | no | Publishes an object-mode agent (with `output`) as one tool for chat, MCP and `/tools/execute`. Fields `name` (default `<agentId>.run`), `description`, `inputSchema` (default `{ input: string }`), `toPrompt`, `requiredFeatures` (default the agent's own, must cover them) and `expose`. See [Agent tools](#agent-tools). |
 | `defaultProvider` | no | Provider id this agent prefers (e.g. `'openai'`, `'anthropic'`). Must match a registered provider id. Omit for generic shipped agents so `OM_AI_PROVIDER` controls the runtime default. Set this only when an agent's `defaultModel` intentionally requires a specific provider; paired provider/model defaults fail closed if the provider is not configured. Phase 1 of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`. |
@@ -73,7 +74,7 @@ The generator aggregates every module's agents into `apps/mercato/.mercato/gener
 | `executionEngine` | no (default `stream-text`) | `'stream-text'` (default `streamText` dispatch) or `'tool-loop-agent'` (opt into Vercel `Experimental_Agent`). See [Choosing an execution engine](#choosing-an-execution-engine). |
 | `allowRuntimeOverride` | no (default `true`) | Permit per-call `<ModelPicker>` + `?provider=&model=&loopBudget=...` overrides. Renamed from `allowRuntimeModelOverride`. |
 | `taskPlan` | no | `{ enabled: true }` opts the agent into the visible planning helper. The registry exposes `meta.update_task_plan` automatically; omit it from `allowedTools`. CRM/customer agents enable this by default, other shipped agents do not. |
-| `resolvePageContext` | no | Async callback invoked when the request carries `{ entityType, recordId }`. Returns extra prompt text appended to `systemPrompt`. Its input also carries `tenantId`, `organizationId` and the authenticated caller's `userId` — see [Page context](./developer-guide#page-context). |
+| `resolvePageContext` | no | Async callback invoked when the request carries `{ entityType, recordId }`. Returns extra prompt text appended to `systemPrompt`. Its input also carries `tenantId`, `organizationId`, the authenticated caller's `userId`, and the server-supplied `conversationId` — see [Page context](./developer-guide#page-context). |
 | `suggestions` | no | Starter prompts shown by generic chat launchers before the first message. |
 | `keywords` / `domain` / `dataCapabilities` | no | Metadata for the agent picker and search. |
 | `version` | no | Author-declared version string recorded on every run trace, so a past answer can be tied to the definition that produced it. The runtime also records a definition hash computed at registry load. |

@@ -111,6 +111,13 @@ const dict = {
   'ai_assistant.chat.emptyTranscript':
     'No messages yet. Ask the agent anything to get started.',
   'ai_assistant.chat.errorTitle': 'Agent dispatch failed',
+  'ai_assistant.errors.budgetStoppedTitle': 'Assistant stopped before finishing',
+  'ai_assistant.errors.budgetToolCalls':
+    'The assistant reached its tool-call limit for this turn. Send a narrower follow-up message to continue.',
+  'ai_assistant.errors.budgetWallClock':
+    'The assistant timed out before finishing this turn. Send a shorter follow-up message to continue.',
+  'ai_assistant.errors.budgetTokens':
+    'The assistant reached its token budget for this turn. Send a narrower follow-up message to continue.',
   'ai_assistant.errors.moderationBlocked':
     'Your message was blocked by the content safety filter. Please rephrase and try again.',
   'ai_assistant.chat.agentTasksTitle': 'Tool calls',
@@ -908,5 +915,73 @@ describe('<AiChat>', () => {
     await act(async () => {
       streamController?.close()
     })
+  })
+
+  it('invokes onNewConversation when clicking Start new conversation', async () => {
+    const onNewConversation = jest.fn()
+    renderWithProviders(
+      <AiChat
+        agent="customers.account_assistant"
+        conversationId="pinned-conv-1"
+        onNewConversation={onNewConversation}
+      />,
+      { dict },
+    )
+
+    const button = screen.getByRole('button', { name: 'Start new conversation' })
+    await act(async () => {
+      fireEvent.click(button)
+    })
+
+    expect(onNewConversation).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders a warning alert with neutral budget title on mid-turn budget-abort loop-finish', async () => {
+    const fetchMock = apiFetch as unknown as jest.Mock
+    fetchMock.mockResolvedValueOnce(
+      createUiMessageSseResponse([
+        { type: 'tool-input-available', toolCallId: 'tc-1', toolName: 'customers__list_people', input: {} },
+        { type: 'tool-output-available', toolCallId: 'tc-1', output: '{"ok":true}' },
+        {
+          type: 'loop-finish',
+          trace: {
+            agentId: 'customers.account_assistant',
+            turnId: 'turn-1',
+            stopReason: 'budget-tool-calls',
+            totalDurationMs: 1200,
+            totalUsage: { inputTokens: 100, outputTokens: 50 },
+            steps: [
+              {
+                stepIndex: 0,
+                modelId: 'gpt-5-mini',
+                toolCalls: [{ toolName: 'customers.list_people', args: {}, repairAttempted: false, durationMs: 20 }],
+                textDelta: '',
+                usage: { inputTokens: 100, outputTokens: 50 },
+                finishReason: 'tool-calls',
+              },
+            ],
+          },
+        },
+      ]),
+    )
+
+    renderWithProviders(<AiChat agent="customers.account_assistant" />, { dict })
+    const textarea = screen.getByLabelText('Message composer') as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: 'List all deals' } })
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('Assistant stopped before finishing')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Agent dispatch failed')).toBeNull()
+    expect(
+      screen.getByText(
+        /reached its tool-call limit for this turn/i,
+      ),
+    ).toBeInTheDocument()
+    const alert = screen.getByText('Assistant stopped before finishing').closest('[data-ai-chat-error]')
+    expect(alert).toHaveAttribute('data-ai-chat-error', 'budget_tool_calls')
   })
 })
