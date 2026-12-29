@@ -247,7 +247,7 @@ export class CustomerUserService {
         tx,
         CustomerUser,
         baseWhere,
-        undefined,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
       )
       if (!user) return false
@@ -298,7 +298,7 @@ export class CustomerUserService {
         tx,
         CustomerUser,
         baseWhere,
-        undefined,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
       )
       if (!user) return false

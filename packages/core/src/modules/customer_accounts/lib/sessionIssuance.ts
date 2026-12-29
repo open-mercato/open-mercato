@@ -6,6 +6,7 @@ import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_a
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import type { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
+import type { CustomerPasswordSessionProof } from '@open-mercato/core/modules/customer_accounts/lib/sessionEligibility'
 
 export const CUSTOMER_AUTH_COOKIE_NAME = 'customer_auth_token'
 export const CUSTOMER_SESSION_COOKIE_NAME = 'customer_session_token'
@@ -33,6 +34,12 @@ export type IssueCustomerSessionResponseInput = {
   emitLoginSuccess?: boolean
   onEventError?: (error: unknown) => void
   onSessionCreated?: (session: IssuedCustomerSession) => Promise<void>
+<<<<<<< HEAD
+=======
+  onSessionUnavailable?: () => Promise<void>
+  sessionUnavailableRetry?: SessionIssuanceUnavailableRetry
+  sessionProof?: CustomerPasswordSessionProof
+>>>>>>> 1fd1fd7464 (fix(customer_accounts): re-verify password session proof under row lock on portal login (#14644) (#14712))
   extraBody?: Record<string, unknown>
 }
 
@@ -58,7 +65,24 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
 
   const ip = getClientIp(request, 0)
   const userAgent = request.headers.get('user-agent') || null
+<<<<<<< HEAD
   const session = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
+=======
+  let session: Awaited<ReturnType<CustomerSessionService['createSession']>>
+  try {
+    session = input.sessionProof
+      ? await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent, input.sessionProof)
+      : await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
+  } catch (error: unknown) {
+    if (!input.sessionUnavailableRetry) throw error
+    const unavailableResponse = await sessionIssuanceUnavailableResponse(
+      error,
+      input.sessionUnavailableRetry,
+    )
+    await input.onSessionUnavailable?.()
+    return unavailableResponse
+  }
+>>>>>>> 1fd1fd7464 (fix(customer_accounts): re-verify password session proof under row lock on portal login (#14644) (#14712))
 
   if (input.onSessionCreated) {
     await input.onSessionCreated({ ...session, resolvedFeatures })
