@@ -24,6 +24,8 @@ Implement opt-in, fail-closed native input attachments (`__files`) for `agent_or
 
 ## Progress
 
+PR: #14752
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Additive Core & AI-Assistant Seams
