@@ -29,6 +29,7 @@ export type EvalRunRow = {
   caseCount: number
   errorCount: number
   passScore: number | null
+  minPassScore: number | null
   scoreVariance: number | null
   repeatCount: number
   judgeMayGate: boolean
@@ -146,6 +147,7 @@ export function mapEvalRunRow(item: Record<string, unknown>): EvalRunRow | null 
     caseCount: readNumber(item, 'case_count') ?? 0,
     errorCount: readNumber(item, 'error_count') ?? 0,
     passScore: readNumber(item, 'pass_score'),
+    minPassScore: readNumber(item, 'min_pass_score') ?? readNumber(item, 'minPassScore'),
     scoreVariance: readNumber(item, 'score_variance'),
     repeatCount: readNumber(item, 'repeat_count') ?? 1,
     judgeMayGate: readBoolean(item, 'judge_may_gate'),

@@ -741,6 +741,13 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                       {run.evalSetVersion}
                     </span>
                   ) : null}
+                  {run.minPassScore != null ? (
+                    <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+                      {t('agent_orchestrator.evalRuns.detail.minPassScore', undefined, {
+                        value: formatPassScore(run.minPassScore) ?? '—',
+                      })}
+                    </span>
+                  ) : null}
                 </div>
 
                 <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
