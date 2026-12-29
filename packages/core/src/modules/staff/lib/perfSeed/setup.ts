@@ -7,6 +7,7 @@ import { ensureCustomFieldDefinitions } from '@open-mercato/core/modules/entitie
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { multiplyMoney, restoreMoney, serializeMoney } from '@open-mercato/shared/lib/money'
 import { seedRecordId, type SeedScope, type SqlRow } from '@open-mercato/shared/lib/perfSeed'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { E } from '#generated/entities.ids.generated'
 import { StaffSupportRoutingRule } from '../../data/entities'
 import {
@@ -14,7 +15,6 @@ import {
   STAFF_TEAM_MEMBER_CUSTOM_FIELD_SETS,
   STAFF_TEAM_MEMBER_FIELDSETS,
 } from '../customFields'
-import { isStaffOptionalPeerEnabled } from '../optionalModules'
 import { seedStaffActivityTypes, seedStaffAddressTypes } from '../seeds'
 import { seedSupportTicketCategories, SUPPORT_TICKET_CATEGORY_DICTIONARY_KEY } from '../support/dictionaries'
 import { DEFAULT_TASK_STATUS_TEMPLATE } from '../timesheets-tasks/defaultStatusTemplate'
@@ -140,7 +140,7 @@ async function loadDictionaryEntries(
   key: string,
   fallback: readonly StaffDictionaryEntryRef[],
 ): Promise<StaffDictionaryEntryRef[]> {
-  if (!isStaffOptionalPeerEnabled('dictionaries')) {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('dictionaries')) {
     return fallback.map((entry) => ({ ...entry }))
   }
   const dictionary = await em.findOne(Dictionary, {
