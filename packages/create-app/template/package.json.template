@@ -166,6 +166,11 @@
   "resolutions": {
     "lodash": "4.18.1",
     "lodash-es": "4.18.1",
+<<<<<<< HEAD
+=======
+    "node-forge": "1.5.0",
+    "sharp": "0.35.5",
+>>>>>>> c0e01d8f68 (fix(deps): patch node-forge hostname verification (GHSA-9qhm-wq3j-j774) (#14724))
     "zod": "4.6.6"
   },
   "imports": {

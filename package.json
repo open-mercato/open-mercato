@@ -279,7 +279,11 @@
     "uuid@npm:^9.0.0": "11.1.1",
     "uuid@npm:^9.0.1": "11.1.1",
     "@grpc/grpc-js": "1.14.5",
+<<<<<<< HEAD
     "node-forge": "1.4.3",
+=======
+    "node-forge": "1.5.0",
+>>>>>>> c0e01d8f68 (fix(deps): patch node-forge hostname verification (GHSA-9qhm-wq3j-j774) (#14724))
     "esbuild": "0.28.2",
     "playwright": "1.61.1",
     "ws@npm:^7.3.1": "7.5.14",

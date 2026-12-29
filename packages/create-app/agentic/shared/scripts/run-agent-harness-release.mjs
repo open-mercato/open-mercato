@@ -41,6 +41,26 @@ const SENSITIVE_AUTH_DATA_FILE = /^(?:auth|credentials?|secrets?|tokens?)(?:\.(?
 const SENSITIVE_ENV_KEY = /(?:^|_)(?:api_?key|auth|credential|credentials|password|passwd|private_?key|secret|token)(?:_|$)/i
 const GENERATED_YARN_CONFIG_PATH = '.yarnrc.yml'
 const GENERATED_YARN_CONFIG_LIMIT = 16_384
+<<<<<<< HEAD
+=======
+const GENERATED_YARN_COOLDOWN = [
+  "# Yarn refuses versions younger than `npmMinimalAgeGate` (default 1 day) with",
+  "# \"All versions satisfying ... are quarantined\". Raised to 5 days to close the",
+  "# supply-chain window where a compromised maintainer account pushes a malicious",
+  "# patch before any advisory exists. For urgent patches use --no-time-gate.",
+  "# This app pins the exact @open-mercato release it was scaffolded from, which",
+  "# is usually minutes old, so the first-party scope opts out while every",
+  "# third-party package keeps the cooldown. A per-scope `npmRegistryServer` entry",
+  "# shadows a top-level `npmMinimalAgeGate: 0`, so the opt-out has to be",
+  "# expressed as a preapproval.",
+  "# node-forge@1.5.0 is temporary: 1.5.0 patches GHSA-9qhm-wq3j-j774 and is younger",
+  "# than 5 days until 2027-01-01 18:29 UTC. Remove that preapproval afterwards.",
+  "npmMinimalAgeGate: 5d",
+  "npmPreapprovedPackages:",
+  "  - \"node-forge@1.5.0\"",
+  "  - \"@open-mercato/*\"",
+]
+>>>>>>> c0e01d8f68 (fix(deps): patch node-forge hostname verification (GHSA-9qhm-wq3j-j774) (#14724))
 // The deterministic step invokes no model, so its ceiling must not ride --case-timeout. Timed on
 // Linux x86_64, the complete catalog finished in 768-998 ms, and narrowing the selection
 // down to a single case measured 842-890 ms, inside the same spread, so the run is dominated by
