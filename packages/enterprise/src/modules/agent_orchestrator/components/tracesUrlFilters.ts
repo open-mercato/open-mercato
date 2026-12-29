@@ -8,6 +8,7 @@ export type TracesUrlFilters = {
   agent: string | null
   source: TracesSourceKey | null
   includeReviewed: boolean | null
+  topLevelOnly: boolean | null
 }
 
 const FACETS: readonly TracesFacetKey[] = ['all', 'errors', 'needs-review', 'not-applicable']
@@ -27,7 +28,8 @@ export function readTracesUrlFilters(params: { get(name: string): string | null 
   const rawSource = params?.get('source') ?? null
   const source = rawSource && (SOURCES as readonly string[]).includes(rawSource) ? (rawSource as TracesSourceKey) : null
   const includeReviewed = parseBooleanToken(params?.get('includeReviewed') ?? null)
-  return { facet, agent, source, includeReviewed }
+  const topLevelOnly = parseBooleanToken(params?.get('topLevelOnly') ?? null)
+  return { facet, agent, source, includeReviewed, topLevelOnly }
 }
 
 /**
@@ -42,5 +44,19 @@ export function buildTracesIncludeReviewedQuery(
   const next = new URLSearchParams(params?.toString() ?? '')
   if (includeReviewed) next.set('includeReviewed', 'true')
   else next.delete('includeReviewed')
+  return next.toString()
+}
+
+/**
+ * Returns the Traces query string with `topLevelOnly=true` set when enabled and removed when off,
+ * keeping every other filter param intact.
+ */
+export function buildTracesTopLevelOnlyQuery(
+  params: { toString(): string } | null | undefined,
+  topLevelOnly: boolean,
+): string {
+  const next = new URLSearchParams(params?.toString() ?? '')
+  if (topLevelOnly) next.set('topLevelOnly', 'true')
+  else next.delete('topLevelOnly')
   return next.toString()
 }

@@ -3,14 +3,15 @@
 import * as React from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import type { SortingState } from '@tanstack/react-table'
-import { RotateCw, Smile, Meh, Frown, Clock, ArrowUpDown, ChevronDown, CheckCircle2, Gauge, TriangleAlert } from 'lucide-react'
+import type { ExpandedState, OnChangeFn, SortingState } from '@tanstack/react-table'
+import { RotateCw, Smile, Meh, Frown, Clock, ArrowUpDown, ChevronDown, CheckCircle2, Gauge, TriangleAlert, GitBranch, CornerDownRight } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { agentAvatarIcon } from '../../components/agentChips'
 import { useAgentIconMap } from '../../components/useAgentIcons'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { Tag } from '@open-mercato/ui/primitives/tag'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
@@ -20,6 +21,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primit
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
@@ -36,7 +38,13 @@ import {
   type ServerSort,
 } from '../../components/serverSort'
 import { normalizeRunIdPrefix } from '../../data/validators'
-import { buildTracesIncludeReviewedQuery, readTracesUrlFilters, type TracesFacetKey, type TracesSourceKey } from '../../components/tracesUrlFilters'
+import {
+  buildTracesIncludeReviewedQuery,
+  buildTracesTopLevelOnlyQuery,
+  readTracesUrlFilters,
+  type TracesFacetKey,
+  type TracesSourceKey,
+} from '../../components/tracesUrlFilters'
 import { REVIEW_DISPOSITION_VARIANT } from '../../components/trace/ReviewAcknowledgementDialog'
 import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 import { reasoningOutputRelation, resolveRunReasoningTokens } from '../../lib/trace/runReasoningTokens'
@@ -139,6 +147,10 @@ export default function AgentTracesPage() {
   const [facet, setFacet] = React.useState<FacetKey>(urlFilters.facet ?? 'all')
   const [sourceFilter, setSourceFilter] = React.useState<TracesSourceKey>(urlFilters.source ?? 'all')
   const includeReviewed = urlFilters.includeReviewed ?? false
+  const topLevelOnly = urlFilters.topLevelOnly ?? false
+  const [expanded, setExpanded] = React.useState<ExpandedState>({})
+  const [childrenByParentId, setChildrenByParentId] = React.useState<Record<string, RunView[]>>({})
+  const loadingParentIdsRef = React.useRef<Set<string>>(new Set())
   const [search, setSearch] = React.useState('')
   // Debounced run-id prefix pushed down to the server (full-history search).
   const [idPrefix, setIdPrefix] = React.useState<string | null>(null)
@@ -154,6 +166,10 @@ export default function AgentTracesPage() {
   }, [urlFilters.source])
   const handleIncludeReviewedChange = React.useCallback((next: boolean) => {
     const query = buildTracesIncludeReviewedQuery(searchParams, next)
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
+  }, [router, pathname, searchParams])
+  const handleTopLevelOnlyChange = React.useCallback((next: boolean) => {
+    const query = buildTracesTopLevelOnlyQuery(searchParams, next)
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
   }, [router, pathname, searchParams])
   // One canonical sort state — the toolbar Select and the column headers both
@@ -180,6 +196,9 @@ export default function AgentTracesPage() {
     lastScopeVersionRef.current = scopeVersion
     if (scopeChanged) {
       setRuns([])
+      setExpanded({})
+      setChildrenByParentId({})
+      loadingParentIdsRef.current.clear()
       setTotal(0)
       setTotalIsCapped(false)
       setCounts({ all: 0, errors: 0, needsReview: 0, notApplicable: 0 })
@@ -196,10 +215,14 @@ export default function AgentTracesPage() {
     async function load() {
       setIsLoading(true)
       setError(null)
+      setExpanded({})
+      setChildrenByParentId({})
+      loadingParentIdsRef.current.clear()
       const scoped: Record<string, string> = { window }
       if (sourceFilter !== 'all') scoped.source = sourceFilter
       if (agentFilter) scoped.agentId = agentFilter
       if (idPrefix) scoped.idPrefix = idPrefix
+      if (topLevelOnly) scoped.topLevelOnly = 'true'
       const isReviewQueueFacet = facet === 'needs-review' || facet === 'not-applicable'
       const listParams = new URLSearchParams({
         ...scoped,
@@ -280,7 +303,7 @@ export default function AgentTracesPage() {
     }
     void load()
     return () => { cancelled = true }
-  }, [t, window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, page, pageSize, reloadToken, scopeVersion])
+  }, [t, window, facet, sourceFilter, includeReviewed, topLevelOnly, agentFilter, idPrefix, sort, page, pageSize, reloadToken, scopeVersion])
 
   // Live refresh: run completions, trace ingests, and review acknowledgements
   // refetch the current page (DOM Event Bridge, org-scoped server-side),
@@ -297,14 +320,99 @@ export default function AgentTracesPage() {
     coalescedReload()
   })
 
+  const loadChildrenForParent = React.useCallback(async (parentId: string) => {
+    if (childrenByParentId[parentId] || loadingParentIdsRef.current.has(parentId)) return
+    loadingParentIdsRef.current.add(parentId)
+    try {
+      const params = new URLSearchParams({
+        parentRunId: parentId,
+        page: '1',
+        pageSize: '100',
+        sortField: 'createdAt',
+        sortDir: 'asc',
+      })
+      const call = await apiCall<RunsResponse>(`/api/agent_orchestrator/runs?${params.toString()}`, undefined, {
+        fallback: { items: [], total: 0 },
+      })
+      if (!call.ok) {
+        flash(t('agent_orchestrator.traces.hierarchy.childrenError', 'Could not load sub-agent runs.'), 'error')
+        setExpanded((current) => {
+          if (current === true) return current
+          const next = { ...current }
+          delete next[parentId]
+          return next
+        })
+        return
+      }
+      const items = Array.isArray(call.result?.items) ? call.result!.items : []
+      const mapped = items
+        .map((item) => mapRun(item as Record<string, unknown>))
+        .filter((row): row is RunView => !!row)
+      setChildrenByParentId((current) => ({ ...current, [parentId]: mapped }))
+    } finally {
+      loadingParentIdsRef.current.delete(parentId)
+    }
+  }, [childrenByParentId, t])
+
+  const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>((updater) => {
+    setExpanded((previous) => {
+      const next = typeof updater === 'function' ? updater(previous) : updater
+      const prevMap = previous === true ? {} : previous
+      if (next === true) {
+        for (const run of runs) {
+          if ((run.childRunCount ?? 0) > 0) void loadChildrenForParent(run.id)
+        }
+      } else {
+        for (const [rowId, isOpen] of Object.entries(next)) {
+          if (isOpen && !prevMap[rowId]) {
+            void loadChildrenForParent(rowId)
+          }
+        }
+      }
+      return next
+    })
+  }, [loadChildrenForParent, runs])
+
   // Page-scoped quick filter (server rows for the current page only).
-  const pagedRows = React.useMemo(
-    () => (search.trim() ? runs.filter((run) => matchesSearch(run, search)) : runs),
-    [runs, search],
+  // When a parent row is expanded in "All runs" mode and its child also appears
+  // on the same page, hide the duplicate top-level child so it nests cleanly.
+  const pagedRows = React.useMemo(() => {
+    const filtered = search.trim() ? runs.filter((run) => matchesSearch(run, search)) : runs
+    const expandedParentIds = new Set<string>()
+    if (expanded === true) {
+      for (const run of filtered) {
+        if ((run.childRunCount ?? 0) > 0) expandedParentIds.add(run.id)
+      }
+    } else {
+      for (const [id, isOpen] of Object.entries(expanded)) {
+        if (isOpen) expandedParentIds.add(id)
+      }
+    }
+    if (expandedParentIds.size === 0) return filtered
+    const nestedChildIds = new Set<string>()
+    for (const parentId of expandedParentIds) {
+      for (const child of childrenByParentId[parentId] ?? []) {
+        nestedChildIds.add(child.id)
+      }
+    }
+    if (nestedChildIds.size === 0) return filtered
+    return filtered.filter((run) => !(run.parentRunId && expandedParentIds.has(run.parentRunId) && nestedChildIds.has(run.id)))
+  }, [runs, search, expanded, childrenByParentId])
+  const hasExpandableParents = React.useMemo(
+    () => pagedRows.some((run) => (run.childRunCount ?? 0) > 0),
+    [pagedRows],
+  )
+  const getSubRows = React.useCallback(
+    (row: RunView) => childrenByParentId[row.id],
+    [childrenByParentId],
+  )
+  const isRowExpandable = React.useCallback(
+    (row: RunView) => (row.childRunCount ?? 0) > 0,
+    [],
   )
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
-  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, scopeVersion])
+  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, includeReviewed, topLevelOnly, agentFilter, idPrefix, sort, scopeVersion])
 
   // Toolbar Select ↔ header sort sync: derive the Select value from the
   // canonical sort; header-only sorts (e.g. status) show the custom placeholder.
@@ -334,12 +442,32 @@ export default function AgentTracesPage() {
       cell: ({ row }) => {
         const info = agentIcons.get(row.original.agentId)
         const label = agentLabels.get(row.original.agentId)
+        const childCount = row.original.childRunCount ?? 0
+        const isChildRun = Boolean(row.original.parentRunId)
         return (
           <div className="flex min-w-0 items-center gap-2.5">
             <Avatar label={label ?? row.original.agentId} size="sm" variant="monochrome" icon={agentAvatarIcon(info?.icon ?? null, info?.resultKind)} />
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="truncate text-sm font-medium text-foreground" data-testid="trace-row-agent-label">{label ?? row.original.agentId}</span>
+                {childCount > 0 ? (
+                  <span className="shrink-0" data-testid="trace-row-child-count-badge">
+                    <Tag variant="brand" className="gap-1">
+                      <GitBranch className="size-3" aria-hidden="true" />
+                      {childCount === 1
+                        ? t('agent_orchestrator.traces.badge.subAgentCountOne', '1 sub-agent')
+                        : t('agent_orchestrator.traces.badge.subAgentCount', '{count} sub-agents', { count: childCount })}
+                    </Tag>
+                  </span>
+                ) : null}
+                {isChildRun ? (
+                  <span className="shrink-0" data-testid="trace-row-subagent-badge">
+                    <Tag variant="neutral" className="gap-1">
+                      <CornerDownRight className="size-3" aria-hidden="true" />
+                      {t('agent_orchestrator.traces.badge.subAgent', 'Sub-agent')}
+                    </Tag>
+                  </span>
+                ) : null}
                 {row.original.source === 'eval' ? (
                   <span className="shrink-0" data-testid="trace-row-eval-badge">
                     <StatusBadge variant="info">{t('agent_orchestrator.traces.badge.eval')}</StatusBadge>
@@ -484,7 +612,7 @@ export default function AgentTracesPage() {
 
   // Empty only when the whole window is empty (not just a filtered facet/source/page
   // or an active run-id search — those get the table's own empty state).
-  const showEmpty = !isLoading && !error && counts.all === 0 && facet === 'all' && sourceFilter === 'all' && !agentFilter && !idPrefix
+  const showEmpty = !isLoading && !error && counts.all === 0 && facet === 'all' && sourceFilter === 'all' && !topLevelOnly && !agentFilter && !idPrefix
 
   return (
     <Page>
@@ -573,6 +701,8 @@ export default function AgentTracesPage() {
               onFacetChange={setFacet}
               includeReviewed={includeReviewed}
               onIncludeReviewedChange={handleIncludeReviewedChange}
+              topLevelOnly={topLevelOnly}
+              onTopLevelOnlyChange={handleTopLevelOnlyChange}
             />
 
             <DataTable<RunView>
@@ -584,6 +714,14 @@ export default function AgentTracesPage() {
               onSortingChange={handleSortingChange}
               columnChooser={{ auto: true }}
               onRowClick={(row) => router.push(`/backend/traces/${row.id}`)}
+              {...(hasExpandableParents
+                ? {
+                    getSubRows,
+                    expandable: isRowExpandable,
+                    expanded,
+                    onExpandedChange: handleExpandedChange,
+                  }
+                : {})}
               pagination={{
                 page,
                 pageSize,
@@ -670,6 +808,8 @@ function FacetTabs({
   onFacetChange,
   includeReviewed,
   onIncludeReviewedChange,
+  topLevelOnly,
+  onTopLevelOnlyChange,
 }: {
   facet: FacetKey
   counts: { errors: number; needsReview: number; notApplicable: number }
@@ -677,6 +817,8 @@ function FacetTabs({
   onFacetChange: (facet: FacetKey) => void
   includeReviewed: boolean
   onIncludeReviewedChange: (next: boolean) => void
+  topLevelOnly: boolean
+  onTopLevelOnlyChange: (next: boolean) => void
 }) {
   const t = useT()
   const showReviewedToggle = facet === 'needs-review' || facet === 'not-applicable'
@@ -716,8 +858,15 @@ function FacetTabs({
           )
         })}
       </div>
-      {showReviewedToggle ? (
-        <div className="py-1.5">
+      <div className="flex flex-wrap items-center gap-4 py-1.5">
+        <SwitchField
+          checked={topLevelOnly}
+          onCheckedChange={onTopLevelOnlyChange}
+          label={t('agent_orchestrator.traces.filter.topLevelOnly', 'Top-level only')}
+          flip
+          data-testid="traces-top-level-only-toggle"
+        />
+        {showReviewedToggle ? (
           <SwitchField
             checked={includeReviewed}
             onCheckedChange={onIncludeReviewedChange}
@@ -725,8 +874,8 @@ function FacetTabs({
             flip
             data-testid="traces-include-reviewed-toggle"
           />
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </div>
   )
 }
