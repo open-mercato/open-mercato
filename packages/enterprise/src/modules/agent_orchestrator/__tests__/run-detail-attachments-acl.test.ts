@@ -91,13 +91,19 @@ const SAMPLE_ATTACHMENTS = [
 function setupRunDetailMocks(opts: {
   auth?: Record<string, unknown>
   runInputAttachments?: unknown
+  spans?: unknown[]
   viewerAcl?: { features: string[]; isSuperAdmin: boolean }
   describeManyAuthorized?: jest.Mock | null
   attachmentServiceThrows?: boolean
 }) {
   const emFork = {
     fork: jest.fn(),
-    find: jest.fn().mockResolvedValue([]),
+    find: jest.fn().mockImplementation(async (entity) => {
+      if (entity?.name === 'AgentSpan' && Array.isArray(opts.spans)) {
+        return opts.spans
+      }
+      return []
+    }),
   }
   emFork.fork.mockReturnValue(emFork)
 
@@ -236,6 +242,43 @@ describe('GET /api/agent_orchestrator/runs/[id] viewer-gated inputAttachments', 
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.run.inputAttachments).toBeNull()
+  })
+
+  it('filters om.input.attachments.digests on spans against viewer-authorized attachments', async () => {
+    const llmSpan = {
+      id: 'span-1',
+      kind: 'llm',
+      attributes: {
+        'om.input.attachments.count': 2,
+        'om.input.attachments.digests': ['a'.repeat(64), 'b'.repeat(64)],
+      },
+    }
+
+    // Viewer authorized for ATT_ALLOWED only: keeps 'a' digest, omits 'b' digest
+    const describePartial = jest.fn().mockResolvedValue([{ id: ATT_ALLOWED }])
+    setupRunDetailMocks({ describeManyAuthorized: describePartial, spans: [llmSpan] })
+    const partialRes = await getRunDetail(new Request(`http://localhost/api/agent_orchestrator/runs/${RUN_ID}`), {
+      params: Promise.resolve({ id: RUN_ID }),
+    })
+    expect(partialRes.status).toBe(200)
+    const partialBody = await partialRes.json()
+    expect(partialBody.spans[0].attributes['om.input.attachments.digests']).toEqual(['a'.repeat(64)])
+
+    // Viewer lacking attachments.view: omits om.input.attachments.digests completely
+    setupRunDetailMocks({
+      viewerAcl: { features: ['agent_orchestrator.trace.view'], isSuperAdmin: false },
+      describeManyAuthorized: jest.fn(),
+      spans: [llmSpan],
+    })
+    const deniedRes = await getRunDetail(new Request(`http://localhost/api/agent_orchestrator/runs/${RUN_ID}`), {
+      params: Promise.resolve({ id: RUN_ID }),
+    })
+    expect(deniedRes.status).toBe(200)
+    const deniedBody = await deniedRes.json()
+    expect(deniedBody.run.inputAttachments).toEqual([])
+    expect(deniedBody.spans[0].attributes['om.input.attachments.digests']).toBeUndefined()
+    expect(JSON.stringify(deniedBody)).not.toContain('a'.repeat(64))
+    expect(JSON.stringify(deniedBody)).not.toContain('b'.repeat(64))
   })
 })
 

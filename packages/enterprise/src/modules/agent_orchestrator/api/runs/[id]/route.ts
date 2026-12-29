@@ -12,6 +12,7 @@ import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentRun, AgentRunReview, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, AgentContextBundle, AgentGuardrailCheck, AgentProposal, type PersistedRunInputAttachment } from '../../../data/entities'
 import { resolveRunOtelLink } from '../../../lib/trace/otel/traceLink'
+import { OM_LLM_ATTRIBUTES } from '../../../lib/trace/genAiAttributes'
 import { buildIntegritySummary } from '../../../lib/guardrails/integrity/summary'
 import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../lib/identity/userDisplayNames'
 import { loadInvokerAcl } from '../../../lib/access/agentInvokeAccess'
@@ -138,6 +139,42 @@ async function filterRunInputAttachmentsForViewer(params: {
   }
 }
 
+function filterSpanAttachmentDigestsForViewer(
+  spans: AgentSpan[],
+  runInputAttachments: PersistedRunInputAttachment[] | null | undefined,
+  filteredInputAttachments: PersistedRunInputAttachment[] | null,
+): AgentSpan[] {
+  if (!Array.isArray(runInputAttachments)) {
+    return spans
+  }
+  const allowedDigests = new Set(
+    (filteredInputAttachments ?? [])
+      .map((entry) => entry.sha256)
+      .filter((digest): digest is string => typeof digest === 'string' && digest.length > 0),
+  )
+  const digestsKey = OM_LLM_ATTRIBUTES.inputAttachmentsDigests
+  return spans.map((span) => {
+    const attrs = span.attributes
+    if (!attrs || typeof attrs !== 'object' || !(digestsKey in attrs)) {
+      return span
+    }
+    const rawDigests = (attrs as Record<string, unknown>)[digestsKey]
+    if (!Array.isArray(rawDigests)) {
+      return span
+    }
+    const allowed = rawDigests.filter(
+      (digest): digest is string => typeof digest === 'string' && allowedDigests.has(digest),
+    )
+    const nextAttrs: Record<string, unknown> = { ...(attrs as Record<string, unknown>) }
+    if (allowed.length > 0) {
+      nextAttrs[digestsKey] = allowed
+    } else {
+      delete nextAttrs[digestsKey]
+    }
+    return { ...span, attributes: nextAttrs } as AgentSpan
+  })
+}
+
 export async function GET(req: Request, ctx: RouteContext) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.tenantId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -221,6 +258,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     auth,
     run,
   })
+  const filteredSpans = filterSpanAttachmentDigestsForViewer(spans, run.inputAttachments, filteredInputAttachments)
   const serializedRun = {
     ...run,
     inputAttachments: filteredInputAttachments,
@@ -228,7 +266,7 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   return NextResponse.json({
     run: serializedRun,
-    spans,
+    spans: filteredSpans,
     toolCalls,
     evalResults,
     contextBundle: contextBundles[0] ?? null,

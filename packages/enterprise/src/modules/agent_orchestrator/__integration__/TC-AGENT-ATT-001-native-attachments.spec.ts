@@ -847,14 +847,13 @@ test.describe('TC-AGENT-ATT-001 Tier 3: live-LLM-provider-gated multimodal deliv
       expect(evalCaseId).toBeTruthy()
       if (evalCaseId) {
         createdEvalCaseIds.push(evalCaseId)
-        const storedInput = await withClient(async (client) => {
-          const res = await client.query<{ input: Record<string, unknown> }>(
-            'select input from agent_eval_cases where id = $1',
-            [evalCaseId],
-          )
-          return res.rows[0]?.input ?? null
+        // `agent_eval_cases.input` is encrypted at rest; read through the authorized detail API to verify decrypted `__files`.
+        const evalDetailRes = await apiRequest(request, 'GET', `/api/agent_orchestrator/eval-cases/${evalCaseId}`, {
+          token: adminToken,
         })
-        expect((storedInput?.__files as { attachments?: unknown[] } | undefined)?.attachments).toHaveLength(3)
+        expect(evalDetailRes.status()).toBe(200)
+        const evalDetail = await readJsonSafe<{ input?: { __files?: { attachments?: unknown[] } } }>(evalDetailRes)
+        expect(evalDetail?.input?.__files?.attachments).toHaveLength(3)
       }
 
       // Rerun succeeds while attachments exist
