@@ -3,7 +3,7 @@ import { ATTACHMENT_STORAGE_ERROR_DESCRIPTION, attachmentStorageErrorResponse, a
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -19,7 +19,9 @@ import {
   AgentRunTimeoutError,
 } from '../../../../lib/runtime/errors'
 import {
+  AGENT_DEFINITION_STALE_CODE,
   isAgentCallSettingsUnsupportedError,
+  isAgentDefinitionStaleError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
   isAgentRuntimeUnsupportedError,
@@ -28,6 +30,7 @@ import {
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from '../../../../lib/runtime/admission'
 import { withRerunOf } from '../../../../lib/runtime/rerunContext'
 import {
+  agentDefinitionStaleErrorSchema,
   callSettingsUnsupportedErrorSchema,
   parseAgentRunRequest,
   runtimeOverrideDisabledErrorSchema,
@@ -64,10 +67,10 @@ const guardrailBlockedErrorSchema = errorSchema.extend({
   ruleId: z.string().nullable().optional(),
 })
 
-type RouteContext = { params: Promise<{ id: string }> }
+type RouteContext = { params: Promise<{ id: string }>; auth?: AuthContext | null }
 
 export async function POST(req: Request, ctx: RouteContext) {
-  const auth = await getAuthFromRequest(req)
+  const auth = ctx.auth ?? null
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   if (!auth.tenantId || !auth.sub) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
@@ -114,6 +117,12 @@ export async function POST(req: Request, ctx: RouteContext) {
     { tenantId: auth.tenantId, organizationId },
   )
   if (!sourceRun) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
+  if (sourceRun.source === 'draft') {
+    return NextResponse.json(
+      { error: 'Draft dry-runs cannot be rerun', code: 'agent_run_draft_cannot_rerun' },
+      { status: 409 },
+    )
+  }
 
   const guardResult = await runRouteMutationGuards({
     container,
@@ -201,6 +210,16 @@ export async function POST(req: Request, ctx: RouteContext) {
         { status: 429, headers: { 'Retry-After': String(retryAfterSeconds) } },
       )
     }
+    if (isAgentDefinitionStaleError(err)) {
+      return NextResponse.json(
+        {
+          error: 'Agent definition references a removed or incompatible tool or skill',
+          code: AGENT_DEFINITION_STALE_CODE,
+          ...(err.reason ? { reason: err.reason.slice(0, 300) } : {}),
+        },
+        { status: 503 },
+      )
+    }
     throw err
   }
 
@@ -262,7 +281,11 @@ export const openApi: OpenApiRouteDoc = {
           schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema, runtimeUnsupportedErrorSchema]),
         },
         { status: 429, description: 'Agent run capacity exhausted (admission control); includes Retry-After', schema: errorSchema },
-        { status: 503, description: ATTACHMENT_STORAGE_ERROR_DESCRIPTION, schema: attachmentStorageErrorSchema },
+        {
+          status: 503,
+          description: `${ATTACHMENT_STORAGE_ERROR_DESCRIPTION}, or a UI-defined agent references a removed/forbidden tool or skill (\`code: "agent_definition_stale_reference"\`)`,
+          schema: z.union([attachmentStorageErrorSchema, agentDefinitionStaleErrorSchema]),
+        },
       ],
     },
   },

@@ -92,7 +92,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — additive runId/proposa
     })
     const { find } = await setupContainer({ result: proposal, proposalRows: [{ id: PROPOSAL_ID }] })
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.runId).toBe(RUN_ID)
@@ -124,7 +124,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — additive runId/proposa
       proposalRows: [],
     })
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     const body = await res.json()
     expect(body.runId).toBe(RUN_ID)
     expect(body.proposalId).toBeNull()
@@ -153,7 +153,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — additive runId/proposa
       ],
     })
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     const body = await res.json()
     expect(body.integrity).toEqual({
       outcome: 'repaired',
@@ -175,7 +175,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — additive runId/proposa
       },
     })
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     const body = await res.json()
     expect(body.runId).toBe(RUN_ID)
   })
@@ -187,7 +187,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — additive runId/proposa
       invokeHook: false,
     })
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     const body = await res.json()
     expect(body.runId).toBeNull()
     expect(body.proposalId).toBeNull()

@@ -112,7 +112,7 @@ async function callRun(body: unknown) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     }),
-    { params: Promise.resolve({ id: AGENT_ID }) },
+    { params: Promise.resolve({ id: AGENT_ID }), auth: { sub: USER, tenantId: TENANT, orgId: ORG } },
   )
   return { status: response.status, body: (await response.json()) as Row, runtime }
 }
@@ -135,7 +135,7 @@ async function callRerun(body?: unknown) {
   }
   const response = await rerunPost(
     new Request(`http://localhost/api/agent_orchestrator/runs/${SOURCE_RUN_ID}/rerun`, init),
-    { params: Promise.resolve({ id: SOURCE_RUN_ID }) },
+    { params: Promise.resolve({ id: SOURCE_RUN_ID }), auth: { sub: USER, tenantId: TENANT, orgId: ORG } },
   )
   return { status: response.status, body: (await response.json()) as Row, runtime }
 }

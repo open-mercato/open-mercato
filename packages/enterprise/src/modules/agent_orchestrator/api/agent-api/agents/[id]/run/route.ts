@@ -14,6 +14,7 @@ import { invokeDeniedBody, invokeDeniedErrorSchema } from '../../../../../lib/ac
 import { enforcePublicEndpointRateLimit } from '../../../../../lib/guardrails/publicEndpointRateLimit'
 import { readVerifiedAgentTokenClaims, verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
 import {
+  agentDefinitionStaleErrorSchema,
   agentRunErrorResponse,
   agentRunErrorSchema,
   agentRunSuccessResponse,
@@ -102,6 +103,15 @@ export async function POST(req: Request, ctx: RouteContext) {
   const body = await readJsonSafe(req, {})
   const parsed = parseAgentRunRequest(body)
   if (!parsed.ok) return parsed.response
+  if (parsed.lifecycle === 'draft') {
+    return NextResponse.json(
+      {
+        error: 'Draft agent runs are not allowed via agent tokens',
+        code: 'agent_definition_draft_not_allowed',
+      },
+      { status: 403 },
+    )
+  }
 
   const { claims } = verified
   const tenantId = claims.tenantId
@@ -125,6 +135,15 @@ export async function POST(req: Request, ctx: RouteContext) {
 
   const guarded = guardResult.modifiedPayload ? parseAgentRunRequest(guardResult.modifiedPayload) : parsed
   if (!guarded.ok) return guarded.response
+  if (guarded.lifecycle === 'draft') {
+    return NextResponse.json(
+      {
+        error: 'Draft agent runs are not allowed via agent tokens',
+        code: 'agent_definition_draft_not_allowed',
+      },
+      { status: 403 },
+    )
+  }
 
   const runIdObserver = createRunIdObserver()
   const runCtx: AgentRunCtx = {
@@ -219,8 +238,8 @@ export const openApi: OpenApiRouteDoc = {
         },
         {
           status: 503,
-          description: 'No usable LLM provider, or the rate limiter is unavailable',
-          schema: z.union([modelUnavailableErrorSchema, rateLimitErrorSchema]),
+          description: 'No usable LLM provider, stale UI-defined agent reference (`code: "agent_definition_stale_reference"`), or the rate limiter is unavailable',
+          schema: z.union([modelUnavailableErrorSchema, agentDefinitionStaleErrorSchema, rateLimitErrorSchema]),
         },
       ],
     },

@@ -145,7 +145,7 @@ async function viaRunRoute(auth: Record<string, unknown> = SESSION_AUTH): Promis
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ input: { question: 'q' } }),
     }),
-    { params: Promise.resolve({ id: AGENT_ID }) },
+    { params: Promise.resolve({ id: AGENT_ID }), auth: { tenantId: TENANT, orgId: ORG, ...auth } as never },
   )
   const body = (await response.json()) as Record<string, unknown>
   return { code: body.code, ctx: runtime.calls[0], status: response.status, body }
@@ -165,7 +165,7 @@ async function viaRerunRoute(auth: Record<string, unknown> = SESSION_AUTH): Prom
   mockRequestContainer(runtime, em)
   const response = await rerunPost(
     new Request(`http://localhost/api/agent_orchestrator/runs/${SOURCE_RUN_ID}/rerun`, { method: 'POST' }),
-    { params: Promise.resolve({ id: SOURCE_RUN_ID }) },
+    { params: Promise.resolve({ id: SOURCE_RUN_ID }), auth: { tenantId: TENANT, orgId: ORG, ...auth } as never },
   )
   const body = (await response.json()) as Record<string, unknown>
   return { code: body.code, ctx: runtime.calls[0], status: response.status, body }

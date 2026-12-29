@@ -84,6 +84,12 @@ const events = [
   // Attachment from a captured artifact.
   { id: 'agent_orchestrator.artifact.captured', label: 'Agent Artifact Captured', entity: 'artifact', category: 'lifecycle', clientBroadcast: true },
   { id: 'agent_orchestrator.artifact.promoted', label: 'Agent Artifact Promoted', entity: 'artifact', category: 'lifecycle', clientBroadcast: true },
+  // UI-defined agent authoring lifecycle (spec 2026-12-24-ui-defined-agents).
+  { id: 'agent_orchestrator.agent_definition.created', label: 'Agent Definition Created', entity: 'agent_definition', category: 'crud' },
+  { id: 'agent_orchestrator.agent_definition.updated', label: 'Agent Definition Updated', entity: 'agent_definition', category: 'crud' },
+  { id: 'agent_orchestrator.agent_definition.deleted', label: 'Agent Definition Deleted', entity: 'agent_definition', category: 'crud' },
+  { id: 'agent_orchestrator.agent_definition.published', label: 'Agent Definition Published', entity: 'agent_definition', category: 'lifecycle', clientBroadcast: true },
+  { id: 'agent_orchestrator.agent_definition.archived', label: 'Agent Definition Archived', entity: 'agent_definition', category: 'lifecycle', clientBroadcast: true },
 ] as const
 
 export const eventsConfig = createModuleEvents({

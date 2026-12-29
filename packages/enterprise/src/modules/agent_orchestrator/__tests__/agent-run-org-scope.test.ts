@@ -66,7 +66,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — organization scope (#3
     })
     const { run } = await setupContainer()
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT_A, orgId: ORG_STALE } })
     expect(res.status).toBe(200)
     expect(run).toHaveBeenCalledTimes(1)
     const ctxArg = run.mock.calls[0][2] as { organizationId: string }
@@ -89,7 +89,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — organization scope (#3
     })
     const { run } = await setupContainer()
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT_A, orgId: ORG_STALE } })
     expect(res.status).toBe(400)
     const body = await res.json()
     expect(String(body.error)).toMatch(/organization/i)
@@ -97,10 +97,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — organization scope (#3
   })
 
   it('returns 401 when unauthenticated', async () => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
-
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: null })
     expect(res.status).toBe(401)
   })
 })

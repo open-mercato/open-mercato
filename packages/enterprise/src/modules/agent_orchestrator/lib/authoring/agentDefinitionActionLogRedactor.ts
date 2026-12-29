@@ -1,0 +1,121 @@
+import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import type { ActionLogRedactor, ActionLogRedactorContext } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { AGENT_DEFINITION_RESOURCE_KIND, AGENTS_AUTHOR_FEATURE } from './agentDefinitionValidation'
+
+const REDACTED_PLACEHOLDER = '[REDACTED]'
+const SENSITIVE_FIELD_KEYS = new Set(['instructions', 'sampleInput', 'sample_input'])
+
+type RbacServiceLike = {
+  userHasAllFeatures: (
+    userId: string,
+    required: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)
+}
+
+function redactSensitiveKeysDeep(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === null || value === undefined || typeof value !== 'object' || value instanceof Date) {
+    return value
+  }
+  if (seen.has(value)) return REDACTED_PLACEHOLDER
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactSensitiveKeysDeep(item, seen))
+    }
+    const out: Record<string, unknown> = {}
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_FIELD_KEYS.has(key)) {
+        if (isPlainRecord(child) && ('from' in child || 'to' in child)) {
+          out[key] = {
+            ...child,
+            ...('from' in child ? { from: child.from == null ? child.from : REDACTED_PLACEHOLDER } : {}),
+            ...('to' in child ? { to: child.to == null ? child.to : REDACTED_PLACEHOLDER } : {}),
+          }
+        } else {
+          out[key] = child == null ? child : REDACTED_PLACEHOLDER
+        }
+        continue
+      }
+      out[key] = redactSensitiveKeysDeep(child, seen)
+    }
+    return out
+  } finally {
+    seen.delete(value)
+  }
+}
+
+function resolveRbacService(ctx: ActionLogRedactorContext): RbacServiceLike | null {
+  try {
+    if (
+      typeof ctx.container.hasRegistration === 'function' &&
+      !ctx.container.hasRegistration('rbacService')
+    ) {
+      return null
+    }
+    const resolved = ctx.container.resolve<RbacServiceLike>('rbacService')
+    return resolved && typeof resolved.userHasAllFeatures === 'function' ? resolved : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Redacts `instructions`, `sampleInput`, and `sample_input` from
+ * `agent_orchestrator.agent_definition` action-log entries (list responses and
+ * CSV/JSON exports) whenever the viewer lacks `agent_orchestrator.agents.author`.
+ * Fails closed when `viewerUserId`, `tenantId`, or `rbacService` is absent.
+ */
+export const agentDefinitionActionLogRedactor: ActionLogRedactor = {
+  async redact(entries: ActionLog[], ctx: ActionLogRedactorContext): Promise<ActionLog[]> {
+    const hasMatchingEntry = entries.some((entry) => entry.resourceKind === AGENT_DEFINITION_RESOURCE_KIND)
+    if (!hasMatchingEntry) return entries
+
+    const rbac = resolveRbacService(ctx)
+    const authorAccessByOrg = new Map<string, boolean>()
+
+    async function canViewSensitive(entryOrgId: string | null | undefined): Promise<boolean> {
+      if (!ctx.viewerUserId || !ctx.tenantId || !rbac) return false
+      const effectiveOrgId = entryOrgId ?? ctx.organizationId ?? null
+      const cacheKey = effectiveOrgId ?? '__null__'
+      const cached = authorAccessByOrg.get(cacheKey)
+      if (cached !== undefined) return cached
+      try {
+        const allowed = await rbac.userHasAllFeatures(
+          ctx.viewerUserId,
+          [AGENTS_AUTHOR_FEATURE],
+          { tenantId: ctx.tenantId, organizationId: effectiveOrgId },
+        )
+        authorAccessByOrg.set(cacheKey, allowed === true)
+        return allowed === true
+      } catch {
+        authorAccessByOrg.set(cacheKey, false)
+        return false
+      }
+    }
+
+    const result: ActionLog[] = []
+    for (const entry of entries) {
+      if (entry.resourceKind !== AGENT_DEFINITION_RESOURCE_KIND) {
+        result.push(entry)
+        continue
+      }
+      const allowed = await canViewSensitive(entry.organizationId)
+      if (allowed) {
+        result.push(entry)
+        continue
+      }
+      result.push({
+        ...entry,
+        snapshotBefore: redactSensitiveKeysDeep(entry.snapshotBefore) as ActionLog['snapshotBefore'],
+        snapshotAfter: redactSensitiveKeysDeep(entry.snapshotAfter) as ActionLog['snapshotAfter'],
+        changesJson: redactSensitiveKeysDeep(entry.changesJson) as ActionLog['changesJson'],
+      })
+    }
+    return result
+  },
+}
