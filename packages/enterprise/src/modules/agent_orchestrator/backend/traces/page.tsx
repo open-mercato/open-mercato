@@ -151,6 +151,7 @@ export default function AgentTracesPage() {
   const [expanded, setExpanded] = React.useState<ExpandedState>({})
   const [childrenByParentId, setChildrenByParentId] = React.useState<Record<string, RunView[]>>({})
   const loadingParentIdsRef = React.useRef<Set<string>>(new Set())
+  const hierarchyEpochRef = React.useRef(0)
   const [search, setSearch] = React.useState('')
   // Debounced run-id prefix pushed down to the server (full-history search).
   const [idPrefix, setIdPrefix] = React.useState<string | null>(null)
@@ -195,6 +196,7 @@ export default function AgentTracesPage() {
     const scopeChanged = lastScopeVersionRef.current !== scopeVersion
     lastScopeVersionRef.current = scopeVersion
     if (scopeChanged) {
+      hierarchyEpochRef.current += 1
       setRuns([])
       setExpanded({})
       setChildrenByParentId({})
@@ -213,6 +215,7 @@ export default function AgentTracesPage() {
       }
     }
     async function load() {
+      hierarchyEpochRef.current += 1
       setIsLoading(true)
       setError(null)
       setExpanded({})
@@ -322,6 +325,7 @@ export default function AgentTracesPage() {
 
   const loadChildrenForParent = React.useCallback(async (parentId: string) => {
     if (childrenByParentId[parentId] || loadingParentIdsRef.current.has(parentId)) return
+    const epoch = hierarchyEpochRef.current
     loadingParentIdsRef.current.add(parentId)
     try {
       const params = new URLSearchParams({
@@ -334,6 +338,7 @@ export default function AgentTracesPage() {
       const call = await apiCall<RunsResponse>(`/api/agent_orchestrator/runs?${params.toString()}`, undefined, {
         fallback: { items: [], total: 0 },
       })
+      if (hierarchyEpochRef.current !== epoch) return
       if (!call.ok) {
         flash(t('agent_orchestrator.traces.hierarchy.childrenError', 'Could not load sub-agent runs.'), 'error')
         setExpanded((current) => {
@@ -350,7 +355,9 @@ export default function AgentTracesPage() {
         .filter((row): row is RunView => !!row)
       setChildrenByParentId((current) => ({ ...current, [parentId]: mapped }))
     } finally {
-      loadingParentIdsRef.current.delete(parentId)
+      if (hierarchyEpochRef.current === epoch) {
+        loadingParentIdsRef.current.delete(parentId)
+      }
     }
   }, [childrenByParentId, t])
 

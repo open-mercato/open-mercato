@@ -1028,6 +1028,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                 />
 
                 <TraceExplorer
+                  key={run.id}
                   run={run}
                   agentLabel={agentLabel}
                   spans={detail.spans}

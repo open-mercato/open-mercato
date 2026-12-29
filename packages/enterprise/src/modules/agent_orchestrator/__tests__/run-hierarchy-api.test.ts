@@ -206,6 +206,19 @@ describe('GET /api/agent_orchestrator/runs — parent-child filters and batched 
     expect(await loadChildRunCountMap(em, { tenantId: null, organizationIds: [ORG_A] }, [PARENT_ID])).toEqual(new Map())
     expect(getKysely).not.toHaveBeenCalled()
   })
+
+  it('supports superadmin all-org scope (organizationIds: null) while still enforcing tenant_id and deleted_at is null', async () => {
+    const { getKysely, calls } = makeKyselyMock({
+      agent_runs: [{ parent_run_id: PARENT_ID, child_count: 4 }],
+    })
+    const counts = await loadChildRunCountMap({ getKysely } as never, { tenantId: TENANT_A, organizationIds: null }, [PARENT_ID])
+    expect(counts.get(PARENT_ID)).toBe(4)
+    expect(calls[0].wheres).toEqual([
+      ['tenant_id', '=', TENANT_A],
+      ['deleted_at', 'is', null],
+      ['parent_run_id', 'in', [PARENT_ID]],
+    ])
+  })
 })
 
 describe('GET /api/agent_orchestrator/runs/:id — parentRun, childRuns, workflowRuns, and tenant/org isolation', () => {
