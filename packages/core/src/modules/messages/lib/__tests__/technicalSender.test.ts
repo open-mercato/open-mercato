@@ -223,6 +223,10 @@ describe('messages access, delete, conversation-delete, and reply isolation for 
             return true
           })
         }
+        if (entity === User) {
+          const ids = (where.id as { $in?: string[] } | undefined)?.$in
+          return users.filter((u) => (!ids || ids.includes(u.id)))
+        }
         return []
       }),
       create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
