@@ -848,15 +848,17 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                             : t('agent_orchestrator.traces.detail.actionRerunTooltip', 'Re-run this agent with the same input')
                         }
                       >
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => void rerunAgent()}
-                          disabled={rerunning || run.source === 'draft'}
-                        >
-                          <RotateCcw className="size-4" />
-                          {t('agent_orchestrator.traces.detail.actionRerun')}
-                        </Button>
+                        <span className="inline-flex" tabIndex={run.source === 'draft' ? 0 : undefined}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void rerunAgent()}
+                            disabled={rerunning || run.source === 'draft'}
+                          >
+                            <RotateCcw className="size-4" />
+                            {t('agent_orchestrator.traces.detail.actionRerun')}
+                          </Button>
+                        </span>
                       </SimpleTooltip>
                       {reviewEligible && !detail.review && canManageGuardrails ? (
                         <SimpleTooltip
