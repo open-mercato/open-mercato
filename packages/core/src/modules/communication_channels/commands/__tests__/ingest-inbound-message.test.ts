@@ -935,6 +935,28 @@ describe('ingestInboundMessageCommand — per-user channel owner is the default 
     expect(createdWith(created, 'lastMessageAt')?.assignedUserId).toBeNull()
     expect(createdWith(created, 'externalThreadRef')?.assignedUserId).toBeNull()
   })
+
+  it('stores the neutral system sender and adds the assignee only as recipient on an assigned shared channel (#13992)', async () => {
+    primeLookups({
+      channelUserId: null,
+      conversation: { id: conversationId, lastMessageAt: new Date('2026-06-01T00:00:00Z') },
+      mapping: { id: 'map-1', assignedUserId: assigneeId, messageThreadId: '550e8400-e29b-41d4-a716-446655440071' },
+    })
+    const { ctx, commandBus } = makeCtx()
+
+    await ingestInboundMessageCommand.execute(discordInput() as never, ctx)
+
+    const composeInput = composeInputOf(commandBus)
+    expect(composeInput.userId).toBe('00000000-0000-0000-0000-000000000000')
+    expect(composeInput.userId).not.toBe(assigneeId)
+    expect(composeInput.recipients).toEqual([{ userId: assigneeId, type: 'to' }])
+    expect(resolveCommunicationChannelsSystemUserId).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '550e8400-e29b-41d4-a716-446655440020',
+      null,
+      { ensure: true },
+    )
+  })
 })
 describe('ingestInboundMessageCommand — HTML body normalization', () => {
   function makeCtx() {
