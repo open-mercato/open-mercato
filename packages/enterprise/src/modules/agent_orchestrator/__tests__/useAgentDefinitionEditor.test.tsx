@@ -3,6 +3,7 @@
  */
 
 import { act, renderHook, waitFor } from '@testing-library/react'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -48,6 +49,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 
 const apiCallMock = apiCall as jest.Mock
 const apiCallOrThrowMock = apiCallOrThrow as jest.Mock
+const flashMock = flash as jest.Mock
 const useBackendChromeMock = useBackendChrome as jest.Mock
 const useOrganizationScopeVersionMock = useOrganizationScopeVersion as jest.Mock
 
@@ -304,7 +306,7 @@ describe('useAgentDefinitionEditor', () => {
     expect(apiCallMock).toHaveBeenCalledTimes(4)
   })
 
-  it('clears the global record conflict banner after a successful retry save', async () => {
+  it('preserves user edits on 409 conflict, reloads only after clicking refresh, and clears the conflict banner on retry save', async () => {
     setChrome({ id: 'org-1', name: 'Acme Corp' })
     const updatedDetail: AgentDefinitionDetailDto = {
       ...DETAIL,
@@ -343,8 +345,18 @@ describe('useAgentDefinitionEditor', () => {
       await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
     })
 
-    expect(getRecordConflictForTest()).not.toBeNull()
+    const conflict = getRecordConflictForTest()
+    expect(conflict).not.toBeNull()
+    expect(detailCalls).toBe(1)
+    expect(result.current.form.label).toBe('Original Agent Label')
+    expect(result.current.form.description).toBe('First author description')
+
+    // User clicks Refresh in the conflict banner -> reloads latest server version
+    act(() => {
+      conflict?.onRefresh?.()
+    })
     await waitFor(() => expect(result.current.form.label).toBe('Second Author Label'))
+    expect(detailCalls).toBe(2)
 
     act(() => {
       result.current.updateField('description', 'First author description')
@@ -412,8 +424,14 @@ describe('useAgentDefinitionEditor', () => {
     expect(modelSettings.temperature).toBe(0.5)
   })
 
-  it('clears an active record conflict banner when a confirm action succeeds', async () => {
+  it('surfaces conflict without automatic reload on confirm 409 and clears banner when retry succeeds after refresh', async () => {
     setChrome({ id: 'org-1', name: 'Acme Corp' })
+    let detailCalls = 0
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.includes('/catalog')) return respond(CATALOG)
+      detailCalls += 1
+      return respond(DETAIL)
+    })
     apiCallOrThrowMock
       .mockRejectedValueOnce(
         new CrudHttpError(409, {
@@ -427,6 +445,7 @@ describe('useAgentDefinitionEditor', () => {
 
     const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
     await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(detailCalls).toBe(1)
 
     act(() => {
       result.current.setConfirmKind('publish')
@@ -434,7 +453,15 @@ describe('useAgentDefinitionEditor', () => {
     await act(async () => {
       await result.current.handleConfirmAction({ includeDraft: false })
     })
-    expect(getRecordConflictForTest()).not.toBeNull()
+    const conflict = getRecordConflictForTest()
+    expect(conflict).not.toBeNull()
+    expect(detailCalls).toBe(1)
+
+    act(() => {
+      conflict?.onRefresh?.()
+    })
+    await waitFor(() => expect(detailCalls).toBe(2))
+    await waitFor(() => expect(result.current.loading).toBe(false))
 
     act(() => {
       result.current.setConfirmKind('publish')
@@ -443,6 +470,85 @@ describe('useAgentDefinitionEditor', () => {
       await result.current.handleConfirmAction({ includeDraft: false })
     })
     expect(getRecordConflictForTest()).toBeNull()
+  })
+
+  it('blocks publishing when there are unsaved edits, explains to save first, and allows publishing once saved or reverted', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const savedDetail: AgentDefinitionDetailDto = {
+      ...DETAIL,
+      draft: {
+        ...DETAIL.draft!,
+        description: 'Saved description',
+        updatedAt: '2026-12-29T10:02:00.000Z',
+      },
+    }
+    let detailCalls = 0
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.includes('/catalog')) return respond(CATALOG)
+      detailCalls += 1
+      return respond(detailCalls === 1 ? DETAIL : savedDetail)
+    })
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, status: 200, result: { item: savedDetail.draft } })
+
+    const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.hasUnsavedChanges).toBe(false)
+
+    // Edit description -> dirty state blocks publish and surfaces save-first message
+    act(() => {
+      result.current.updateField('description', 'Saved description')
+    })
+    expect(result.current.hasUnsavedChanges).toBe(true)
+
+    act(() => {
+      result.current.setConfirmKind('publish')
+    })
+    expect(result.current.confirmKind).toBeNull()
+    expect(result.current.errorMessage).toBe('Save your draft changes before publishing.')
+    expect(flashMock).toHaveBeenCalledWith('Save your draft changes before publishing.', 'error')
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+
+    // Reverting back to original value clears dirty state
+    act(() => {
+      result.current.updateField('description', 'Original description')
+    })
+    expect(result.current.hasUnsavedChanges).toBe(false)
+
+    // Invalid visual field state also counts as unsaved and blocks publish
+    act(() => {
+      result.current.setVisualFieldsValid(false)
+    })
+    expect(result.current.hasUnsavedChanges).toBe(true)
+    act(() => {
+      result.current.setConfirmKind('publish')
+    })
+    expect(result.current.confirmKind).toBeNull()
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    act(() => {
+      result.current.setVisualFieldsValid(true)
+    })
+
+    // Save edited draft -> clears dirty state -> publish succeeds
+    act(() => {
+      result.current.updateField('description', 'Saved description')
+    })
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.hasUnsavedChanges).toBe(false)
+
+    act(() => {
+      result.current.setConfirmKind('publish')
+    })
+    expect(result.current.confirmKind).toBe('publish')
+    await act(async () => {
+      await result.current.handleConfirmAction({ includeDraft: false })
+    })
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith(
+      '/api/agent_orchestrator/agent-definitions/custom.demo/publish',
+      { method: 'POST' },
+    )
   })
 
   it('defers initial load until chrome finishes hydrating and does not double-load or wipe edits on delayed org hydration', async () => {

@@ -243,7 +243,8 @@ export async function loadCallerAcl(params: {
     if (
       !acl.isSuperAdmin &&
       Array.isArray(acl.organizations) &&
-      !acl.organizations.includes(params.organizationId)
+      !acl.organizations.includes(params.organizationId) &&
+      !acl.organizations.includes('__all__')
     ) {
       return { isSuperAdmin: false, features: [] }
     }

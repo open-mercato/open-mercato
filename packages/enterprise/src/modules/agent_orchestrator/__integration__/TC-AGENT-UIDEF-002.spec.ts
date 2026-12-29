@@ -181,15 +181,30 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
       })
       expect(concurrentPut.status()).toBe(200)
 
+      // 5a. Stale optimistic-lock conflict preserves user edits until Refresh is clicked, then reloads concurrent edit and retry succeeds
       await page.locator('#agent-def-description').fill('Retried author description')
       await page.getByTestId('save-draft-button').click()
       const conflictBanner = page.getByTestId('record-conflict-banner')
       await expect(conflictBanner).toBeVisible({ timeout: 15_000 })
+      await expect(page.locator('#agent-def-description')).toHaveValue('Retried author description')
+      await expect(page.locator('#agent-def-label')).toHaveValue('E2E UI Agent')
+
+      await conflictBanner.getByRole('button', { name: 'Refresh' }).click()
+      await expect(conflictBanner).toBeHidden({ timeout: 15_000 })
       await expect(page.locator('#agent-def-label')).toHaveValue('E2E UI Agent (Concurrent)', { timeout: 15_000 })
 
       await page.locator('#agent-def-description').fill('Retried author description')
-      await page.getByTestId('save-draft-button').click()
+      const [retryPutRes] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === 'PUT' &&
+            new URL(response.url()).pathname === `${BASE_PATH}/${encodeURIComponent(agentId)}`,
+        ),
+        page.getByTestId('save-draft-button').click(),
+      ])
+      expect(retryPutRes.status(), await retryPutRes.text()).toBe(200)
       await expect(conflictBanner).toBeHidden({ timeout: 15_000 })
+      await expect(page.getByTestId('unsaved-changes-badge')).toBeHidden({ timeout: 15_000 })
       const afterRetryRes = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
         token: adminToken,
       })
@@ -212,7 +227,24 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
         timeout: 15_000,
       })
 
-      // 7. Publish draft via confirm dialog
+      // 7. Unsaved changes block publishing until saved, then publish succeeds
+      await page.locator('#agent-def-description').fill('Retried author description with unsaved edit')
+      await expect(page.getByTestId('unsaved-changes-badge')).toBeVisible()
+      await expect(page.getByTestId('publish-draft-button')).toBeDisabled()
+      await page.getByTestId('publish-draft-tooltip-trigger').hover()
+      await expect(page.getByRole('tooltip')).toContainText('Save your draft changes before publishing.')
+      const [saveBeforePublishRes] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === 'PUT' &&
+            new URL(response.url()).pathname === `${BASE_PATH}/${encodeURIComponent(agentId)}`,
+        ),
+        page.getByTestId('save-draft-button').click(),
+      ])
+      expect(saveBeforePublishRes.status(), await saveBeforePublishRes.text()).toBe(200)
+      await expect(page.getByTestId('unsaved-changes-badge')).toBeHidden({ timeout: 15_000 })
+      await expect(page.getByTestId('publish-draft-button')).toBeEnabled({ timeout: 15_000 })
+
       await page.getByTestId('publish-draft-button').click()
       await expect(page.getByTestId('authoring-confirm-publish')).toBeVisible()
       await page.getByTestId('authoring-confirm-submit-publish').click()

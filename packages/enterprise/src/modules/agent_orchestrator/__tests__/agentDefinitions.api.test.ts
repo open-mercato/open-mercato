@@ -117,6 +117,7 @@ import { POST as rerunAgent } from '../api/runs/[id]/rerun/route'
 import { AGENT_REGISTRY_DI_KEY } from '../lib/sdk/agentRegistry'
 import { AgentDefinitionStaleError } from '../lib/runtime/errors'
 import { INTERNAL_AO_TOOL_IDS } from '../lib/sdk/compileAgentDefinition'
+import { loadCallerAcl } from '../lib/authoring/agentDefinitionValidation'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
@@ -866,5 +867,59 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
         instructions: [pl['agent_orchestrator.authoring.errors.instructionsRequired']],
       },
     })
+  })
+
+  it('loadCallerAcl treats __all__ in organizations as tenant-wide organization access while denying excluded organizations', async () => {
+    const OTHER_ORG = '99999999-9999-4999-8999-999999999999'
+    const granted = ['agent_orchestrator.agents.author', 'agent_orchestrator.agents.run']
+    const makeContainer = (organizations: string[] | null) =>
+      ({
+        resolve: (token: string) =>
+          token === 'rbacService'
+            ? {
+                loadAcl: jest.fn(async () => ({
+                  isSuperAdmin: false,
+                  features: granted,
+                  organizations,
+                })),
+              }
+            : null,
+      }) as never
+
+    await expect(
+      loadCallerAcl({
+        container: makeContainer(['__all__']),
+        auth: AUTH,
+        tenantId: TENANT,
+        organizationId: OTHER_ORG,
+      }),
+    ).resolves.toEqual({ isSuperAdmin: false, features: granted })
+
+    await expect(
+      loadCallerAcl({
+        container: makeContainer([ORG]),
+        auth: AUTH,
+        tenantId: TENANT,
+        organizationId: OTHER_ORG,
+      }),
+    ).resolves.toEqual({ isSuperAdmin: false, features: [] })
+
+    await expect(
+      loadCallerAcl({
+        container: makeContainer([OTHER_ORG]),
+        auth: AUTH,
+        tenantId: TENANT,
+        organizationId: OTHER_ORG,
+      }),
+    ).resolves.toEqual({ isSuperAdmin: false, features: granted })
+
+    await expect(
+      loadCallerAcl({
+        container: makeContainer(null),
+        auth: AUTH,
+        tenantId: TENANT,
+        organizationId: OTHER_ORG,
+      }),
+    ).resolves.toEqual({ isSuperAdmin: false, features: granted })
   })
 })
