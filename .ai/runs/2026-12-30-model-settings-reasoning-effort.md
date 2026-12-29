@@ -50,8 +50,8 @@ Add first-class, provider-agnostic `reasoningEffort` (`'none' | 'low' | 'medium'
 
 ### Phase 2: File-Defined Agents & UI-Defined Agent Parity
 
-- [ ] 2.1 Support validated `modelSettings` frontmatter in `AGENT.md`, file-agent loader, and CLI generator
-- [ ] 2.2 Add unit tests for `AGENT.md`, CLI generator, governance merge, and `compileAgentDefinition`
+- [x] 2.1 Support validated `modelSettings` frontmatter in `AGENT.md`, file-agent loader, and CLI generator — 60e9538a188
+- [x] 2.2 Add unit tests for `AGENT.md`, CLI generator, governance merge, and `compileAgentDefinition` — 60e9538a188
 
 ### Phase 3: Eval CLI Parity
 
