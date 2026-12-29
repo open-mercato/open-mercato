@@ -1,8 +1,12 @@
 import {
+  ANTHROPIC_REASONING_BUDGET_TOKENS,
+  ANTHROPIC_THINKING_OUTPUT_HEADROOM_TOKENS,
+  GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS,
   aiAgentCallSettingsSchema,
   aiAgentHttpCallSettingsSchema,
   mergeCallSettings,
   mergeProviderOptions,
+  resolveReasoningEffortProviderOptions,
   toSdkCallSettings,
   type AiAgentCallSettings,
 } from '../agent-call-contract'
@@ -63,6 +67,7 @@ describe('aiAgentCallSettingsSchema', () => {
       stopSequences: ['END'],
       presencePenalty: 0.1,
       frequencyPenalty: -0.1,
+      reasoningEffort: 'medium' as const,
       providerOptions: { openai: { user: 'abc' } },
     }
     expect(aiAgentCallSettingsSchema.parse(settings)).toEqual(settings)
@@ -85,6 +90,8 @@ describe('aiAgentCallSettingsSchema', () => {
     [{ seed: 1.5 }],
     [{ temperature: 'hot' }],
     [{ stopSequences: [''] }],
+    [{ reasoningEffort: 'ultra' }],
+    [{ reasoningEffort: '' }],
     [{ providerOptions: 'openai' }],
   ])('rejects invalid value %j', (value) => {
     expect(aiAgentCallSettingsSchema.safeParse(value).success).toBe(false)
@@ -159,12 +166,21 @@ describe('aiAgentHttpCallSettingsSchema', () => {
       stopSequences: ['A', 'B', 'C', 'D'],
       presencePenalty: -2,
       frequencyPenalty: 2,
+      reasoningEffort: 'high' as const,
     }
     expect(aiAgentHttpCallSettingsSchema.parse(settings)).toEqual(settings)
   })
 
+  it.each(['none', 'low', 'medium', 'high'] as const)('accepts reasoningEffort=%s over HTTP', (reasoningEffort) => {
+    expect(aiAgentHttpCallSettingsSchema.parse({ reasoningEffort })).toEqual({ reasoningEffort })
+  })
+
   it.each([
     [{ providerOptions: { openai: { user: 'abc' } } }],
+    [{ providerOptions: { openai: { reasoningEffort: 'high' } } }],
+    [{ reasoningEffort: 'minimal' }],
+    [{ reasoningEffort: 'xhigh' }],
+    [{ reasoningEffort: 'max' }],
     [{ temperature: 2.5 }],
     [{ topK: 1001 }],
     [{ maxOutputTokens: 32769 }],
@@ -176,5 +192,198 @@ describe('aiAgentHttpCallSettingsSchema', () => {
     [{ seed: 1.5 }],
   ])('rejects %j', (value) => {
     expect(aiAgentHttpCallSettingsSchema.safeParse(value).success).toBe(false)
+  })
+})
+
+describe('resolveReasoningEffortProviderOptions and toSdkCallSettings translation', () => {
+  it.each(['none', 'low', 'medium', 'high'] as const)('maps OpenAI reasoningEffort=%s', (effort) => {
+    expect(resolveReasoningEffortProviderOptions(effort, { providerId: 'openai', modelId: 'gpt-5-mini' })).toEqual({
+      openai: { reasoningEffort: effort },
+    })
+  })
+
+  it('maps Azure OpenAI reasoningEffort and preserves explicit azure providerOptions', () => {
+    expect(
+      toSdkCallSettings(
+        { reasoningEffort: 'medium' },
+        undefined,
+        { providerId: 'azure', modelId: 'gpt-5' },
+      ),
+    ).toEqual({
+      providerOptions: { openai: { reasoningEffort: 'medium' } },
+    })
+
+    expect(
+      toSdkCallSettings(
+        { reasoningEffort: 'high', providerOptions: { azure: { reasoningEffort: 'low' } } },
+        undefined,
+        { providerId: 'azure', modelId: 'gpt-5' },
+      ),
+    ).toEqual({
+      providerOptions: { azure: { reasoningEffort: 'low' } },
+    })
+  })
+
+  it('maps Anthropic none to thinking disabled across models', () => {
+    expect(
+      resolveReasoningEffortProviderOptions('none', { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' }),
+    ).toEqual({ anthropic: { thinking: { type: 'disabled' } } })
+    expect(
+      resolveReasoningEffortProviderOptions('none', { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' }),
+    ).toEqual({ anthropic: { thinking: { type: 'disabled' } } })
+  })
+
+  it.each(['low', 'medium', 'high'] as const)(
+    'maps Anthropic budget-based models for reasoningEffort=%s and keeps maxOutputTokens safely above budget',
+    (effort) => {
+      const budget = ANTHROPIC_REASONING_BUDGET_TOKENS[effort]
+      expect(
+        toSdkCallSettings(
+          { reasoningEffort: effort },
+          undefined,
+          { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
+        ),
+      ).toEqual({
+        providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: budget } } },
+      })
+
+      // Raises maxOutputTokens when below budget + headroom
+      expect(
+        toSdkCallSettings(
+          { reasoningEffort: effort, maxOutputTokens: 512 },
+          undefined,
+          { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
+        ),
+      ).toEqual({
+        maxOutputTokens: budget + ANTHROPIC_THINKING_OUTPUT_HEADROOM_TOKENS,
+        providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: budget } } },
+      })
+
+      // Preserves maxOutputTokens when already safely above budget + headroom
+      const highCap = budget + ANTHROPIC_THINKING_OUTPUT_HEADROOM_TOKENS + 2000
+      expect(
+        toSdkCallSettings(
+          { reasoningEffort: effort, maxOutputTokens: highCap },
+          undefined,
+          { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
+        ),
+      ).toEqual({
+        maxOutputTokens: highCap,
+        providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: budget } } },
+      })
+    },
+  )
+
+  it.each(['low', 'medium', 'high'] as const)(
+    'maps Anthropic adaptive models (Claude 4.6+) for reasoningEffort=%s',
+    (effort) => {
+      expect(
+        toSdkCallSettings(
+          { reasoningEffort: effort, maxOutputTokens: 512 },
+          undefined,
+          { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
+        ),
+      ).toEqual({
+        maxOutputTokens: 512,
+        providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort } },
+      })
+    },
+  )
+
+  it('maps Google Gemini 3+ to thinkingConfig.thinkingLevel and Gemini 2.5 to thinkingConfig.thinkingBudget', () => {
+    expect(
+      resolveReasoningEffortProviderOptions('none', { providerId: 'google', modelId: 'gemini-3-flash-preview' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'minimal' } } })
+    expect(
+      resolveReasoningEffortProviderOptions('high', { providerId: 'google', modelId: 'gemini-3.1-pro-preview' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'high' } } })
+
+    for (const effort of ['none', 'low', 'medium', 'high'] as const) {
+      expect(
+        resolveReasoningEffortProviderOptions(effort, { providerId: 'google', modelId: 'gemini-2.5-pro' }),
+      ).toEqual({
+        google: { thinkingConfig: { thinkingBudget: GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS[effort] } },
+      })
+    }
+  })
+
+  it('ignores unknown and local providers gracefully and strips top-level reasoningEffort', () => {
+    for (const providerId of ['ollama', 'groq', 'lm-studio', 'openrouter', 'custom-unknown', undefined]) {
+      const result = toSdkCallSettings(
+        { temperature: 0.2, reasoningEffort: 'high' },
+        undefined,
+        providerId ? { providerId, modelId: 'llama3.3' } : undefined,
+      )
+      expect(result).toEqual({ temperature: 0.2 })
+      expect('reasoningEffort' in result).toBe(false)
+      expect('providerOptions' in result).toBe(false)
+    }
+  })
+
+  it('lets explicit caller providerOptions win over derived reasoningEffort while preserving base options', () => {
+    expect(
+      toSdkCallSettings(
+        {
+          reasoningEffort: 'low',
+          providerOptions: { openai: { reasoningEffort: 'xhigh', store: false } },
+        },
+        { openai: { safetyIdentifier: 'user-hash' } },
+        { providerId: 'openai', modelId: 'gpt-5-mini' },
+      ),
+    ).toEqual({
+      providerOptions: {
+        openai: { safetyIdentifier: 'user-hash', reasoningEffort: 'xhigh', store: false },
+      },
+    })
+
+    // Explicit Anthropic thinking disabled suppresses derived effort on adaptive models
+    expect(
+      toSdkCallSettings(
+        {
+          reasoningEffort: 'high',
+          providerOptions: { anthropic: { thinking: { type: 'disabled' } } },
+        },
+        { anthropic: { metadata: { userId: 'u-1' } } },
+        { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      ),
+    ).toEqual({
+      providerOptions: {
+        anthropic: { metadata: { userId: 'u-1' }, thinking: { type: 'disabled' } },
+      },
+    })
+
+    // Explicit Anthropic thinking overrides budget guard (caller owns maxOutputTokens)
+    expect(
+      toSdkCallSettings(
+        {
+          reasoningEffort: 'high',
+          maxOutputTokens: 2048,
+          providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 1024 } } },
+        },
+        undefined,
+        { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
+      ),
+    ).toEqual({
+      maxOutputTokens: 2048,
+      providerOptions: {
+        anthropic: { thinking: { type: 'enabled', budgetTokens: 1024 } },
+      },
+    })
+
+    // Explicit Google thinkingConfig replaces derived thinkingConfig while keeping sibling keys
+    expect(
+      toSdkCallSettings(
+        {
+          reasoningEffort: 'high',
+          providerOptions: { google: { thinkingConfig: { thinkingBudget: 5000 } } },
+        },
+        undefined,
+        { providerId: 'google', modelId: 'gemini-3-flash-preview' },
+      ),
+    ).toEqual({
+      providerOptions: {
+        google: { thinkingConfig: { thinkingBudget: 5000 } },
+      },
+    })
   })
 })

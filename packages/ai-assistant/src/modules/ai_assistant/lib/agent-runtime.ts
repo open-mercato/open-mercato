@@ -2633,7 +2633,10 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   await reportPromptResolved(observe, agent.id, runPromptContext)
   const effectiveCallSettings = mergeCallSettings(agent.modelSettings, input.callSettings)
   const hasCallSettings = Object.keys(effectiveCallSettings).length > 0
-  const sdkCallSettings = toSdkCallSettings(effectiveCallSettings, resolvedModel.providerOptions)
+  const sdkCallSettings = toSdkCallSettings(effectiveCallSettings, resolvedModel.providerOptions, {
+    providerId: resolvedModel.providerId,
+    modelId: resolvedModel.modelId,
+  })
   const { providerOptions: modelProviderOptions, ...sdkCallSettingsWithoutProviderOptions } = sdkCallSettings
   const modelCallHooks = createModelCallObserverHooks(observe, {
     agentId: agent.id,
@@ -3432,6 +3435,10 @@ export async function runAiAgentObject<TSchema = unknown>(
   const { providerOptions: objectProviderOptions, ...objectCallSettings } = toSdkCallSettings(
     effectiveCallSettings,
     resolvedObjectModel.providerOptions,
+    {
+      providerId: resolvedObjectModel.providerId,
+      modelId: resolvedObjectModel.modelId,
+    },
   )
   const sdkCallSettings = {
     ...objectCallSettings,

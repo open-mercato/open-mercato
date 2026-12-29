@@ -3,12 +3,14 @@ import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream } from 'ai'
 
 let currentModel: MockLanguageModelV4
+let mockProviderId = 'test-provider'
+let mockDefaultModel = 'provider-default-model'
 
 jest.mock('@open-mercato/shared/lib/ai/llm-provider-registry', () => ({
   llmProviderRegistry: {
     resolveFirstConfigured: () => ({
-      id: 'test-provider',
-      defaultModel: 'provider-default-model',
+      id: mockProviderId,
+      defaultModel: mockDefaultModel,
       resolveApiKey: () => 'test-api-key',
       createModel: () => currentModel,
       isConfigured: () => true,
@@ -126,6 +128,8 @@ async function runObject(agent: AiAgentDefinition, callSettings?: Record<string,
 
 describe('agent runtime call settings forwarding', () => {
   beforeEach(() => {
+    mockProviderId = 'test-provider'
+    mockDefaultModel = 'provider-default-model'
     resetAgentRegistryForTests()
     toolRegistry.clear()
   })
@@ -218,10 +222,54 @@ describe('agent runtime call settings forwarding', () => {
     expect(received[0].callSettings).toEqual({ temperature: 0.3, maxOutputTokens: 64 })
     expect('callSettings' in received[1]).toBe(false)
   })
+
+  it('chat: translates reasoningEffort for openai into providerOptions without leaking top-level reasoningEffort', async () => {
+    mockProviderId = 'openai'
+    mockDefaultModel = 'gpt-5-mini'
+    const options = await runChat(makeAgent({ modelSettings: { reasoningEffort: 'high' } }))
+    expect(pickSettings(options)).toEqual({
+      providerOptions: { openai: { reasoningEffort: 'high' } },
+    })
+    expect('reasoningEffort' in options).toBe(false)
+  })
+
+  it('object: translates reasoningEffort for anthropic budget model and adjusts maxOutputTokens', async () => {
+    mockProviderId = 'anthropic'
+    mockDefaultModel = 'claude-haiku-4-5-20251001'
+    const options = await runObject(
+      makeAgent({ executionMode: 'object', modelSettings: { maxOutputTokens: 512, reasoningEffort: 'medium' } }),
+    )
+    expect(pickSettings(options)).toEqual({
+      maxOutputTokens: 5120,
+      providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 4096 } } },
+    })
+    expect('reasoningEffort' in options).toBe(false)
+  })
+
+  it('chat: translates reasoningEffort for google gemini 3 into thinkingConfig', async () => {
+    mockProviderId = 'google'
+    mockDefaultModel = 'gemini-3-flash-preview'
+    const options = await runChat(makeAgent({}), { reasoningEffort: 'low' })
+    expect(pickSettings(options)).toEqual({
+      providerOptions: { google: { thinkingConfig: { thinkingLevel: 'low' } } },
+    })
+  })
+
+  it('object: ignores reasoningEffort gracefully for unknown/local providers like ollama', async () => {
+    mockProviderId = 'ollama'
+    mockDefaultModel = 'llama3.3'
+    const options = await runObject(
+      makeAgent({ executionMode: 'object', modelSettings: { temperature: 0.1, reasoningEffort: 'high' } }),
+    )
+    expect(pickSettings(options)).toEqual({ temperature: 0.1 })
+    expect('reasoningEffort' in options).toBe(false)
+  })
 })
 
 describe('agent runtime call settings vs allowRuntimeOverride', () => {
   beforeEach(() => {
+    mockProviderId = 'test-provider'
+    mockDefaultModel = 'provider-default-model'
     resetAgentRegistryForTests()
     toolRegistry.clear()
   })
