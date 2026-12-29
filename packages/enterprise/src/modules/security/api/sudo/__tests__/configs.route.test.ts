@@ -177,3 +177,27 @@ test('list route skips organization narrowing for a superadmin', async () => {
     isSuperAdmin: true,
   })
 })
+
+test('list and item GET routes fail closed when a non-superadmin has no tenantId', async () => {
+  jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'user-1', tenantId: null, orgId: null })
+  getConfigById.mockResolvedValueOnce(null)
+
+  const listResponse = await listConfigsRoute(new Request(endpoint, { method: 'GET' }))
+  expect(listResponse.status).toBe(200)
+  expect(resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+  expect(listConfigs).toHaveBeenCalledWith({
+    tenantId: null,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds: [],
+  })
+
+  const itemResponse = await GET(new Request(`${endpoint}/${id}`, { method: 'GET' }), params)
+  expect(itemResponse.status).toBe(404)
+  expect(getConfigById).toHaveBeenCalledWith(id, {
+    tenantId: null,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds: [],
+  })
+})

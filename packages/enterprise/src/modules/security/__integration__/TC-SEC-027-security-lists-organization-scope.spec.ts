@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import {
+  apiRequestWithSelectedOrg,
   createOrganizationFixture,
   createRoleFixture,
   createUserFixture,
@@ -69,8 +70,10 @@ test('TC-SEC-027: organization-limited security admins only read policies and su
   let org2PortalRoleId: string | null = null
   let unrestrictedSecRoleId: string | null = null
   let limitedAdminUserId: string | null = null
+  let homeOrg2GrantedOrg1UserId: string | null = null
   let splitAudienceAdminUserId: string | null = null
   let portalOnlyManagerUserId: string | null = null
+  let noPermUserId: string | null = null
   let unrestrictedAdminUserId: string | null = null
   const createdPolicyIds: string[] = []
   const createdSudoConfigIds: string[] = []
@@ -127,6 +130,14 @@ test('TC-SEC-027: organization-limited security admins only read policies and su
       roles: [companionRoleName, org1SecRoleName],
     })
 
+    const homeOrg2GrantedOrg1Email = `qa-sec-14636-home2-grant1-${stamp}@example.com`
+    homeOrg2GrantedOrg1UserId = await createUserFixture(request, superadminToken, {
+      email: homeOrg2GrantedOrg1Email,
+      password,
+      organizationId: org2Id,
+      roles: [companionRoleName, org1SecRoleName],
+    })
+
     const splitAudienceEmail = `qa-sec-14636-split-${stamp}@example.com`
     splitAudienceAdminUserId = await createUserFixture(request, superadminToken, {
       email: splitAudienceEmail,
@@ -143,6 +154,14 @@ test('TC-SEC-027: organization-limited security admins only read policies and su
       roles: [companionRoleName, org1PortalRoleName],
     })
 
+    const noPermEmail = `qa-sec-14636-noperm-${stamp}@example.com`
+    noPermUserId = await createUserFixture(request, superadminToken, {
+      email: noPermEmail,
+      password,
+      organizationId: org1Id,
+      roles: [companionRoleName],
+    })
+
     const unrestrictedEmail = `qa-sec-14636-unrestricted-${stamp}@example.com`
     unrestrictedAdminUserId = await createUserFixture(request, superadminToken, {
       email: unrestrictedEmail,
@@ -152,8 +171,10 @@ test('TC-SEC-027: organization-limited security admins only read policies and su
     })
 
     const limitedSession = await loginViaApi(request, limitedEmail, password)
+    const homeOrg2GrantedOrg1Session = await loginViaApi(request, homeOrg2GrantedOrg1Email, password)
     const splitAudienceSession = await loginViaApi(request, splitAudienceEmail, password)
     const portalOnlySession = await loginViaApi(request, portalOnlyEmail, password)
+    const noPermSession = await loginViaApi(request, noPermEmail, password)
     const unrestrictedSession = await loginViaApi(request, unrestrictedEmail, password)
 
     // Ensure tenant-wide policies exist without clobbering any pre-existing tenant-wide policy.
@@ -341,6 +362,79 @@ test('TC-SEC-027: organization-limited security admins only read policies and su
     )
     expect(unrestrictedOrg2SudoDetail.status).toBe(200)
     expect(unrestrictedOrg2SudoDetail.body.id).toBe(org2SudoId)
+
+    // 5. Home org2 with security grant restricted to org1: reads follow the granted org1, never home org2.
+    const crossHomePolicies = await fetchJson<EnforcementListResponse>(request, 'GET', '/api/security/enforcement', {
+      token: homeOrg2GrantedOrg1Session.token,
+    })
+    expect(crossHomePolicies.status).toBe(200)
+    const crossHomePolicyIds = crossHomePolicies.body.items.map((item) => item.id)
+    expect(crossHomePolicyIds).toContain(tenantBackofficePolicyId)
+    expect(crossHomePolicyIds).toContain(org1BackofficePolicyId)
+    expect(crossHomePolicyIds).not.toContain(org2BackofficePolicyId)
+    expect(crossHomePolicyIds).not.toContain(org2PortalPolicyId)
+
+    const crossHomeSudoDefaultOrg = await fetchJson<{ error?: string }>(request, 'GET', '/api/security/sudo/configs', {
+      token: homeOrg2GrantedOrg1Session.token,
+    })
+    expect(crossHomeSudoDefaultOrg.status, 'sudo configs route rejects when active home org lacks security.sudo.view').toBe(403)
+
+    const crossHomeSudoListRes = await apiRequestWithSelectedOrg(request, 'GET', '/api/security/sudo/configs', {
+      token: homeOrg2GrantedOrg1Session.token,
+      selectedOrgId: org1Id,
+    })
+    expect(crossHomeSudoListRes.status()).toBe(200)
+    const crossHomeSudoBody = await readJsonSafe<SudoConfigListResponse>(crossHomeSudoListRes)
+    const crossHomeSudoIds = (crossHomeSudoBody?.items ?? []).map((item) => item.id)
+    expect(crossHomeSudoIds).toContain(tenantSudoId)
+    expect(crossHomeSudoIds).toContain(org1SudoId)
+    expect(crossHomeSudoIds).not.toContain(org2SudoId)
+
+    const crossHomeOrg2SudoDetailRes = await apiRequestWithSelectedOrg(
+      request,
+      'GET',
+      `/api/security/sudo/configs/${org2SudoId}`,
+      { token: homeOrg2GrantedOrg1Session.token, selectedOrgId: org1Id },
+    )
+    expect(crossHomeOrg2SudoDetailRes.status()).toBe(404)
+
+    // 6. Superadmin control: retains full visibility across all organizations.
+    const superadminPolicies = await fetchJson<EnforcementListResponse>(request, 'GET', '/api/security/enforcement', {
+      token: superadminToken,
+    })
+    expect(superadminPolicies.status).toBe(200)
+    const superadminPolicyIds = superadminPolicies.body.items.map((item) => item.id)
+    expect(superadminPolicyIds).toContain(org1BackofficePolicyId)
+    expect(superadminPolicyIds).toContain(org2BackofficePolicyId)
+    expect(superadminPolicyIds).toContain(org1PortalPolicyId)
+    expect(superadminPolicyIds).toContain(org2PortalPolicyId)
+
+    const superadminSudoList = await fetchJson<SudoConfigListResponse>(request, 'GET', '/api/security/sudo/configs', {
+      token: superadminToken,
+    })
+    expect(superadminSudoList.status).toBe(200)
+    const superadminSudoIds = superadminSudoList.body.items.map((item) => item.id)
+    expect(superadminSudoIds).toContain(org1SudoId)
+    expect(superadminSudoIds).toContain(org2SudoId)
+
+    // 7. Negative control: staff user without security features receives 403 on all read endpoints.
+    const noPermPolicies = await fetchJson<{ error?: string }>(request, 'GET', '/api/security/enforcement', {
+      token: noPermSession.token,
+    })
+    expect(noPermPolicies.status).toBe(403)
+
+    const noPermSudoList = await fetchJson<{ error?: string }>(request, 'GET', '/api/security/sudo/configs', {
+      token: noPermSession.token,
+    })
+    expect(noPermSudoList.status).toBe(403)
+
+    const noPermSudoDetail = await fetchJson<{ error?: string }>(
+      request,
+      'GET',
+      `/api/security/sudo/configs/${org1SudoId}`,
+      { token: noPermSession.token },
+    )
+    expect(noPermSudoDetail.status).toBe(403)
   } finally {
     for (const policyId of createdPolicyIds) {
       await apiRequest(request, 'DELETE', `/api/security/enforcement/${policyId}`, { token: superadminToken }).catch(() => undefined)
@@ -349,8 +443,10 @@ test('TC-SEC-027: organization-limited security admins only read policies and su
       await deleteSudoFixtures({ configIds: createdSudoConfigIds }).catch(() => undefined)
     }
     await deleteUserIfExists(request, superadminToken, limitedAdminUserId)
+    await deleteUserIfExists(request, superadminToken, homeOrg2GrantedOrg1UserId)
     await deleteUserIfExists(request, superadminToken, splitAudienceAdminUserId)
     await deleteUserIfExists(request, superadminToken, portalOnlyManagerUserId)
+    await deleteUserIfExists(request, superadminToken, noPermUserId)
     await deleteUserIfExists(request, superadminToken, unrestrictedAdminUserId)
     await deleteRoleIfExists(request, superadminToken, org1SecRoleId)
     await deleteRoleIfExists(request, superadminToken, org1PortalRoleId)
