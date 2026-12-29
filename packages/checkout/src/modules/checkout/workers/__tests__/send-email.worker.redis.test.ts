@@ -120,6 +120,12 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     customTextPoints: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS,
     customTextDuration: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION,
     customTextBlockDuration: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION,
+    errorRecipientPoints: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS,
+    errorRecipientDuration: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_DURATION,
+    errorRecipientBlockDuration: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_BLOCK_DURATION,
+    errorLinkPoints: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_POINTS,
+    errorLinkDuration: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_DURATION,
+    errorLinkBlockDuration: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_BLOCK_DURATION,
   }
   let proxy: Awaited<ReturnType<typeof startProxy>>
   let redis: Redis
@@ -139,6 +145,12 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS
     delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION
     delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_BLOCK_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_POINTS
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_BLOCK_DURATION
     redis = new Redis(redisUrl!, { maxRetriesPerRequest: 1 })
     await redis.ping()
     proxy = await startProxy(redisUrl!)
@@ -183,6 +195,18 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
       else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION = previousEnvironment.customTextDuration
       if (previousEnvironment.customTextBlockDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION
       else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION = previousEnvironment.customTextBlockDuration
+      if (previousEnvironment.errorRecipientPoints === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS = previousEnvironment.errorRecipientPoints
+      if (previousEnvironment.errorRecipientDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_DURATION = previousEnvironment.errorRecipientDuration
+      if (previousEnvironment.errorRecipientBlockDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_BLOCK_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_BLOCK_DURATION = previousEnvironment.errorRecipientBlockDuration
+      if (previousEnvironment.errorLinkPoints === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_POINTS
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_POINTS = previousEnvironment.errorLinkPoints
+      if (previousEnvironment.errorLinkDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_DURATION = previousEnvironment.errorLinkDuration
+      if (previousEnvironment.errorLinkBlockDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_BLOCK_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_BLOCK_DURATION = previousEnvironment.errorLinkBlockDuration
     }
   })
 

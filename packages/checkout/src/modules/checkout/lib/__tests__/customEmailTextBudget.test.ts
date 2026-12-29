@@ -1,5 +1,6 @@
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import * as rateLimitConfig from '@open-mercato/shared/lib/ratelimit/config'
+import { ERROR_CODE_SHAPE } from '@open-mercato/shared/lib/telemetry/error-code'
 import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import { RateLimiterMemory } from 'rate-limiter-flexible'
 import {
@@ -134,6 +135,12 @@ describe('checkout custom email text budget', () => {
     expect(await consumeCustomEmailTextBudget({
       resolve: () => { throw new Error('missing rateLimiterService') },
     }, scope)).toBe(true)
+    const registeredConsume = jest.fn().mockResolvedValue({ allowed: false })
+    expect(await consumeCustomEmailTextBudget(
+      containerFor({ consume: registeredConsume }),
+      scope,
+    )).toBe(true)
+    expect(registeredConsume).not.toHaveBeenCalled()
     expect(reportSpy).not.toHaveBeenCalled()
   })
 
@@ -215,6 +222,35 @@ describe('checkout custom email text budget', () => {
       expect(localStore.consume).toHaveBeenCalledTimes(1)
     } finally {
       await service.destroy()
+    }
+  })
+
+  it('fails closed on custom text and reports compliant telemetry error codes when config, resolve, or consume fails', async () => {
+    const reportErrorSpy = jest.spyOn(telemetryRuntime, 'reportTelemetryError')
+
+    process.env.RATE_LIMIT_STRATEGY = 'invalid-strategy'
+    const consumeSpy = jest.fn().mockResolvedValue({ allowed: true })
+    expect(await consumeCustomEmailTextBudget(containerFor({ consume: consumeSpy }), scope)).toBe(false)
+    expect(consumeSpy).not.toHaveBeenCalled()
+    delete process.env.RATE_LIMIT_STRATEGY
+
+    expect(await consumeCustomEmailTextBudget({
+      resolve: () => { throw new Error('missing rateLimiterService') },
+    }, scope)).toBe(false)
+
+    expect(await consumeCustomEmailTextBudget(
+      containerFor({ consume: jest.fn().mockRejectedValue(new Error('offline')) }),
+      scope,
+    )).toBe(false)
+
+    const reportedCodes = reportErrorSpy.mock.calls.map(([, ctx]) => ctx?.code)
+    expect(reportedCodes).toEqual([
+      'checkout.custom_email_text_budget_config_failed',
+      'checkout.custom_email_text_budget_resolve_failed',
+      'checkout.custom_email_text_budget_consume_failed',
+    ])
+    for (const code of reportedCodes) {
+      expect(code).toMatch(ERROR_CODE_SHAPE)
     }
   })
 

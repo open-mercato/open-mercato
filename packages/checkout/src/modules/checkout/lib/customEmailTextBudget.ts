@@ -58,6 +58,10 @@ export async function consumeCustomEmailTextBudget(
     return false
   }
 
+  if (!readRateLimitEnabled()) {
+    return true
+  }
+
   const budget = readEndpointRateLimitConfig(
     'CHECKOUT_CUSTOM_EMAIL_TEXT',
     CHECKOUT_CUSTOM_EMAIL_TEXT_BUDGET_DEFAULTS,
@@ -66,7 +70,6 @@ export async function consumeCustomEmailTextBudget(
   const resolved = resolveOptionalRateLimiter(container)
   const rateLimiter = resolved.service
   if (!rateLimiter) {
-    if (!readRateLimitEnabled()) return true
     if (resolved.error !== undefined) {
       reportTelemetryError(resolved.error, {
         module: 'checkout',
