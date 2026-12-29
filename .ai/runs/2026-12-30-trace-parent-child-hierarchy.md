@@ -58,9 +58,9 @@ Visualize parent–child sub-agent delegation trees and multi-agent workflow ins
 
 ### Phase 2: Frontend Types, i18n, Traces List & Trace Detail / Explorer UI
 
-- [ ] 2.1 Update frontend view types, URL filters, and locale files
-- [ ] 2.2 Add parent-child hierarchy badges, toggle, and expandable rows to Traces list
-- [ ] 2.3 Add parent breadcrumb, child/workflow hierarchy sections, and TraceExplorer support
+- [x] 2.1 Update frontend view types, URL filters, and locale files — 5f173c4686b
+- [x] 2.2 Add parent-child hierarchy badges, toggle, and expandable rows to Traces list — 5f173c4686b
+- [x] 2.3 Add parent breadcrumb, child/workflow hierarchy sections, and TraceExplorer support — 5f173c4686b
 
 ### Phase 3: Tests & Validation
 
