@@ -168,6 +168,7 @@ export class TokenSearchStrategy implements SearchStrategy {
   readonly priority = 10 // Lowest priority, always available as fallback
   readonly supportsIndexDocFilter = true
   readonly supportsAccessTerms = true
+  readonly supportsFieldFilter = true
 
   private readonly minMatchRatio: number
   private readonly defaultLimit: number
@@ -212,6 +213,14 @@ export class TokenSearchStrategy implements SearchStrategy {
   async search(query: string, options: SearchOptions): Promise<SearchResult[]> {
     const organizationIds = normalizeOrganizationIds(options)
     if (organizationIds && organizationIds.length === 0) return []
+    const allowedFields = options.fields !== undefined
+      ? Array.from(new Set(
+          options.fields
+            .map((value) => (typeof value === 'string' ? value.trim() : ''))
+            .filter((value) => value.length > 0),
+        ))
+      : undefined
+    if (allowedFields !== undefined && allowedFields.length === 0) return []
 
     // Dynamically import tokenization to avoid circular dependencies
     const { tokenizeQuery } = await import('@open-mercato/shared/lib/search/tokenize')
@@ -313,6 +322,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       parentSourceArms,
       limit,
       offset: options.offset,
+      ...(allowedFields !== undefined ? { fields: allowedFields } : {}),
       keyDeps: this.keyDeps,
       buildEligibilityPredicate: (projection) =>
         buildQueryIndexSearchScopePredicate(

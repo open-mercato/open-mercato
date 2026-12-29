@@ -99,6 +99,7 @@ export function createPostgresRankedService(
       options?: { bypassNegativeCache?: boolean; inCallerTx?: boolean },
     ) => Promise<number | null>
     lookupEntityTypeIds: (db: SearchTokenDbExecutor, entityTypes: Iterable<string>) => Promise<Map<string, number>>
+    lookupFieldIds: (db: SearchTokenDbExecutor, fields: Iterable<string>) => Promise<Map<string, number>>
   },
 ) {
   const searchRankedCandidates = async (
@@ -121,11 +122,21 @@ export function createPostgresRankedService(
       buildEligibilityPredicate,
       buildIndexDocPredicate,
       buildAccessPredicate,
+      fields,
     } = input
 
     if (organizationIds && organizationIds.length === 0) return []
     if (requestedEntityTypes !== undefined && requestedEntityTypes.length === 0) return []
     if (!tokens.length) return []
+
+    const normalizedFields = fields !== undefined
+      ? Array.from(new Set(
+          fields
+            .map((value) => (typeof value === 'string' ? value.trim() : ''))
+            .filter((value) => value.length > 0),
+        ))
+      : undefined
+    if (normalizedFields !== undefined && normalizedFields.length === 0) return []
 
     const validatedParentArms = parentSourceArms.map((arm) => ({
       profileEntityId: arm.profileEntityId,
@@ -173,6 +184,9 @@ export function createPostgresRankedService(
           if (blockedEntityTypes.length) {
             directPredicates.push(sql<boolean>`not (st.entity_type = any(${sql.val(Array.from(blockedEntityTypes))}::text[]))`)
           }
+          if (normalizedFields !== undefined) {
+            directPredicates.push(sql<boolean>`st.field = any(${sql.val(normalizedFields)}::text[])`)
+          }
           legacyArms.push(sql`
             select
               st.entity_type as entity_type,
@@ -195,6 +209,9 @@ export function createPostgresRankedService(
             if (organizationIds) {
               parentPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
               parentPredicates.push(sql<boolean>`p.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
+            }
+            if (normalizedFields !== undefined) {
+              parentPredicates.push(sql<boolean>`st.field = any(${sql.val(normalizedFields)}::text[])`)
             }
             legacyArms.push(sql`
               select
@@ -307,6 +324,10 @@ export function createPostgresRankedService(
           scopedPostings = scopedPostings.where('entity_type', 'not in', Array.from(excludedEntityTypes))
         }
 
+        if (normalizedFields !== undefined) {
+          scopedPostings = scopedPostings.where('field', 'in', normalizedFields)
+        }
+
         if (buildIndexDocPredicate) {
           scopedPostings = scopedPostings.where(buildIndexDocPredicate(directProjection))
         }
@@ -335,6 +356,18 @@ export function createPostgresRankedService(
 
         return await queryBuilder.execute() as TokenMatchRow[]
       }
+
+      let allowedFieldIds: number[] | null = null
+      if (normalizedFields !== undefined) {
+        const fieldMap = await deps.lookupFieldIds(db, normalizedFields)
+        allowedFieldIds = Array.from(new Set(fieldMap.values()))
+        if (allowedFieldIds.length === 0) return []
+      }
+      const compactFieldPredicate = allowedFieldIds !== null
+        ? (allowedFieldIds.length === 1
+            ? sql<boolean>`st.field = ${allowedFieldIds[0]}::integer`
+            : sql<boolean>`st.field = any(${sql.val(allowedFieldIds)}::integer[])`)
+        : null
 
       const namesToLookup = new Set<string>([
         ...excludedEntityTypes,
@@ -385,6 +418,9 @@ export function createPostgresRankedService(
             if (organizationIds) {
               directPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
             }
+            if (compactFieldPredicate) {
+              directPredicates.push(compactFieldPredicate)
+            }
             if (requestedTenantTypeIds !== null) {
               directPredicates.push(sql<boolean>`st.entity_type = any(${sql.val(requestedTenantTypeIds)}::smallint[])`)
             } else {
@@ -424,6 +460,9 @@ export function createPostgresRankedService(
               parentPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
               parentPredicates.push(sql<boolean>`p.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
             }
+            if (compactFieldPredicate) {
+              parentPredicates.push(compactFieldPredicate)
+            }
             arms.push(sql`
               select
                 ${arm.profileEntityId}::text as entity_type,
@@ -460,6 +499,9 @@ export function createPostgresRankedService(
           ]
           if (organizationIds) {
             globalPredicates.push(sql<boolean>`st.organization_id is null`)
+          }
+          if (compactFieldPredicate) {
+            globalPredicates.push(compactFieldPredicate)
           }
           arms.push(sql`
             select
