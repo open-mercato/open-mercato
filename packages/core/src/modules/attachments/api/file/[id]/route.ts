@@ -26,6 +26,8 @@ import { StorageDriverFactory } from '../../../lib/drivers';
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope';
 import { createLogger } from '@open-mercato/shared/lib/logger';
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime';
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory';
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../../lib/audit';
 
 const logger = createLogger('attachments').child({ component: 'file' });
 
@@ -180,6 +182,20 @@ async function readAttachmentFile(
   if (attachment.fileSize > 0) {
     headers["Content-Length"] = String(attachment.fileSize);
   }
+
+  await logCrudAccess({
+    container,
+    auth: scopedAuth,
+    request: req,
+    items: [attachment],
+    idField: 'id',
+    resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
+    organizationId: attachment.organizationId ?? scopedAuth?.orgId ?? null,
+    tenantId: attachment.tenantId ?? scopedAuth?.tenantId ?? null,
+    query: { id: attachment.id, download: forceDownload ? '1' : undefined },
+    accessType: 'read:item',
+    fields: ['id', 'fileName', 'mimeType', 'fileSize', 'partitionCode', 'entityId', 'recordId'],
+  });
 
   const responseBody = new Uint8Array(buffer);
 
