@@ -476,7 +476,7 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
     }
   })
 
-  test('hides Undo button in Audit Logs UI when functional role is removed while employee audit access remains', async ({ page, request }) => {
+  test('keeps Undo button visible in Audit Logs UI and shows translated 403 refusal when functional role is removed while employee audit access remains', async ({ page, request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
     const tenantId = expectId(adminScope.tenantId, 'tenantId')
@@ -670,7 +670,7 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
     }
   })
 
-  test('shows Undo and Redo in the Version History panel only while the write feature is held', async ({ page, request }) => {
+  test('keeps Undo and Redo visible in the Version History panel and shows translated 403 refusals when the write feature is revoked', async ({ page, request }) => {
     test.slow()
     const superadminToken = await getAuthToken(request, 'superadmin')
     const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
@@ -741,8 +741,35 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
       await setRoleAclFeatures(request, superadminToken, { roleId, features: viewFeatures, organizations: [orgId] })
 
       const withoutPermission = await openHistoryPanel()
-      await expect(withoutPermission.undo).toHaveCount(0)
-      await expect(withoutPermission.redo).toHaveCount(0)
+      await expect(withoutPermission.undo).toBeVisible()
+      await expect(withoutPermission.redo).toBeVisible()
+
+      const undoResponsePromise = page.waitForResponse((res) =>
+        res.url().includes('/api/audit_logs/audit-logs/actions/undo') && res.request().method() === 'POST',
+      )
+      await withoutPermission.undo.click()
+      const undoResponse = await undoResponsePromise
+      expect(undoResponse.status()).toBe(403)
+      await expect(page.getByText("You don't have permission to undo this change.")).toBeVisible({ timeout: 10000 })
+
+      const redoResponsePromise = page.waitForResponse((res) =>
+        res.url().includes('/api/audit_logs/audit-logs/actions/redo') && res.request().method() === 'POST',
+      )
+      await withoutPermission.redo.click()
+      const redoResponse = await redoResponsePromise
+      expect(redoResponse.status()).toBe(403)
+      await expect(page.getByText("You don't have permission to redo this change.")).toBeVisible({ timeout: 10000 })
+
+      // Verify company remains intact with its pre-rename display name
+      const checkRes = await apiRequestWithSelectedOrg(request, 'GET', `/api/customers/companies?ids=${encodeURIComponent(companyId)}`, {
+        token: superadminToken,
+        selectedOrgId: orgId,
+      })
+      expect(checkRes.status()).toBe(200)
+      const checkBody = await readJsonSafe<{ items?: Array<{ id?: string; display_name?: string; displayName?: string }> }>(checkRes)
+      const companyItem = checkBody?.items?.find((item) => item.id === companyId)
+      expect(companyItem).toBeDefined()
+      expect(companyItem?.display_name ?? companyItem?.displayName).toBe(companyName)
     } finally {
       if (companyId && orgId) {
         await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${encodeURIComponent(companyId)}`, {
