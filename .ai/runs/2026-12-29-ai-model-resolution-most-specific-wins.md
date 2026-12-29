@@ -30,7 +30,6 @@ Change AI model resolution precedence in `@open-mercato/ai-assistant` to follow 
 
 ### Non-goals
 - Do NOT modify PR #14748 files in `packages/enterprise/src/modules/agent_orchestrator/components/authoring/` or any `packages/enterprise/` files.
-- Do NOT change `AiAgentRuntimeOverrideRepository.getDefault()` org-scoping semantics (exact match on `organizationId: ctx.organizationId ?? null`, no fallback from `orgId` to `null`); document this clearly in the PR summary.
 - Do NOT modify `enforceAllowlist` / `AiTenantModelAllowlistRepository` policy enforcement.
 
 ## Risks
@@ -80,3 +79,4 @@ PR: #14757
 - [x] 3.2 Update and expand agent-runtime, settings, and agent-models route tests — 4c56eafed71
 - [x] 3.3 Run scoped validation checks for @open-mercato/ai-assistant and i18n — 4c56eafed71
 - [x] Post-review fix: normalize slash-qualified agent default provider in allowlist fallback — ca8283816c5
+- [x] Additional scope: org -> tenant fallback in `AiAgentRuntimeOverrideRepository.getDefault()` + tests — e5339394be9
