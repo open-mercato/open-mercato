@@ -322,8 +322,8 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
         const organizations = Array.isArray((acl as { organizationsJson?: string[] | null }).organizationsJson)
           ? (acl as { organizationsJson?: string[] | null }).organizationsJson as string[]
           : null
-        // An empty list means "inherit the key's own binding"; with no binding that is tenant-wide.
-        return !organizations || organizations.length === 0 || organizations.includes('__all__')
+        // An empty allowlist is deny-all; only null or '__all__' is unrestricted.
+        return !organizations || organizations.includes('__all__')
       })
     }
 

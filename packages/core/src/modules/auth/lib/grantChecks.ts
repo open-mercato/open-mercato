@@ -65,10 +65,9 @@ type FeatureGrantCheckInput = GrantCheckContext & {
   isSuperAdmin?: boolean
   organizations?: string[] | null
   /**
-   * Who receives the ACL. It only decides what an empty organization list means:
-   * a role with no organizations still contributes its features wherever the
-   * holder's other roles reach, while a per-user ACL replaces the roles and an
-   * empty list leaves its features effective nowhere. Defaults to `role`.
+   * Who receives the ACL. Preserved for backward compatibility; both role ACLs
+   * and per-user overrides treat an empty organization list as deny-all
+   * (effective in zero organizations). Defaults to `role`.
    */
   grantee?: AclGrantee
 }
@@ -763,11 +762,11 @@ async function assertActorHoldsFeaturesWhereGranted(
   loadAcl: AclLoader,
   actorAcl: ActorAcl,
   requested: RequestedAclGrant,
-  grantee: AclGrantee,
+  _grantee: AclGrantee,
 ): Promise<void> {
   const { features, organizations } = requested
   if (!features.length || organizations === undefined) return
-  if (organizations?.length === 0 && grantee === 'user') return
+  if (organizations?.length === 0) return
 
   if (isUnrestrictedOrganizationList(actorAcl.organizations)) {
     const tenantWideAcl = await loadAcl.load({ ...context, organizationId: null, tenantWide: true })
