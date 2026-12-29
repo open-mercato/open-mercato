@@ -11,10 +11,16 @@ import { CommunicationChannel } from '../../data/entities'
 import disconnectChannelCommand from '../../commands/disconnect-channel'
 import deleteChannelCommand from '../../commands/delete-channel'
 import type { ChannelAdapter } from '../adapter'
+import { createConnectedChannelRow } from '../connect-channel'
 import {
   cleanupDisconnectedChannelCredentials,
+  CREDENTIAL_REVOCATION_LEASE_KEY,
   purgeOrphanedChannelCredentials,
 } from '../credential-cleanup'
+import {
+  channelConnectionLockKey,
+  withOAuthReconnectFence,
+} from '../credential-revocation-fence'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -376,5 +382,303 @@ describeWithPostgres('communication_channels credential cleanup on real PostgreS
     expect(await countCredentialRow(grantRowId)).toBe(1)
     expect(await countCredentialRow(active.credId)).toBe(1)
     expect(await countCredentialRow(recentDeleted.credId)).toBe(1)
+  })
+
+  it('races cleanup against reconnect and undo on real PostgreSQL without holding a DB lock during HTTP revocation and never revokes an active peer grant', async () => {
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const userId = randomUUID()
+    const credentialsService = createCredentialsService(em().fork())
+    const ctx = makeCommandCtx(credentialsService)
+
+    // --- Race 1: Cleanup acquires durable revocation fence first; concurrent reconnect + undo wait until revocation finishes ---
+    const { channelId, credId } = await seedMailboxWithCreds({
+      tenantId,
+      organizationId,
+      userId,
+      email: 'race-fence@example.com',
+      token: 'race-old',
+      credentialsService,
+    })
+
+    const disconnected = await disconnectChannelCommand.execute(
+      { channelId, userId, scope: { tenantId, organizationId } },
+      ctx,
+    )
+    expect(disconnected.status).toBe('disconnected')
+    const afterDisconnect = await em().fork().findOneOrFail(CommunicationChannel, { id: channelId })
+
+    let signalRevokeEntered!: () => void
+    const revokeEntered = new Promise<void>((resolve) => {
+      signalRevokeEntered = resolve
+    })
+    let releaseRevoke!: () => void
+    const revokeGate = new Promise<void>((resolve) => {
+      releaseRevoke = resolve
+    })
+
+    let lockFreeDuringHttpCall = false
+    let leaseVisibleDuringHttpCall = false
+    const events: string[] = []
+
+    const gmailAdapter = {
+      providerKey: 'gmail',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      revokeCredentials: jest.fn(async () => {
+        events.push('revoke:start')
+        // Verify durable lease is committed and visible to other connections.
+        const fresh = await em().fork().findOneOrFail(CommunicationChannel, { id: channelId })
+        leaseVisibleDuringHttpCall = Boolean(
+          fresh.channelState && (fresh.channelState as Record<string, unknown>)[CREDENTIAL_REVOCATION_LEASE_KEY],
+        )
+        // Verify the advisory lock is NOT held during the external HTTP revocation call.
+        const probeRows = await em().fork().transactional(async (txEm) =>
+          txEm.execute<Array<{ locked: boolean }>>(
+            'select pg_try_advisory_xact_lock(hashtextextended(?, 0)) as locked',
+            [channelConnectionLockKey(tenantId, userId)],
+          ),
+        )
+        lockFreeDuringHttpCall = probeRows[0]?.locked === true
+        signalRevokeEntered()
+        await revokeGate
+        events.push('revoke:end')
+      }),
+    } as unknown as ChannelAdapter
+
+    const cleanupPromise = cleanupDisconnectedChannelCredentials(
+      { em: em().fork(), credentialsService, getAdapter: () => gmailAdapter },
+      {
+        channelId,
+        credentialsRef: credId,
+        providerKey: 'gmail',
+        tenantId,
+        organizationId,
+        userId,
+        lifecycleGeneration: String(afterDisconnect.lifecycleGeneration),
+      },
+    )
+
+    await revokeEntered
+    expect(leaseVisibleDuringHttpCall).toBe(true)
+    expect(lockFreeDuringHttpCall).toBe(true)
+
+    // Launch a concurrent reconnect while provider revocation is paused in flight.
+    let reconnectDone = false
+    const reconnectPromise = createConnectedChannelRow({
+      em: em().fork(),
+      adapter: gmailAdapter,
+      providerKey: 'gmail',
+      displayName: 'race-fence@example.com',
+      externalIdentifier: 'race-fence@example.com',
+      credentialsRefId: null,
+      persistCredentials: async (target) =>
+        credentialsService.saveInstance(
+          'channel_gmail',
+          target.channelId,
+          { accessToken: 'at-new', refreshToken: 'rt-new', email: 'race-fence@example.com' },
+          { tenantId, organizationId: target.organizationId ?? tenantId, userId },
+        ),
+      userId,
+      scope: { tenantId, organizationId },
+    }).then((row) => {
+      reconnectDone = true
+      events.push('reconnect:committed')
+      return row
+    })
+
+    // Give the reconnect loop time to poll: it MUST stay fenced while revocation is in flight.
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(reconnectDone).toBe(false)
+
+    // Complete revocation; Phase 3 clears the lease & deletes the old credential row, then reconnect proceeds.
+    releaseRevoke()
+    const [cleanupRes, reconnected] = await Promise.all([cleanupPromise, reconnectPromise])
+
+    expect(cleanupRes).toEqual({ status: 'deleted', revocation: 'revoked' })
+    expect(events).toEqual(['revoke:start', 'revoke:end', 'reconnect:committed'])
+    expect(reconnected.status).toBe('connected')
+    expect(reconnected.credentialsRef).toBeTruthy()
+    expect(reconnected.credentialsRef).not.toBe(credId)
+    expect(await countCredentialRow(credId)).toBe(0)
+    expect(await countCredentialRow(reconnected.credentialsRef!)).toBe(1)
+    const reloaded = await em().fork().findOneOrFail(CommunicationChannel, { id: channelId })
+    expect((reloaded.channelState as Record<string, unknown> | null)?.[CREDENTIAL_REVOCATION_LEASE_KEY]).toBeUndefined()
+
+    // --- Race 2: OAuth reconnect fence wins first; concurrent cleanup waits and NEVER revokes the newly active peer grant ---
+    const { channelId: ch2Id, credId: cred2Id } = await seedMailboxWithCreds({
+      tenantId,
+      organizationId,
+      userId,
+      email: 'race-oauth@example.com',
+      token: 'race-old-2',
+      credentialsService,
+    })
+    await disconnectChannelCommand.execute(
+      { channelId: ch2Id, userId, scope: { tenantId, organizationId } },
+      ctx,
+    )
+    const ch2Disconnected = await em().fork().findOneOrFail(CommunicationChannel, { id: ch2Id })
+
+    const revokePeerSpy = jest.fn(async () => undefined)
+    const gmailAdapter2 = {
+      providerKey: 'gmail',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      revokeCredentials: revokePeerSpy,
+    } as unknown as ChannelAdapter
+    const googleCalAdapter = {
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+      capabilities: { realtimePush: false },
+      oauthClientFallbackProviderKeys: ['gmail'],
+    } as unknown as ChannelAdapter
+    const adapterMap: Record<string, ChannelAdapter> = {
+      gmail: gmailAdapter2,
+      google_calendar: googleCalAdapter,
+    }
+    const getAdapter = (key: string) => adapterMap[key]
+
+    let signalOAuthEntered!: () => void
+    const oauthEntered = new Promise<void>((resolve) => {
+      signalOAuthEntered = resolve
+    })
+    let releaseOAuth!: () => void
+    const oauthGate = new Promise<void>((resolve) => {
+      releaseOAuth = resolve
+    })
+
+    const oauthReconnectPromise = withOAuthReconnectFence(
+      em().fork(),
+      {
+        tenantId,
+        userId,
+        providerKey: 'google_calendar',
+        getAdapter,
+      },
+      async () => {
+        signalOAuthEntered()
+        // Simulate provider OAuth code exchange in flight outside DB txn.
+        await oauthGate
+        return createConnectedChannelRow({
+          em: em().fork(),
+          adapter: googleCalAdapter,
+          providerKey: 'google_calendar',
+          displayName: 'race-oauth@example.com',
+          externalIdentifier: 'race-oauth@example.com',
+          credentialsRefId: null,
+          persistCredentials: async (target) =>
+            credentialsService.saveInstance(
+              'channel_google_calendar',
+              target.channelId,
+              { accessToken: 'at-gcal', refreshToken: 'rt-gcal', email: 'race-oauth@example.com' },
+              { tenantId, organizationId: target.organizationId ?? tenantId, userId },
+            ),
+          userId,
+          scope: { tenantId, organizationId },
+        })
+      },
+    )
+
+    await oauthEntered
+
+    // Start cleanup while OAuth exchange is in flight (before the peer channel row exists!).
+    const cleanup2Promise = cleanupDisconnectedChannelCredentials(
+      { em: em().fork(), credentialsService, getAdapter },
+      {
+        channelId: ch2Id,
+        credentialsRef: cred2Id,
+        providerKey: 'gmail',
+        tenantId,
+        organizationId,
+        userId,
+        lifecycleGeneration: String(ch2Disconnected.lifecycleGeneration),
+      },
+    )
+
+    // Let cleanup hit the reconnect fence, then finish the OAuth callback creating the active Google Calendar peer.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    releaseOAuth()
+
+    const [peerChannel, cleanup2Res] = await Promise.all([oauthReconnectPromise, cleanup2Promise])
+    expect(peerChannel.status).toBe('connected')
+    expect(cleanup2Res).toEqual({ status: 'deleted', revocation: 'skipped_shared_active' })
+    // CRITICAL: Active peer's shared Google OAuth grant MUST NOT have been revoked!
+    expect(revokePeerSpy).not.toHaveBeenCalled()
+    expect(await countCredentialRow(cred2Id)).toBe(0)
+    expect(await countCredentialRow(peerChannel.credentialsRef!)).toBe(1)
+
+    // --- Race 3: Disconnect undo arrives while provider revocation is in flight; stays fenced until Phase 3 deletes row, then lands in requires_reauth ---
+    const { channelId: ch3Id, credId: cred3Id } = await seedMailboxWithCreds({
+      tenantId,
+      organizationId,
+      userId,
+      email: 'race-undo@example.com',
+      token: 'race-old-3',
+      credentialsService,
+    })
+    const disc3 = await disconnectChannelCommand.execute(
+      { channelId: ch3Id, userId, scope: { tenantId, organizationId } },
+      ctx,
+    )
+    expect(disc3.status).toBe('disconnected')
+    const ch3AfterDisc = await em().fork().findOneOrFail(CommunicationChannel, { id: ch3Id })
+
+    let signalUndoRevokeEntered!: () => void
+    const undoRevokeEntered = new Promise<void>((resolve) => {
+      signalUndoRevokeEntered = resolve
+    })
+    let releaseUndoRevoke!: () => void
+    const undoRevokeGate = new Promise<void>((resolve) => {
+      releaseUndoRevoke = resolve
+    })
+    const undoRaceOrder: string[] = []
+    const gmailAdapter3 = {
+      providerKey: 'gmail',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      revokeCredentials: jest.fn(async () => {
+        undoRaceOrder.push('revoke:start')
+        signalUndoRevokeEntered()
+        await undoRevokeGate
+        undoRaceOrder.push('revoke:end')
+      }),
+    } as unknown as ChannelAdapter
+
+    const cleanup3Promise = cleanupDisconnectedChannelCredentials(
+      { em: em().fork(), credentialsService, getAdapter: () => gmailAdapter3 },
+      {
+        channelId: ch3Id,
+        credentialsRef: cred3Id,
+        providerKey: 'gmail',
+        tenantId,
+        organizationId,
+        userId,
+        lifecycleGeneration: String(ch3AfterDisc.lifecycleGeneration),
+      },
+    )
+    await undoRevokeEntered
+
+    let undoFinished = false
+    const undo3Promise = disconnectChannelCommand.undo!({
+      input: { channelId: ch3Id } as never,
+      ctx,
+      logEntry: { commandPayload: { undo: disc3.status === 'disconnected' ? disc3.undo : null } } as never,
+    }).then(() => {
+      undoFinished = true
+      undoRaceOrder.push('undo:committed')
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(undoFinished).toBe(false)
+
+    releaseUndoRevoke()
+    const [cleanup3Res] = await Promise.all([cleanup3Promise, undo3Promise])
+    expect(cleanup3Res).toEqual({ status: 'deleted', revocation: 'revoked' })
+    expect(undoRaceOrder).toEqual(['revoke:start', 'revoke:end', 'undo:committed'])
+    const ch3AfterUndo = await em().fork().findOneOrFail(CommunicationChannel, { id: ch3Id })
+    expect(ch3AfterUndo.status).toBe('requires_reauth')
+    expect(ch3AfterUndo.credentialsRef).toBeNull()
+    expect(await countCredentialRow(cred3Id)).toBe(0)
   })
 })

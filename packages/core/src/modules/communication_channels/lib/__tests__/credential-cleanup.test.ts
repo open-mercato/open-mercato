@@ -10,13 +10,17 @@ import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemet
 import type { ChannelAdapter } from '../adapter'
 import {
   CHANNEL_CREDENTIAL_UNDO_WINDOW_ENV_VAR,
+  ChannelRevocationInProgressError,
   cleanupDisconnectedChannelCredentials,
+  CREDENTIAL_RECONNECT_LEASE_KEY,
+  CREDENTIAL_REVOCATION_LEASE_KEY,
   DEFAULT_CHANNEL_CREDENTIAL_UNDO_WINDOW_MINUTES,
   purgeOrphanedChannelCredentials,
   readChannelCredentialUndoWindowMinutes,
   resetChannelCredentialUndoWindowWarningForTests,
   scheduleDisconnectedChannelCredentialCleanup,
 } from '../credential-cleanup'
+import { withChannelConnectionLockFenced } from '../credential-revocation-fence'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -124,8 +128,17 @@ describe('channel credential cleanup', () => {
       resolveByIdError?: Error
       deleteAffectedRows?: number
       adapters?: Record<string, ChannelAdapter>
+      leaseRows?: Array<{ id: string; provider_key: string; external_identifier: string | null; channel_state: unknown }>
     } = {}) {
-      const execute = jest.fn(async () => ({ affectedRows: options.deleteAffectedRows ?? 1 }))
+      const execute = jest.fn(async (sql: string) => {
+        if (sql.includes('from communication_channels') && sql.includes('channel_state is not null')) {
+          return options.leaseRows ?? []
+        }
+        if (sql.includes('delete from integration_credentials')) {
+          return { affectedRows: options.deleteAffectedRows ?? 1 }
+        }
+        return { affectedRows: 1 }
+      })
       const em = {
         findOne: jest.fn(async () => options.channel ?? null),
         count: jest.fn(async () => options.liveReferences ?? 0),
@@ -196,7 +209,9 @@ describe('channel credential cleanup', () => {
       const result = await cleanupDisconnectedChannelCredentials(deps, makePayload({ lifecycleGeneration: '6' }))
       expect(result).toEqual({ status: 'deleted', revocation: 'revoked' })
       expect(deps.adapters.gmail.revokeCredentials).toHaveBeenCalledTimes(1)
-      expect(deps.execute).toHaveBeenCalledTimes(1)
+      expect(
+        deps.execute.mock.calls.some(([sql]) => String(sql).includes('delete from integration_credentials')),
+      ).toBe(true)
     })
 
     it('still skips when a channel was undone to connected and then deleted (disconnect -> undo -> delete)', async () => {
@@ -243,8 +258,177 @@ describe('channel credential cleanup', () => {
         `communication_channels:connection:${TENANT_ID}:${USER_ID}`,
         expect.any(Function),
       )
-      expect(String(deps.execute.mock.calls[0]?.[0])).toContain('delete from integration_credentials')
-      expect(String(deps.execute.mock.calls[0]?.[0])).toContain('not exists')
+      const sqls = deps.execute.mock.calls.map(([sql]) => String(sql))
+      expect(sqls.some((sql) => sql.includes('channel_state') && sql.includes('||'))).toBe(true)
+      expect(sqls.some((sql) => sql.includes('channel_state') && sql.includes(' - ?'))).toBe(true)
+      expect(sqls.some((sql) => sql.includes('delete from integration_credentials') && sql.includes('not exists'))).toBe(true)
+    })
+
+    it('fences reconnect via durable revocation lease during provider revocation and releases lease on completion', async () => {
+      let persistedState: Record<string, unknown> | null = null
+      let reconnectEnteredWhileRevoking = false
+      let releaseRevoke!: () => void
+      const revokeStarted = new Promise<void>((resolve) => {
+        releaseRevoke = resolve
+      })
+      let finishRevoke!: () => void
+      const revokeGate = new Promise<void>((resolve) => {
+        finishRevoke = resolve
+      })
+
+      const execute = jest.fn(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('from communication_channels') && sql.includes('channel_state is not null')) {
+          return persistedState
+            ? [{ id: CHANNEL_ID, provider_key: 'gmail', external_identifier: 'alice@example.com', channel_state: persistedState }]
+            : []
+        }
+        if (sql.includes('set channel_state') && sql.includes('||')) {
+          const patch = JSON.parse(String(params?.[0] ?? '{}')) as Record<string, unknown>
+          persistedState = { ...(persistedState ?? {}), ...patch }
+          return { affectedRows: 1 }
+        }
+        if (sql.includes('set channel_state') && sql.includes(' - ?')) {
+          const key = String(params?.[0] ?? '')
+          if (persistedState && key in persistedState) {
+            const next = { ...persistedState }
+            delete next[key]
+            persistedState = next
+          }
+          return { affectedRows: 1 }
+        }
+        if (sql.includes('delete from integration_credentials')) {
+          return { affectedRows: 1 }
+        }
+        return { affectedRows: 1 }
+      })
+
+      const em = {
+        findOne: jest.fn(async () => ({
+          id: CHANNEL_ID,
+          status: 'disconnected',
+          isActive: false,
+          deletedAt: null,
+          credentialsRef: null,
+          lifecycleGeneration: '6',
+          externalIdentifier: 'alice@example.com',
+          providerKey: 'gmail',
+        })),
+        count: jest.fn(async () => 0),
+        find: jest.fn(async () => []),
+        execute,
+      } as unknown as EntityManager
+
+      const gmailAdapter = makeAdapter({
+        revokeCredentials: jest.fn(async () => {
+          expect(persistedState?.[CREDENTIAL_REVOCATION_LEASE_KEY]).toBeDefined()
+          releaseRevoke()
+          await revokeGate
+        }),
+      })
+      const googleCalAdapter = makeAdapter({
+        providerKey: 'google_calendar',
+        channelType: 'calendar',
+        oauthClientFallbackProviderKeys: ['gmail'],
+      })
+      const adapters: Record<string, ChannelAdapter> = {
+        gmail: gmailAdapter,
+        google_calendar: googleCalAdapter,
+      }
+      const getAdapter = (key: string) => adapters[key]
+
+      const cleanupPromise = cleanupDisconnectedChannelCredentials(
+        {
+          em,
+          credentialsService: {
+            resolve: jest.fn(async () => ({ clientId: 'c1', clientSecret: 's1' })),
+            resolveById: jest.fn(async () => ({ refreshToken: 'rt-secret' })),
+          },
+          getAdapter,
+        },
+        makePayload(),
+      )
+
+      await revokeStarted
+
+      const reconnectPromise = withChannelConnectionLockFenced(
+        em,
+        {
+          tenantId: TENANT_ID,
+          userId: USER_ID,
+          providerKey: 'google_calendar',
+          externalIdentifier: 'Alice@Example.com',
+          waitDeadlineMs: 2_000,
+          pollIntervalMs: 10,
+          getAdapter,
+        },
+        async () => {
+          reconnectEnteredWhileRevoking = persistedState?.[CREDENTIAL_REVOCATION_LEASE_KEY] !== undefined
+          return 'reconnected'
+        },
+      )
+
+      await expect(
+        withChannelConnectionLockFenced(
+          em,
+          {
+            tenantId: TENANT_ID,
+            userId: USER_ID,
+            providerKey: 'google_calendar',
+            externalIdentifier: 'alice@example.com',
+            waitDeadlineMs: 20,
+            pollIntervalMs: 5,
+            getAdapter,
+          },
+          async () => 'should-not-run',
+        ),
+      ).rejects.toBeInstanceOf(ChannelRevocationInProgressError)
+
+      finishRevoke()
+      const [cleanupResult, reconnectResult] = await Promise.all([cleanupPromise, reconnectPromise])
+
+      expect(cleanupResult).toEqual({ status: 'deleted', revocation: 'revoked' })
+      expect(reconnectResult).toBe('reconnected')
+      expect(reconnectEnteredWhileRevoking).toBe(false)
+      expect(persistedState?.[CREDENTIAL_REVOCATION_LEASE_KEY]).toBeUndefined()
+    })
+
+    it('skips provider revocation when an active OAuth reconnect lease is in progress for the same grant', async () => {
+      const future = new Date(Date.now() + 30_000).toISOString()
+      const deps = makeDeps({
+        channel: {
+          id: CHANNEL_ID,
+          status: 'disconnected',
+          deletedAt: null,
+          credentialsRef: null,
+          lifecycleGeneration: '6',
+          externalIdentifier: 'alice@example.com',
+          providerKey: 'gmail',
+        },
+        leaseRows: [
+          {
+            id: CHANNEL_ID,
+            provider_key: 'gmail',
+            external_identifier: 'alice@example.com',
+            channel_state: {
+              [CREDENTIAL_RECONNECT_LEASE_KEY]: {
+                leaseId: 'reconnect-lease-1',
+                providerKey: 'gmail',
+                providerFamilyKeys: ['gmail'],
+                externalIdentifier: null,
+                startedAt: new Date().toISOString(),
+                expiresAt: future,
+              },
+            },
+          },
+        ],
+      })
+
+      const result = await cleanupDisconnectedChannelCredentials(
+        { ...deps, reconnectWaitMs: 15, pollIntervalMs: 5 },
+        makePayload(),
+      )
+      expect(result).toEqual({ status: 'deleted', revocation: 'skipped_shared_active' })
+      expect(deps.adapters.gmail.revokeCredentials).not.toHaveBeenCalled()
     })
 
     it('skips provider revocation when another active channel shares the same account and OAuth family, but still deletes the credential row', async () => {
@@ -280,7 +464,9 @@ describe('channel credential cleanup', () => {
       const result = await cleanupDisconnectedChannelCredentials(deps, makePayload())
       expect(result).toEqual({ status: 'deleted', revocation: 'skipped_shared_active' })
       expect(deps.adapters.gmail.revokeCredentials).not.toHaveBeenCalled()
-      expect(deps.execute).toHaveBeenCalledTimes(1)
+      expect(
+        deps.execute.mock.calls.some(([sql]) => String(sql).includes('delete from integration_credentials')),
+      ).toBe(true)
     })
 
     it('still revokes when the user has another live channel for a different external account', async () => {
@@ -307,7 +493,9 @@ describe('channel credential cleanup', () => {
       const result = await cleanupDisconnectedChannelCredentials(deps, makePayload())
       expect(result).toEqual({ status: 'deleted', revocation: 'revoked' })
       expect(deps.adapters.gmail.revokeCredentials).toHaveBeenCalledTimes(1)
-      expect(deps.execute).toHaveBeenCalledTimes(1)
+      expect(
+        deps.execute.mock.calls.some(([sql]) => String(sql).includes('delete from integration_credentials')),
+      ).toBe(true)
     })
 
     it('still hard-deletes and reports telemetry when decryption or provider revocation fails', async () => {
@@ -335,7 +523,9 @@ describe('channel credential cleanup', () => {
           status: 'deleted',
           revocation: 'failed',
         })
-        expect(depsRevokeFail.execute).toHaveBeenCalledTimes(1)
+        expect(
+          depsRevokeFail.execute.mock.calls.some(([sql]) => String(sql).includes('delete from integration_credentials')),
+        ).toBe(true)
         expect(report).toHaveBeenCalledWith(
           expect.any(Error),
           expect.objectContaining({ code: 'communication_channels.credentials_revoke_failed' }),
@@ -357,7 +547,9 @@ describe('channel credential cleanup', () => {
           status: 'deleted',
           revocation: 'no_credentials',
         })
-        expect(depsKmsFail.execute).toHaveBeenCalledTimes(1)
+        expect(
+          depsKmsFail.execute.mock.calls.some(([sql]) => String(sql).includes('delete from integration_credentials')),
+        ).toBe(true)
         expect(report).toHaveBeenCalledWith(
           expect.any(Error),
           expect.objectContaining({ code: 'communication_channels.credentials_open_for_revoke_failed' }),
@@ -372,24 +564,30 @@ describe('channel credential cleanup', () => {
     it('clamps cutoff to undo window, revokes, hard-deletes under advisory lock, and clears stale refs', async () => {
       const now = new Date('2026-12-27T12:00:00.000Z')
       const cutoff = new Date('2026-12-27T11:55:00.000Z') // 5m ago, narrower than 15m undo window
-      const execute = jest.fn()
-        .mockResolvedValueOnce([
-          {
-            id: CRED_ID,
-            integration_id: 'channel_gmail',
-            tenant_id: TENANT_ID,
-            organization_id: ORG_ID,
-            user_id: USER_ID,
-            credential_key: CHANNEL_ID,
-            channel_id: CHANNEL_ID,
-            channel_external_identifier: 'alice@example.com',
-          },
-        ])
-        .mockResolvedValueOnce({ affectedRows: 1 })
-        .mockResolvedValueOnce({ affectedRows: 1 })
+      const execute = jest.fn(async (sql: string) => {
+        if (sql.includes('from integration_credentials ic')) {
+          return [
+            {
+              id: CRED_ID,
+              integration_id: 'channel_gmail',
+              tenant_id: TENANT_ID,
+              organization_id: ORG_ID,
+              user_id: USER_ID,
+              credential_key: CHANNEL_ID,
+              channel_id: CHANNEL_ID,
+              channel_external_identifier: 'alice@example.com',
+            },
+          ]
+        }
+        if (sql.includes('from communication_channels') && sql.includes('channel_state is not null')) {
+          return []
+        }
+        return { affectedRows: 1 }
+      })
       const em = {
         execute,
         find: jest.fn(async () => []),
+        count: jest.fn(async () => 0),
       } as unknown as EntityManager
       const adapter = makeAdapter()
       const credentialsService = {
@@ -413,40 +611,50 @@ describe('channel credential cleanup', () => {
       // Per-batch slice capped at 25
       expect(execute.mock.calls[0]?.[1]?.[5]).toBe(25)
       expect(adapter.revokeCredentials).toHaveBeenCalledTimes(1)
-      expect(execute).toHaveBeenCalledTimes(3)
-      expect(String(execute.mock.calls[1]?.[0])).toContain('delete from integration_credentials')
-      expect(String(execute.mock.calls[2]?.[0])).toContain('update communication_channels')
+      const sqls = execute.mock.calls.map(([sql]) => String(sql))
+      expect(sqls.some((sql) => sql.includes('channel_state') && sql.includes('||'))).toBe(true)
+      expect(sqls.some((sql) => sql.includes('channel_state') && sql.includes(' - ?'))).toBe(true)
+      expect(sqls.some((sql) => sql.includes('delete from integration_credentials'))).toBe(true)
+      expect(sqls.some((sql) => sql.includes('set credentials_ref = null'))).toBe(true)
     })
 
     it('stops early when wall-clock retention budget is exhausted and signals hasMore=true', async () => {
       const now = new Date('2026-12-27T12:00:00.000Z')
       let clockMs = 1_000
-      const execute = jest.fn()
-        .mockResolvedValueOnce([
-          {
-            id: CRED_ID,
-            integration_id: 'channel_gmail',
-            tenant_id: TENANT_ID,
-            organization_id: ORG_ID,
-            user_id: USER_ID,
-            credential_key: CHANNEL_ID,
-            channel_id: CHANNEL_ID,
-            channel_external_identifier: 'a@example.com',
-          },
-          {
-            id: '66666666-6666-4666-8666-666666666666',
-            integration_id: 'channel_gmail',
-            tenant_id: TENANT_ID,
-            organization_id: ORG_ID,
-            user_id: USER_ID,
-            credential_key: '77777777-7777-4777-8777-777777777777',
-            channel_id: '77777777-7777-4777-8777-777777777777',
-            channel_external_identifier: 'b@example.com',
-          },
-        ])
-        .mockResolvedValueOnce({ affectedRows: 1 })
-        .mockResolvedValueOnce({ affectedRows: 0 })
-      const em = { execute, find: jest.fn(async () => []) } as unknown as EntityManager
+      const execute = jest.fn(async (sql: string) => {
+        if (sql.includes('from integration_credentials ic')) {
+          return [
+            {
+              id: CRED_ID,
+              integration_id: 'channel_gmail',
+              tenant_id: TENANT_ID,
+              organization_id: ORG_ID,
+              user_id: USER_ID,
+              credential_key: CHANNEL_ID,
+              channel_id: CHANNEL_ID,
+              channel_external_identifier: 'a@example.com',
+            },
+            {
+              id: '66666666-6666-4666-8666-666666666666',
+              integration_id: 'channel_gmail',
+              tenant_id: TENANT_ID,
+              organization_id: ORG_ID,
+              user_id: USER_ID,
+              credential_key: '77777777-7777-4777-8777-777777777777',
+              channel_id: '77777777-7777-4777-8777-777777777777',
+              channel_external_identifier: 'b@example.com',
+            },
+          ]
+        }
+        if (sql.includes('from communication_channels') && sql.includes('channel_state is not null')) {
+          return []
+        }
+        if (sql.includes('delete from integration_credentials')) {
+          return { affectedRows: 1 }
+        }
+        return { affectedRows: 0 }
+      })
+      const em = { execute, find: jest.fn(async () => []), count: jest.fn(async () => 0) } as unknown as EntityManager
       const adapter = makeAdapter({
         revokeCredentials: jest.fn(async () => {
           clockMs += 5_000

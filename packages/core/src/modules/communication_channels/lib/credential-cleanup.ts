@@ -8,9 +8,30 @@ import { CommunicationChannel } from '../data/entities'
 import type { ChannelAdapter, OAuthClientConfig } from './adapter'
 import { getChannelAdapter } from './adapter-registry-singleton'
 import type { ChannelCredentialsService } from './channel-credentials'
-import { channelConnectionLockKey } from './channel-restore'
+import {
+  buildFenceLease,
+  channelConnectionLockKey,
+  ChannelRevocationInProgressError,
+  clearChannelFenceLease,
+  CREDENTIAL_RECONNECT_LEASE_KEY,
+  CREDENTIAL_REVOCATION_LEASE_KEY,
+  DEFAULT_CREDENTIAL_REVOCATION_LEASE_TTL_MS,
+  DEFAULT_REVOCATION_FENCE_POLL_MS,
+  DEFAULT_REVOCATION_FENCE_WAIT_MS,
+  findConflictingFenceLease,
+  sameAccountForRevocation,
+  sharesProviderOAuthFamily,
+  writeChannelFenceLease,
+  type CredentialFenceLease,
+} from './credential-revocation-fence'
 import { resolveOAuthClientCredentials } from './oauth-client-config'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from './queue'
+
+export {
+  ChannelRevocationInProgressError,
+  CREDENTIAL_RECONNECT_LEASE_KEY,
+  CREDENTIAL_REVOCATION_LEASE_KEY,
+}
 
 const logger = createLogger('communication_channels').child({ component: 'credential-cleanup' })
 
@@ -75,6 +96,10 @@ function reportCleanupError(
   } catch {
     // Telemetry must never fail cleanup or write paths.
   }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 export function readChannelCredentialUndoWindowMinutes(
@@ -193,47 +218,12 @@ function parseOAuthClientConfig(raw: unknown): OAuthClientConfig | undefined {
   }
 }
 
-function providerFamilyKeys(providerKey: string, adapter: ChannelAdapter | undefined): Set<string> {
-  const keys = new Set<string>([providerKey])
-  for (const fallback of adapter?.oauthClientFallbackProviderKeys ?? []) {
-    if (fallback) keys.add(fallback)
-  }
-  return keys
-}
-
-function sharesProviderOAuthFamily(
-  candidateProviderKey: string,
-  candidateAdapter: ChannelAdapter | undefined,
-  otherProviderKey: string,
-  otherAdapter: ChannelAdapter | undefined,
-): boolean {
-  if (candidateProviderKey === otherProviderKey) return true
-  const left = providerFamilyKeys(candidateProviderKey, candidateAdapter)
-  const right = providerFamilyKeys(otherProviderKey, otherAdapter)
-  for (const key of left) {
-    if (right.has(key)) return true
-  }
-  return false
-}
-
-function sameAccountForRevocation(
-  candidateIdentifier: string | null | undefined,
-  otherIdentifier: string | null | undefined,
-): boolean {
-  const a = typeof candidateIdentifier === 'string' ? candidateIdentifier.trim().toLowerCase() : ''
-  const b = typeof otherIdentifier === 'string' ? otherIdentifier.trim().toLowerCase() : ''
-  // Conservative: when either identifier is absent we cannot prove the two channels
-  // belong to distinct upstream accounts, so treat them as potentially sharing a grant.
-  if (!a || !b) return true
-  return a === b
-}
-
 /**
  * Providers such as Google OAuth2 revoke the entire user-to-client grant when a
- * refresh token is revoked. Before revoking at the provider, verify that this user
- * does not have another active channel for the same external account in the same
- * OAuth client family (e.g. a reconnected mailbox or a Google Calendar channel
- * sharing the Gmail OAuth client).
+ * refresh token is revoked. Before revoking at the provider, verify (under the
+ * owner connection advisory lock) that this user does not have another active
+ * channel for the same external account in the same OAuth client family (e.g. a
+ * reconnected mailbox or a Google Calendar channel sharing the Gmail OAuth client).
  */
 async function hasActivePeerSharingProviderGrant(
   em: EntityManager,
@@ -268,6 +258,73 @@ async function hasActivePeerSharingProviderGrant(
     }
     return sameAccountForRevocation(input.externalIdentifier, peer.externalIdentifier ?? null)
   })
+}
+
+async function performProviderRevocation(input: {
+  channelId: string
+  providerKey: string
+  adapter: ChannelAdapter
+  credentials: Record<string, unknown>
+  scope: { tenantId: string; organizationId: string; userId: string }
+  credentialsService?: ChannelCredentialsService | null
+}): Promise<'revoked' | 'failed'> {
+  if (typeof input.adapter.revokeCredentials !== 'function') {
+    return 'failed'
+  }
+
+  let oauthClient: OAuthClientConfig | undefined
+  const issuingClientId =
+    typeof input.credentials.oauthClientId === 'string' && input.credentials.oauthClientId.trim().length > 0
+      ? input.credentials.oauthClientId.trim()
+      : undefined
+  if (input.credentialsService) {
+    try {
+      const rawClient = await resolveOAuthClientCredentials(
+        input.credentialsService,
+        input.providerKey,
+        { tenantId: input.scope.tenantId, organizationId: input.scope.organizationId },
+        {
+          fallbackProviderKeys: input.adapter.oauthClientFallbackProviderKeys,
+          matchClientId: issuingClientId,
+        },
+      )
+      oauthClient = parseOAuthClientConfig(rawClient)
+    } catch (err) {
+      logger.warn('Resolving OAuth client config for token revocation failed', {
+        channelId: input.channelId,
+        providerKey: input.providerKey,
+        err,
+      })
+      reportCleanupError(err, 'communication_channels.credentials_revoke_client_lookup_failed', {
+        channelId: input.channelId,
+        providerKey: input.providerKey,
+      })
+    }
+  }
+
+  try {
+    await input.adapter.revokeCredentials({
+      channelId: input.channelId,
+      credentials: input.credentials,
+      scope: {
+        tenantId: input.scope.tenantId,
+        organizationId: input.scope.organizationId,
+      },
+      oauthClient,
+    })
+    return 'revoked'
+  } catch (err) {
+    logger.warn('Provider token revocation failed; continuing with local credential deletion', {
+      channelId: input.channelId,
+      providerKey: input.providerKey,
+      err,
+    })
+    reportCleanupError(err, 'communication_channels.credentials_revoke_failed', {
+      channelId: input.channelId,
+      providerKey: input.providerKey,
+    })
+    return 'failed'
+  }
 }
 
 export async function revokeChannelCredentialsBestEffort(
@@ -305,59 +362,14 @@ export async function revokeChannelCredentialsBestEffort(
     return 'skipped_shared_active'
   }
 
-  let oauthClient: OAuthClientConfig | undefined
-  const issuingClientId =
-    typeof input.credentials.oauthClientId === 'string' && input.credentials.oauthClientId.trim().length > 0
-      ? input.credentials.oauthClientId.trim()
-      : undefined
-  if (input.credentialsService) {
-    try {
-      const rawClient = await resolveOAuthClientCredentials(
-        input.credentialsService,
-        input.providerKey,
-        { tenantId: input.scope.tenantId, organizationId: input.scope.organizationId },
-        {
-          fallbackProviderKeys: adapter.oauthClientFallbackProviderKeys,
-          matchClientId: issuingClientId,
-        },
-      )
-      oauthClient = parseOAuthClientConfig(rawClient)
-    } catch (err) {
-      logger.warn('Resolving OAuth client config for token revocation failed', {
-        channelId: input.channelId,
-        providerKey: input.providerKey,
-        err,
-      })
-      reportCleanupError(err, 'communication_channels.credentials_revoke_client_lookup_failed', {
-        channelId: input.channelId,
-        providerKey: input.providerKey,
-      })
-    }
-  }
-
-  try {
-    await adapter.revokeCredentials({
-      channelId: input.channelId,
-      credentials: input.credentials,
-      scope: {
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId,
-      },
-      oauthClient,
-    })
-    return 'revoked'
-  } catch (err) {
-    logger.warn('Provider token revocation failed; continuing with local credential deletion', {
-      channelId: input.channelId,
-      providerKey: input.providerKey,
-      err,
-    })
-    reportCleanupError(err, 'communication_channels.credentials_revoke_failed', {
-      channelId: input.channelId,
-      providerKey: input.providerKey,
-    })
-    return 'failed'
-  }
+  return performProviderRevocation({
+    channelId: input.channelId,
+    providerKey: input.providerKey,
+    adapter,
+    credentials: input.credentials,
+    scope: input.scope,
+    credentialsService: input.credentialsService,
+  })
 }
 
 type ChannelCleanupGuardReason =
@@ -444,35 +456,55 @@ async function hardDeleteCredentialRowIfUnreferenced(
   return extractAffectedRowCount(result as RetentionMutationResult) > 0
 }
 
+type CleanupPhase1Outcome =
+  | { kind: 'skipped'; reason: ChannelCleanupGuardReason }
+  | { kind: 'done'; deleted: boolean; revocation: CredentialRevocationOutcome }
+  | { kind: 'wait_reconnect'; expiresAtMs: number }
+  | {
+      kind: 'revoke'
+      adapter: ChannelAdapter
+      lease: CredentialFenceLease
+      leaseChannelId: string | null
+      externalIdentifier: string | null
+    }
+
 export async function cleanupDisconnectedChannelCredentials(
   deps: {
     em: EntityManager
     credentialsService?: ChannelCredentialsService | null
     getAdapter?: (providerKey: string) => ChannelAdapter | undefined
+    leaseTtlMs?: number
+    reconnectWaitMs?: number
+    pollIntervalMs?: number
+    clock?: () => number
   },
   rawPayload: unknown,
 ): Promise<ChannelCredentialCleanupResult> {
   const payload = channelCredentialCleanupPayloadSchema.parse(rawPayload)
   const { em, credentialsService } = deps
+  const resolveAdapter = deps.getAdapter ?? getChannelAdapter
+  const clock = deps.clock ?? (() => Date.now())
+  const leaseTtlMs = deps.leaseTtlMs ?? DEFAULT_CREDENTIAL_REVOCATION_LEASE_TTL_MS
+  const reconnectWaitMs = deps.reconnectWaitMs ?? DEFAULT_REVOCATION_FENCE_WAIT_MS
+  const pollIntervalMs = Math.max(1, deps.pollIntervalMs ?? DEFAULT_REVOCATION_FENCE_POLL_MS)
 
-  const channel = await em.findOne(
+  // Fast unlocked precheck so already-restored / superseded jobs avoid KMS I/O.
+  const precheckChannel = await em.findOne(
     CommunicationChannel,
     { id: payload.channelId, tenantId: payload.tenantId },
     { fields: [...CHANNEL_CLEANUP_FIELDS] },
   )
-
-  const precheckSkip = evaluateChannelCleanupGuard(channel, payload)
+  const precheckSkip = evaluateChannelCleanupGuard(precheckChannel, payload)
   if (precheckSkip) {
     return { status: 'skipped', reason: precheckSkip }
   }
-
-  const liveReferences = await em.count(CommunicationChannel, {
+  const precheckRefs = await em.count(CommunicationChannel, {
     tenantId: payload.tenantId,
     credentialsRef: payload.credentialsRef,
     deletedAt: null,
     status: { $ne: 'disconnected' },
   })
-  if (liveReferences > 0) {
+  if (precheckRefs > 0) {
     return { status: 'skipped', reason: 'credentials_referenced' }
   }
 
@@ -483,6 +515,7 @@ export async function cleanupDisconnectedChannelCredentials(
     userId: payload.userId,
   }
 
+  // Decrypt credentials outside any DB transaction / advisory lock.
   let decryptedCredentials: Record<string, unknown> | null = null
   if (credentialsService?.resolveById) {
     try {
@@ -505,23 +538,16 @@ export async function cleanupDisconnectedChannelCredentials(
     }
   }
 
-  // Provider revocation runs OUTSIDE any database transaction or advisory lock.
-  const revocation = await revokeChannelCredentialsBestEffort(em, {
-    channelId: payload.channelId,
-    providerKey: payload.providerKey,
-    externalIdentifier: channel?.externalIdentifier ?? null,
-    credentials: decryptedCredentials,
-    scope: credScope,
-    credentialsService,
-    getAdapter: deps.getAdapter,
-  })
+  const lockKey = channelConnectionLockKey(payload.tenantId, payload.userId)
+  const reconnectDeadlineAt = clock() + Math.max(0, reconnectWaitMs)
 
-  // Serialize final re-check + hard-delete against disconnect/delete undo and
-  // reconnect under the owner connection advisory lock.
-  const lockedOutcome = await withAdvisoryXactLock(
-    em,
-    channelConnectionLockKey(payload.tenantId, payload.userId),
-    async (txEm): Promise<{ skipped?: ChannelCleanupGuardReason; deleted?: boolean }> => {
+  // Phase 1: serialize the active-peer & reconnect-in-progress check under the
+  // owner connection advisory lock, and record a durable `credentialRevocationLease`
+  // before releasing the lock for the provider HTTP call.
+  let phase1: CleanupPhase1Outcome
+  for (;;) {
+    const forceSkipRevocationOnReconnect = clock() >= reconnectDeadlineAt
+    phase1 = await withAdvisoryXactLock(em, lockKey, async (txEm): Promise<CleanupPhase1Outcome> => {
       const currentChannel = await txEm.findOne(
         CommunicationChannel,
         { id: payload.channelId, tenantId: payload.tenantId },
@@ -529,7 +555,7 @@ export async function cleanupDisconnectedChannelCredentials(
       )
       const lockedSkip = evaluateChannelCleanupGuard(currentChannel, payload)
       if (lockedSkip) {
-        return { skipped: lockedSkip }
+        return { kind: 'skipped', reason: lockedSkip }
       }
       const refCount = await txEm.count(CommunicationChannel, {
         tenantId: payload.tenantId,
@@ -538,19 +564,198 @@ export async function cleanupDisconnectedChannelCredentials(
         status: { $ne: 'disconnected' },
       })
       if (refCount > 0) {
-        return { skipped: 'credentials_referenced' }
+        return { kind: 'skipped', reason: 'credentials_referenced' }
       }
-      const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
-        id: payload.credentialsRef,
-        integrationId,
-        tenantId: credScope.tenantId,
-        organizationId: credScope.organizationId,
-        userId: credScope.userId,
-      })
-      return { deleted }
-    },
-  )
 
+      const adapter = resolveAdapter(payload.providerKey)
+      const externalIdentifier = currentChannel?.externalIdentifier ?? null
+      let immediateRevocation: CredentialRevocationOutcome | null = null
+
+      if (!decryptedCredentials) {
+        immediateRevocation = 'no_credentials'
+      } else if (!adapter || typeof adapter.revokeCredentials !== 'function') {
+        immediateRevocation = 'unsupported'
+      } else {
+        const activeRevocation = await findConflictingFenceLease(txEm, {
+          tenantId: payload.tenantId,
+          userId: payload.userId,
+          providerKey: payload.providerKey,
+          externalIdentifier,
+          leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
+          nowMs: clock(),
+          getAdapter: resolveAdapter,
+        })
+        if (activeRevocation && !forceSkipRevocationOnReconnect) {
+          return { kind: 'wait_reconnect', expiresAtMs: activeRevocation.expiresAtMs }
+        }
+        const activeReconnect = await findConflictingFenceLease(txEm, {
+          tenantId: payload.tenantId,
+          userId: payload.userId,
+          providerKey: payload.providerKey,
+          externalIdentifier,
+          leaseKey: CREDENTIAL_RECONNECT_LEASE_KEY,
+          nowMs: clock(),
+          getAdapter: resolveAdapter,
+        })
+        if (activeReconnect) {
+          if (!forceSkipRevocationOnReconnect) {
+            return { kind: 'wait_reconnect', expiresAtMs: activeReconnect.expiresAtMs }
+          }
+          // Conservative fail-safe: never revoke a grant while an OAuth reconnect
+          // is still actively exchanging tokens past our wait budget.
+          immediateRevocation = 'skipped_shared_active'
+        } else {
+          const sharedActive = await hasActivePeerSharingProviderGrant(
+            txEm,
+            {
+              tenantId: payload.tenantId,
+              userId: payload.userId,
+              channelId: payload.channelId,
+              providerKey: payload.providerKey,
+              externalIdentifier,
+              adapter,
+            },
+            resolveAdapter,
+          )
+          if (sharedActive) {
+            immediateRevocation = 'skipped_shared_active'
+          }
+        }
+      }
+
+      if (immediateRevocation !== null) {
+        const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
+          id: payload.credentialsRef,
+          integrationId,
+          tenantId: credScope.tenantId,
+          organizationId: credScope.organizationId,
+          userId: credScope.userId,
+        })
+        return { kind: 'done', deleted, revocation: immediateRevocation }
+      }
+
+      const lease = buildFenceLease({
+        providerKey: payload.providerKey,
+        externalIdentifier,
+        credentialsRef: payload.credentialsRef,
+        ttlMs: leaseTtlMs,
+        nowMs: clock(),
+        getAdapter: resolveAdapter,
+      })
+      if (currentChannel) {
+        await writeChannelFenceLease(txEm, {
+          channelId: currentChannel.id,
+          tenantId: payload.tenantId,
+          leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
+          lease,
+        })
+      }
+      return {
+        kind: 'revoke',
+        adapter: adapter!,
+        lease,
+        leaseChannelId: currentChannel?.id ?? null,
+        externalIdentifier,
+      }
+    })
+
+    if (phase1.kind === 'wait_reconnect') {
+      const remainingMs = reconnectDeadlineAt - clock()
+      if (remainingMs > 0) {
+        const leaseRemainingMs = Math.max(1, phase1.expiresAtMs - clock())
+        await sleep(Math.min(pollIntervalMs, remainingMs, leaseRemainingMs))
+      }
+      continue
+    }
+    break
+  }
+
+  if (phase1.kind === 'skipped') {
+    return { status: 'skipped', reason: phase1.reason }
+  }
+  if (phase1.kind === 'done') {
+    return { status: phase1.deleted ? 'deleted' : 'absent', revocation: phase1.revocation }
+  }
+
+  // Phase 2: provider token revocation runs strictly OUTSIDE any DB transaction
+  // or advisory lock while `credentialRevocationLease` fences concurrent
+  // reconnect/restore operations.
+  let revocation: 'revoked' | 'failed' = 'failed'
+  let phase2Error: unknown = null
+  try {
+    revocation = await performProviderRevocation({
+      channelId: payload.channelId,
+      providerKey: payload.providerKey,
+      adapter: phase1.adapter,
+      credentials: decryptedCredentials!,
+      scope: credScope,
+      credentialsService,
+    })
+  } catch (err) {
+    phase2Error = err
+  }
+
+  // Phase 3: always release the durable revocation lease and perform final
+  // locked revalidation + atomic unreferenced hard-delete under the owner lock.
+  let lockedOutcome: { skipped?: ChannelCleanupGuardReason; deleted?: boolean }
+  try {
+    lockedOutcome = await withAdvisoryXactLock(
+      em,
+      lockKey,
+      async (txEm): Promise<{ skipped?: ChannelCleanupGuardReason; deleted?: boolean }> => {
+        if (phase1.leaseChannelId) {
+          await clearChannelFenceLease(txEm, {
+            channelId: phase1.leaseChannelId,
+            tenantId: payload.tenantId,
+            leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
+            leaseId: phase1.lease.leaseId,
+          })
+        }
+        if (phase2Error) {
+          return {}
+        }
+        const currentChannel = await txEm.findOne(
+          CommunicationChannel,
+          { id: payload.channelId, tenantId: payload.tenantId },
+          { fields: [...CHANNEL_CLEANUP_FIELDS] },
+        )
+        const lockedSkip = evaluateChannelCleanupGuard(currentChannel, payload)
+        if (lockedSkip) {
+          return { skipped: lockedSkip }
+        }
+        const refCount = await txEm.count(CommunicationChannel, {
+          tenantId: payload.tenantId,
+          credentialsRef: payload.credentialsRef,
+          deletedAt: null,
+          status: { $ne: 'disconnected' },
+        })
+        if (refCount > 0) {
+          return { skipped: 'credentials_referenced' }
+        }
+        const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
+          id: payload.credentialsRef,
+          integrationId,
+          tenantId: credScope.tenantId,
+          organizationId: credScope.organizationId,
+          userId: credScope.userId,
+        })
+        return { deleted }
+      },
+    )
+  } catch (phase3Err) {
+    if (phase2Error) {
+      reportCleanupError(phase3Err, 'communication_channels.revocation_fence_release_failed', {
+        channelId: payload.channelId,
+        providerKey: payload.providerKey,
+      })
+      throw phase2Error
+    }
+    throw phase3Err
+  }
+
+  if (phase2Error) {
+    throw phase2Error
+  }
   if (lockedOutcome.skipped) {
     return { status: 'skipped', reason: lockedOutcome.skipped }
   }
@@ -568,14 +773,31 @@ interface OrphanedCredentialCandidateRow {
   channel_external_identifier: string | null
 }
 
+async function clearStaleChannelCredentialRef(
+  txEm: EntityManager,
+  tenantId: string,
+  credentialsRef: string,
+): Promise<void> {
+  await txEm.execute(
+    `update communication_channels
+     set credentials_ref = null
+     where tenant_id = ?
+       and credentials_ref = ?
+       and (deleted_at is not null or status = 'disconnected')`,
+    [tenantId, credentialsRef],
+    'run',
+  )
+}
+
 /**
  * Operational retention sweep invoked by `integrations:credentials-pruner` via DI
  * (`communicationChannelsPurgeOrphanedCredentials`).
  *
  * Finds per-user `channel_%` rows in `integration_credentials` that are no longer
  * linked to an active channel and whose disconnect/delete undo window has elapsed,
- * attempts best-effort provider token revocation outside any open DB transaction,
- * and hard-deletes each row under the owner advisory lock with a final unreferenced guard.
+ * fences provider token revocation with a durable `credentialRevocationLease`
+ * while keeping the network call outside any open DB transaction, and hard-deletes
+ * each row under the owner advisory lock with a final unreferenced guard.
  */
 export async function purgeOrphanedChannelCredentials(options: {
   em: EntityManager
@@ -587,11 +809,14 @@ export async function purgeOrphanedChannelCredentials(options: {
   credentialsService?: ChannelCredentialsService | null
   env?: Readonly<Record<string, string | undefined>>
   getAdapter?: (providerKey: string) => ChannelAdapter | undefined
+  leaseTtlMs?: number
 }): Promise<PurgeOrphanedChannelCredentialsResult> {
   const { em, batchSize, now, credentialsService } = options
   if (batchSize <= 0) return { affected: 0, scanned: 0, hasMore: false }
 
   const clock = options.clock ?? (() => Date.now())
+  const resolveAdapter = options.getAdapter ?? getChannelAdapter
+  const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_CREDENTIAL_REVOCATION_LEASE_TTL_MS
   const deadlineMs = options.remainingBudgetMs !== undefined
     ? clock() + Math.max(0, options.remainingBudgetMs)
     : null
@@ -710,21 +935,145 @@ export async function purgeOrphanedChannelCredentials(options: {
       }
     }
 
-    // Revocation runs outside any DB transaction or advisory lock.
-    await revokeChannelCredentialsBestEffort(em, {
-      channelId: row.channel_id ?? row.credential_key ?? row.id,
-      providerKey,
-      externalIdentifier: row.channel_external_identifier,
-      credentials: decryptedCredentials,
-      scope: credScope,
-      credentialsService,
-      getAdapter: options.getAdapter,
+    const lockKey = channelConnectionLockKey(row.tenant_id, row.user_id)
+    const adapter = resolveAdapter(providerKey)
+
+    type OrphanPhase1 =
+      | { kind: 'done'; deleted: boolean }
+      | { kind: 'deferred' }
+      | { kind: 'revoke'; adapter: ChannelAdapter; lease: CredentialFenceLease }
+
+    // Phase 1: locked peer + reconnect-lease check and durable revocation lease acquisition.
+    const orphanPhase1 = await withAdvisoryXactLock(em, lockKey, async (txEm): Promise<OrphanPhase1> => {
+      if (typeof txEm.count === 'function') {
+        const refCount = await txEm.count(CommunicationChannel, {
+          tenantId: row.tenant_id,
+          credentialsRef: row.id,
+          deletedAt: null,
+          status: { $ne: 'disconnected' },
+        })
+        if (refCount > 0) {
+          return { kind: 'done', deleted: false }
+        }
+      }
+
+      const activeRevocation = await findConflictingFenceLease(txEm, {
+        tenantId: row.tenant_id,
+        userId: row.user_id,
+        providerKey,
+        externalIdentifier: row.channel_external_identifier,
+        leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
+        nowMs: clock(),
+        getAdapter: resolveAdapter,
+      })
+      if (activeRevocation) {
+        // Another cleanup worker already holds a revocation lease for this grant; defer.
+        return { kind: 'deferred' }
+      }
+
+      const activeReconnect = await findConflictingFenceLease(txEm, {
+        tenantId: row.tenant_id,
+        userId: row.user_id,
+        providerKey,
+        externalIdentifier: row.channel_external_identifier,
+        leaseKey: CREDENTIAL_RECONNECT_LEASE_KEY,
+        nowMs: clock(),
+        getAdapter: resolveAdapter,
+      })
+      if (activeReconnect) {
+        // Defer this candidate to a later sweep rather than racing an active OAuth reconnect.
+        return { kind: 'deferred' }
+      }
+
+      let shouldRevoke = Boolean(decryptedCredentials && adapter && typeof adapter.revokeCredentials === 'function')
+      if (shouldRevoke && adapter) {
+        const sharedActive = await hasActivePeerSharingProviderGrant(
+          txEm,
+          {
+            tenantId: row.tenant_id,
+            userId: row.user_id,
+            channelId: row.channel_id,
+            providerKey,
+            externalIdentifier: row.channel_external_identifier,
+            adapter,
+          },
+          resolveAdapter,
+        )
+        if (sharedActive) {
+          shouldRevoke = false
+        }
+      }
+
+      if (!shouldRevoke) {
+        const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
+          id: row.id,
+          integrationId: row.integration_id,
+          tenantId: row.tenant_id,
+          organizationId: row.organization_id,
+          userId: row.user_id,
+        })
+        if (deleted) {
+          await clearStaleChannelCredentialRef(txEm, row.tenant_id, row.id)
+        }
+        return { kind: 'done', deleted }
+      }
+
+      const lease = buildFenceLease({
+        providerKey,
+        externalIdentifier: row.channel_external_identifier,
+        credentialsRef: row.id,
+        ttlMs: leaseTtlMs,
+        nowMs: clock(),
+        getAdapter: resolveAdapter,
+      })
+      if (row.channel_id) {
+        await writeChannelFenceLease(txEm, {
+          channelId: row.channel_id,
+          tenantId: row.tenant_id,
+          leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
+          lease,
+        })
+      }
+      return { kind: 'revoke', adapter: adapter!, lease }
     })
 
+    if (orphanPhase1.kind === 'deferred') {
+      continue
+    }
+    if (orphanPhase1.kind === 'done') {
+      if (orphanPhase1.deleted) deletedCount += 1
+      continue
+    }
+
+    // Phase 2: provider revocation runs strictly outside any DB transaction or advisory lock.
+    let revokeError: unknown = null
+    try {
+      await performProviderRevocation({
+        channelId: row.channel_id ?? row.credential_key ?? row.id,
+        providerKey,
+        adapter: orphanPhase1.adapter,
+        credentials: decryptedCredentials!,
+        scope: credScope,
+        credentialsService,
+      })
+    } catch (err) {
+      revokeError = err
+    }
+
+    // Phase 3: clear durable revocation lease and perform final locked delete.
     const removed = await withAdvisoryXactLock(
       em,
-      channelConnectionLockKey(row.tenant_id, row.user_id),
+      lockKey,
       async (txEm) => {
+        if (row.channel_id) {
+          await clearChannelFenceLease(txEm, {
+            channelId: row.channel_id,
+            tenantId: row.tenant_id,
+            leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
+            leaseId: orphanPhase1.lease.leaseId,
+          })
+        }
+        if (revokeError) return false
         const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
           id: row.id,
           integrationId: row.integration_id,
@@ -734,19 +1083,12 @@ export async function purgeOrphanedChannelCredentials(options: {
         })
         if (deleted) {
           // Clear any stale credentials_ref left on legacy soft-deleted or superseded disconnected channels.
-          await txEm.execute(
-            `update communication_channels
-             set credentials_ref = null
-             where tenant_id = ?
-               and credentials_ref = ?
-               and (deleted_at is not null or status = 'disconnected')`,
-            [row.tenant_id, row.id],
-            'run',
-          )
+          await clearStaleChannelCredentialRef(txEm, row.tenant_id, row.id)
         }
         return deleted
       },
     )
+    if (revokeError) throw revokeError
     if (removed) {
       deletedCount += 1
     }

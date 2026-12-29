@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
 import type { ChannelAdapter } from './adapter'
-import { channelConnectionLockKey } from './channel-restore'
 import { syncState } from './channel-state-write'
+import {
+  ChannelRevocationInProgressError,
+  withChannelConnectionLockFenced,
+} from './credential-revocation-fence'
 import { bumpChannelLifecycleGeneration } from './lifecycle-generation'
 import { isUniqueViolation } from './pg-errors'
+
+export { ChannelRevocationInProgressError }
 
 /**
  * Default poll cadence (seconds) for a polling-only channel — one whose adapter
@@ -134,8 +138,17 @@ export interface CreateConnectedChannelRowArgs {
 export async function createConnectedChannelRow(
   args: CreateConnectedChannelRowArgs,
 ): Promise<CommunicationChannel> {
-  const lockKey = channelConnectionLockKey(args.scope.tenantId, args.userId)
-  const connect = () => withAdvisoryXactLock(args.em, lockKey, (txEm) => connectChannelRow({ ...args, em: txEm }))
+  const connect = () =>
+    withChannelConnectionLockFenced(
+      args.em,
+      {
+        tenantId: args.scope.tenantId,
+        userId: args.userId,
+        providerKey: args.providerKey,
+        externalIdentifier: args.externalIdentifier,
+      },
+      (txEm) => connectChannelRow({ ...args, em: txEm }),
+    )
   try {
     return await connect()
   } catch (err) {

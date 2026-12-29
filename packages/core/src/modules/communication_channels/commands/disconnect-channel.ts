@@ -4,7 +4,6 @@ import type { CommandHandler, CommandReplayAuthorizationArgs } from '@open-merca
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
-import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -13,11 +12,11 @@ import { emitCommunicationChannelsEvent } from '../events'
 import { pushUnregister } from './push-unregister'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ChannelCredentialsService } from '../lib/channel-credentials'
-import { channelConnectionLockKey } from '../lib/channel-restore'
 import {
   resolveCommittedLifecycleGeneration,
   scheduleDisconnectedChannelCredentialCleanup,
 } from '../lib/credential-cleanup'
+import { withChannelConnectionLockFenced } from '../lib/credential-revocation-fence'
 import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 
 const logger = createLogger('communication_channels').child({ component: 'disconnect-channel' })
@@ -334,9 +333,14 @@ const disconnectChannelCommand: CommandHandler<
       { allowUnregistered: true },
     )
 
-    const updated = await withAdvisoryXactLock(
+    const updated = await withChannelConnectionLockFenced(
       em,
-      channelConnectionLockKey(snapshot.tenantId, located.userId ?? null),
+      {
+        tenantId: snapshot.tenantId,
+        userId: located.userId ?? null,
+        providerKey: located.providerKey,
+        externalIdentifier: located.externalIdentifier ?? null,
+      },
       async (txEm) => {
         const channel = await findOneWithDecryption(
           txEm,

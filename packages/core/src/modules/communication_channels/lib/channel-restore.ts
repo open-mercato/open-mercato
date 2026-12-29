@@ -1,10 +1,12 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { conflict } from '@open-mercato/shared/lib/crud/errors'
-import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CommunicationChannel } from '../data/entities'
+import { channelConnectionLockKey, withChannelConnectionLockFenced } from './credential-revocation-fence'
 import { bumpChannelLifecycleGeneration } from './lifecycle-generation'
+
+export { channelConnectionLockKey }
 
 /**
  * What a delete records about the owner's other channels so its undo can tell a
@@ -20,13 +22,8 @@ export interface ChannelRestoreRecord {
 
 /**
  * Advisory lock key shared by connect (`createConnectedChannelRow`) and restore,
- * so a reconnect cannot land between the duplicate check of an undo and its write.
- * One key per tenant and owner (`tenant` for tenant-wide channels) covers every
- * key connect compares: provider, mailbox and the cross-provider mailbox guard.
+ * re-exported from `./credential-revocation-fence` for backward compatibility.
  */
-export function channelConnectionLockKey(tenantId: string, userId: string | null): string {
-  return `communication_channels:connection:${tenantId}:${userId ?? 'tenant'}`
-}
 
 function identifierOf(channel: CommunicationChannel): string | null {
   const value = channel.externalIdentifier
@@ -182,15 +179,24 @@ export async function restoreDeletedChannel(
   const decryptionScope = { tenantId: target.tenantId, organizationId: null }
   const located = await findOneWithDecryption(em, CommunicationChannel, where, undefined, decryptionScope)
   if (!located) return null
-  return withAdvisoryXactLock(em, channelConnectionLockKey(target.tenantId, located.userId ?? null), async (txEm) => {
-    const channel = await findOneWithDecryption(txEm, CommunicationChannel, where, undefined, decryptionScope)
-    if (!channel || !channel.deletedAt) return null
-    await assertChannelRestorable(txEm, channel, target)
-    bumpChannelLifecycleGeneration(channel, { deletedAt: null })
-    if (options?.onBeforeFlush) {
-      await options.onBeforeFlush(channel, txEm)
-    }
-    await txEm.flush()
-    return channel
-  })
+  return withChannelConnectionLockFenced(
+    em,
+    {
+      tenantId: target.tenantId,
+      userId: located.userId ?? null,
+      providerKey: located.providerKey,
+      externalIdentifier: located.externalIdentifier ?? null,
+    },
+    async (txEm) => {
+      const channel = await findOneWithDecryption(txEm, CommunicationChannel, where, undefined, decryptionScope)
+      if (!channel || !channel.deletedAt) return null
+      await assertChannelRestorable(txEm, channel, target)
+      bumpChannelLifecycleGeneration(channel, { deletedAt: null })
+      if (options?.onBeforeFlush) {
+        await options.onBeforeFlush(channel, txEm)
+      }
+      await txEm.flush()
+      return channel
+    },
+  )
 }
