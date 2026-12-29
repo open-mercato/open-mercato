@@ -17,6 +17,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
   isStaffTenantActive: jest.fn(async () => true),
+  findActiveStaffTenantIds: jest.fn(async (_em: unknown, ids: readonly (string | null | undefined)[]) => (
+    new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+  )),
 }))
 jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
   checkAuthRateLimit: jest.fn(async () => ({ error: null, compoundKey: null })),

@@ -8,9 +8,15 @@ import { PasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordH
 const tenantId = randomUUID()
 const orgId = randomUUID()
 const mockTenantLookup = jest.fn(async () => ({ id: tenantId }))
+const mockTenantBulkLookup = jest.fn(
+  async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+    (where?.id?.$in ?? []).map((id) => ({ id }))
+  ),
+)
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockTenantLookup(...args as []),
+  findWithDecryption: (...args: unknown[]) => mockTenantBulkLookup(...args as [unknown, unknown, { id?: { $in?: string[] } }?]),
 }))
 
 const authServiceMock = {
@@ -65,6 +71,11 @@ describe('GET /api/auth/autologin', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockTenantLookup.mockResolvedValue({ id: tenantId })
+    mockTenantBulkLookup.mockImplementation(
+      async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+        (where?.id?.$in ?? []).map((id) => ({ id }))
+      ),
+    )
     getAuthFromRequestMock.mockResolvedValue(null)
     setAutoLoginEnv({})
   })
@@ -225,5 +236,44 @@ describe('GET /api/auth/autologin', () => {
     expect(res.headers.get('location')).toContain('/login')
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('bulk-resolves tenant activity in one query when many inactive-tenant collisions precede an active autologin user (#14643)', async () => {
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'superadmin@acme.com', OM_AUTOLOGIN_PASSWORD: 'secret' })
+    const inactiveUsers = Array.from({ length: 50 }, (_, idx) => ({
+      id: `u-inactive-${idx}`,
+      email: 'superadmin@acme.com',
+      passwordHash: `h-inactive-${idx}`,
+      tenantId: randomUUID(),
+      organizationId: randomUUID(),
+      isConfirmed: true,
+      createdAt: new Date(Date.UTC(2024, 0, idx + 1)),
+    }))
+    const victim = {
+      id: 'u-active-victim',
+      email: 'superadmin@acme.com',
+      passwordHash: 'h-victim',
+      tenantId,
+      organizationId: orgId,
+      isConfirmed: true,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([...inactiveUsers, victim])
+    authServiceMock.verifyPassword.mockImplementation(async (candidate: { id?: string } | null) => candidate?.id === victim.id)
+    mockTenantBulkLookup.mockImplementationOnce(async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+      (where?.id?.$in ?? []).includes(tenantId) ? [{ id: tenantId }] : []
+    ))
+
+    try {
+      const res = await GET(autologinRequest())
+
+      expect(res.status).toBe(307)
+      expect(res.headers.get('location')).toContain('/backend')
+      expect(mockTenantBulkLookup).toHaveBeenCalledTimes(1)
+      expect(mockTenantLookup).not.toHaveBeenCalled()
+      expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+    } finally {
+      authServiceMock.verifyPassword.mockImplementation(async () => true)
+    }
   })
 })

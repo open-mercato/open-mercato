@@ -44,9 +44,15 @@ import { NextResponse } from 'next/server'
 const tenantId = randomUUID()
 const orgId = randomUUID()
 const mockTenantLookup = jest.fn(async () => ({ id: tenantId }))
+const mockTenantBulkLookup = jest.fn(
+  async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+    (where?.id?.$in ?? []).map((id) => ({ id }))
+  ),
+)
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockTenantLookup(...args as []),
+  findWithDecryption: (...args: unknown[]) => mockTenantBulkLookup(...args as [unknown, unknown, { id?: { $in?: string[] } }?]),
 }))
 
 const authServiceMock = {
@@ -1155,15 +1161,57 @@ describe('account enumeration hardening (issue #2242)', () => {
     mockTenantLookup.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: string }) => (
       where?.id === tenantId ? { id: tenantId } : null
     ) as never)
+    mockTenantBulkLookup.mockImplementationOnce(async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+      (where?.id?.$in ?? []).includes(tenantId) ? [{ id: tenantId }] : []
+    ))
 
     try {
       const res = await POST(loginRequest())
 
       expect(res.status).toBe(200)
       expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+      expect(mockTenantBulkLookup).toHaveBeenCalledTimes(1)
     } finally {
       authServiceMock.verifyPassword.mockImplementation(async () => true)
       mockTenantLookup.mockResolvedValue({ id: tenantId })
+    }
+  })
+
+  test('bulk-resolves tenant activity in one query when many inactive-tenant collisions precede an active account (#14643)', async () => {
+    const inactiveUsers = Array.from({ length: 50 }, (_, idx) => ({
+      id: `u-inactive-${idx}`,
+      email: 'user@example.com',
+      passwordHash: `h-inactive-${idx}`,
+      tenantId: randomUUID(),
+      organizationId: randomUUID(),
+      isConfirmed: true,
+      createdAt: new Date(Date.UTC(2024, 0, idx + 1)),
+    }))
+    const victim = {
+      id: 'u-active-victim',
+      email: 'user@example.com',
+      passwordHash: 'h-victim',
+      tenantId,
+      organizationId: orgId,
+      isConfirmed: true,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([...inactiveUsers, victim])
+    authServiceMock.verifyPassword.mockImplementation(async (candidate: { id?: string } | null) => candidate?.id === victim.id)
+    mockTenantBulkLookup.mockImplementationOnce(async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+      (where?.id?.$in ?? []).includes(tenantId) ? [{ id: tenantId }] : []
+    ))
+
+    try {
+      const res = await POST(loginRequest())
+
+      expect(res.status).toBe(200)
+      expect(mockTenantBulkLookup).toHaveBeenCalledTimes(1)
+      expect(mockTenantLookup).not.toHaveBeenCalled()
+      expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+      expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+    } finally {
+      authServiceMock.verifyPassword.mockImplementation(async () => true)
     }
   })
 

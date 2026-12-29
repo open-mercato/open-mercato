@@ -2,6 +2,9 @@
 import {
   MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
   MAX_UNHINTED_STAFF_RESET_TARGETS,
+  MAX_UNHINTED_STAFF_SERIAL_TENANT_LOOKUPS,
+  MAX_UNHINTED_STAFF_TENANT_LOOKUP_BATCH_SIZE,
+  classifyStaffCandidatesByTenantActivity,
   isEligibleStaffPasswordLoginCandidate,
   isEligibleStaffResetTarget,
   resolveUnhintedStaffLoginCandidate,
@@ -198,6 +201,228 @@ describe('multiTenantEmail helpers', () => {
 
       expect(result).toMatchObject({ ok: true, user: activeVictim })
       expect(verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    })
+
+    it('bulk-resolves many inactive tenants in one lookup instead of serializing per-tenant DB round trips', async () => {
+      const inactiveRows = Array.from({ length: 50 }, (_, i) =>
+        makeUser({
+          id: `inactive-${i}`,
+          tenantId: `tenant-inactive-${i}`,
+          createdAt: new Date(Date.UTC(2024, 0, i + 1)),
+        }),
+      )
+      const activeVictim = makeUser({
+        id: 'active-victim',
+        tenantId: 'tenant-active',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      })
+      const verifyPassword = jest.fn(async (u: StaffLoginCandidateUser | null) => u?.id === 'active-victim')
+      const isTenantActive = jest.fn(async (tid: string | null | undefined) => tid === 'tenant-active')
+      const resolveActiveTenantIds = jest.fn(async (ids: readonly string[]) => (
+        new Set(ids.filter((id) => id === 'tenant-active'))
+      ))
+
+      const result = await resolveUnhintedStaffLoginCandidate({
+        users: [...inactiveRows, activeVictim],
+        password: 'victim-password',
+        verifyPassword,
+        isTenantActive,
+        resolveActiveTenantIds,
+      })
+
+      expect(result).toMatchObject({ ok: true, user: activeVictim })
+      expect(resolveActiveTenantIds).toHaveBeenCalledTimes(1)
+      expect(resolveActiveTenantIds.mock.calls[0]?.[0]).toHaveLength(51)
+      expect(isTenantActive).not.toHaveBeenCalled()
+      expect(verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    })
+
+    it('chunks bulk tenant resolution across batches and bounds total distinct lookups', async () => {
+      const inactiveRows = Array.from({ length: MAX_UNHINTED_STAFF_TENANT_LOOKUP_BATCH_SIZE + 10 }, (_, i) =>
+        makeUser({
+          id: `inactive-${i}`,
+          tenantId: `tenant-inactive-${i}`,
+          createdAt: new Date(Date.UTC(2024, 0, 1, 0, i)),
+        }),
+      )
+      const activeVictim = makeUser({
+        id: 'active-victim',
+        tenantId: 'tenant-active',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      })
+      const resolveActiveTenantIds = jest.fn(async (ids: readonly string[]) => (
+        new Set(ids.filter((id) => id === 'tenant-active'))
+      ))
+
+      const found = await resolveUnhintedStaffLoginCandidate({
+        users: [...inactiveRows, activeVictim],
+        password: 'victim-password',
+        verifyPassword: async (u) => u?.id === 'active-victim',
+        isTenantActive: async () => false,
+        resolveActiveTenantIds,
+      })
+      expect(found).toMatchObject({ ok: true, user: activeVictim })
+      expect(resolveActiveTenantIds).toHaveBeenCalledTimes(2)
+
+      // Respects explicit hard cap when collisions exceed maxTenantLookups.
+      resolveActiveTenantIds.mockClear()
+      const capped = await resolveUnhintedStaffLoginCandidate({
+        users: [...inactiveRows, activeVictim],
+        password: 'victim-password',
+        verifyPassword: async (u) => u?.id === 'active-victim',
+        isTenantActive: async () => false,
+        resolveActiveTenantIds,
+        maxTenantLookups: 30,
+      })
+      expect(capped).toEqual({ ok: false, auditUser: null, reason: 'invalid_credentials' })
+      expect(resolveActiveTenantIds).toHaveBeenCalledTimes(1)
+      expect(resolveActiveTenantIds.mock.calls[0]?.[0]).toHaveLength(30)
+    })
+
+    it('caps serial tenant lookups when resolveActiveTenantIds is omitted', async () => {
+      const inactiveRows = Array.from({ length: MAX_UNHINTED_STAFF_SERIAL_TENANT_LOOKUPS + 20 }, (_, i) =>
+        makeUser({
+          id: `inactive-${i}`,
+          tenantId: `tenant-inactive-${i}`,
+          createdAt: new Date(Date.UTC(2024, 0, 1, 0, i)),
+        }),
+      )
+      const isTenantActive = jest.fn(async () => false)
+
+      const result = await resolveUnhintedStaffLoginCandidate({
+        users: inactiveRows,
+        password: 'wrong',
+        verifyPassword: async () => false,
+        isTenantActive,
+      })
+
+      expect(result).toEqual({ ok: false, auditUser: null, reason: 'invalid_credentials' })
+      expect(isTenantActive).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_SERIAL_TENANT_LOOKUPS)
+    })
+
+    it('handles batch lookup errors via onLookupError without crashing, poisoning cache, or re-querying failed IDs', async () => {
+      const tenantActiveCache = new Map<string, boolean>()
+      const candidates = [
+        makeUser({ id: 'u-1', tenantId: 't-fail' }),
+        makeUser({ id: 'u-2', tenantId: 't-fail-2' }),
+        makeUser({ id: 'u-3', tenantId: 't-fail' }),
+        makeUser({ id: 'u-4', tenantId: 't-ok' }),
+      ]
+      const onLookupError = jest.fn()
+      const resolveActiveTenantIds = jest.fn(async (ids: readonly string[]) => {
+        if (ids.includes('t-fail')) throw new Error('db timeout')
+        return new Set(ids.filter((id) => id === 't-ok'))
+      })
+      const { activeCandidates, inactiveCandidates } = await classifyStaffCandidatesByTenantActivity({
+        candidates,
+        targetActiveCount: 2,
+        batchSize: 2,
+        isTenantActive: async () => false,
+        resolveActiveTenantIds,
+        tenantActiveCache,
+        onLookupError,
+      })
+
+      expect(onLookupError).toHaveBeenCalledTimes(1)
+      expect(resolveActiveTenantIds).toHaveBeenCalledTimes(2)
+      expect(resolveActiveTenantIds).toHaveBeenNthCalledWith(1, ['t-fail', 't-fail-2'])
+      expect(resolveActiveTenantIds).toHaveBeenNthCalledWith(2, ['t-ok'])
+      expect(tenantActiveCache.has('t-fail')).toBe(false)
+      expect(tenantActiveCache.get('t-ok')).toBe(true)
+      expect(activeCandidates.map((u) => u.id)).toEqual(['u-4'])
+      expect(inactiveCandidates.map((u) => u.id)).toEqual(['u-1', 'u-2', 'u-3'])
+    })
+
+    it('routes trailing size-1 batches through resolveActiveTenantIds at the exact batch boundary', async () => {
+      const inactiveRows = Array.from({ length: MAX_UNHINTED_STAFF_TENANT_LOOKUP_BATCH_SIZE }, (_, i) =>
+        makeUser({
+          id: `inactive-${i}`,
+          tenantId: `tenant-inactive-${i}`,
+          createdAt: new Date(Date.UTC(2024, 0, 1, 0, i)),
+        }),
+      )
+      const activeVictim = makeUser({
+        id: 'active-victim',
+        tenantId: 'tenant-active',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      })
+      const isTenantActive = jest.fn(async () => false)
+      const resolveActiveTenantIds = jest.fn(async (ids: readonly string[]) => (
+        new Set(ids.filter((id) => id === 'tenant-active'))
+      ))
+
+      const found = await resolveUnhintedStaffLoginCandidate({
+        users: [...inactiveRows, activeVictim],
+        password: 'victim-password',
+        verifyPassword: async (u) => u?.id === 'active-victim',
+        isTenantActive,
+        resolveActiveTenantIds,
+      })
+
+      expect(found).toMatchObject({ ok: true, user: activeVictim })
+      expect(resolveActiveTenantIds).toHaveBeenCalledTimes(2)
+      expect(resolveActiveTenantIds).toHaveBeenNthCalledWith(2, ['tenant-active'])
+      expect(isTenantActive).not.toHaveBeenCalled()
+    })
+
+    it('deduplicates many rows sharing one inactive tenant and stops early once targetActiveCount is satisfied', async () => {
+      const sharedInactive = Array.from({ length: 1_050 }, (_, i) =>
+        makeUser({ id: `dup-${i}`, tenantId: 'shared-inactive' }),
+      )
+      const batch1Active = Array.from({ length: 2 }, (_, i) =>
+        makeUser({ id: `active-1-${i}`, tenantId: `t-active-1-${i}` }),
+      )
+      const batch2Active = Array.from({ length: 3 }, (_, i) =>
+        makeUser({ id: `active-2-${i}`, tenantId: `t-active-2-${i}` }),
+      )
+      const trailing = Array.from({ length: 10 }, (_, i) =>
+        makeUser({ id: `trailing-${i}`, tenantId: `t-trailing-${i}` }),
+      )
+      const resolveActiveTenantIds = jest.fn(async (ids: readonly string[]) => (
+        new Set(ids.filter((id) => id.startsWith('t-active-')))
+      ))
+
+      const { activeCandidates } = await classifyStaffCandidatesByTenantActivity({
+        candidates: [...sharedInactive, ...batch1Active, ...batch2Active, ...trailing],
+        targetActiveCount: 5,
+        batchSize: 3,
+        isTenantActive: async () => false,
+        resolveActiveTenantIds,
+      })
+
+      expect(activeCandidates).toHaveLength(5)
+      expect(resolveActiveTenantIds).toHaveBeenCalledTimes(2)
+      expect(resolveActiveTenantIds.mock.calls.flatMap((c) => c[0])).not.toContain('t-trailing-0')
+    })
+
+    it('memoizes repeated null-tenant and serial errors under onLookupError and handles empty/whitespace tenant IDs', async () => {
+      const nullErrors = jest.fn()
+      const nullLookup = jest.fn(async (tid: string | null | undefined) => {
+        if (tid === null || tid === 't-err') throw new Error('boom')
+        return tid === 't-good'
+      })
+      const candidates = [
+        makeUser({ id: 'n-1', tenantId: null }),
+        makeUser({ id: 'n-2', tenantId: null }),
+        makeUser({ id: 'e-1', tenantId: '' }),
+        makeUser({ id: 'e-2', tenantId: '   ' }),
+        makeUser({ id: 'f-1', tenantId: 't-err' }),
+        makeUser({ id: 'f-2', tenantId: 't-err' }),
+        makeUser({ id: 'g-1', tenantId: '  t-good  ' }),
+      ]
+
+      const { activeCandidates, inactiveCandidates } = await classifyStaffCandidatesByTenantActivity({
+        candidates,
+        targetActiveCount: 5,
+        isTenantActive: nullLookup,
+        onLookupError: nullErrors,
+      })
+
+      expect(nullErrors).toHaveBeenCalledTimes(2)
+      expect(nullLookup).toHaveBeenCalledTimes(3)
+      expect(nullLookup).toHaveBeenCalledWith('t-good')
+      expect(activeCandidates.map((u) => u.id)).toEqual(['g-1'])
+      expect(inactiveCandidates.map((u) => u.id)).toEqual(['n-1', 'n-2', 'e-1', 'e-2', 'f-1', 'f-2'])
     })
 
     it('does not leak cross-tenant audit attribution on wrong password when a second deactivated or invited row exists', async () => {

@@ -10,12 +10,13 @@ import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRe
 import { resolveAutoLoginCredentials } from '@open-mercato/core/modules/auth/lib/autologin'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { capturePasswordSessionProof, isAuthSessionRejectedError, type PasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
-import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import { findActiveStaffTenantIds, isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import {
   isInteractiveStaffUser,
   resolveUnhintedStaffLoginCandidate,
 } from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
 import { isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { User } from '@open-mercato/core/modules/auth/data/entities'
 
 export const metadata = { requireAuth: false }
@@ -46,6 +47,7 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const auth = container.resolve<AuthService>('authService')
+  const em = container.resolve<EntityManager>('em')
 
   let user: User | null = null
   let proof: PasswordSessionProof | null = null
@@ -54,7 +56,7 @@ export async function GET(req: Request) {
       const hintedUser = await auth.findUserByEmailAndTenant(credentials.email, credentials.tenantId)
       const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
       const ok = await auth.verifyPassword(hintedUser, credentials.password)
-      const tenantActive = hintedUser ? await isStaffTenantActive(container.resolve('em'), hintedUser.tenantId) : false
+      const tenantActive = hintedUser ? await isStaffTenantActive(em, hintedUser.tenantId) : false
       if (
         hintedUser
         && hintedProof
@@ -72,7 +74,8 @@ export async function GET(req: Request) {
         users,
         password: credentials.password,
         verifyPassword: (candidate, pwd) => auth.verifyPassword(candidate, pwd),
-        isTenantActive: (candidateTenantId) => isStaffTenantActive(container.resolve('em'), candidateTenantId),
+        isTenantActive: (candidateTenantId) => isStaffTenantActive(em, candidateTenantId),
+        resolveActiveTenantIds: (candidateTenantIds) => findActiveStaffTenantIds(em, candidateTenantIds),
         // Autologin reads server-side env credentials, not caller input, so
         // dummy timing-equalizer padding is unnecessary and avoids extra load.
         padToMaxChecks: false,

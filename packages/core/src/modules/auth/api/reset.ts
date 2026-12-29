@@ -10,9 +10,10 @@ import { runWithCacheTenant } from '@open-mercato/cache'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { User } from '@open-mercato/core/modules/auth/data/entities'
-import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import { findActiveStaffTenantIds, isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import {
   MAX_UNHINTED_STAFF_RESET_TARGETS,
+  classifyStaffCandidatesByTenantActivity,
   filterAndSortStaffResetCandidates,
   isEligibleStaffResetTarget,
 } from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
@@ -120,29 +121,25 @@ export async function POST(req: Request) {
           if (candidates.length === 0) return []
           // Filter inactive/soft-deleted tenants BEFORE capping at
           // MAX_UNHINTED_STAFF_RESET_TARGETS so stale inactive tenants can never
-          // evict an active tenant from receiving password reset links.
-          const tenantActiveCache = new Map<string, boolean>()
-          const activeTargets: User[] = []
-          for (const candidate of candidates) {
-            if (em) {
-              const tenantKey = candidate.tenantId == null ? null : String(candidate.tenantId)
-              let active = tenantKey !== null ? tenantActiveCache.get(tenantKey) : undefined
-              if (active === undefined) {
-                try {
-                  active = await isStaffTenantActive(em, candidate.tenantId)
-                  if (tenantKey !== null) tenantActiveCache.set(tenantKey, active)
-                } catch (error) {
-                  reportResetFailure(
-                    'Password reset background work failed',
-                    isEncryptionUnavailableError(error) ? 'auth.encryption_unavailable' : 'auth.reset_failed',
-                  )
-                  continue
-                }
-              }
-              if (!active) continue
-            }
-            activeTargets.push(candidate)
-            if (activeTargets.length >= MAX_UNHINTED_STAFF_RESET_TARGETS) break
+          // evict an active tenant from receiving password reset links, using
+          // bounded bulk tenant resolution to avoid O(N) serialized DB lookups.
+          let activeTargets: User[]
+          if (em) {
+            const { activeCandidates } = await classifyStaffCandidatesByTenantActivity({
+              candidates,
+              targetActiveCount: MAX_UNHINTED_STAFF_RESET_TARGETS,
+              isTenantActive: (candidateTenantId) => isStaffTenantActive(em, candidateTenantId),
+              resolveActiveTenantIds: (candidateTenantIds) => findActiveStaffTenantIds(em, candidateTenantIds),
+              onLookupError: (error) => {
+                reportResetFailure(
+                  'Password reset background work failed',
+                  isEncryptionUnavailableError(error) ? 'auth.encryption_unavailable' : 'auth.reset_failed',
+                )
+              },
+            })
+            activeTargets = activeCandidates.slice(0, MAX_UNHINTED_STAFF_RESET_TARGETS)
+          } else {
+            activeTargets = candidates.slice(0, MAX_UNHINTED_STAFF_RESET_TARGETS)
           }
           if (activeTargets.length === 0) return []
           const resets: IssuedReset[] = []

@@ -42,12 +42,13 @@ import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRe
 import { getAppBaseUrl, isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { handleAuthRouteError } from '@open-mercato/core/modules/auth/api/routeError'
 import { capturePasswordSessionProof, isAuthSessionRejectedError, type PasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
-import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import { findActiveStaffTenantIds, isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import {
   isInteractiveStaffUser,
   resolveUnhintedStaffLoginCandidate,
   type StaffLoginFailureReason,
 } from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { User } from '@open-mercato/core/modules/auth/data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
@@ -258,6 +259,7 @@ async function handleLoginRequest(req: Request) {
   let failureAuditUser: User | null = null
   let failureReason: StaffLoginFailureReason = 'invalid_credentials'
 
+  const em = container.resolve<EntityManager>('em')
   if (tenantId) {
     const hintedUser = await auth.findUserByEmailAndTenant(parsed.data.email, tenantId)
     // Always verify the password — verifyPassword runs a password-hash
@@ -265,7 +267,7 @@ async function handleLoginRequest(req: Request) {
     // and wrong-password cases return an identical 401 with identical latency.
     const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
     const ok = await auth.verifyPassword(hintedUser, parsed.data.password)
-    const tenantActive = hintedUser ? await isStaffTenantActive(container.resolve('em'), hintedUser.tenantId) : false
+    const tenantActive = hintedUser ? await isStaffTenantActive(em, hintedUser.tenantId) : false
     if (
       hintedUser
       && hintedProof
@@ -294,7 +296,8 @@ async function handleLoginRequest(req: Request) {
       users,
       password: parsed.data.password,
       verifyPassword: (candidate, pwd) => auth.verifyPassword(candidate, pwd),
-      isTenantActive: (candidateTenantId) => isStaffTenantActive(container.resolve('em'), candidateTenantId),
+      isTenantActive: (candidateTenantId) => isStaffTenantActive(em, candidateTenantId),
+      resolveActiveTenantIds: (candidateTenantIds) => findActiveStaffTenantIds(em, candidateTenantIds),
     })
     if (resolution.ok) {
       user = resolution.user
@@ -421,7 +424,6 @@ async function handleLoginRequest(req: Request) {
   if (remember) {
     responseData.refreshToken = sessionRefreshToken
   }
-  const em = container.resolve('em')
   const interceptedResponse = await runCustomRouteAfterInterceptors({
     routePath: 'auth/login',
     method: 'POST',

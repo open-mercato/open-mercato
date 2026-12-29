@@ -17,6 +17,25 @@ export const MAX_UNHINTED_STAFF_PASSWORD_CHECKS = 5
  */
 export const MAX_UNHINTED_STAFF_RESET_TARGETS = 5
 
+/**
+ * Batch size for bulk tenant-activity resolution during unhinted login/reset
+ * classification so many colliding tenants resolve in a single indexed `$in`
+ * query instead of serialized per-tenant lookups.
+ */
+export const MAX_UNHINTED_STAFF_TENANT_LOOKUP_BATCH_SIZE = 200
+
+/**
+ * Hard cap on distinct tenant IDs classified per unhinted login/reset request
+ * when bulk resolution is available (at most 5 indexed `$in` batches of 200).
+ */
+export const MAX_UNHINTED_STAFF_TENANT_CLASSIFICATION_LOOKUPS = 1000
+
+/**
+ * Hard cap on distinct tenant IDs classified when only single-tenant
+ * `isTenantActive` is supplied without bulk `resolveActiveTenantIds`.
+ */
+export const MAX_UNHINTED_STAFF_SERIAL_TENANT_LOOKUPS = 25
+
 export type StaffLoginFailureReason =
   | 'account_deactivated'
   | 'tenant_unavailable'
@@ -120,6 +139,181 @@ function deduplicateUsersById<T extends Pick<User, 'id'>>(users: readonly T[]): 
 }
 
 /**
+ * Classifies staff candidates into active-tenant and inactive-tenant groups
+ * while bounding database lookups. When `resolveActiveTenantIds` is provided,
+ * distinct tenant IDs are resolved in bulk `$in` batches (stopping early once
+ * `targetActiveCount` active candidates are found, and capped at
+ * `maxDistinctTenantLookups` total distinct tenant IDs). When only single-row
+ * `isTenantActive` is provided, serial lookups are capped at
+ * `MAX_UNHINTED_STAFF_SERIAL_TENANT_LOOKUPS` (unless overridden).
+ */
+export async function classifyStaffCandidatesByTenantActivity<
+  TUser extends Pick<User, 'tenantId'>,
+>(params: {
+  candidates: readonly TUser[]
+  targetActiveCount: number
+  isTenantActive: (tenantId: string | null | undefined) => Promise<boolean>
+  resolveActiveTenantIds?: (tenantIds: readonly string[]) => Promise<ReadonlySet<string>>
+  tenantActiveCache?: Map<string, boolean>
+  batchSize?: number
+  maxDistinctTenantLookups?: number
+  onLookupError?: (error: unknown) => void
+}): Promise<{ activeCandidates: TUser[]; inactiveCandidates: TUser[] }> {
+  const targetCount = normalizePositiveCap(params.targetActiveCount, MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+  const tenantActiveCache = params.tenantActiveCache ?? new Map<string, boolean>()
+  const failedTenantIds = new Set<string>()
+  const activeCandidates: TUser[] = []
+  const inactiveCandidates: TUser[] = []
+  let nullTenantActive: boolean | undefined
+  let lookupsUsed = 0
+
+  const resolveNullTenantActive = async (): Promise<boolean> => {
+    if (nullTenantActive !== undefined) return nullTenantActive
+    try {
+      nullTenantActive = await params.isTenantActive(null)
+      return nullTenantActive
+    } catch (error) {
+      if (params.onLookupError) {
+        nullTenantActive = false
+        params.onLookupError(error)
+        return false
+      }
+      throw error
+    }
+  }
+
+  if (params.resolveActiveTenantIds) {
+    const batchSize = normalizePositiveCap(params.batchSize, MAX_UNHINTED_STAFF_TENANT_LOOKUP_BATCH_SIZE)
+    const maxLookups = normalizePositiveCap(
+      params.maxDistinctTenantLookups,
+      MAX_UNHINTED_STAFF_TENANT_CLASSIFICATION_LOOKUPS,
+    )
+    let cursor = 0
+    while (cursor < params.candidates.length && activeCandidates.length < targetCount) {
+      const slice: TUser[] = []
+      const batchTenantIds: string[] = []
+      const batchTenantSet = new Set<string>()
+      let knownActiveInSlice = 0
+
+      while (cursor < params.candidates.length) {
+        if (activeCandidates.length + knownActiveInSlice >= targetCount) {
+          break
+        }
+        const candidate = params.candidates[cursor]
+        if (candidate.tenantId == null) {
+          slice.push(candidate)
+          if (nullTenantActive === true) knownActiveInSlice += 1
+          cursor += 1
+          continue
+        }
+        const key = String(candidate.tenantId).trim()
+        if (key.length === 0 || failedTenantIds.has(key) || batchTenantSet.has(key)) {
+          slice.push(candidate)
+          cursor += 1
+          continue
+        }
+        const cached = tenantActiveCache.get(key)
+        if (cached !== undefined) {
+          slice.push(candidate)
+          if (cached) knownActiveInSlice += 1
+          cursor += 1
+          continue
+        }
+        if (lookupsUsed + batchTenantIds.length >= maxLookups) {
+          break
+        }
+        if (batchTenantIds.length >= batchSize) {
+          break
+        }
+        batchTenantSet.add(key)
+        batchTenantIds.push(key)
+        slice.push(candidate)
+        cursor += 1
+      }
+
+      if (slice.length === 0) break
+
+      if (batchTenantIds.length > 0) {
+        lookupsUsed += batchTenantIds.length
+        try {
+          const activeSet = await params.resolveActiveTenantIds(batchTenantIds)
+          for (const tenantId of batchTenantIds) {
+            tenantActiveCache.set(tenantId, activeSet.has(tenantId))
+          }
+        } catch (error) {
+          if (params.onLookupError) {
+            params.onLookupError(error)
+            for (const tenantId of batchTenantIds) failedTenantIds.add(tenantId)
+          } else {
+            throw error
+          }
+        }
+      }
+
+      for (const candidate of slice) {
+        if (activeCandidates.length >= targetCount) break
+        if (candidate.tenantId == null) {
+          if (await resolveNullTenantActive()) activeCandidates.push(candidate)
+          else inactiveCandidates.push(candidate)
+          continue
+        }
+        const key = String(candidate.tenantId).trim()
+        if (key.length === 0 || failedTenantIds.has(key)) {
+          inactiveCandidates.push(candidate)
+          continue
+        }
+        if (tenantActiveCache.get(key) === true) {
+          activeCandidates.push(candidate)
+        } else {
+          inactiveCandidates.push(candidate)
+        }
+      }
+    }
+
+    return { activeCandidates, inactiveCandidates }
+  }
+
+  const maxSerialLookups = normalizePositiveCap(
+    params.maxDistinctTenantLookups,
+    MAX_UNHINTED_STAFF_SERIAL_TENANT_LOOKUPS,
+  )
+  for (const candidate of params.candidates) {
+    if (activeCandidates.length >= targetCount) break
+    if (candidate.tenantId == null) {
+      if (await resolveNullTenantActive()) activeCandidates.push(candidate)
+      else inactiveCandidates.push(candidate)
+      continue
+    }
+    const key = String(candidate.tenantId).trim()
+    if (key.length === 0 || failedTenantIds.has(key)) {
+      inactiveCandidates.push(candidate)
+      continue
+    }
+    let active = tenantActiveCache.get(key)
+    if (active === undefined) {
+      if (lookupsUsed >= maxSerialLookups) break
+      lookupsUsed += 1
+      try {
+        active = await params.isTenantActive(key)
+        tenantActiveCache.set(key, active)
+      } catch (error) {
+        if (params.onLookupError) {
+          failedTenantIds.add(key)
+          params.onLookupError(error)
+          inactiveCandidates.push(candidate)
+          continue
+        }
+        throw error
+      }
+    }
+    if (active) activeCandidates.push(candidate)
+    else inactiveCandidates.push(candidate)
+  }
+
+  return { activeCandidates, inactiveCandidates }
+}
+
+/**
  * Resolves an unhinted staff password sign-in across potentially multiple
  * tenants while keeping password verification work constant (when
  * `padToMaxChecks` is true, the default).
@@ -138,7 +332,9 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
   password: string
   verifyPassword: (user: TUser | null, password: string) => Promise<boolean>
   isTenantActive: (tenantId: string | null | undefined) => Promise<boolean>
+  resolveActiveTenantIds?: (tenantIds: readonly string[]) => Promise<ReadonlySet<string>>
   maxChecks?: number
+  maxTenantLookups?: number
   padToMaxChecks?: boolean
 }): Promise<StaffLoginResolution<TUser>> {
   const maxChecks = normalizePositiveCap(params.maxChecks, MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
@@ -149,29 +345,28 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
   const tenantActiveCache = new Map<string, boolean>()
   const checkTenantActive = async (tenantId: string | null | undefined): Promise<boolean> => {
     if (tenantId == null) return params.isTenantActive(tenantId)
-    const key = String(tenantId)
+    const key = String(tenantId).trim()
+    if (key.length === 0) return false
     const cached = tenantActiveCache.get(key)
     if (cached !== undefined) return cached
-    const active = await params.isTenantActive(tenantId)
+    const active = await params.isTenantActive(key)
     tenantActiveCache.set(key, active)
     return active
   }
 
   let prioritizedEligible = eligible
   if (eligible.length > maxChecks) {
-    const activeTenantCandidates: TUser[] = []
-    const inactiveTenantCandidates: TUser[] = []
-    for (const candidate of eligible) {
-      if (await checkTenantActive(candidate.tenantId)) {
-        activeTenantCandidates.push(candidate)
-      } else {
-        inactiveTenantCandidates.push(candidate)
-      }
-      if (activeTenantCandidates.length >= maxChecks) break
-    }
-    prioritizedEligible = activeTenantCandidates.length >= maxChecks
-      ? activeTenantCandidates
-      : [...activeTenantCandidates, ...inactiveTenantCandidates]
+    const { activeCandidates, inactiveCandidates } = await classifyStaffCandidatesByTenantActivity({
+      candidates: eligible,
+      targetActiveCount: maxChecks,
+      isTenantActive: params.isTenantActive,
+      resolveActiveTenantIds: params.resolveActiveTenantIds,
+      tenantActiveCache,
+      maxDistinctTenantLookups: params.maxTenantLookups,
+    })
+    prioritizedEligible = activeCandidates.length >= maxChecks
+      ? activeCandidates
+      : [...activeCandidates, ...inactiveCandidates.slice(0, Math.max(0, maxChecks - activeCandidates.length))]
   }
 
   const candidatesToCheck = prioritizedEligible.slice(0, maxChecks)
@@ -192,9 +387,28 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
   }
 
   const activeMatches: Array<{ user: TUser; proof: PasswordSessionProof }> = []
-  for (const match of passwordMatches) {
-    if (await checkTenantActive(match.user.tenantId)) {
-      activeMatches.push(match)
+  if (passwordMatches.length > 0) {
+    if (params.resolveActiveTenantIds) {
+      const uncachedMatchTenantIds = Array.from(
+        new Set(
+          passwordMatches
+            .map((match) => match.user.tenantId)
+            .filter((tenantId): tenantId is string => tenantId != null && String(tenantId).trim().length > 0)
+            .map((tenantId) => String(tenantId).trim())
+            .filter((tenantId) => !tenantActiveCache.has(tenantId)),
+        ),
+      )
+      if (uncachedMatchTenantIds.length > 1) {
+        const activeSet = await params.resolveActiveTenantIds(uncachedMatchTenantIds)
+        for (const tenantId of uncachedMatchTenantIds) {
+          tenantActiveCache.set(tenantId, activeSet.has(tenantId))
+        }
+      }
+    }
+    for (const match of passwordMatches) {
+      if (await checkTenantActive(match.user.tenantId)) {
+        activeMatches.push(match)
+      }
     }
   }
 
