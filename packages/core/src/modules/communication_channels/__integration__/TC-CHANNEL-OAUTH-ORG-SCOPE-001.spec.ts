@@ -125,6 +125,7 @@ test.describe('TC-CHANNEL-OAUTH-ORG-SCOPE-001: OAuth routes enforce validated se
 
       const orgAHeaders = { Cookie: `om_selected_org=${orgAId}` }
       const orgBHeaders = { Cookie: `om_selected_org=${orgBId}` }
+      const allOrgsHeaders = { Cookie: 'om_selected_org=__all__' }
       const malformedHeaders = { Cookie: 'om_selected_org=not-a-valid-uuid' }
 
       // 1. Multi-org user (home=Org A): Org A is unconfigured, Org B is configured.
@@ -205,6 +206,12 @@ test.describe('TC-CHANNEL-OAUTH-ORG-SCOPE-001: OAuth routes enforce validated se
       })
       expect(bOnlyStatusMalformed.status()).toBe(403)
 
+      const bOnlyStatusAllOrgs = await apiRequest(request, 'GET', '/api/communication_channels/oauth/gmail/status', {
+        token: orgBOnlyToken,
+        headers: allOrgsHeaders,
+      })
+      expect(bOnlyStatusAllOrgs.status()).toBe(403)
+
       const bOnlyInitA = await apiRequest(request, 'POST', '/api/communication_channels/oauth/gmail/initiate', {
         token: orgBOnlyToken,
         headers: orgAHeaders,
@@ -218,6 +225,20 @@ test.describe('TC-CHANNEL-OAUTH-ORG-SCOPE-001: OAuth routes enforce validated se
         data: {},
       })
       expect(bOnlyInitMalformed.status()).toBe(403)
+
+      const bOnlyInitAllOrgs = await apiRequest(request, 'POST', '/api/communication_channels/oauth/gmail/initiate', {
+        token: orgBOnlyToken,
+        headers: allOrgsHeaders,
+        data: {},
+      })
+      expect(bOnlyInitAllOrgs.status()).toBe(403)
+
+      // Unrestricted superadmin under All organizations keeps profile (null) scope without 403.
+      const superadminStatusAllOrgs = await apiRequest(request, 'GET', '/api/communication_channels/oauth/gmail/status', {
+        token: superadminToken,
+        headers: allOrgsHeaders,
+      })
+      expect(superadminStatusAllOrgs.status()).toBe(200)
 
       const bOnlyInitB = await apiRequest(request, 'POST', '/api/communication_channels/oauth/gmail/initiate', {
         token: orgBOnlyToken,

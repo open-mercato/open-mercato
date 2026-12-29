@@ -394,4 +394,104 @@ describe('GET /api/communication_channels/oauth/[provider]/callback — calendar
     expect(location.searchParams.get('code')).toBe('organization_mismatch')
     expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
   })
+
+  it('keeps unrestricted All organizations messaging callback in profile (null) scope', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: ORG_ID,
+      actorTenantId: TENANT_ID,
+      isSuperAdmin: true,
+    })
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'ms365',
+      channelType: 'email',
+      exchangeOAuthCode: mockExchangeOAuthCode,
+    })
+    mockCreateConnectedChannelRow.mockImplementationOnce(async ({ persistCredentials, scope }) => ({
+      id: CHANNEL_ID,
+      providerKey: 'ms365',
+      channelType: 'email',
+      userId: USER_ID,
+      organizationId: scope.organizationId,
+      credentialsRef: await persistCredentials({ channelId: CHANNEL_ID, organizationId: scope.organizationId }),
+    }))
+    const cookie = makeCookie({
+      state: 'ms365-all-orgs-state',
+      providerKey: 'ms365',
+      organizationId: null,
+      returnUrl: '/backend/profile/communication-channels',
+    })
+
+    const res = await GET(
+      new Request(
+        'https://app.example.test/api/communication_channels/oauth/ms365/callback?code=abc&state=ms365-all-orgs-state',
+        {
+          headers: {
+            cookie: `om_cc_oauth_state=${encodeURIComponent(cookie)}`,
+            host: 'app.example.test',
+          },
+        },
+      ),
+      { params: { provider: 'ms365' } },
+    )
+
+    expect(res.status).toBe(302)
+    expect(new URL(res.headers.get('location')!).searchParams.get('oauth')).toBe('connected')
+    expect(mockResolveOAuthClientCredentials).toHaveBeenCalledWith(
+      expect.anything(),
+      'ms365',
+      { tenantId: TENANT_ID, organizationId: null },
+      expect.objectContaining({ requireComplete: true }),
+    )
+    expect(mockCreateConnectedChannelRow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { tenantId: TENANT_ID, organizationId: null },
+      }),
+    )
+  })
+
+  it('rejects org-less non-reconnect callback for a restricted-organization principal under selectedId=null', async () => {
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [OTHER_ORG_ID],
+      allowedIds: [OTHER_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      exchangeOAuthCode: mockExchangeOAuthCode,
+    })
+    const cookie = makeCookie({
+      state: 'gmail-restricted-orgless-state',
+      providerKey: 'gmail',
+      organizationId: null,
+      returnUrl: '/backend/profile/communication-channels',
+    })
+
+    const res = await GET(
+      new Request(
+        'https://app.example.test/api/communication_channels/oauth/gmail/callback?code=abc&state=gmail-restricted-orgless-state',
+        {
+          headers: {
+            cookie: `om_cc_oauth_state=${encodeURIComponent(cookie)}`,
+            host: 'app.example.test',
+          },
+        },
+      ),
+      { params: { provider: 'gmail' } },
+    )
+
+    expect(res.status).toBe(302)
+    expect(new URL(res.headers.get('location')!).searchParams.get('code')).toBe('organization_mismatch')
+    expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
+  })
 })

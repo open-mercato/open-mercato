@@ -501,7 +501,7 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     expect(state.reconnectChannelId).toBe(CHANNEL_ID)
   })
 
-  it('never falls back to unpermitted home auth.orgId for non-calendar initiate when selectedId is null', async () => {
+  it('fails closed with 403 for restricted-org non-calendar initiate when selectedId is null and home org is unpermitted', async () => {
     mockGetAuthFromRequest.mockResolvedValue({
       sub: USER_ID,
       tenantId: TENANT_ID,
@@ -527,14 +527,9 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
       }),
       { params: { provider: 'gmail' } },
     )
-    expect(res.status).toBe(200)
-    expect(mockResolveOAuthClientCredentials).toHaveBeenCalledWith(
-      expect.anything(),
-      'gmail',
-      { tenantId: TENANT_ID, organizationId: null },
-      expect.objectContaining({ requireComplete: true }),
-    )
-    const state = decryptOAuthState(parseStateCookie(res.headers.get('set-cookie')))
-    expect(state.organizationId).toBeNull()
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe('organization_mismatch')
+    expect(mockResolveOAuthClientCredentials).not.toHaveBeenCalled()
+    expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
   })
 })

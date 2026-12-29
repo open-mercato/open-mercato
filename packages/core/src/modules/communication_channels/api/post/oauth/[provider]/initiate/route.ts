@@ -240,6 +240,17 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     ? (reconnectOrgId ?? activeOrganizationId)
     : activeOrganizationId
 
+  if (
+    !boundReconnectChannelId &&
+    activeOrganizationId === null &&
+    Array.isArray(validatedOrgScope.scope.allowedIds)
+  ) {
+    return NextResponse.json(
+      { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
+      { status: 403 },
+    )
+  }
+
   // Enforce provider-specific connect policy (for example `calendar_sync.connect`
   // for calendar providers) alongside the route's `connect_user_channel` gate.
   const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(adapter)

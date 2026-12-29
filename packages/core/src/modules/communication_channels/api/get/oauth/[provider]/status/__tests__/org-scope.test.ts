@@ -143,14 +143,13 @@ describe('GET /api/communication_channels/oauth/[provider]/status — selected o
     expect(mockResolveCredentials).not.toHaveBeenCalled()
   })
 
-  it('never falls back to unpermitted home auth.orgId when selectedId is null', async () => {
+  it('fails closed with 403 for restricted-org non-calendar status when selectedId is null and home org is unpermitted', async () => {
     mockResolveOrgScope.mockResolvedValue({
       selectedId: null,
       filterIds: [SELECTED_ORG_ID],
       allowedIds: [SELECTED_ORG_ID],
       tenantId: TENANT_ID,
     })
-    mockUserHasAllFeatures.mockResolvedValue(false)
 
     const res = await GET(
       new Request('https://app.example.test/api/communication_channels/oauth/gmail/status'),
@@ -161,11 +160,7 @@ describe('GET /api/communication_channels/oauth/[provider]/status — selected o
     )
 
     expect(res.status).toBe(403)
-    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(
-      USER_ID,
-      ['communication_channels.connect_user_channel'],
-      { tenantId: TENANT_ID, organizationId: null },
-    )
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
     expect(mockResolveCredentials).not.toHaveBeenCalled()
   })
 

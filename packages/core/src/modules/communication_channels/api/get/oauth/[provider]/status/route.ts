@@ -60,6 +60,9 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     !auth.orgId?.trim()
       ? null
       : validatedOrgScope.organizationId
+  if (activeOrganizationId === null && Array.isArray(validatedOrgScope.scope.allowedIds)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
+  }
   const scope = {
     tenantId: auth.tenantId,
     organizationId: activeOrganizationId,

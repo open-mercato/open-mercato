@@ -219,7 +219,8 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   const stateOrgId = statePayload.organizationId ?? null
   const isOrgLessReconnect = Boolean(statePayload.reconnectChannelId && stateOrgId === null)
   const orgMismatch = validatedOrgScope.isAllOrganizations
-    ? stateOrgId !== null && !validatedOrgScope.isOrganizationPermitted(stateOrgId)
+    ? (stateOrgId !== null && !validatedOrgScope.isOrganizationPermitted(stateOrgId)) ||
+      (!isOrgLessReconnect && stateOrgId === null && Array.isArray(validatedOrgScope.scope.allowedIds))
     : (currentOrgId !== null && stateOrgId !== null && currentOrgId !== stateOrgId) ||
       (!isOrgLessReconnect && currentOrgId !== null && stateOrgId === null)
   if (orgMismatch) {
