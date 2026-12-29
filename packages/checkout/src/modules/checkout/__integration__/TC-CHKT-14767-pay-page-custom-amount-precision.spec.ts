@@ -55,7 +55,7 @@ test.describe('TC-CHKT-14767: public pay page custom amount decimal precision va
       await expect(amountInput).toHaveAttribute('inputmode', 'decimal')
 
       const amountError = page.locator('#checkout-custom-amount-error')
-      const summarySection = page.locator('[data-component-handle="checkout.pay-page.summary"]')
+      const summarySection = page.locator('[data-component-handle="section:checkout.pay-page.summary"]')
       const submitButton = page.getByRole('button', { name: 'Zapłać teraz', exact: true })
 
       let unexpectedSubmitCount = 0
