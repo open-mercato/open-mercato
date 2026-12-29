@@ -88,6 +88,11 @@ export class TokenSearchStrategy implements SearchStrategy {
   readonly name = 'Token Search'
   readonly priority = 10 // Lowest priority, always available as fallback
   readonly supportsIndexDocFilter = true
+<<<<<<< HEAD
+=======
+  readonly supportsAccessTerms = true
+  readonly supportsFieldFilter = true
+>>>>>>> a349b496d8 (fix(ecommerce): restrict anonymous storefront search to public product fields (#14501))
 
   private readonly minMatchRatio: number
   private readonly defaultLimit: number
@@ -111,6 +116,14 @@ export class TokenSearchStrategy implements SearchStrategy {
   async search(query: string, options: SearchOptions): Promise<SearchResult[]> {
     const organizationIds = normalizeOrganizationIds(options)
     if (organizationIds && organizationIds.length === 0) return []
+    const allowedFields = options.fields !== undefined
+      ? Array.from(new Set(
+          options.fields
+            .map((value) => (typeof value === 'string' ? value.trim() : ''))
+            .filter((value) => value.length > 0),
+        ))
+      : undefined
+    if (allowedFields !== undefined && allowedFields.length === 0) return []
 
     // Dynamically import tokenization to avoid circular dependencies
     const { tokenizeText } = await import('@open-mercato/shared/lib/search/tokenize')
@@ -185,8 +198,111 @@ export class TokenSearchStrategy implements SearchStrategy {
       queryBuilder = queryBuilder.offset(options.offset)
     }
 
+<<<<<<< HEAD
     if (scope.blockedEntityTypes.length) {
       queryBuilder = queryBuilder.where((expression) => expression('entity_type', 'not in', [...scope.blockedEntityTypes]))
+=======
+    const candidates = await runReadWithFallback(() => getActiveSearchTokenProvider().searchRankedCandidates(this.getReadDb(), {
+      tenantId: options.tenantId,
+      organizationIds,
+      tokens,
+      legacyHashes: hashes,
+      requestedEntityTypes,
+      excludedEntityTypes,
+      blockedEntityTypes: scope.blockedEntityTypes,
+      globalEntityTypes,
+      parentSourceArms,
+      limit,
+      offset: options.offset,
+      ...(allowedFields !== undefined ? { fields: allowedFields } : {}),
+      keyDeps: this.keyDeps,
+      buildEligibilityPredicate: (projection) =>
+        buildQueryIndexSearchScopePredicate(
+          scope,
+          {
+            entityTypeRef: projection.entityTypeRef,
+            recordIdRef: projection.recordIdRef,
+            organizationIdRef: projection.organizationIdRef,
+          },
+          options.tenantId,
+        ),
+      ...(options.indexDocFilter
+        ? {
+            buildIndexDocPredicate: (projection) =>
+              buildIndexDocFilterExists(options.indexDocFilter!, {
+                entityTypeRef: projection.entityTypeRef,
+                recordIdRef: projection.recordIdRef,
+                tenantIdRef: projection.tenantIdRef,
+                tenantGlobalEntityTypes: globalEntityTypes,
+              }),
+          }
+        : {}),
+      ...(options.accessRestrictions?.length
+        ? {
+            buildAccessPredicate: (projection) =>
+              buildSearchAccessPredicate(options.accessRestrictions, {
+                entityTypeRef: projection.entityTypeRef,
+                recordIdRef: projection.recordIdRef,
+                recordIdIsUuid: projection.recordIdIsUuid,
+              }) ?? sql<boolean>`true`,
+          }
+        : {}),
+    }))
+
+    return candidates.map((candidate) => ({
+      entityId: candidate.entityType as EntityId,
+      recordId: candidate.recordId,
+      score: candidate.matchCount / tokens.length,
+      source: this.id,
+      organizationId: candidate.organizationId,
+      ...(candidate.matchCount < minMatches ? { partialMatch: true } : {}),
+    }))
+  }
+
+  private isInTransaction(db: Kysely<TokenStrategyWriteDatabase>): boolean {
+    return (db as { isTransaction?: boolean }).isTransaction === true
+  }
+
+  private async resolvePolicyMetadataForDocs(
+    records: ReadonlyArray<{
+      entityType: string
+      tenantId: string | null
+      organizationId: string | null
+      doc: Record<string, unknown> | null | undefined
+    }>,
+  ): Promise<Array<{ encryptedFields: Set<string> | null; multilineCustomFields: Set<string> }>> {
+    const { resolveEncryptedFieldsForTokenPolicy } = await import(
+      '@open-mercato/core/modules/query_index/lib/search-tokens'
+    )
+    const { resolveEntitySearchFieldPolicy } = await import(
+      '@open-mercato/shared/lib/search/fieldPolicy'
+    )
+
+    const cfKeysByEntity = new Map<string, {
+      keys: Set<string>
+      tenantIds: Set<string>
+      organizationIds: Set<string>
+    }>()
+    for (const record of records) {
+      if (!record.doc) continue
+      for (const key of Object.keys(record.doc)) {
+        if (!key.startsWith('cf:')) continue
+        const bare = key.slice(3)
+        if (!bare) continue
+        let bucket = cfKeysByEntity.get(record.entityType)
+        if (!bucket) {
+          bucket = {
+            keys: new Set<string>(),
+            tenantIds: new Set<string>(),
+            organizationIds: new Set<string>(),
+          }
+          cfKeysByEntity.set(record.entityType, bucket)
+        }
+        bucket.keys.add(bare)
+        if (record.tenantId) bucket.tenantIds.add(record.tenantId)
+        if (record.organizationId) bucket.organizationIds.add(record.organizationId)
+      }
+>>>>>>> a349b496d8 (fix(ecommerce): restrict anonymous storefront search to public product fields (#14501))
     }
 
     // A declared catalogue's canonical tokens carry no organization either, so the
