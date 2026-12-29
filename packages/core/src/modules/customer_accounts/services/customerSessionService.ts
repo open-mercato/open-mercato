@@ -4,6 +4,12 @@ import { generateSecureToken, hashToken } from '@open-mercato/core/modules/custo
 import { signAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
+import {
+  CustomerSessionRejectedError,
+  matchesCustomerPasswordSessionProof,
+  type CustomerPasswordSessionProof,
+  type CustomerSessionEligibilityRow,
+} from '@open-mercato/core/modules/customer_accounts/lib/sessionEligibility'
 
 export const CUSTOMER_JWT_AUDIENCE = 'customer'
 const CUSTOMER_JWT_TTL_SECONDS = 60 * 60 * 8
@@ -19,6 +25,45 @@ function resolveMaxSessionsPerUser(): number {
   return Math.floor(parsed)
 }
 
+<<<<<<< HEAD
+=======
+export interface CustomerSessionRetentionConfig {
+  sessionTtlDays: number
+  maxSessionsPerUser: number
+}
+
+export function resolveCustomerSessionRetentionConfig(
+  env: Record<string, string | undefined> = process.env,
+): CustomerSessionRetentionConfig {
+  const rawDays = env.CUSTOMER_SESSION_TTL_DAYS
+  const parsedDays = rawDays ? Number(rawDays) : Number.NaN
+  const sessionTtlDays = Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : DEFAULT_SESSION_TTL_DAYS
+  return {
+    sessionTtlDays,
+    maxSessionsPerUser: resolveMaxSessionsPerUser(env),
+  }
+}
+
+function readableIdentityValue(value: string | null | undefined): string {
+  return value && !isEncryptedPayloadShape(value) ? value : ''
+}
+
+type CustomerSessionEligibilityDatabase = {
+  customer_users: {
+    id: string
+    tenant_id: string
+    organization_id: string
+    email_hash: string
+    is_active: boolean
+    deleted_at: Date | string | null
+    email_verified_at: Date | string | null
+    locked_until: Date | string | null
+    password_hash: string | null
+    sessions_revoked_at: Date | string | null
+  }
+}
+
+>>>>>>> 1fd1fd7464 (fix(customer_accounts): re-verify password session proof under row lock on portal login (#14644) (#14712))
 export class CustomerSessionService {
   constructor(private em: EntityManager) {}
 
@@ -27,13 +72,29 @@ export class CustomerSessionService {
     resolvedFeatures: string[],
     ip?: string | null,
     userAgent?: string | null,
+    proof?: CustomerPasswordSessionProof,
   ): Promise<{ rawToken: string; jwt: string; session: CustomerUserSession }> {
     const rawToken = generateSecureToken()
     const tokenHash = hashToken(rawToken)
     const days = Number(process.env.CUSTOMER_SESSION_TTL_DAYS || DEFAULT_SESSION_TTL_DAYS)
     const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
 
+<<<<<<< HEAD
     await this.enforceSessionCap(user.id, user.tenantId, user.organizationId)
+=======
+    const session = await withAdvisoryXactLock(this.em, `customer_accounts:session_cap:${user.id}`, async (tx) => {
+      if (proof) {
+        const currentUser = await this.findLockedSessionUser(tx, user)
+        if (
+          !currentUser
+          || !matchesCustomerPasswordSessionProof(currentUser, proof)
+          || !(await isCustomerTenantActive(tx, user.tenantId))
+        ) {
+          throw new CustomerSessionRejectedError()
+        }
+      }
+      await this.enforceSessionCap(tx, user.id, user.tenantId, user.organizationId)
+>>>>>>> 1fd1fd7464 (fix(customer_accounts): re-verify password session proof under row lock on portal login (#14644) (#14712))
 
     const session = this.em.create(CustomerUserSession, {
       user,
@@ -49,6 +110,39 @@ export class CustomerSessionService {
     const jwt = this.signCustomerJwt(user, resolvedFeatures, session.id)
 
     return { rawToken, jwt, session }
+  }
+
+  private async findLockedSessionUser(
+    tx: EntityManager,
+    user: CustomerUser,
+  ): Promise<CustomerSessionEligibilityRow | null> {
+    const row = await tx.getKysely<CustomerSessionEligibilityDatabase>()
+      .selectFrom('customer_users')
+      .select([
+        'email_hash',
+        'is_active',
+        'deleted_at',
+        'email_verified_at',
+        'locked_until',
+        'password_hash',
+        'sessions_revoked_at',
+      ])
+      .where('id', '=', user.id)
+      .where('tenant_id', '=', user.tenantId)
+      .where('organization_id', '=', user.organizationId)
+      .where('deleted_at', 'is', null)
+      .forUpdate()
+      .executeTakeFirst()
+    if (!row) return null
+    return {
+      emailHash: row.email_hash,
+      isActive: row.is_active,
+      deletedAt: row.deleted_at,
+      emailVerifiedAt: row.email_verified_at,
+      lockedUntil: row.locked_until,
+      passwordHash: row.password_hash,
+      sessionsRevokedAt: row.sessions_revoked_at,
+    }
   }
 
   signCustomerJwt(user: CustomerUser, resolvedFeatures: string[], sessionId: string): string {
@@ -191,14 +285,37 @@ export class CustomerSessionService {
     const now = new Date()
     const target = em ?? this.em
     await target.nativeUpdate(
-      CustomerUserSession,
-      { user: userId as any, deletedAt: null },
-      { deletedAt: now },
-    )
-    await target.nativeUpdate(
       CustomerUser,
       { id: userId },
       { sessionsRevokedAt: now },
     )
+    await target.nativeUpdate(
+      CustomerUserSession,
+      { user: userId, deletedAt: null },
+      { deletedAt: now },
+    )
   }
+<<<<<<< HEAD
+=======
+
+  /** @internal Operator maintenance command. The caller owns the transaction. */
+  async revokeSessionsInScope(tenantId: string | null, em: EntityManager): Promise<number> {
+    const now = new Date()
+    const scope = tenantId === null ? {} : { tenantId }
+    await em.nativeUpdate(
+      CustomerUser,
+      {
+        ...scope,
+        deletedAt: null,
+        $or: [{ sessionsRevokedAt: null }, { sessionsRevokedAt: { $lt: now } }],
+      },
+      { sessionsRevokedAt: now },
+    )
+    return em.nativeUpdate(
+      CustomerUserSession,
+      { deletedAt: null, ...(tenantId === null ? {} : { user: scope }) },
+      { deletedAt: now },
+    )
+  }
+>>>>>>> 1fd1fd7464 (fix(customer_accounts): re-verify password session proof under row lock on portal login (#14644) (#14712))
 }
