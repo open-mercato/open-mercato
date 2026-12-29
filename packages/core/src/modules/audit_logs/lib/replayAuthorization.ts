@@ -1,23 +1,94 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import type { CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveOrganizationScope, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/directory/constants'
+import {
+  commandRegistry,
+  resolveEffectiveReplayScope,
+  type CommandHandler,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+  type ReplayFeatureOrganizationAccess,
+  type ReplayRbacService,
+  type ResolvedReplayScope,
+} from '@open-mercato/shared/lib/commands'
 import {
   actionLogBelongsToAuth,
   resolveCanonicalAuthSubject,
-} from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+} from '@open-mercato/shared/lib/commands/actor-subject'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import {
+  isDeletedOrganizationTargetInScope,
+  isOrganizationTargetAuthorizedByFeatureAccess,
+  resolveOrganizationScope,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/directory/constants'
 
-type ReplayAuthorizationInput = {
+export type ReplayAuthorizationInput = {
   auth: NonNullable<AuthContext>
   organizationId: string | null
   selfFeature: string
   tenantFeature: string
   unavailableMessage: string
+  targetOrganizationId?: string | null
+  isTenantWide?: boolean
+  personalNullOrgSelfReplay?: boolean
+  includeDeletedOrganization?: boolean
+  recordedParentOrganizationId?: string | null
+}
+
+export type AuditReplayScopeCheckInput = {
+  em?: Pick<EntityManager, 'findOne'> | null
+  rbac: ReplayRbacService
+  auth: NonNullable<AuthContext>
+  log: Pick<CommandUndoLogEntry, 'actorUserId' | 'contextJson' | 'tenantId' | 'organizationId'>
+  scope: Pick<OrganizationScope, 'filterIds' | 'allowedIds'>
+  organizationId: string | null
+  canReplayTenant: boolean
+  selfFeature: string
+  tenantFeature: string
+  targetOrganizationId?: string | null
+  isTenantWide?: boolean
+  personalNullOrgSelfReplay?: boolean
+  includeDeletedOrganization?: boolean
+  recordedParentOrganizationId?: string | null
+  useEntityManager?: boolean
+}
+
+function normalizeScopeString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+export async function resolveAuditReplayTargetScope(args: {
+  commandId: string | null | undefined
+  operation: CommandReplayOperation
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+  handler?: CommandHandler<unknown, unknown> | null
+}): Promise<{
+  handler: CommandHandler<unknown, unknown> | null
+  resolvedScope: ResolvedReplayScope
+}> {
+  const handler = args.handler !== undefined
+    ? args.handler
+    : (typeof args.commandId === 'string' && args.commandId.trim().length > 0
+        ? await commandRegistry.load(args.commandId)
+        : null)
+  const resolvedScope = await resolveEffectiveReplayScope({
+    policy: handler?.replayAuthorization,
+    operation: args.operation,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+    em: args.em,
+  })
+  return { handler, resolvedScope }
 }
 
 export function isAuditReplayOrganizationAllowed(input: {
@@ -25,9 +96,14 @@ export function isAuditReplayOrganizationAllowed(input: {
   organizationId: string | null
   targetOrganizationId: string | null | undefined
   canReplayTenant: boolean
+  isTenantWide?: boolean
+  personalNullOrgSelfReplay?: boolean
 }): boolean {
   if (isExplicitlyEmptyOrganizationScope(input.scope)) return false
-  if (!input.targetOrganizationId) return true
+  if (input.personalNullOrgSelfReplay) return true
+  if (input.isTenantWide || !input.targetOrganizationId) {
+    return input.scope.allowedIds === null
+  }
   const organizationIds = input.scope.filterIds ?? input.scope.allowedIds
   if (Array.isArray(organizationIds)) {
     return isOrganizationAccessAllowed({
@@ -44,14 +120,252 @@ export function isAuditReplayOrganizationAllowed(input: {
     || (input.canReplayTenant && input.organizationId === null)
 }
 
+async function isLiveGlobalSuperAdmin(args: {
+  rbac: ReplayRbacService
+  em?: unknown
+  useEntityManager: boolean
+  userId: string
+}): Promise<boolean> {
+  const { rbac, em, useEntityManager, userId } = args
+  const aclScope = { tenantId: null, organizationId: null, tenantWide: true }
+  const acl = useEntityManager && typeof rbac.loadAclWithEntityManager === 'function'
+    ? (em ? await rbac.loadAclWithEntityManager(em, userId, aclScope) : null)
+    : typeof rbac.loadAcl === 'function'
+      ? await rbac.loadAcl(userId, aclScope)
+      : (typeof rbac.loadAclWithEntityManager === 'function' && em
+          ? await rbac.loadAclWithEntityManager(em, userId, aclScope)
+          : null)
+  return acl?.isSuperAdmin === true
+}
+
+async function resolveSingleAuditFeatureAccess(args: {
+  rbac: ReplayRbacService
+  em?: unknown
+  useEntityManager: boolean
+  userId: string
+  feature: string
+  tenantId: string
+}): Promise<ReplayFeatureOrganizationAccess | null> {
+  const { rbac, em, useEntityManager, userId, feature, tenantId } = args
+  if (useEntityManager && typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function') {
+    if (!em) return null
+    return rbac.resolveFeatureOrganizationAccessWithEntityManager(em, userId, [feature], { tenantId })
+  }
+  if (!useEntityManager && typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+    return rbac.resolveFeatureOrganizationAccess(userId, [feature], { tenantId })
+  }
+  if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+    return rbac.resolveFeatureOrganizationAccess(userId, [feature], { tenantId })
+  }
+  if (typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function' && em) {
+    return rbac.resolveFeatureOrganizationAccessWithEntityManager(em, userId, [feature], { tenantId })
+  }
+
+  // Fallback only for minimal test doubles omitting resolveFeatureOrganizationAccess*:
+  // uses the tenantWide: true ACL projection.
+  const aclScope = { tenantId, organizationId: null, tenantWide: true }
+  const acl = useEntityManager && typeof rbac.loadAclWithEntityManager === 'function'
+    ? (em ? await rbac.loadAclWithEntityManager(em, userId, aclScope) : null)
+    : typeof rbac.loadAcl === 'function'
+      ? await rbac.loadAcl(userId, aclScope)
+      : (typeof rbac.loadAclWithEntityManager === 'function' && em
+          ? await rbac.loadAclWithEntityManager(em, userId, aclScope)
+          : null)
+  if (!acl) return null
+  const hasFeature = authorizeFeatures([feature], {
+    grantedFeatures: acl.isSuperAdmin ? ['*'] : acl.features,
+    unrestricted: acl.isSuperAdmin,
+  })
+  const unrestricted = hasFeature && (acl.isSuperAdmin || acl.organizations === null)
+  return {
+    unrestricted,
+    filterOrganizationIds: unrestricted
+      ? (organizations) => organizations.map((organization) => organization.id)
+      : () => [],
+  }
+}
+
+async function resolveCombinedAuditFeatureAccess(args: {
+  rbac: ReplayRbacService
+  em?: unknown
+  useEntityManager: boolean
+  userId: string
+  selfFeature: string
+  tenantFeature: string
+  requiresTenantFeature: boolean
+  tenantId: string
+}): Promise<ReplayFeatureOrganizationAccess | null> {
+  const selfAccess = await resolveSingleAuditFeatureAccess({
+    rbac: args.rbac,
+    em: args.em,
+    useEntityManager: args.useEntityManager,
+    userId: args.userId,
+    feature: args.selfFeature,
+    tenantId: args.tenantId,
+  })
+  if (!selfAccess) return null
+  if (!args.requiresTenantFeature) return selfAccess
+
+  const tenantAccess = await resolveSingleAuditFeatureAccess({
+    rbac: args.rbac,
+    em: args.em,
+    useEntityManager: args.useEntityManager,
+    userId: args.userId,
+    feature: args.tenantFeature,
+    tenantId: args.tenantId,
+  })
+  if (!tenantAccess) return null
+
+  const unrestricted = selfAccess.unrestricted === true && tenantAccess.unrestricted === true
+  return {
+    unrestricted,
+    filterOrganizationIds: (organizations) => {
+      if (unrestricted) return organizations.map((organization) => organization.id)
+      const selfAllowed = new Set(selfAccess.filterOrganizationIds(organizations))
+      return tenantAccess.filterOrganizationIds(organizations).filter((id) => selfAllowed.has(id))
+    },
+  }
+}
+
+/**
+ * Unified audit-layer replay scope check shared across route preflight (`undo`/`redo`),
+ * transaction-bound `authorizeAuditReplayWithEntityManager`, and `GET /actions` (`canUndo`/`canRedo`).
+ */
+export async function isAuditReplayScopeAuthorized(
+  input: AuditReplayScopeCheckInput,
+): Promise<boolean> {
+  if (isExplicitlyEmptyOrganizationScope(input.scope)) return false
+
+  const tenantId = normalizeScopeString(input.auth.tenantId)
+  const effectiveTargetOrganizationId = input.targetOrganizationId !== undefined
+    ? normalizeScopeString(input.targetOrganizationId)
+    : normalizeScopeString(input.log.organizationId)
+  const requiresTenantFeature = Boolean(
+    input.log.actorUserId && !actionLogBelongsToAuth(input.log, input.auth),
+  )
+  const effectivePersonalNullOrgSelfReplay = Boolean(
+    input.personalNullOrgSelfReplay === true
+    && input.isTenantWide !== true
+    && actionLogBelongsToAuth(input.log, input.auth),
+  )
+  const effectiveIsTenantWide = !effectivePersonalNullOrgSelfReplay && Boolean(
+    input.isTenantWide === true || !effectiveTargetOrganizationId,
+  )
+  const useEntityManager = input.useEntityManager === true
+
+  if (input.includeDeletedOrganization === true) {
+    if (!tenantId) {
+      return isLiveGlobalSuperAdmin({
+        rbac: input.rbac,
+        em: input.em,
+        useEntityManager,
+        userId: input.auth.sub,
+      })
+    }
+
+    const access = await resolveCombinedAuditFeatureAccess({
+      rbac: input.rbac,
+      em: input.em,
+      useEntityManager,
+      userId: input.auth.sub,
+      selfFeature: input.selfFeature,
+      tenantFeature: input.tenantFeature,
+      requiresTenantFeature,
+      tenantId,
+    })
+    if (!access) return false
+    if (access.unrestricted === true) return true
+
+    if (effectiveIsTenantWide || !effectiveTargetOrganizationId) {
+      return false
+    }
+
+    // Organization-hierarchy commands (`directory.organizations.*`) log with
+    // `organizationId: null` and authorize against the actor's allowed organization
+    // scope (`scope.allowedIds`), not the single home/selected `filterIds`.
+    const hierarchyScope: Pick<OrganizationScope, 'filterIds' | 'allowedIds'> = {
+      allowedIds: input.scope.allowedIds,
+      filterIds: input.scope.allowedIds,
+    }
+
+    if (isAuditReplayOrganizationAllowed({
+      scope: hierarchyScope,
+      organizationId: input.organizationId,
+      targetOrganizationId: effectiveTargetOrganizationId,
+      canReplayTenant: input.canReplayTenant,
+      isTenantWide: false,
+      personalNullOrgSelfReplay: false,
+    })) {
+      return isOrganizationTargetAuthorizedByFeatureAccess(input.em, {
+        tenantId,
+        targetOrganizationId: effectiveTargetOrganizationId,
+        access,
+      })
+    }
+
+    if (!input.em) return false
+    return isDeletedOrganizationTargetInScope(input.em, {
+      tenantId,
+      targetOrganizationId: effectiveTargetOrganizationId,
+      recordedParentOrganizationId: input.recordedParentOrganizationId ?? null,
+      access,
+      isParentAllowed: (parentOrganizationId) => isAuditReplayOrganizationAllowed({
+        scope: hierarchyScope,
+        organizationId: input.organizationId,
+        targetOrganizationId: parentOrganizationId,
+        canReplayTenant: input.canReplayTenant,
+        isTenantWide: false,
+        personalNullOrgSelfReplay: false,
+      }),
+    })
+  }
+
+  if (!isAuditReplayOrganizationAllowed({
+    scope: input.scope,
+    organizationId: input.organizationId,
+    targetOrganizationId: effectiveTargetOrganizationId,
+    canReplayTenant: input.canReplayTenant,
+    isTenantWide: effectiveIsTenantWide,
+    personalNullOrgSelfReplay: effectivePersonalNullOrgSelfReplay,
+  })) {
+    return false
+  }
+
+  if (effectiveIsTenantWide) {
+    if (!tenantId) {
+      return isLiveGlobalSuperAdmin({
+        rbac: input.rbac,
+        em: input.em,
+        useEntityManager,
+        userId: input.auth.sub,
+      })
+    }
+
+    const access = await resolveCombinedAuditFeatureAccess({
+      rbac: input.rbac,
+      em: input.em,
+      useEntityManager,
+      userId: input.auth.sub,
+      selfFeature: input.selfFeature,
+      tenantFeature: input.tenantFeature,
+      requiresTenantFeature,
+      tenantId,
+    })
+    return Boolean(access?.unrestricted === true)
+  }
+
+  return true
+}
+
 export async function authorizeAuditReplayWithEntityManager(
   em: EntityManager,
   rbac: RbacService,
   log: CommandUndoLogEntry,
   input: ReplayAuthorizationInput,
 ): Promise<void> {
+  const unavailable = () => new CrudHttpError(400, { error: input.unavailableMessage })
   if (!resolveCanonicalAuthSubject(input.auth)) {
-    throw new CrudHttpError(400, { error: input.unavailableMessage })
+    throw unavailable()
   }
   const scope = {
     tenantId: input.auth.tenantId ?? null,
@@ -69,7 +383,6 @@ export async function authorizeAuditReplayWithEntityManager(
     [input.tenantFeature],
     scope,
   )
-  const unavailable = () => new CrudHttpError(400, { error: input.unavailableMessage })
 
   if (!canReplaySelf) throw unavailable()
   if (log.actorUserId && !actionLogBelongsToAuth(log, input.auth) && !canReplayTenant) {
@@ -82,7 +395,6 @@ export async function authorizeAuditReplayWithEntityManager(
   const scopedOrganizationId = canReplayTenant
     ? input.organizationId
     : input.organizationId ?? input.auth.orgId ?? null
-  if (!log.organizationId) return
   const organizationScope = await resolveOrganizationScope({
     em,
     rbac: {
@@ -91,10 +403,22 @@ export async function authorizeAuditReplayWithEntityManager(
     auth: input.auth,
     selectedId: scopedOrganizationId ?? (canReplayTenant ? ALL_ORGANIZATIONS_COOKIE_VALUE : null),
   })
-  if (!isAuditReplayOrganizationAllowed({
+  const allowed = await isAuditReplayScopeAuthorized({
+    em,
+    rbac,
+    auth: input.auth,
+    log,
     scope: organizationScope,
     organizationId: scopedOrganizationId,
-    targetOrganizationId: log.organizationId,
     canReplayTenant,
-  })) throw unavailable()
+    selfFeature: input.selfFeature,
+    tenantFeature: input.tenantFeature,
+    targetOrganizationId: input.targetOrganizationId,
+    isTenantWide: input.isTenantWide,
+    personalNullOrgSelfReplay: input.personalNullOrgSelfReplay,
+    includeDeletedOrganization: input.includeDeletedOrganization,
+    recordedParentOrganizationId: input.recordedParentOrganizationId,
+    useEntityManager: true,
+  })
+  if (!allowed) throw unavailable()
 }

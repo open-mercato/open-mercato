@@ -38,12 +38,12 @@ type DateLocaleSnapshot = {
 }
 
 type ReplayRbac = {
-  userHasAllFeaturesWithEntityManager(
+  resolveFeatureOrganizationAccessWithEntityManager(
     em: EntityManager,
     userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ): Promise<boolean>
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<{ unrestricted: boolean }>
 }
 
 function settingsEqual(left: unknown, right: unknown): boolean {
@@ -120,11 +120,13 @@ async function authorizeDateLocaleReplay({ operation, ctx, logEntry }: CommandRe
     const actorId = ctx.auth?.sub
     if (!actorId) throw forbidden()
     const rbac = ctx.container.resolve('rbacService') as ReplayRbac
-    const allowed = await rbac.userHasAllFeaturesWithEntityManager(em, actorId, [DATE_LOCALE_MANAGE_FEATURE], {
-      tenantId,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-    })
-    if (!allowed) throw forbidden()
+    const access = await rbac.resolveFeatureOrganizationAccessWithEntityManager(
+      em,
+      actorId,
+      [DATE_LOCALE_MANAGE_FEATURE],
+      { tenantId },
+    )
+    if (!access.unrestricted) throw forbidden()
   }
   const row = await findSettingsRow(em, tenantId, true)
   if (!settingsEqual(row?.valueJson ?? null, expected.settings)) {
@@ -138,6 +140,7 @@ async function authorizeDateLocaleReplay({ operation, ctx, logEntry }: CommandRe
  */
 const updateDateLocaleSettingsCommand: CommandHandler<UpdateDateLocaleSettingsInput, { tenantId: string }> = {
   id: DATE_LOCALE_UPDATE_COMMAND_ID,
+  replayAuthorization: { features: ['configs.date_locale.manage'], tenantWide: true },
   atomicReplay: true,
   authorizeReplay: authorizeDateLocaleReplay,
   async prepare(input, ctx) {

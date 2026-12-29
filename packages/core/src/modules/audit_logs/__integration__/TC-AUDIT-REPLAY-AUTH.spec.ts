@@ -1,0 +1,761 @@
+import { expect, test } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
+import {
+  apiRequest,
+  getAuthToken,
+  retryApiKeyVerification,
+  withCredentialIsolatedRequest,
+} from '@open-mercato/core/helpers/integration/api'
+import { setAuthSessionCookies, acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
+import {
+  apiRequestWithSelectedOrg,
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  expectOperation,
+  redoByLogId,
+  skipIfUndoTestsDisabled,
+  undoByToken,
+  undoOk,
+} from '@open-mercato/core/helpers/integration/undoHarness'
+
+export const integrationMeta = {
+  dependsOnModules: ['audit_logs', 'auth', 'directory', 'customers', 'catalog', 'api_keys', 'sales', 'warranty_claims'],
+}
+
+type ActionListResponse = {
+  items?: Array<{
+    id: string
+    commandId: string
+    resourceId?: string | null
+    undoToken?: string | null
+    executionState?: string
+    canUndo?: boolean
+    canRedo?: boolean
+  }>
+}
+
+test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization hardening (#10694)', () => {
+  test.beforeAll(skipIfUndoTestsDisabled)
+
+  test('blocks undo and redo with 403 after user write feature is revoked and sets canUndo/canRedo false', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
+    const tenantId = expectId(adminScope.tenantId, 'tenantId')
+    const stamp = randomUUID()
+    const password = `Aa1!${randomUUID()}`
+
+    let orgId: string | null = null
+    let roleId: string | null = null
+    let userId: string | null = null
+    let companyId: string | null = null
+
+    try {
+      orgId = await createOrganizationFixture(request, superadminToken, { name: `ReplayAuth Org ${stamp}`, tenantId })
+      roleId = await createRoleFixture(request, superadminToken, { name: `replay-auth-role-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: [
+          'customers.companies.manage',
+          'customers.companies.view',
+          'audit_logs.view_self',
+          'audit_logs.undo_self',
+          'audit_logs.redo_self',
+        ],
+        organizations: [orgId],
+      })
+      const email = `replay-user-${stamp}@example.test`
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: orgId,
+        roles: [roleId],
+      })
+      const userToken = await getAuthToken(request, email, password)
+
+      // 1. Create a company while authorized
+      const createRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/companies', {
+        token: userToken,
+        selectedOrgId: orgId,
+        data: { displayName: `Replay Co ${stamp}` },
+      })
+      expect(createRes.status()).toBe(201)
+      companyId = expectId((await readJsonSafe<{ id?: string }>(createRes))?.id, 'companyId')
+      const createOp = expectOperation(createRes, 'customers.companies.create')
+
+      // 2. Revoke customers.companies.manage while keeping audit_logs.{view,undo,redo}_self
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['customers.companies.view', 'audit_logs.view_self', 'audit_logs.undo_self', 'audit_logs.redo_self'],
+        organizations: [orgId],
+      })
+
+      // 3. Actions list reports canUndo: false for the revoked command
+      const actionsBeforeUndo = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(companyId)}&limit=10`,
+        { token: userToken, selectedOrgId: orgId },
+      )
+      expect(actionsBeforeUndo.status()).toBe(200)
+      const listBeforeUndo = await readJsonSafe<ActionListResponse>(actionsBeforeUndo)
+      const createEntry = listBeforeUndo?.items?.find((item) => item.id === createOp.logId)
+      expect(createEntry?.canUndo).toBe(false)
+
+      // 4. Undo returns 403 and leaves the company intact
+      const deniedUndo = await undoByToken(request, userToken, createOp.undoToken)
+      expect(deniedUndo.status()).toBe(403)
+      const checkCompany = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/customers/companies?ids=${encodeURIComponent(companyId)}`,
+        { token: superadminToken, selectedOrgId: orgId },
+      )
+      expect(checkCompany.status()).toBe(200)
+      const checkBody = await readJsonSafe<{ items?: Array<{ id: string }> }>(checkCompany)
+      expect(checkBody?.items?.some((item) => item.id === companyId)).toBe(true)
+
+      // 5. Re-grant feature -> undo succeeds -> revoke again -> redo returns 403 and canRedo: false
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: [
+          'customers.companies.manage',
+          'customers.companies.view',
+          'audit_logs.view_self',
+          'audit_logs.undo_self',
+          'audit_logs.redo_self',
+        ],
+        organizations: [orgId],
+      })
+      const undoneLogId = await undoOk(request, userToken, createOp.undoToken, 'authorized undo after re-grant')
+
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['customers.companies.view', 'audit_logs.view_self', 'audit_logs.undo_self', 'audit_logs.redo_self'],
+        organizations: [orgId],
+      })
+
+      const actionsBeforeRedo = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(companyId)}&limit=10`,
+        { token: userToken, selectedOrgId: orgId },
+      )
+      expect(actionsBeforeRedo.status()).toBe(200)
+      const listBeforeRedo = await readJsonSafe<ActionListResponse>(actionsBeforeRedo)
+      const undoneEntry = listBeforeRedo?.items?.find((item) => item.id === undoneLogId)
+      expect(undoneEntry?.canRedo).toBe(false)
+
+      const deniedRedo = await redoByLogId(request, userToken, undoneLogId)
+      expect(deniedRedo.status()).toBe(403)
+      companyId = null
+    } finally {
+      if (companyId && orgId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${encodeURIComponent(companyId)}`, {
+          token: superadminToken,
+          selectedOrgId: orgId,
+        }).catch(() => undefined)
+      }
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, roleId)
+      await deleteOrganizationIfExists(request, superadminToken, orgId)
+    }
+  })
+
+  test('blocks API key undo with 403 after role feature is revoked', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
+    const tenantId = expectId(adminScope.tenantId, 'tenantId')
+    const stamp = randomUUID()
+
+    let orgId: string | null = null
+    let roleId: string | null = null
+    let apiKeyId: string | null = null
+    let companyId: string | null = null
+
+    try {
+      orgId = await createOrganizationFixture(request, superadminToken, { name: `ReplayKey Org ${stamp}`, tenantId })
+      roleId = await createRoleFixture(request, superadminToken, { name: `replay-key-role-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['customers.companies.manage', 'audit_logs.undo_self', 'audit_logs.redo_self'],
+        organizations: [orgId],
+      })
+
+      const keyCreateRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/api_keys/keys', {
+        token: superadminToken,
+        selectedOrgId: orgId,
+        data: {
+          name: `Replay Auth Key ${stamp}`,
+          roles: [roleId],
+          organizationId: null,
+        },
+      })
+      expect(keyCreateRes.status()).toBe(201)
+      const keyBody = await readJsonSafe<{ id?: string; secret?: string }>(keyCreateRes)
+      apiKeyId = expectId(keyBody?.id, 'apiKeyId')
+      const apiKeySecret = expectId(keyBody?.secret, 'apiKeySecret')
+
+      const created = await withCredentialIsolatedRequest(async (keyRequest) => {
+        const res = await retryApiKeyVerification(() =>
+          keyRequest.fetch('/api/customers/companies', {
+            method: 'POST',
+            headers: {
+              'x-api-key': apiKeySecret,
+              'Content-Type': 'application/json',
+              Cookie: `om_selected_org=${orgId}`,
+            },
+            data: { displayName: `ApiKey Co ${stamp}` },
+          }),
+        )
+        expect(res.status()).toBe(201)
+        const id = expectId((await readJsonSafe<{ id?: string }>(res))?.id, 'companyId')
+        const op = expectOperation(res, 'customers.companies.create')
+        return { id, op }
+      })
+      companyId = created.id
+      const createOp = created.op
+
+      // Revoke company manage feature from the key's role
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['audit_logs.undo_self', 'audit_logs.redo_self'],
+        organizations: [orgId],
+      })
+
+      const deniedKeyUndoStatus = await withCredentialIsolatedRequest(async (keyRequest) => {
+        const res = await retryApiKeyVerification(() =>
+          keyRequest.fetch('/api/audit_logs/audit-logs/actions/undo', {
+            method: 'POST',
+            headers: {
+              'x-api-key': apiKeySecret,
+              'Content-Type': 'application/json',
+              Cookie: `om_selected_org=${orgId}`,
+            },
+            data: { undoToken: createOp.undoToken },
+          }),
+        )
+        return res.status()
+      })
+      expect(deniedKeyUndoStatus).toBe(403)
+
+      // Re-grant company manage feature -> API key undo succeeds with 200
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['customers.companies.manage', 'audit_logs.undo_self', 'audit_logs.redo_self'],
+        organizations: [orgId],
+      })
+
+      const allowedKeyUndoStatus = await withCredentialIsolatedRequest(async (keyRequest) => {
+        const res = await retryApiKeyVerification(() =>
+          keyRequest.fetch('/api/audit_logs/audit-logs/actions/undo', {
+            method: 'POST',
+            headers: {
+              'x-api-key': apiKeySecret,
+              'Content-Type': 'application/json',
+              Cookie: `om_selected_org=${orgId}`,
+            },
+            data: { undoToken: createOp.undoToken },
+          }),
+        )
+        return res.status()
+      })
+      expect(allowedKeyUndoStatus).toBe(200)
+      companyId = null
+    } finally {
+      if (companyId && orgId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${encodeURIComponent(companyId)}`, {
+          token: superadminToken,
+          selectedOrgId: orgId,
+        }).catch(() => undefined)
+      }
+      if (apiKeyId) {
+        await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(apiKeyId)}`, {
+          token: superadminToken,
+        }).catch(() => undefined)
+      }
+      await deleteRoleIfExists(request, superadminToken, roleId)
+      await deleteOrganizationIfExists(request, superadminToken, orgId)
+    }
+  })
+
+  test('requires unrestricted access for tenant-wide replay and allows an unrestricted tenant admin (#2398)', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminToken = await getAuthToken(request, 'admin')
+    const adminScope = getTokenScope(adminToken)
+    const tenantId = expectId(adminScope.tenantId, 'tenantId')
+    const stamp = randomUUID()
+    const password = `Aa1!${randomUUID()}`
+
+    let orgA: string | null = null
+    let orgB: string | null = null
+    let unrestrictedBaseRoleId: string | null = null
+    let restrictedMgrRoleId: string | null = null
+    let orgManagerUserId: string | null = null
+    let priceKindId: string | null = null
+
+    try {
+      orgA = await createOrganizationFixture(request, superadminToken, { name: `TenantWide OrgA ${stamp}`, tenantId })
+      orgB = await createOrganizationFixture(request, superadminToken, { name: `TenantWide OrgB ${stamp}`, tenantId })
+
+      // Base role plus an organization-restricted manager role
+      unrestrictedBaseRoleId = await createRoleFixture(request, superadminToken, { name: `tw-base-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: unrestrictedBaseRoleId,
+        features: ['audit_logs.view_self', 'audit_logs.undo_self'],
+        organizations: null,
+      })
+
+      restrictedMgrRoleId = await createRoleFixture(request, superadminToken, { name: `tw-orgb-mgr-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: restrictedMgrRoleId,
+        features: ['audit_logs.view_tenant', 'audit_logs.undo_tenant', 'catalog.settings.manage'],
+        organizations: [orgB],
+      })
+
+      const orgManagerEmail = `org-manager-${stamp}@example.test`
+      orgManagerUserId = await createUserFixture(request, superadminToken, {
+        email: orgManagerEmail,
+        password,
+        organizationId: orgB,
+        roles: [unrestrictedBaseRoleId, restrictedMgrRoleId],
+      })
+      const orgManagerToken = await getAuthToken(request, orgManagerEmail, password)
+
+      // Admin creates a tenant-wide price kind
+      const createPk = await apiRequestWithSelectedOrg(request, 'POST', '/api/catalog/price-kinds', {
+        token: adminToken,
+        selectedOrgId: orgB,
+        data: {
+          code: `tw_${stamp.slice(0, 8)}`,
+          title: `TenantWide PK ${stamp}`,
+          displayMode: 'excluding-tax',
+        },
+      })
+      expect(createPk.status()).toBe(201)
+      priceKindId = expectId((await readJsonSafe<{ id?: string }>(createPk))?.id, 'priceKindId')
+      const pkOp = expectOperation(createPk, 'catalog.priceKinds.create')
+
+      // The organization-restricted manager is rejected (400 or 403)
+      const orgManagerUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token: orgManagerToken,
+        selectedOrgId: orgB,
+        data: { undoToken: pkOp.undoToken },
+      })
+      expect([400, 403]).toContain(orgManagerUndo.status())
+
+      // Unrestricted tenant admin with concrete Org A selected (#2398) MUST succeed
+      const adminUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token: adminToken,
+        selectedOrgId: orgA,
+        data: { undoToken: pkOp.undoToken },
+      })
+      expect(adminUndo.status()).toBe(200)
+      priceKindId = null
+    } finally {
+      if (priceKindId && orgB) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/catalog/price-kinds?id=${encodeURIComponent(priceKindId)}`, {
+          token: superadminToken,
+          selectedOrgId: orgB,
+        }).catch(() => undefined)
+      }
+      await deleteUserIfExists(request, superadminToken, orgManagerUserId)
+      await deleteRoleIfExists(request, superadminToken, restrictedMgrRoleId)
+      await deleteRoleIfExists(request, superadminToken, unrestrictedBaseRoleId)
+      await deleteOrganizationIfExists(request, superadminToken, orgB)
+      await deleteOrganizationIfExists(request, superadminToken, orgA)
+    }
+  })
+
+  test('enforces split selfUndoFeatures vs undoFeatures on warranty_claims.claim.create', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
+    const tenantId = expectId(adminScope.tenantId, 'tenantId')
+    const stamp = randomUUID()
+    const password = `Aa1!${randomUUID()}`
+
+    let orgId: string | null = null
+    let creatorRoleId: string | null = null
+    let peerRoleId: string | null = null
+    let creatorUserId: string | null = null
+    let peerUserId: string | null = null
+    let claimId: string | null = null
+
+    try {
+      orgId = await createOrganizationFixture(request, superadminToken, { name: `SplitClaim Org ${stamp}`, tenantId })
+      creatorRoleId = await createRoleFixture(request, superadminToken, { name: `claim-creator-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: creatorRoleId,
+        features: ['warranty_claims.claim.create', 'warranty_claims.claim.view', 'audit_logs.undo_self'],
+        organizations: [orgId],
+      })
+
+      peerRoleId = await createRoleFixture(request, superadminToken, { name: `claim-peer-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: peerRoleId,
+        features: ['warranty_claims.claim.create', 'warranty_claims.claim.view', 'audit_logs.undo_self', 'audit_logs.undo_tenant'],
+        organizations: [orgId],
+      })
+
+      const creatorEmail = `claim-creator-${stamp}@example.test`
+      creatorUserId = await createUserFixture(request, superadminToken, {
+        email: creatorEmail,
+        password,
+        organizationId: orgId,
+        roles: [creatorRoleId],
+      })
+      const peerEmail = `claim-peer-${stamp}@example.test`
+      peerUserId = await createUserFixture(request, superadminToken, {
+        email: peerEmail,
+        password,
+        organizationId: orgId,
+        roles: [peerRoleId],
+      })
+
+      const creatorToken = await getAuthToken(request, creatorEmail, password)
+      const peerToken = await getAuthToken(request, peerEmail, password)
+
+      const createClaim = await apiRequestWithSelectedOrg(request, 'POST', '/api/warranty_claims', {
+        token: creatorToken,
+        selectedOrgId: orgId,
+        data: {
+          claimType: 'warranty',
+          customerName: `Split Undo Claim ${stamp}`,
+        },
+      })
+      expect(createClaim.status()).toBe(201)
+      claimId = expectId((await readJsonSafe<{ id?: string }>(createClaim))?.id, 'claimId')
+      const claimOp = expectOperation(createClaim, 'warranty_claims.claim.create')
+
+      // Another actor with .create + undo_tenant (but NO .delete) gets 403
+      const peerUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token: peerToken,
+        selectedOrgId: orgId,
+        data: { undoToken: claimOp.undoToken },
+      })
+      expect(peerUndo.status()).toBe(403)
+
+      // Revoking .create from creator denies self-undo with 403
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: creatorRoleId,
+        features: ['warranty_claims.claim.view', 'audit_logs.undo_self'],
+        organizations: [orgId],
+      })
+      const revokedOwnUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token: creatorToken,
+        selectedOrgId: orgId,
+        data: { undoToken: claimOp.undoToken },
+      })
+      expect(revokedOwnUndo.status()).toBe(403)
+
+      // Creator with .create + undo_self (no .delete) succeeds via selfUndoFeatures
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: creatorRoleId,
+        features: ['warranty_claims.claim.create', 'warranty_claims.claim.view', 'audit_logs.undo_self'],
+        organizations: [orgId],
+      })
+      const ownUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token: creatorToken,
+        selectedOrgId: orgId,
+        data: { undoToken: claimOp.undoToken },
+      })
+      expect(ownUndo.status()).toBe(200)
+      claimId = null
+    } finally {
+      if (claimId && orgId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/warranty_claims?id=${encodeURIComponent(claimId)}`, {
+          token: superadminToken,
+          selectedOrgId: orgId,
+        }).catch(() => undefined)
+      }
+      await deleteUserIfExists(request, superadminToken, peerUserId)
+      await deleteUserIfExists(request, superadminToken, creatorUserId)
+      await deleteRoleIfExists(request, superadminToken, peerRoleId)
+      await deleteRoleIfExists(request, superadminToken, creatorRoleId)
+      await deleteOrganizationIfExists(request, superadminToken, orgId)
+    }
+  })
+
+  test('hides Undo button in Audit Logs UI when functional role is removed while employee audit access remains', async ({ page, request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
+    const tenantId = expectId(adminScope.tenantId, 'tenantId')
+    const stamp = randomUUID()
+    const password = `Aa1!${randomUUID()}`
+
+    let orgId: string | null = null
+    let baseRoleId: string | null = null
+    let funcRoleId: string | null = null
+    let userId: string | null = null
+    let companyId: string | null = null
+
+    try {
+      orgId = await createOrganizationFixture(request, superadminToken, { name: `ReplayUi Org ${stamp}`, tenantId })
+      baseRoleId = await createRoleFixture(request, superadminToken, { name: `replay-ui-base-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: baseRoleId,
+        features: ['audit_logs.view_self', 'audit_logs.undo_self', 'audit_logs.redo_self'],
+        organizations: [orgId],
+      })
+      funcRoleId = await createRoleFixture(request, superadminToken, { name: `replay-ui-func-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: funcRoleId,
+        features: ['customers.companies.manage', 'customers.companies.view'],
+        organizations: [orgId],
+      })
+
+      const email = `replay-ui-${stamp}@example.test`
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: orgId,
+        roles: [baseRoleId, funcRoleId],
+      })
+      const userToken = await getAuthToken(request, email, password)
+
+      const createRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/companies', {
+        token: userToken,
+        selectedOrgId: orgId,
+        data: { displayName: `Replay UI Co ${stamp}` },
+      })
+      expect(createRes.status()).toBe(201)
+      companyId = expectId((await readJsonSafe<{ id?: string }>(createRes))?.id, 'companyId')
+      const createOp = expectOperation(createRes, 'customers.companies.create')
+
+      // Remove functional role while keeping base audit_logs role
+      const removeRoleRes = await apiRequestWithSelectedOrg(request, 'PUT', '/api/auth/users', {
+        token: superadminToken,
+        selectedOrgId: orgId,
+        data: { id: userId, roles: [baseRoleId] },
+      })
+      expect(removeRoleRes.status()).toBe(200)
+
+      // Direct undo fails with 403
+      const deniedUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token: userToken,
+        selectedOrgId: orgId,
+        data: { undoToken: createOp.undoToken },
+      })
+      expect(deniedUndo.status()).toBe(403)
+
+      // Open /backend/audit-logs as the downgraded user and verify Undo button is hidden
+      await acknowledgeGlobalNotices(page)
+      await setAuthSessionCookies(page, userToken)
+      await page.goto('/backend/audit-logs')
+      const table = page.getByRole('table')
+      await expect(table).toBeVisible({ timeout: 20000 })
+      const createdRow = table.getByRole('row').filter({ hasText: companyId })
+      await expect(createdRow).toBeVisible({ timeout: 20000 })
+      await expect(page.getByRole('button', { name: /undo/i })).toHaveCount(0)
+    } finally {
+      if (companyId && orgId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${encodeURIComponent(companyId)}`, {
+          token: superadminToken,
+          selectedOrgId: orgId,
+        }).catch(() => undefined)
+      }
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, funcRoleId)
+      await deleteRoleIfExists(request, superadminToken, baseRoleId)
+      await deleteOrganizationIfExists(request, superadminToken, orgId)
+    }
+  })
+
+  test('blocks undo and redo of a bulk command with 403 after the write feature is revoked', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
+    const tenantId = expectId(adminScope.tenantId, 'tenantId')
+    const stamp = randomUUID()
+    const password = `Aa1!${randomUUID()}`
+    const viewFeatures = ['sales.orders.view', 'audit_logs.view_self', 'audit_logs.undo_self', 'audit_logs.redo_self']
+    const bulkLineNames = [`Bulk A ${stamp}`, `Bulk B ${stamp}`]
+
+    let orgId: string | null = null
+    let roleId: string | null = null
+    let userId: string | null = null
+    let orderId: string | null = null
+
+    try {
+      const createdOrgId = await createOrganizationFixture(request, superadminToken, { name: `ReplayBulk Org ${stamp}`, tenantId })
+      orgId = createdOrgId
+      const createdRoleId = await createRoleFixture(request, superadminToken, { name: `replay-bulk-${stamp}`, tenantId })
+      roleId = createdRoleId
+      const setFeatures = (features: string[]) =>
+        setRoleAclFeatures(request, superadminToken, { roleId: createdRoleId, features, organizations: [createdOrgId] })
+      await setFeatures([...viewFeatures, 'sales.orders.manage'])
+
+      const email = `replay-bulk-${stamp}@example.test`
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: createdOrgId,
+        roles: [createdRoleId],
+      })
+      const userToken = await getAuthToken(request, email, password)
+
+      const line = (name: string) => ({ currencyCode: 'USD', name, quantity: 1, unitPriceNet: 10, unitPriceGross: 10, taxRate: 0 })
+      const createRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/orders', {
+        token: userToken,
+        selectedOrgId: createdOrgId,
+        data: { currencyCode: 'USD', lines: [line(`Seed ${stamp}`)] },
+      })
+      expect(createRes.status()).toBe(201)
+      const createBody = await readJsonSafe<{ id?: string; orderId?: string }>(createRes)
+      const createdOrderId = expectId(createBody?.id ?? createBody?.orderId, 'orderId')
+      orderId = createdOrderId
+
+      const readBulkLineNames = async (): Promise<string[]> => {
+        const res = await apiRequestWithSelectedOrg(
+          request,
+          'GET',
+          `/api/sales/order-lines?orderId=${encodeURIComponent(createdOrderId)}&pageSize=100`,
+          { token: superadminToken, selectedOrgId: createdOrgId },
+        )
+        expect(res.status()).toBe(200)
+        const body = await readJsonSafe<{ items?: Array<{ name?: string | null }> }>(res)
+        return (body?.items ?? []).map((item) => item.name ?? '').filter((name) => bulkLineNames.includes(name)).sort()
+      }
+      const readEligibility = async (logId: string) => {
+        const res = await apiRequestWithSelectedOrg(
+          request,
+          'GET',
+          `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(createdOrderId)}&limit=20`,
+          { token: userToken, selectedOrgId: createdOrgId },
+        )
+        expect(res.status()).toBe(200)
+        const entry = (await readJsonSafe<ActionListResponse>(res))?.items?.find((item) => item.id === logId)
+        expect(entry, 'the bulk action is listed').toBeTruthy()
+        return entry
+      }
+
+      const bulkRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/order-lines/batch', {
+        token: userToken,
+        selectedOrgId: createdOrgId,
+        data: { orderId: createdOrderId, lines: bulkLineNames.map(line) },
+      })
+      expect(bulkRes.status()).toBe(200)
+      const bulkOp = expectOperation(bulkRes, 'sales.orders.lines.upsert_many')
+      expect(bulkOp.commandId).toBe('sales.orders.lines.upsert_many')
+      expect(await readBulkLineNames()).toEqual(bulkLineNames)
+      expect((await readEligibility(bulkOp.logId))?.canUndo).toBe(true)
+
+      await setFeatures(viewFeatures)
+      expect((await readEligibility(bulkOp.logId))?.canUndo).toBe(false)
+      expect((await undoByToken(request, userToken, bulkOp.undoToken)).status()).toBe(403)
+      expect(await readBulkLineNames()).toEqual(bulkLineNames)
+
+      await setFeatures([...viewFeatures, 'sales.orders.manage'])
+      const undoneLogId = await undoOk(request, userToken, bulkOp.undoToken, 'authorized bulk undo after re-grant')
+      expect(await readBulkLineNames()).toEqual([])
+      expect((await readEligibility(undoneLogId))?.canRedo).toBe(true)
+
+      await setFeatures(viewFeatures)
+      expect((await readEligibility(undoneLogId))?.canRedo).toBe(false)
+      expect((await redoByLogId(request, userToken, undoneLogId)).status()).toBe(403)
+      expect(await readBulkLineNames()).toEqual([])
+    } finally {
+      if (orderId && orgId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/sales/orders?id=${encodeURIComponent(orderId)}`, {
+          token: superadminToken,
+          selectedOrgId: orgId,
+        }).catch(() => undefined)
+      }
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, roleId)
+      await deleteOrganizationIfExists(request, superadminToken, orgId)
+    }
+  })
+
+  test('shows Undo and Redo in the Version History panel only while the write feature is held', async ({ page, request }) => {
+    test.slow()
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
+    const tenantId = expectId(adminScope.tenantId, 'tenantId')
+    const stamp = randomUUID()
+    const password = `Aa1!${randomUUID()}`
+    const viewFeatures = ['customers.companies.view', 'audit_logs.view_self', 'audit_logs.undo_self', 'audit_logs.redo_self']
+    const companyName = `Replay History Co ${stamp}`
+
+    let orgId: string | null = null
+    let roleId: string | null = null
+    let userId: string | null = null
+    let companyId: string | null = null
+
+    try {
+      orgId = await createOrganizationFixture(request, superadminToken, { name: `ReplayHistory Org ${stamp}`, tenantId })
+      roleId = await createRoleFixture(request, superadminToken, { name: `replay-history-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: [...viewFeatures, 'customers.companies.manage'],
+        organizations: [orgId],
+      })
+      const email = `replay-history-${stamp}@example.test`
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: orgId,
+        roles: [roleId],
+      })
+      const userToken = await getAuthToken(request, email, password)
+
+      const createRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/companies', {
+        token: userToken,
+        selectedOrgId: orgId,
+        data: { displayName: companyName },
+      })
+      expect(createRes.status()).toBe(201)
+      companyId = expectId((await readJsonSafe<{ id?: string }>(createRes))?.id, 'companyId')
+
+      const updateRes = await apiRequestWithSelectedOrg(request, 'PUT', '/api/customers/companies', {
+        token: userToken,
+        selectedOrgId: orgId,
+        data: { id: companyId, displayName: `${companyName} renamed` },
+      })
+      expect(updateRes.status()).toBe(200)
+      const updateOp = expectOperation(updateRes, 'customers.companies.update')
+      await undoOk(request, userToken, updateOp.undoToken, 'undo rename so the panel has one undoable and one redoable entry')
+
+      await acknowledgeGlobalNotices(page)
+      await setAuthSessionCookies(page, userToken, { locale: 'en' })
+      const openHistoryPanel = async () => {
+        await page.goto(`/backend/customers/companies-v2/${companyId}`)
+        await page.getByRole('button', { name: 'Version History' }).click()
+        const dialog = page.getByRole('dialog', { name: 'Version History' })
+        await expect(dialog.getByRole('button', { name: /Create company/ })).toBeVisible({ timeout: 20000 })
+        await expect(dialog.getByRole('button', { name: /Update company/ })).toBeVisible()
+        await expect(dialog.getByText(/Showing only your own changes/)).toBeVisible()
+        return {
+          undo: dialog.getByRole('button', { name: 'Undo last action', exact: true }),
+          redo: dialog.getByRole('button', { name: 'Redo last action', exact: true }),
+        }
+      }
+
+      const withPermission = await openHistoryPanel()
+      await expect(withPermission.undo).toBeVisible()
+      await expect(withPermission.redo).toBeVisible()
+
+      await setRoleAclFeatures(request, superadminToken, { roleId, features: viewFeatures, organizations: [orgId] })
+
+      const withoutPermission = await openHistoryPanel()
+      await expect(withoutPermission.undo).toHaveCount(0)
+      await expect(withoutPermission.redo).toHaveCount(0)
+    } finally {
+      if (companyId && orgId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${encodeURIComponent(companyId)}`, {
+          token: superadminToken,
+          selectedOrgId: orgId,
+        }).catch(() => undefined)
+      }
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, roleId)
+      await deleteOrganizationIfExists(request, superadminToken, orgId)
+    }
+  })
+})

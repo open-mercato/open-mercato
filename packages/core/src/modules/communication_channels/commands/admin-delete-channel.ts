@@ -1,8 +1,18 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayCanReplayCheck,
+  CommandReplayOperation,
+  CommandReplayScopeResolver,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
@@ -68,6 +78,172 @@ export const COMMUNICATION_CHANNELS_ADMIN_DELETE_CHANNEL_COMMAND_ID =
  * `lib/channel-restore.ts`). Parity with
  * `delete-channel` — same event, payload, buildLog, and undo shape.
  */
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof explicitEm === 'object') return explicitEm as EntityManager
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  try {
+    const resolved = ctx.container?.resolve?.('em') as EntityManager | undefined
+    return resolved && typeof resolved === 'object' ? resolved : null
+  } catch {
+    return null
+  }
+}
+
+function readRedoInput(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): AdminDeleteChannelInput | null {
+  if (operation !== 'redo') return null
+  const candidate = input ?? (
+    logEntry.commandPayload && typeof logEntry.commandPayload === 'object' && !Array.isArray(logEntry.commandPayload)
+      ? (logEntry.commandPayload as Record<string, unknown>).__redoInput
+      : null
+  )
+  const parsed = adminDeleteChannelSchema.safeParse(candidate)
+  return parsed.success ? parsed.data : null
+}
+
+function resolveConsistentString(values: readonly (string | null | undefined)[]): { ok: true; value: string | null } | { ok: false } {
+  let resolved: string | null = null
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    if (resolved !== null && resolved !== trimmed) return { ok: false }
+    resolved = trimmed
+  }
+  return { ok: true, value: resolved }
+}
+
+const resolveAdminDeleteChannelReplayScope: CommandReplayScopeResolver = async ({
+  operation,
+  ctx,
+  logEntry,
+  em: explicitEm,
+}) => {
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const redoInput = readRedoInput(operation, undefined, logEntry)
+  const channelId = redoInput?.channelId ?? snapshot?.channelId ?? (typeof logEntry.resourceId === 'string' ? logEntry.resourceId : null)
+  const tenantId = redoInput?.scope.tenantId ?? snapshot?.tenantId ?? (typeof logEntry.tenantId === 'string' ? logEntry.tenantId : null) ?? ctx.auth?.tenantId ?? null
+  const em = resolveReplayEm(ctx, explicitEm)
+  const channel = em && channelId && tenantId
+    ? await findOneWithDecryption(
+        em,
+        CommunicationChannel,
+        { id: channelId, tenantId },
+        undefined,
+        { tenantId, organizationId: null },
+      )
+    : null
+  const resolvedTenantId = channel?.tenantId ?? tenantId
+  const resolvedOrganizationId = channel
+    ? (channel.organizationId ?? null)
+    : redoInput
+      ? (redoInput.scope.organizationId ?? null)
+      : (logEntry.organizationId ?? null)
+  return {
+    tenantId: resolvedTenantId,
+    organizationId: resolvedOrganizationId,
+    ...(resolvedOrganizationId === null ? { tenantWide: true } : {}),
+  }
+}
+
+async function evaluateAdminDeleteChannelReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = typeof ctx.auth?.sub === 'string' ? ctx.auth.sub.trim() : ''
+  if (!actorUserId) return false
+  const em = resolveReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const redoInput = readRedoInput(operation, input, logEntry)
+  if (operation === 'redo' && !redoInput) return false
+
+  const channelIdRes = resolveConsistentString([
+    redoInput?.channelId,
+    snapshot?.channelId,
+    logEntry.resourceId,
+  ])
+  const tenantIdRes = resolveConsistentString([
+    redoInput?.scope.tenantId,
+    snapshot?.tenantId,
+    logEntry.tenantId,
+  ])
+  if (!channelIdRes.ok || !channelIdRes.value || !tenantIdRes.ok || !tenantIdRes.value) {
+    return false
+  }
+
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    { id: channelIdRes.value, tenantId: tenantIdRes.value },
+    undefined,
+    { tenantId: tenantIdRes.value, organizationId: null },
+  )
+  if (!channel) return false
+  if (channel.tenantId && channel.tenantId !== tenantIdRes.value) return false
+
+  // Admin delete applies strictly to tenant-wide / shared channels (userId == null).
+  if (channel.userId != null) return false
+
+  try {
+    ensureTenantScope(ctx, tenantIdRes.value)
+  } catch {
+    return false
+  }
+
+  const channelOrgId = channel.organizationId ?? null
+  if (channelOrgId !== null) {
+    if (redoInput && redoInput.scope.organizationId !== null && redoInput.scope.organizationId !== channelOrgId) {
+      return false
+    }
+    try {
+      ensureOrganizationScope(ctx, channelOrgId)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  if (ctx.auth?.isSuperAdmin === true) return true
+  if (ctx.organizationScope) {
+    return ctx.organizationScope.allowedIds === null
+  }
+  return (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) === null
+}
+
+const authorizeAdminDeleteChannelReplay = async (
+  args: CommandReplayAuthorizationArgs<AdminDeleteChannelInput>,
+): Promise<void> => {
+  const allowed = await evaluateAdminDeleteChannelReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw forbidden()
+}
+
+const canReplayAdminDeleteChannel: CommandReplayCanReplayCheck = async ({
+  operation,
+  ctx,
+  logEntry,
+  em,
+}) => {
+  try {
+    return await evaluateAdminDeleteChannelReplayAccess({ operation, ctx, logEntry, em })
+  } catch {
+    return false
+  }
+}
+
 const adminDeleteChannelCommand: CommandHandler<
   AdminDeleteChannelInput,
   AdminDeleteChannelResult
@@ -76,6 +252,12 @@ const adminDeleteChannelCommand: CommandHandler<
   // Explicitly undoable (the bus also infers this from `undo` below, but
   // declaring it keeps undoability from silently dropping under a refactor).
   isUndoable: true,
+  replayAuthorization: {
+    features: ['communication_channels.admin', 'communication_channels.manage'],
+    resolveScope: resolveAdminDeleteChannelReplayScope,
+    canReplay: canReplayAdminDeleteChannel,
+  },
+  authorizeReplay: authorizeAdminDeleteChannelReplay,
   async execute(rawInput, ctx) {
     const input = adminDeleteChannelSchema.parse(rawInput) as AdminDeleteChannelInput
     const em = (ctx.container.resolve('em') as EntityManager).fork()

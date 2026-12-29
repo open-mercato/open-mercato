@@ -105,6 +105,10 @@ async function throwOverrideRedoConflict(): Promise<never> {
 
 const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInput, ChangeOverrideStateResult> = {
   id: 'feature_toggles.overrides.changeState',
+  replayAuthorization: {
+    features: ['feature_toggles.manage'],
+    tenantWide: true,
+  },
   async prepare(rawInput, ctx) {
     const input = processedChangeOverrideStateSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -251,6 +255,14 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
     const input = processedChangeOverrideStateSchema.parse(rawInput)
     const before = extractUndoPayload<OverrideUndoPayload>(logEntry)?.before
     if (!input.isOverride || before?.id !== null) return changeOverrideStateCommand.execute(input, ctx)
+
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? input.tenantId,
+      features: ['feature_toggles.manage'],
+      systemActor: ctx.systemActor === true && !ctx.auth,
+    })
 
     const after = resolveRedoSnapshot<OverrideSnapshot>(logEntry)
     if (!after?.id || after.toggleId !== input.toggleId || after.tenantId !== input.tenantId) {

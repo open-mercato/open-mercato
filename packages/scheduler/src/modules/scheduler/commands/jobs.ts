@@ -1,10 +1,17 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler, CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayCanReplayCheck,
+  CommandReplayScope,
+  CommandReplayScopeResolver,
+  CommandRuntimeContext,
+} from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
-import { CrudHttpError, conflict, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, conflict, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import {
   enforceCommandOptimisticLockWithGuards,
   enforceRecordGoneIsConflict,
@@ -490,6 +497,7 @@ async function authorizeScheduleTargets(
 async function authorizeScheduleReplay(
   commandKind: ScheduleReplayCommandKind,
   { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+  explicitEm?: EntityManager,
 ): Promise<void> {
   const undoPayload = extractUndoPayload<UndoPayload<ScheduleSnapshot>>(logEntry)
   const before = undoPayload?.before ?? null
@@ -503,7 +511,7 @@ async function authorizeScheduleReplay(
   const primarySnapshot = commandKind === 'create' ? after : before
   const scheduleId = primarySnapshot?.id ?? before?.id ?? after?.id ?? inputId ?? logEntry?.resourceId ?? null
 
-  const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
+  const em = explicitEm ?? ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
   const existing = scheduleId ? await em.findOne(ScheduledJob, { id: scheduleId }) : null
 
   const targets: ScheduleAuthorizationTarget[] = []
@@ -574,11 +582,122 @@ async function authorizeScheduleReplay(
   await authorizeScheduleTargets(ctx, targets, { payloadTargets })
 }
 
+function readRecordedRedoInput(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object') return undefined
+  return (payload as Record<string, unknown>).__redoInput
+}
+
+function createScheduleCanReplay(commandKind: ScheduleReplayCommandKind): CommandReplayCanReplayCheck {
+  return async ({ operation, ctx, logEntry, em }) => {
+    try {
+      await authorizeScheduleReplay(commandKind, {
+        operation,
+        input: operation === 'redo' ? readRecordedRedoInput(logEntry.commandPayload) : undefined,
+        ctx,
+        logEntry,
+      }, em as EntityManager | undefined)
+      return true
+    } catch (err) {
+      if (isCrudHttpError(err)) return false
+      throw err
+    }
+  }
+}
+
+function isScheduleSnapshotLike(
+  value: unknown,
+): value is Pick<ScheduleSnapshot, 'scopeType' | 'tenantId' | 'organizationId'> & { id?: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return 'scopeType' in record || 'tenantId' in record
+}
+
+function createScheduleReplayScopeResolver(
+  commandKind: ScheduleReplayCommandKind,
+): CommandReplayScopeResolver {
+  return async ({ operation, ctx, logEntry, em }): Promise<CommandReplayScope> => {
+    const undoPayload = extractUndoPayload<UndoPayload<ScheduleSnapshot>>(logEntry)
+    const before = undoPayload?.before
+      ?? (isScheduleSnapshotLike(logEntry?.snapshotBefore) ? logEntry.snapshotBefore : null)
+    const after = undoPayload?.after
+      ?? (isScheduleSnapshotLike(logEntry?.snapshotAfter) ? logEntry.snapshotAfter : null)
+      ?? (operation === 'redo' && commandKind === 'create'
+        ? resolveRedoSnapshot<ScheduleSnapshot>(logEntry)
+        : null)
+    const primarySnapshot = commandKind === 'create' ? after : before
+    const scheduleId = primarySnapshot?.id ?? before?.id ?? after?.id ?? logEntry?.resourceId ?? null
+
+    const resolvedEm = (em as EntityManager | null | undefined)
+      ?? ctx.transactionalEm
+      ?? (() => {
+        try {
+          return ctx.container?.resolve<EntityManager>('em') ?? null
+        } catch {
+          return null
+        }
+      })()
+    const existing = scheduleId && resolvedEm
+      ? await resolvedEm.findOne(ScheduledJob, { id: scheduleId })
+      : null
+
+    const sources = [existing, primarySnapshot, before, after].filter(
+      (source): source is Pick<ScheduleSnapshot, 'scopeType' | 'tenantId' | 'organizationId'> => Boolean(source),
+    )
+
+    if (sources.length === 0) {
+      // Without a live row or snapshots the scope is unknown, so require tenant-wide access.
+      return {
+        tenantId: typeof logEntry?.tenantId === 'string' && logEntry.tenantId.trim().length > 0
+          ? logEntry.tenantId.trim()
+          : null,
+        organizationId: null,
+        tenantWide: true,
+      }
+    }
+
+    if (sources.some((source) => source.scopeType === 'system' || source.tenantId == null)) {
+      return {
+        tenantId: null,
+        organizationId: null,
+        tenantWide: true,
+      }
+    }
+
+    const resolvedTenantId = sources.find(
+      (source) => typeof source.tenantId === 'string' && source.tenantId.trim().length > 0,
+    )?.tenantId?.trim() ?? null
+
+    if (
+      sources.some(
+        (source) => source.scopeType === 'tenant' || normalizeNonEmptyOrganizationId(source.organizationId) === null,
+      )
+    ) {
+      return {
+        tenantId: resolvedTenantId,
+        organizationId: null,
+        tenantWide: true,
+      }
+    }
+
+    const preferred = existing ?? primarySnapshot ?? before ?? after
+    return {
+      tenantId: resolvedTenantId,
+      organizationId: normalizeNonEmptyOrganizationId(preferred?.organizationId),
+      tenantWide: false,
+    }
+  }
+}
+
 /**
  * CREATE SCHEDULE COMMAND
  */
 const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }> = {
   id: 'scheduler.jobs.create',
+  replayAuthorization: {
+    features: ['scheduler.jobs.manage'],
+    resolveScope: createScheduleReplayScopeResolver('create'),
+    canReplay: createScheduleCanReplay('create'),
+  },
   authorizeReplay: (params) => authorizeScheduleReplay('create', params),
 
   async execute(input, ctx) {
@@ -728,6 +847,11 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
  */
 const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }> = {
   id: 'scheduler.jobs.update',
+  replayAuthorization: {
+    features: ['scheduler.jobs.manage'],
+    resolveScope: createScheduleReplayScopeResolver('update'),
+    canReplay: createScheduleCanReplay('update'),
+  },
   authorizeReplay: (params) => authorizeScheduleReplay('update', params),
 
   async prepare(input, ctx) {
@@ -1033,6 +1157,11 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
  */
 const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
   id: 'scheduler.jobs.delete',
+  replayAuthorization: {
+    features: ['scheduler.jobs.manage'],
+    resolveScope: createScheduleReplayScopeResolver('delete'),
+    canReplay: createScheduleCanReplay('delete'),
+  },
   authorizeReplay: (params) => authorizeScheduleReplay('delete', params),
 
   async prepare(input, ctx) {

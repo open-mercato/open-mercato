@@ -5,6 +5,8 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
+  type CommandReplayCanReplayCheck,
+  type CommandReplayScopeResolver,
   type CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { resolveOperationLookupScope } from '@open-mercato/shared/lib/commands/operation-recovery'
@@ -289,9 +291,47 @@ async function authorizeMcpToolPolicyReplay({
   }
 }
 
+const resolveMcpToolPolicyReplayScope: CommandReplayScopeResolver = ({ logEntry }) => {
+  const payload = extractUndoPayload<McpToolPolicyUndoPayload>(logEntry)
+  const tenantId = payload?.scope?.tenantId ?? logEntry.tenantId ?? null
+  const organizationId = payload?.scope
+    ? (payload.scope.organizationId ?? null)
+    : (logEntry.organizationId ?? null)
+  return {
+    tenantId,
+    organizationId,
+    tenantWide: organizationId === null,
+  }
+}
+
+const canReplayMcpToolPolicy: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry }) => {
+  try {
+    const payload = readVerifiedReplayPayload(logEntry, ctx)
+    ensureTenantScope(ctx, payload.scope.tenantId)
+    if (
+      ctx.systemActor !== true
+      && payload.scope.organizationId === null
+      && operation === 'redo'
+      && resolveOperationLookupScope(ctx).organizationId !== null
+    ) {
+      return false
+    }
+    const targetOverrides = operation === 'undo' ? payload.beforeOverrides : payload.afterOverrides
+    assertOverridesWithinCurrentCeiling(targetOverrides, (_key, fallback) => fallback)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export const saveMcpToolPolicyCommand: CommandHandler<SaveMcpToolPolicyInput, SaveMcpToolPolicyResult> = {
   id: MCP_TOOL_POLICY_SAVE_COMMAND_ID,
   atomicReplay: true,
+  replayAuthorization: {
+    features: [MCP_TOOL_POLICY_MANAGE_FEATURE],
+    resolveScope: resolveMcpToolPolicyReplayScope,
+    canReplay: canReplayMcpToolPolicy,
+  },
   authorizeReplay: authorizeMcpToolPolicyReplay,
 
   async execute(input, ctx) {

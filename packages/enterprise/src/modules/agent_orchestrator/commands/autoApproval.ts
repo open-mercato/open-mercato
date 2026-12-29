@@ -83,6 +83,17 @@ export const updateAutoApprovalPolicyCommand: CommandHandler<
 > = {
   id: UPDATE_AUTO_APPROVAL_POLICY_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.manage'],
+    canReplay: async ({ ctx, logEntry }) => {
+      const payload = extractUndoPayload<AutoApprovalPolicyUndoPayload>(logEntry)
+      const tenantId = payload?.tenantId ?? logEntry.tenantId ?? null
+      if (!tenantId) return false
+      const actorTenantId = ctx.auth?.tenantId ?? null
+      if (actorTenantId !== null && actorTenantId !== tenantId) return false
+      return hasAutoApprovalWriteAccess(ctx.container, ctx.auth, tenantId)
+    },
+  },
   async prepare(rawInput, ctx) {
     const input = updateAutoApprovalPolicySchema.parse(rawInput)
     const record = await readTenantConfigRow(ctx.container, {

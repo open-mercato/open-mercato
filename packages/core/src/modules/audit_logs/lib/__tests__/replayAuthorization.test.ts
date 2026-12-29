@@ -31,28 +31,65 @@ describe('audit replay scope membership', () => {
       targetOrganizationId: 'child', canReplayTenant,
     })).toBe(expected)
   })
+
+  it.each([
+    { label: 'null target with restricted allowedIds', scope: { filterIds: ['parent'], allowedIds: ['parent'] }, targetOrganizationId: null, isTenantWide: false, personalNullOrgSelfReplay: false, expected: false },
+    { label: 'null target with unrestricted allowedIds and concrete filter (#2398)', scope: { filterIds: ['org-home'], allowedIds: null }, targetOrganizationId: null, isTenantWide: false, personalNullOrgSelfReplay: false, expected: true },
+    { label: 'tenantWide with restricted allowedIds', scope: { filterIds: ['org-1'], allowedIds: ['org-1'] }, targetOrganizationId: 'org-1', isTenantWide: true, personalNullOrgSelfReplay: false, expected: false },
+    { label: 'tenantWide with unrestricted allowedIds', scope: { filterIds: ['org-1'], allowedIds: null }, targetOrganizationId: 'org-1', isTenantWide: true, personalNullOrgSelfReplay: false, expected: true },
+    { label: 'personalNullOrgSelfReplay with restricted allowedIds (I2)', scope: { filterIds: ['org-1'], allowedIds: ['org-1'] }, targetOrganizationId: null, isTenantWide: false, personalNullOrgSelfReplay: true, expected: true },
+    { label: 'personalNullOrgSelfReplay with empty scope', scope: { filterIds: [], allowedIds: [] }, targetOrganizationId: null, isTenantWide: false, personalNullOrgSelfReplay: true, expected: false },
+  ])('enforces null-org and tenantWide rules: $label', ({ scope, targetOrganizationId, isTenantWide, personalNullOrgSelfReplay, expected }) => {
+    expect(isAuditReplayOrganizationAllowed({
+      scope,
+      organizationId: 'org-1',
+      targetOrganizationId,
+      canReplayTenant: false,
+      isTenantWide,
+      personalNullOrgSelfReplay,
+    })).toBe(expected)
+  })
 })
 
 function createReplayHarness(action: 'undo' | 'redo') {
   const find = jest.fn().mockResolvedValue([
     { id: 'parent', descendantIds: ['child'] },
   ])
-  const em = { find } as unknown as EntityManager
+  const findOne = jest.fn().mockResolvedValue(null)
+  const em = { find, findOne } as unknown as EntityManager
   const loadAclWithEntityManager = jest.fn().mockResolvedValue({
     isSuperAdmin: false, features: [`audit_logs.${action}_self`], organizations: ['parent'],
   })
   const userHasAllFeaturesWithEntityManager = jest.fn().mockImplementation(
     async (_em: EntityManager, _userId: string, features: string[]) => features[0] === `audit_logs.${action}_self`,
   )
-  const rbac = { loadAclWithEntityManager, userHasAllFeaturesWithEntityManager } as unknown as RbacService
-  const input = {
+  const resolveFeatureOrganizationAccessWithEntityManager = jest.fn().mockResolvedValue({
+    unrestricted: false,
+    filterOrganizationIds: () => [],
+  })
+  const rbac = {
+    loadAclWithEntityManager,
+    userHasAllFeaturesWithEntityManager,
+    resolveFeatureOrganizationAccessWithEntityManager,
+  } as unknown as RbacService
+  const input: Parameters<typeof authorizeAuditReplayWithEntityManager>[3] = {
     auth: { sub: actorId, tenantId: 'tenant', orgId: 'parent' },
     organizationId: 'parent', selfFeature: `audit_logs.${action}_self`,
     tenantFeature: `audit_logs.${action}_tenant`, unavailableMessage: 'Unavailable',
   }
-  const log = { actorUserId: actorId, tenantId: 'tenant', organizationId: 'child' }
+  const log = { actorUserId: actorId, tenantId: 'tenant', organizationId: 'child' as string | null }
   const authorize = () => authorizeAuditReplayWithEntityManager(em, rbac, log, input)
-  return { authorize, em, find, loadAclWithEntityManager, userHasAllFeaturesWithEntityManager, input, log }
+  return {
+    authorize,
+    em,
+    find,
+    findOne,
+    loadAclWithEntityManager,
+    userHasAllFeaturesWithEntityManager,
+    resolveFeatureOrganizationAccessWithEntityManager,
+    input,
+    log,
+  }
 }
 
 describe.each(['undo', 'redo'] as const)('%s replay organization authorization (#7370)', (action) => {
@@ -133,9 +170,298 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
     await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
   })
 
-  it('preserves tenant-level rows without an organization', async () => {
+  it('denies an org-restricted caller on a tenant-level row without an organization (supersedes #7370 null-org exemption)', async () => {
     const harness = createReplayHarness(action)
-    Object.assign(harness.log, { organizationId: null })
+    harness.log.organizationId = null
+    await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('denies a caller whose audit feature comes from an org-restricted role', async () => {
+    const harness = createReplayHarness(action)
+    harness.log.organizationId = null
+    harness.loadAclWithEntityManager.mockResolvedValue({
+      isSuperAdmin: false,
+      features: [`audit_logs.${action}_self`, `audit_logs.${action}_tenant`],
+      organizations: null,
+    })
+    harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+    harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: () => ['parent'],
+    })
+
+    await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+    expect(harness.resolveFeatureOrganizationAccessWithEntityManager).toHaveBeenCalledWith(
+      harness.em,
+      actorId,
+      [`audit_logs.${action}_self`],
+      { tenantId: 'tenant' },
+    )
+  })
+
+  it('denies replaying another actor when the tenant feature is org-restricted', async () => {
+    const harness = createReplayHarness(action)
+    harness.log.actorUserId = '22222222-2222-4222-8222-222222222222'
+    harness.log.organizationId = null
+    harness.loadAclWithEntityManager.mockResolvedValue({
+      isSuperAdmin: false,
+      features: [`audit_logs.${action}_self`, `audit_logs.${action}_tenant`],
+      organizations: null,
+    })
+    harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+    harness.resolveFeatureOrganizationAccessWithEntityManager.mockImplementation(
+      async (_em: EntityManager, _userId: string, features: readonly string[]) => ({
+        unrestricted: features[0] === `audit_logs.${action}_self`,
+        filterOrganizationIds: () => ['parent'],
+      }),
+    )
+
+    await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+    expect(harness.resolveFeatureOrganizationAccessWithEntityManager).toHaveBeenCalledWith(
+      harness.em,
+      actorId,
+      [`audit_logs.${action}_tenant`],
+      { tenantId: 'tenant' },
+    )
+  })
+
+  it('denies an org-restricted caller on a tenantWide command', async () => {
+    const harness = createReplayHarness(action)
+    harness.log.organizationId = 'parent'
+    harness.input.isTenantWide = true
+    await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('allows an unrestricted tenant admin with a concrete org selected on null-org and tenantWide rows (#2398)', async () => {
+    const harness = createReplayHarness(action)
+    harness.log.organizationId = null
+    harness.loadAclWithEntityManager.mockResolvedValue({
+      isSuperAdmin: false,
+      features: [`audit_logs.${action}_self`, `audit_logs.${action}_tenant`],
+      organizations: null,
+    })
+    harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+    harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+      unrestricted: true,
+      filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
+    })
+
     await expect(harness.authorize()).resolves.toBeUndefined()
+  })
+
+  it('allows a tenant-less global superadmin on a global row (I1) and denies them on a tenant row (#2685)', async () => {
+    const harness = createReplayHarness(action)
+    harness.input.auth = { sub: actorId, tenantId: null, orgId: null, isSuperAdmin: true }
+    harness.input.organizationId = null
+    harness.log.tenantId = null
+    harness.log.organizationId = null
+    harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+    harness.loadAclWithEntityManager.mockResolvedValue({
+      isSuperAdmin: true,
+      features: ['*'],
+      organizations: null,
+    })
+
+    await expect(harness.authorize()).resolves.toBeUndefined()
+    expect(harness.resolveFeatureOrganizationAccessWithEntityManager).not.toHaveBeenCalled()
+    expect(harness.loadAclWithEntityManager).toHaveBeenCalledWith(harness.em, actorId, {
+      tenantId: null,
+      organizationId: null,
+      tenantWide: true,
+    })
+
+    // Non-superadmin tenant-less caller on global row is denied
+    harness.loadAclWithEntityManager.mockResolvedValue({
+      isSuperAdmin: false,
+      features: [`audit_logs.${action}_self`],
+      organizations: null,
+    })
+    await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+
+    // Tenant-less superadmin on tenant-scoped row remains denied (#2685)
+    harness.loadAclWithEntityManager.mockResolvedValue({
+      isSuperAdmin: true,
+      features: ['*'],
+      organizations: null,
+    })
+    harness.log.tenantId = 'tenant'
+    await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('allows org-restricted owner self-replay on personal null-org calendar channel (I2) while denying non-owner and non-calendar null-org rows', async () => {
+    const harness = createReplayHarness(action)
+    harness.log.organizationId = null
+    harness.input.personalNullOrgSelfReplay = true
+    harness.input.isTenantWide = false
+
+    await expect(harness.authorize()).resolves.toBeUndefined()
+
+    // Non-owner even with tenant feature cannot use personalNullOrgSelfReplay
+    harness.log.actorUserId = '22222222-2222-4222-8222-222222222222'
+    harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+    await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+
+    // Non-calendar null-org row (personalNullOrgSelfReplay: false) is denied for org-restricted owner
+    harness.log.actorUserId = actorId
+    harness.input.personalNullOrgSelfReplay = false
+    await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+  })
+
+  describe('directory.organizations.* unified includeDeletedOrganization rule', () => {
+    it('case 1: allows superadmin with concrete org selected to replay soft-deleted organization', async () => {
+      const harness = createReplayHarness(action)
+      harness.input.auth = { sub: actorId, tenantId: 'tenant', orgId: 'org-home', isSuperAdmin: true }
+      harness.input.organizationId = 'org-home'
+      harness.input.targetOrganizationId = 'org-deleted-other'
+      harness.input.includeDeletedOrganization = true
+      harness.log.organizationId = null
+      harness.find.mockResolvedValue([{ id: 'org-home', descendantIds: [] }])
+      harness.loadAclWithEntityManager.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+      harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: true,
+        filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
+      })
+
+      await expect(harness.authorize()).resolves.toBeUndefined()
+    })
+
+    it('case 2: allows unrestricted tenant admin with unrelated org selected (#2398)', async () => {
+      const harness = createReplayHarness(action)
+      harness.input.auth = { sub: actorId, tenantId: 'tenant', orgId: 'org-home' }
+      harness.input.organizationId = 'org-home'
+      harness.input.targetOrganizationId = 'org-sibling'
+      harness.input.includeDeletedOrganization = true
+      harness.log.organizationId = null
+      harness.find.mockResolvedValue([{ id: 'org-home', descendantIds: [] }])
+      harness.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: false,
+        features: [`audit_logs.${action}_self`, `audit_logs.${action}_tenant`],
+        organizations: null,
+      })
+      harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: true,
+        filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
+      })
+
+      await expect(harness.authorize()).resolves.toBeUndefined()
+    })
+
+    it('case 3a: allows org-restricted manager via recordedParentOrganizationId for soft-deleted child when audit feature covers parent, and denies mixed-role bypass', async () => {
+      const harness = createReplayHarness(action)
+      harness.log.organizationId = null
+      harness.input.targetOrganizationId = 'org-deleted-child'
+      harness.input.includeDeletedOrganization = true
+      harness.input.recordedParentOrganizationId = 'parent'
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: (orgs: readonly { id: string }[]) =>
+          orgs.filter((org) => org.id === 'parent').map((org) => org.id),
+      })
+      harness.findOne.mockResolvedValue({
+        id: 'org-deleted-child',
+        deletedAt: new Date('2026-12-26T10:00:00.000Z'),
+        ancestorIds: [],
+      })
+
+      await expect(harness.authorize()).resolves.toBeUndefined()
+
+      // Mixed-role bypass: parent is in allowedIds from another role, but audit replay feature is only granted on an unrelated org
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: (orgs: readonly { id: string }[]) =>
+          orgs.filter((org) => org.id === 'other-org').map((org) => org.id),
+      })
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+    })
+
+    it('case 3b: allows org-restricted manager via direct or ancestor grant in filterOrganizationIds', async () => {
+      const harness = createReplayHarness(action)
+      harness.log.organizationId = null
+      harness.input.targetOrganizationId = 'org-deleted-child'
+      harness.input.includeDeletedOrganization = true
+      harness.input.recordedParentOrganizationId = null
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: (orgs: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
+          orgs.filter((org) => org.ancestorIds?.includes('parent')).map((org) => org.id),
+      })
+      harness.findOne.mockResolvedValue({
+        id: 'org-deleted-child',
+        deletedAt: new Date('2026-12-26T10:00:00.000Z'),
+        ancestorIds: ['parent'],
+      })
+
+      await expect(harness.authorize()).resolves.toBeUndefined()
+    })
+
+    it('case 4: denies org-restricted manager for out-of-scope deleted org, live out-of-scope org, and root-org create', async () => {
+      const harness = createReplayHarness(action)
+      harness.log.organizationId = null
+      harness.input.targetOrganizationId = 'org-deleted-outside'
+      harness.input.includeDeletedOrganization = true
+      harness.input.recordedParentOrganizationId = 'sibling'
+      harness.findOne.mockResolvedValue({
+        id: 'org-deleted-outside',
+        deletedAt: new Date('2026-12-26T10:00:00.000Z'),
+        ancestorIds: ['sibling'],
+      })
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+
+      // Live out-of-scope org must not pass the deleted-org fallback
+      harness.findOne.mockResolvedValue({
+        id: 'org-live-outside',
+        deletedAt: null,
+        ancestorIds: ['parent'],
+      })
+      harness.input.targetOrganizationId = 'org-live-outside'
+      harness.input.recordedParentOrganizationId = 'parent'
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+
+      // Root-org create (isTenantWide: true, targetOrganizationId: null) is denied for org-restricted manager
+      harness.input.targetOrganizationId = null
+      harness.input.isTenantWide = true
+      harness.input.recordedParentOrganizationId = null
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+    })
+
+    it('case 5: allows org-restricted manager to replay a live sibling org in allowedIds when home filterIds only holds primary org, while blocking mixed-role bypass', async () => {
+      const harness = createReplayHarness(action)
+      harness.log.organizationId = null
+      harness.input.auth = { sub: actorId, tenantId: 'tenant', orgId: 'parent' }
+      harness.input.organizationId = 'parent'
+      harness.input.targetOrganizationId = 'sibling'
+      harness.input.includeDeletedOrganization = true
+      harness.find.mockResolvedValue([
+        { id: 'parent', descendantIds: [] },
+        { id: 'sibling', descendantIds: [] },
+      ])
+      harness.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: false,
+        features: [`audit_logs.${action}_self`],
+        organizations: ['parent', 'sibling'],
+      })
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: (orgs: readonly { id: string }[]) =>
+          orgs.filter((org) => org.id === 'parent' || org.id === 'sibling').map((org) => org.id),
+      })
+
+      await expect(harness.authorize()).resolves.toBeUndefined()
+
+      // Mixed-role bypass: allowedIds contains sibling from another role, but audit replay feature is only granted on parent
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: (orgs: readonly { id: string }[]) =>
+          orgs.filter((org) => org.id === 'parent').map((org) => org.id),
+      })
+      harness.findOne.mockResolvedValue({
+        id: 'sibling',
+        deletedAt: null,
+        ancestorIds: [],
+      })
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+    })
   })
 })

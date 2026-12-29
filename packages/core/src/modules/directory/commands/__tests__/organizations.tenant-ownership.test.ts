@@ -567,15 +567,17 @@ describe('directory organization command tenant ownership', () => {
       harness.deleteOrmEntity.mockClear()
       harness.em.findOne.mockClear()
 
+      harness.actionLogService.claimForUndo.mockClear()
+
       await expect(
         bus.undo(undoToken, makeContext(harness)),
-      ).rejects.toMatchObject({ status: 404 })
+      ).rejects.toMatchObject({ status: 403 })
 
       expect(harness.updateOrmEntity).not.toHaveBeenCalled()
       expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
       expect(harness.em.findOne).not.toHaveBeenCalled()
       expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
-      expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+      expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
     },
   )
 
@@ -709,17 +711,18 @@ describe('directory organization command tenant ownership', () => {
     harness.em.find.mockClear()
     harness.em.findOne.mockClear()
     jest.mocked(lockOrganizationHierarchyForTenant).mockClear()
+    harness.actionLogService.claimForUndo.mockClear()
 
     await expect(
       bus.undo(String(logEntry.undoToken), makeContext(harness)),
-    ).rejects.toMatchObject({ status: 404 })
+    ).rejects.toMatchObject({ status: 403 })
 
     expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
     expect(harness.em.find).not.toHaveBeenCalled()
     expect(lockOrganizationHierarchyForTenant).not.toHaveBeenCalled()
     expect(harness.records.find((record) => record.id === NEW_ORG_ID)?.deletedAt).toBeNull()
     expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
   it('rejects a tenant-A redo of a superadmin create in tenant B before any read or write', async () => {
@@ -1301,13 +1304,15 @@ describe('directory organization command tenant ownership', () => {
     if (!logEntry) throw new Error('[internal] Expected an undoable log')
     clearUndoObservationMocks(harness)
     harness.deleteOrmEntity.mockClear()
+    harness.actionLogService.claimForUndo.mockClear()
     const original = { ...target }
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(target).toEqual(original)
     expect(harness.updateOrmEntity).not.toHaveBeenCalled()
     expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
-    expectFailedUndoReleasedClaim(harness, logEntry)
+    expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
   it.each(commandScenarios)('refuses $label undo restoring an out-of-scope hierarchy endpoint before writes', async (scenario) => {
@@ -1321,14 +1326,15 @@ describe('directory organization command tenant ownership', () => {
     })
     if (!logEntry) throw new Error('[internal] Expected an undoable log')
     clearUndoObservationMocks(harness)
+    harness.actionLogService.claimForUndo.mockClear()
     const original = harness.records.map((record) => ({ ...record }))
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [TARGET_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(harness.records).toEqual(original)
     expect(harness.updateOrmEntity).not.toHaveBeenCalled()
     expect(harness.dataEngine.setCustomFields).not.toHaveBeenCalled()
     expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
   it('refuses create redo outside actor scope and refuses an out-of-scope saved parent', async () => {
@@ -1403,11 +1409,12 @@ describe('directory organization command tenant ownership', () => {
     })
     if (!logEntry) throw new Error('[internal] Expected log')
     const original = harness.records.map((record) => ({ ...record }))
+    harness.actionLogService.claimForUndo.mockClear()
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [NEW_ORG_ID, CHILD_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(harness.records).toEqual(original)
     expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
 
@@ -1428,12 +1435,13 @@ describe('directory organization command tenant ownership', () => {
     })
     if (!logEntry) throw new Error('[internal] Expected log')
     harness.records.push(makeOrganization(CHILD_ID, ACTOR_TENANT_ID, { parentId: NEW_ORG_ID }))
+    harness.actionLogService.claimForUndo.mockClear()
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [NEW_ORG_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(harness.records[0].deletedAt).toBeNull()
     expect(harness.records[1].parentId).toBe(NEW_ORG_ID)
     expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
   it('restores a deleted in-scope organization on undo even though the tombstone left the live scope', async () => {
@@ -1553,13 +1561,14 @@ describe('directory organization command tenant ownership', () => {
     })
     if (!logEntry) throw new Error('[internal] Expected log')
 
+    harness.actionLogService.claimForUndo.mockClear()
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [NEW_ORG_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(target.deletedAt).not.toBeNull()
     expect(target.parentId).toBeNull()
     expect(child.parentId).toBe(PARENT_ID)
     expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
 
     await bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [PARENT_ID, CHILD_ID] }))
     expect(target.deletedAt).toBeNull()
@@ -1580,7 +1589,7 @@ describe('directory organization command tenant ownership', () => {
     if (!logEntry) throw new Error('[internal] Expected log')
 
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { aclOrganizations: [PARENT_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(target.deletedAt).not.toBeNull()
     expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
 

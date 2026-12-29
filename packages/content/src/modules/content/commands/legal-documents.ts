@@ -166,6 +166,10 @@ const createLegalDocumentCommand: CommandHandler<
   { id: string; version: number }
 > = {
   id: 'content.legal_documents.create',
+  replayAuthorization: {
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+  },
   authorizeReplay: (params) => authorizeLegalDocumentReplay('create', params),
   async execute(rawInput, ctx) {
     const explicitTenantId =
@@ -290,6 +294,10 @@ const createLegalDocumentCommand: CommandHandler<
 
 const updateLegalDocumentCommand: CommandHandler<LegalDocumentUpdateInput, { id: string }> = {
   id: 'content.legal_documents.update',
+  replayAuthorization: {
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+  },
   authorizeReplay: (params) => authorizeLegalDocumentReplay('update', params),
   async prepare(rawInput, ctx) {
     const parsed = legalDocumentUpdateSchema.parse(rawInput)
@@ -418,6 +426,10 @@ const deleteLegalDocumentCommand: CommandHandler<
   { id: string }
 > = {
   id: 'content.legal_documents.delete',
+  replayAuthorization: {
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+  },
   authorizeReplay: (params) => authorizeLegalDocumentReplay('delete', params),
   async prepare(input, ctx) {
     const id = requireId(input, 'Legal document id required')

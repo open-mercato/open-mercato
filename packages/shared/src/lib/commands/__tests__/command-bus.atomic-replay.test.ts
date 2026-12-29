@@ -148,6 +148,7 @@ describe('CommandBus atomic replay', () => {
       await new CommandBus().undo('undo-token', {
         container,
         auth: null,
+        systemActor: true,
         transactionalEm: em as never,
         transactionLifetime: transactionLifetime!,
       } as never)
@@ -221,6 +222,7 @@ describe('CommandBus atomic replay', () => {
       await new CommandBus().undo('undo-token', {
         container,
         auth: null,
+        systemActor: true,
         transactionalEm: em as never,
         transactionLifetime: transactionLifetime!,
       } as never)
@@ -290,6 +292,7 @@ describe('CommandBus atomic replay', () => {
         ctx: {
           container,
           auth: null,
+          systemActor: true,
           transactionalEm: em as never,
           transactionLifetime: transactionLifetime!,
         } as never,
@@ -369,6 +372,7 @@ describe('CommandBus atomic replay', () => {
         ctx: {
           container,
           auth: null,
+          systemActor: true,
           transactionalEm: em as never,
           transactionLifetime: transactionLifetime!,
         } as never,
@@ -439,6 +443,7 @@ describe('CommandBus atomic replay', () => {
     registerCommand({
       id: 'auth.test.atomic-undo',
       atomicReplay: true,
+      replayAuthorization: { custom: true },
       execute: jest.fn(),
       authorizeReplay,
       undo: jest.fn(async ({ ctx }) => {
@@ -495,6 +500,7 @@ describe('CommandBus atomic replay', () => {
     registerCommand({
       id: 'auth.test.atomic-redo',
       atomicReplay: true,
+      replayAuthorization: { custom: true },
       execute: jest.fn(),
       authorizeReplay,
       redo: jest.fn(async ({ ctx }) => {

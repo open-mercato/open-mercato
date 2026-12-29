@@ -1,12 +1,13 @@
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandReplayAuthorizationArgs } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { tenantCreateSchema, tenantUpdateSchema } from '@open-mercato/core/modules/directory/data/validators'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { requireSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { E } from '#generated/entities.ids.generated'
 import {
   parseWithCustomFields,
@@ -129,8 +130,39 @@ async function restoreSoftDeletedTenant(
   })
 }
 
+async function authorizeTenantReplay({ ctx }: CommandReplayAuthorizationArgs<unknown>): Promise<void> {
+  if (ctx.systemActor === true && !ctx.auth) return
+  if (!ctx.auth?.sub) throw forbidden('Forbidden')
+  const rbac = tryResolve<Partial<RbacService>>(ctx.container, 'rbacService')
+  const em = ctx.transactionalEm ?? tryResolve<EntityManager>(ctx.container, 'em')
+  if (rbac && typeof rbac.loadAclWithEntityManager === 'function' && em) {
+    const acl = await rbac.loadAclWithEntityManager(em, ctx.auth.sub, {
+      tenantId: ctx.auth.tenantId ?? null,
+      organizationId: null,
+      tenantWide: true,
+    })
+    if (acl?.isSuperAdmin !== true) {
+      throw forbidden('Forbidden')
+    }
+    return
+  }
+  await requireSuperAdmin(ctx)
+}
+
+const createTenantRedo = makeCreateRedo<Tenant, SerializedTenant, TenantPayload, Tenant>({
+  entityClass: Tenant,
+  buildResult: (entity) => entity,
+  events: tenantCrudEvents,
+  indexer: tenantCrudIndexer,
+})
+
 const createTenantCommand: CommandHandler<TenantPayload, Tenant> = {
   id: 'directory.tenants.create',
+  replayAuthorization: {
+    requireSuperAdmin: true,
+    tenantWide: true,
+  },
+  authorizeReplay: authorizeTenantReplay,
   async execute(rawInput, ctx) {
     await requireSuperAdmin(ctx)
     const { parsed, custom } = parseWithCustomFields(tenantCreateSchema, rawInput)
@@ -187,12 +219,15 @@ const createTenantCommand: CommandHandler<TenantPayload, Tenant> = {
       payload: { undo: { after } },
     }
   },
-  redo: makeCreateRedo<Tenant, SerializedTenant, TenantPayload, Tenant>({
-    entityClass: Tenant,
-    buildResult: (entity) => entity,
-    events: tenantCrudEvents,
-    indexer: tenantCrudIndexer,
-  }),
+  redo: async (params) => {
+    await authorizeTenantReplay({
+      operation: 'redo',
+      input: params.input,
+      ctx: params.ctx,
+      logEntry: params.logEntry,
+    })
+    return createTenantRedo(params)
+  },
 }
 
 const updateTenantCommand: CommandHandler<TenantPayload, Tenant> = {
@@ -266,6 +301,11 @@ const updateTenantCommand: CommandHandler<TenantPayload, Tenant> = {
 
 const deleteTenantCommand: CommandHandler<{ body: any; query: Record<string, string> }, Tenant> = {
   id: 'directory.tenants.delete',
+  replayAuthorization: {
+    requireSuperAdmin: true,
+    tenantWide: true,
+  },
+  authorizeReplay: authorizeTenantReplay,
   async prepare(input, ctx) {
     await requireSuperAdmin(ctx)
     const id = requireId(input, 'Tenant id required')

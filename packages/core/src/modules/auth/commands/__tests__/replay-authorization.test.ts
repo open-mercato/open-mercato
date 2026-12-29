@@ -39,6 +39,10 @@ jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => {
 import '@open-mercato/core/modules/auth/commands/users'
 import '@open-mercato/core/modules/auth/commands/roles'
 import { CommandBus, commandRegistry } from '@open-mercato/shared/lib/commands'
+import {
+  evaluateCommandReplayAuthorization,
+  resolveEffectiveReplayScope,
+} from '@open-mercato/shared/lib/commands/replay-authorization'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -1283,5 +1287,321 @@ describe('auth command replay authorization', () => {
       handler.undo!({ input: {}, logEntry: logEntry as never, ctx: harness.ctx }),
     ).rejects.toMatchObject({ status: 403 })
     expect(harness.dataEngine.createOrmEntity).not.toHaveBeenCalled()
+  })
+
+  describe('declarative replayAuthorization, resolveScope, and side-effect-free canReplay', () => {
+    it('declares expected policies on auth.users.{create,update,delete} and auth.roles.{create,update,delete}', () => {
+      const createUser = commandRegistry.get('auth.users.create') as CommandHandler
+      const updateUser = commandRegistry.get('auth.users.update') as CommandHandler
+      const deleteUser = commandRegistry.get('auth.users.delete') as CommandHandler
+      const createRole = commandRegistry.get('auth.roles.create') as CommandHandler
+      const updateRole = commandRegistry.get('auth.roles.update') as CommandHandler
+      const deleteRole = commandRegistry.get('auth.roles.delete') as CommandHandler
+
+      expect(createUser.replayAuthorization).toMatchObject({
+        undoFeatures: ['auth.users.delete'],
+        redoFeatures: ['auth.users.create'],
+      })
+      expect(updateUser.replayAuthorization).toMatchObject({ custom: true })
+      expect(deleteUser.replayAuthorization).toMatchObject({
+        undoFeatures: ['auth.users.create'],
+        redoFeatures: ['auth.users.delete'],
+      })
+      for (const roleHandler of [createRole, updateRole, deleteRole]) {
+        expect(roleHandler.replayAuthorization).toMatchObject({
+          features: ['auth.roles.manage'],
+          tenantWide: true,
+        })
+        expect(typeof (roleHandler.replayAuthorization as { resolveScope?: unknown }).resolveScope).toBe('function')
+        expect(typeof (roleHandler.replayAuthorization as { canReplay?: unknown }).canReplay).toBe('function')
+      }
+    })
+
+    it('auth.users.create requires auth.users.delete on undo and auth.users.create on redo', async () => {
+      const handler = commandRegistry.get('auth.users.create') as CommandHandler
+      const harness = makeHarness({ user: userSnapshot() })
+      harness.rbacService.userHasAllFeaturesWithEntityManager.mockImplementation(
+        async (_em: unknown, _uid: string, features: string[]) => features.includes('auth.users.create'),
+      )
+      const logEntry = {
+        id: 'log-user-create',
+        commandId: 'auth.users.create',
+        resourceId: userId,
+        tenantId: tenantA,
+        organizationId: organizationA,
+        actorUserId: actorId,
+        commandPayload: {
+          undo: { after: userSnapshot({ passwordHash: undefined }) },
+        },
+      }
+
+      const undoEval = await evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'undo',
+        logEntry,
+        ctx: harness.ctx,
+        em: harness.em,
+        rbacService: harness.rbacService,
+      })
+      expect(undoEval.allowed).toBe(false)
+      expect(undoEval.reason).toBe('missing_features')
+
+      const redoEval = await evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'redo',
+        logEntry,
+        ctx: harness.ctx,
+        em: harness.em,
+        rbacService: harness.rbacService,
+      })
+      expect(redoEval.allowed).toBe(true)
+    })
+
+    it('auth.users.update canReplay works without transactionalEm, ignores stale snapshots, handles self-profile, password logs, and superadmin targets', async () => {
+      const handler = commandRegistry.get('auth.users.update') as CommandHandler
+      // Deliberately stale current user state — canReplay must NOT throw 409
+      const harness = makeHarness({
+        user: userSnapshot({ id: actorId, email: 'changed-later@example.com', name: 'Changed Later' }),
+      })
+      harness.rbacService.userHasAllFeaturesWithEntityManager.mockResolvedValue(false)
+      harness.rbacService.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: false,
+        features: [],
+        organizations: [organizationA],
+      })
+
+      // Self-profile email update without auth.users.edit -> allowed
+      const selfProfileLog = {
+        id: 'log-self-profile',
+        commandId: 'auth.users.update',
+        resourceId: actorId,
+        tenantId: tenantA,
+        organizationId: organizationA,
+        commandPayload: {
+          __redoInput: { id: actorId, email: 'after@example.com' },
+          undo: {
+            before: userSnapshot({ id: actorId, email: 'before@example.com', passwordHash: undefined }),
+            after: userSnapshot({ id: actorId, email: 'after@example.com', passwordHash: undefined }),
+          },
+        },
+      }
+      const selfPreview = await evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'undo',
+        logEntry: selfProfileLog,
+        ctx: harness.ctx, // no transactionalEm!
+        em: harness.em,
+        rbacService: harness.rbacService,
+        mode: 'preview',
+      })
+      expect(selfPreview.allowed).toBe(true)
+
+      // Password-bearing log -> refused (false)
+      const passwordLog = {
+        ...selfProfileLog,
+        commandPayload: {
+          __redoInput: { id: actorId, password: 'secret-password' },
+          undo: selfProfileLog.commandPayload.undo,
+        },
+      }
+      const passwordPreview = await evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'undo',
+        logEntry: passwordLog,
+        ctx: harness.ctx,
+        em: harness.em,
+        rbacService: harness.rbacService,
+        mode: 'preview',
+      })
+      expect(passwordPreview.allowed).toBe(false)
+
+      // Non-superadmin targeting a superadmin user -> refused (false)
+      const superTargetHarness = makeHarness({
+        user: userSnapshot({ id: userId }),
+        userAcls: [{ user: userId, tenantId: tenantA, isSuperAdmin: true, featuresJson: ['*'], organizationsJson: null }],
+      })
+      const targetLog = {
+        id: 'log-super-target',
+        commandId: 'auth.users.update',
+        resourceId: userId,
+        tenantId: tenantA,
+        organizationId: organizationA,
+        commandPayload: {
+          __redoInput: { id: userId, name: 'Edited' },
+          undo: {
+            before: userSnapshot({ id: userId, name: 'Before', passwordHash: undefined }),
+            after: userSnapshot({ id: userId, name: 'Edited', passwordHash: undefined }),
+          },
+        },
+      }
+      const superTargetPreview = await evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'undo',
+        logEntry: targetLog,
+        ctx: superTargetHarness.ctx,
+        em: superTargetHarness.em,
+        rbacService: superTargetHarness.rbacService,
+        mode: 'preview',
+      })
+      expect(superTargetPreview.allowed).toBe(false)
+    })
+
+    it('auth.roles.* resolveScope is tenant-wide, denies org-restricted manager, allows unrestricted admin and cross-tenant superadmin, and runs read-only canReplay', async () => {
+      const updateRole = commandRegistry.get('auth.roles.update') as CommandHandler
+      const deleteRole = commandRegistry.get('auth.roles.delete') as CommandHandler
+
+      const roleLog = {
+        id: 'log-role-org',
+        commandId: 'auth.roles.update',
+        resourceId: roleId,
+        tenantId: tenantA,
+        organizationId: organizationA,
+        commandPayload: {
+          __redoInput: { id: roleId, name: 'Renamed' },
+          undo: {
+            before: roleSnapshot({ name: 'Before', tenantId: tenantA }),
+            after: roleSnapshot({ name: 'Renamed', tenantId: tenantA }),
+          },
+        },
+      }
+
+      // 1. resolveScope derives tenantId from live Role row and is tenant-wide
+      const liveHarness = makeHarness({ role: { id: roleId, name: 'Current Stale Name', tenantId: tenantB } })
+      const resolved = await resolveEffectiveReplayScope({
+        policy: updateRole.replayAuthorization,
+        operation: 'undo',
+        ctx: liveHarness.ctx,
+        logEntry: roleLog,
+        em: liveHarness.em,
+      })
+      expect(resolved).toMatchObject({
+        tenantId: tenantB,
+        organizationId: null,
+        isTenantWide: true,
+      })
+
+      // 2. Org-restricted manager is denied
+      const restrictedHarness = makeHarness({ role: { id: roleId, name: 'Stale', tenantId: tenantA } })
+      const restrictedRbac = {
+        ...restrictedHarness.rbacService,
+        resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
+          unrestricted: false,
+          filterOrganizationIds: (c: readonly { id: string }[]) => c.filter((x) => x.id === organizationA).map((x) => x.id),
+        })),
+      }
+      const restrictedResult = await evaluateCommandReplayAuthorization({
+        handler: updateRole,
+        operation: 'undo',
+        logEntry: roleLog,
+        ctx: restrictedHarness.ctx,
+        em: restrictedHarness.em,
+        rbacService: restrictedRbac,
+      })
+      expect(restrictedResult.allowed).toBe(false)
+      expect(restrictedResult.reason).toBe('missing_features')
+
+      // 3. Unrestricted tenant admin with concrete org selected is allowed (preview + enforce)
+      const unrestrictedHarness = makeHarness({ role: { id: roleId, name: 'Stale', tenantId: tenantA } })
+      const unrestrictedRbac = {
+        ...unrestrictedHarness.rbacService,
+        resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
+          unrestricted: true,
+          filterOrganizationIds: (c: readonly { id: string }[]) => c.map((x) => x.id),
+        })),
+      }
+      const unrestrictedPreview = await evaluateCommandReplayAuthorization({
+        handler: updateRole,
+        operation: 'undo',
+        logEntry: roleLog,
+        ctx: unrestrictedHarness.ctx,
+        em: unrestrictedHarness.em,
+        rbacService: unrestrictedRbac,
+        mode: 'preview',
+      })
+      expect(unrestrictedPreview.allowed).toBe(true)
+
+      // 4. Global superadmin allowed for cross-tenant CommandBus replay
+      const superHarness = makeHarness(
+        { role: { id: roleId, name: 'Tenant B Role', tenantId: tenantB } },
+        { actorSuperAdmin: true },
+      )
+      const superRbac = {
+        ...superHarness.rbacService,
+        resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
+          unrestricted: true,
+          filterOrganizationIds: (c: readonly { id: string }[]) => c.map((x) => x.id),
+        })),
+      }
+      const superPreview = await evaluateCommandReplayAuthorization({
+        handler: updateRole,
+        operation: 'undo',
+        logEntry: roleLog,
+        ctx: superHarness.ctx,
+        em: superHarness.em,
+        rbacService: superRbac,
+        mode: 'preview',
+      })
+      expect(superPreview.allowed).toBe(true)
+
+      // 5. canReplay rejects non-superadmin tenant move and missing auth.acl.manage when restoring ACLs
+      const tenantMoveLog = {
+        ...roleLog,
+        commandPayload: {
+          __redoInput: { id: roleId, tenantId: tenantB },
+          undo: {
+            before: roleSnapshot({ tenantId: tenantA }),
+            after: roleSnapshot({ tenantId: tenantB }),
+          },
+        },
+      }
+      const movePreview = await evaluateCommandReplayAuthorization({
+        handler: updateRole,
+        operation: 'undo',
+        logEntry: tenantMoveLog,
+        ctx: unrestrictedHarness.ctx,
+        em: unrestrictedHarness.em,
+        rbacService: unrestrictedRbac,
+        mode: 'preview',
+      })
+      expect(movePreview.allowed).toBe(false)
+      expect(movePreview.reason).toBe('can_replay_denied')
+
+      const restoreAclHarness = makeHarness({ role: null })
+      restoreAclHarness.rbacService.userHasAllFeaturesWithEntityManager.mockImplementation(
+        async (_em: unknown, _uid: string, features: string[]) => !features.includes('auth.acl.manage'),
+      )
+      const restoreAclRbac = {
+        ...restoreAclHarness.rbacService,
+        resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
+          unrestricted: true,
+          filterOrganizationIds: (c: readonly { id: string }[]) => c.map((x) => x.id),
+        })),
+      }
+      const deleteWithAclLog = {
+        id: 'log-delete-role-acl',
+        commandId: 'auth.roles.delete',
+        resourceId: roleId,
+        tenantId: tenantA,
+        commandPayload: {
+          undo: {
+            before: roleSnapshot({
+              tenantId: tenantA,
+              acls: [{ id: 'acl-1', tenantId: tenantA, features: ['auth.roles.manage'], isSuperAdmin: false, organizations: null }],
+            }),
+          },
+        },
+      }
+      const aclRestorePreview = await evaluateCommandReplayAuthorization({
+        handler: deleteRole,
+        operation: 'undo',
+        logEntry: deleteWithAclLog,
+        ctx: restoreAclHarness.ctx,
+        em: restoreAclHarness.em,
+        rbacService: restoreAclRbac,
+        mode: 'preview',
+      })
+      expect(aclRestorePreview.allowed).toBe(false)
+      expect(aclRestorePreview.reason).toBe('can_replay_denied')
+    })
   })
 })

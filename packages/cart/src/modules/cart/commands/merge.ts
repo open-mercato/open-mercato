@@ -490,6 +490,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
   // generic undo path below and the standalone `cart.mergeUndo` command share ONE restore
   // function (`restoreCartMerge`) — see this file's header comment.
   isUndoable: true,
+  replayAuthorization: { features: ['cart.carts.manage'] },
   async execute(input, ctx) {
     const scope: CartMergeScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const em = (ctx.container.resolve('em') as EntityManager).fork()

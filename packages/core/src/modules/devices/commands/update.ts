@@ -1,7 +1,7 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
-import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -14,8 +14,10 @@ import {
   authorizeDeviceReplay,
   applyPushRegistration,
   applySnapshot,
+  canReplayDevice,
   deviceEvents,
   deviceIndexer,
+  resolveDeviceReplayScope,
   serializeDevice,
   type DeviceSnapshot,
   type DeviceUndoPayload,
@@ -23,6 +25,11 @@ import {
 
 const updateDeviceCommand: CommandHandler<UpdateDeviceCommandInput, { id: string }> = {
   id: 'devices.user_devices.update',
+  replayAuthorization: {
+    features: [['devices.manage'], ['devices.admin']],
+    resolveScope: (params) => resolveDeviceReplayScope('update', params),
+    canReplay: (params) => canReplayDevice('update', params),
+  },
   authorizeReplay: (params) => authorizeDeviceReplay('update', params),
   async prepare(rawInput, ctx) {
     const parsed = updateDeviceCommandSchema.parse(rawInput)
@@ -118,8 +125,10 @@ const updateDeviceCommand: CommandHandler<UpdateDeviceCommandInput, { id: string
     const payload = extractUndoPayload<DeviceUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    if (before.organizationId) ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const device = await findOneWithDecryption(em, UserDevice, { id: before.id })
+    const device = await findOneWithDecryption(em, UserDevice, { id: before.id, tenantId: before.tenantId })
     if (!device) return
 
     await withAtomicFlush(em, [() => applySnapshot(device, before)], { transaction: true })

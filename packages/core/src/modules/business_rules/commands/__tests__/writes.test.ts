@@ -4,6 +4,7 @@ import { createEventBus } from '@open-mercato/events/bus'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { evaluateCommandReplayAuthorization } from '@open-mercato/shared/lib/commands/replay-authorization'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createMockCache, createMockEntityManager } from '../../api/__tests__/test-helpers'
@@ -362,4 +363,82 @@ test('undo and redo of rule rename map unique violation on the Rule ID constrain
   rule.ruleId = 'RULE_OLD'
   em.flush.mockRejectedValueOnce(unrelatedUniqueError)
   await expect(change.redo()).rejects.toBe(unrelatedUniqueError)
+})
+
+test('writeHandlers stamps declarative replayAuthorization and prefers transactional RBAC', async () => {
+  for (const action of ['create', 'update', 'delete'] as const) {
+    expect(commandRegistry.get(`business_rules.rule.${action}`)?.replayAuthorization).toEqual({
+      features: ['business_rules.manage'],
+      canReplay: expect.any(Function),
+    })
+    expect(commandRegistry.get(`business_rules.rule_set.${action}`)?.replayAuthorization).toEqual({
+      features: ['business_rules.manage_sets'],
+      canReplay: expect.any(Function),
+    })
+  }
+  for (const action of ['add', 'update', 'remove'] as const) {
+    expect(commandRegistry.get(`business_rules.rule_set_member.${action}`)?.replayAuthorization).toEqual({
+      features: ['business_rules.manage_sets'],
+      canReplay: expect.any(Function),
+    })
+  }
+
+  const { em, ctx } = fixture()
+  const userHasAllFeaturesWithEntityManager = jest.fn(async () => false)
+  const userHasAllFeatures = jest.fn(async () => true)
+  ctx.container.register({
+    rbacService: asValue({ userHasAllFeaturesWithEntityManager, userHasAllFeatures }),
+  })
+  const handler = commandRegistry.get('business_rules.rule.update')!
+  await expect(
+    handler.authorizeReplay!({
+      operation: 'undo',
+      ctx,
+      input: { id },
+      logEntry: { ...scope, resourceId: id },
+    }),
+  ).rejects.toMatchObject({ status: 403 })
+  expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(em, 'actor', ['business_rules.manage'], scope)
+  expect(userHasAllFeatures).not.toHaveBeenCalled()
+})
+
+describe.each([
+  ['business_rules.rule.update', 'business_rules.manage'],
+  ['business_rules.rule_set.create', 'business_rules.manage_sets'],
+  ['business_rules.rule_set_member.remove', 'business_rules.manage_sets'],
+])('%s replay preview matches enforcement', (commandId, feature) => {
+  const childOrganizationId = '123e4567-e89b-12d3-a456-426614174099'
+
+  test.each([
+    { label: 'selected organization with the feature', logOrganizationId: organizationId, granted: true, allowed: true },
+    { label: 'visible child organization that is not selected', logOrganizationId: childOrganizationId, granted: true, allowed: false },
+    { label: 'missing feature', logOrganizationId: organizationId, granted: false, allowed: false },
+  ])('$label', async ({ logOrganizationId, granted, allowed }) => {
+    const { em, ctx, mark } = fixture()
+    ctx.organizationIds = [organizationId, childOrganizationId]
+    ctx.organizationScope = {
+      tenantId, selectedId: organizationId, filterIds: [organizationId, childOrganizationId], allowedIds: null,
+    }
+    const userHasAllFeatures = jest.fn(async (_userId: string, required: string[]) =>
+      granted && required.every((entry) => entry === feature))
+    const rbacService = { userHasAllFeatures }
+    ctx.container.register({ rbacService: asValue(rbacService) })
+    const handler = commandRegistry.get(commandId)!
+    const logEntry: CommandUndoLogEntry = { commandId, tenantId, organizationId: logOrganizationId, resourceId: id }
+
+    for (const operation of ['undo', 'redo'] as const) {
+      const preview = await evaluateCommandReplayAuthorization({
+        handler, operation, logEntry, ctx, em, rbacService, mode: 'preview',
+      })
+      const enforced = await Promise.resolve(handler.authorizeReplay!({ operation, ctx, input: { id }, logEntry }))
+        .then(() => true, (err: { status?: number }) => {
+          expect(err).toMatchObject({ status: 403 })
+          return false
+        })
+      expect(enforced).toBe(allowed)
+      expect(preview.allowed).toBe(enforced)
+    }
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mark).not.toHaveBeenCalled()
+  })
 })

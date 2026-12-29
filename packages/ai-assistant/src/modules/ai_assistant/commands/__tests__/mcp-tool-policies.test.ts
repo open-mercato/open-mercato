@@ -520,4 +520,62 @@ describe('saveMcpToolPolicyCommand', () => {
       'catalog.update_product': 'deny',
     })
   })
+
+  it('declares replayAuthorization with resolveScope and canReplay parity for org and tenant scopes', async () => {
+    const policy = saveMcpToolPolicyCommand.replayAuthorization
+    expect(policy).toBeDefined()
+    expect(policy && 'features' in policy ? policy.features : null).toEqual(['ai_assistant.mcp_policies.manage'])
+    const resolveScope = policy && 'resolveScope' in policy ? policy.resolveScope : undefined
+    const canReplay = policy && 'canReplay' in policy ? policy.canReplay : undefined
+    expect(typeof resolveScope).toBe('function')
+    expect(typeof canReplay).toBe('function')
+
+    const store = makeStore()
+    const tenantLog = {
+      id: 'log-tenant-preview',
+      tenantId: 'tenant-1',
+      organizationId: null,
+      commandPayload: {
+        undo: {
+          scope: { tenantId: 'tenant-1', organizationId: null },
+          beforeOverrides: {},
+          afterOverrides: { 'staff.start_timer': 'direct' },
+          expectedAfterUpdatedAt: null,
+        } satisfies McpToolPolicyUndoPayload,
+      },
+    } as unknown as CommandUndoLogEntry
+
+    const orgLog = {
+      id: 'log-org-preview',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      commandPayload: {
+        undo: {
+          scope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+          beforeOverrides: {},
+          afterOverrides: { 'staff.start_timer': 'direct' },
+          expectedAfterUpdatedAt: null,
+        } satisfies McpToolPolicyUndoPayload,
+      },
+    } as unknown as CommandUndoLogEntry
+
+    const tenantCtx = makeCtx({ em: store.em, selectedOrganizationId: null })
+    const orgCtx = makeCtx({ em: store.em, selectedOrganizationId: 'org-1' })
+
+    expect(await resolveScope!({ operation: 'undo', ctx: tenantCtx, logEntry: tenantLog, em: store.em })).toEqual({
+      tenantId: 'tenant-1',
+      organizationId: null,
+      tenantWide: true,
+    })
+    expect(await resolveScope!({ operation: 'undo', ctx: orgCtx, logEntry: orgLog, em: store.em })).toEqual({
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      tenantWide: false,
+    })
+
+    // Tenant-wide redo requires All Organizations selected (matches authorizeMcpToolPolicyReplay)
+    expect(await canReplay!({ operation: 'redo', ctx: tenantCtx, logEntry: tenantLog, em: store.em })).toBe(true)
+    expect(await canReplay!({ operation: 'redo', ctx: orgCtx, logEntry: tenantLog, em: store.em })).toBe(false)
+    expect(await canReplay!({ operation: 'undo', ctx: orgCtx, logEntry: orgLog, em: store.em })).toBe(true)
+  })
 })

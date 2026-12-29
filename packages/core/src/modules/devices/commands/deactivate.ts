@@ -16,8 +16,10 @@ import { emitDevicesEvent } from '../events'
 import {
   authorizeDeviceReplay,
   applySnapshot,
+  canReplayDevice,
   deviceEvents,
   deviceIndexer,
+  resolveDeviceReplayScope,
   serializeDevice,
   type DeviceSnapshot,
   type DeviceUndoPayload,
@@ -28,6 +30,11 @@ const deactivateDeviceCommand: CommandHandler<
   { id: string; deactivated?: boolean }
 > = {
   id: 'devices.user_devices.deactivate',
+  replayAuthorization: {
+    features: [['devices.manage'], ['devices.admin']],
+    resolveScope: (params) => resolveDeviceReplayScope('deactivate', params),
+    canReplay: (params) => canReplayDevice('deactivate', params),
+  },
   authorizeReplay: (params) => authorizeDeviceReplay('deactivate', params),
   async prepare(rawInput, ctx) {
     const parsed = deactivateDeviceCommandSchema.parse(rawInput)
@@ -133,8 +140,10 @@ const deactivateDeviceCommand: CommandHandler<
     const payload = extractUndoPayload<DeviceUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    if (before.organizationId) ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const device = await findOneWithDecryption(em, UserDevice, { id: before.id })
+    const device = await findOneWithDecryption(em, UserDevice, { id: before.id, tenantId: before.tenantId })
     if (!device) return
 
     await withAtomicFlush(em, [() => applySnapshot(device, before)], { transaction: true })

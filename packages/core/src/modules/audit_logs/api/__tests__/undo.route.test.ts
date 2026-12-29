@@ -12,6 +12,10 @@ const mockReplayEm = {
 const mockRbac = {
   userHasAllFeatures: jest.fn(),
   userHasAllFeaturesWithEntityManager: jest.fn(),
+  resolveFeatureOrganizationAccess: jest.fn(),
+  resolveFeatureOrganizationAccessWithEntityManager: jest.fn(),
+  loadAcl: jest.fn(),
+  loadAclWithEntityManager: jest.fn(),
 }
 const mockLogs = {
   findByUndoToken: jest.fn(),
@@ -35,11 +39,15 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScope: jest.fn(),
-  resolveFeatureCheckContext: jest.fn(),
-  resolveOrganizationScopeForRequest: jest.fn(),
-}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => {
+  const actual = jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope')
+  return {
+    ...actual,
+    resolveOrganizationScope: jest.fn(),
+    resolveFeatureCheckContext: jest.fn(),
+    resolveOrganizationScopeForRequest: jest.fn(),
+  }
+})
 
 function makeRequest(body: unknown) {
   return new Request('http://localhost/api/audit_logs/audit-logs/actions/undo', {
@@ -69,6 +77,16 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
       async (_em, _userId, features: string[]) => features[0]?.endsWith('_self') === true,
     )
     mockRbac.userHasAllFeatures.mockResolvedValue(false)
+    mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({
+      unrestricted: true,
+      filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
+    })
+    mockRbac.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+      unrestricted: true,
+      filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
+    })
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['audit_logs.undo_self'], organizations: null })
+    mockRbac.loadAclWithEntityManager.mockResolvedValue({ isSuperAdmin: false, features: ['audit_logs.undo_self'], organizations: null })
     mockLogs.findByUndoToken.mockResolvedValue(null)
     mockLogs.latestUndoableForResource.mockResolvedValue(null)
     mockLogs.latestUndoableForActor.mockResolvedValue(null)
@@ -643,5 +661,124 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
       expect(res.status).toBe(400)
       await expect(res.json()).resolves.toEqual({ error: 'Undo failed' })
     })
+  })
+
+  it('rejects a tenantWide command when the caller lacks unrestricted access', async () => {
+    const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const testCommandId = 'test.undo.tenant_wide'
+    commandRegistry.register({
+      id: testCommandId,
+      execute: async () => undefined,
+      undo: async () => undefined,
+      replayAuthorization: { features: ['test.manage'], tenantWide: true },
+    })
+    try {
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: () => ['org-1'],
+      })
+      const target = {
+        id: 'log-tenant-wide',
+        commandId: testCommandId,
+        actorUserId: 'user-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        resourceKind: 'test.setting',
+        resourceId: 'setting-1',
+        executionState: 'done',
+      }
+      mockLogs.findByUndoToken.mockResolvedValue(target)
+      mockLogs.latestUndoableForResource.mockResolvedValue(target)
+
+      const res = await POST(makeRequest({ undoToken: 'token-tenant-wide' }))
+      expect(res.status).toBe(400)
+      expect(mockCommandBus.undo).not.toHaveBeenCalled()
+    } finally {
+      commandRegistry.unregister(testCommandId)
+    }
+  })
+
+  it('translates CrudHttpError and fails closed with telemetry on unexpected resolveScope errors during preflight', async () => {
+    const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+    const telemetry = await import('@open-mercato/shared/lib/telemetry/runtime')
+    const crudCommandId = 'test.undo.preflight_crud_error'
+    const unexpectedCommandId = 'test.undo.preflight_unexpected_error'
+    const dbFailure = new Error('transient db failure')
+
+    commandRegistry.register({
+      id: crudCommandId,
+      execute: async () => undefined,
+      undo: async () => undefined,
+      replayAuthorization: {
+        features: ['test.manage'],
+        resolveScope: () => {
+          throw new CrudHttpError(403, { error: 'Forbidden' })
+        },
+      },
+    })
+    commandRegistry.register({
+      id: unexpectedCommandId,
+      execute: async () => undefined,
+      undo: async () => undefined,
+      replayAuthorization: {
+        features: ['test.manage'],
+        resolveScope: () => {
+          throw dbFailure
+        },
+      },
+    })
+    const reportSpy = jest.spyOn(telemetry, 'reportTelemetryError').mockImplementation(() => undefined)
+    try {
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockLogs.findByUndoToken.mockResolvedValue({
+        id: 'log-crud-err',
+        commandId: crudCommandId,
+        actorUserId: 'user-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        resourceKind: 'test.item',
+        resourceId: 'item-1',
+        executionState: 'done',
+      })
+      const crudRes = await POST(makeRequest({ undoToken: 'token-crud-err' }))
+      expect(crudRes.status).toBe(403)
+      expect(mockCommandBus.undo).not.toHaveBeenCalled()
+      expect(reportSpy).not.toHaveBeenCalled()
+
+      mockLogs.findByUndoToken.mockResolvedValue({
+        id: 'log-db-err',
+        commandId: unexpectedCommandId,
+        actorUserId: 'user-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        resourceKind: 'test.item',
+        resourceId: 'item-1',
+        executionState: 'done',
+      })
+      const dbRes = await POST(makeRequest({ undoToken: 'token-db-err' }))
+      expect(dbRes.status).toBe(400)
+      expect(mockCommandBus.undo).not.toHaveBeenCalled()
+      expect(reportSpy).toHaveBeenCalledWith(dbFailure, {
+        module: 'audit_logs',
+        code: 'audit_logs.undo_preflight_scope_failed',
+        attributes: { commandId: unexpectedCommandId },
+      })
+    } finally {
+      reportSpy.mockRestore()
+      commandRegistry.unregister(crudCommandId)
+      commandRegistry.unregister(unexpectedCommandId)
+    }
   })
 })

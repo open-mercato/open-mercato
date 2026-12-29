@@ -183,10 +183,11 @@ function createHarness(
   em.fork.mockReturnValue(em)
   const ctx = {
     container: {
-      hasRegistration: (token: string) => ['em', 'dataEngine'].includes(token),
+      hasRegistration: (token: string) => ['em', 'dataEngine', 'rbacService'].includes(token),
       resolve: jest.fn((token: string) => {
         if (token === 'em') return em
         if (token === 'dataEngine') return { markOrmEntityChange: jest.fn() }
+        if (token === 'rbacService') return { userHasAllFeaturesWithEntityManager: jest.fn(async () => true) }
         return undefined
       }),
     },
@@ -535,6 +536,8 @@ describe('catalog.products.update redo — offers', () => {
         input: replayInput,
         ctx: harness.ctx as unknown as CommandRuntimeContext,
         redoLogEntry: {
+          tenantId,
+          organizationId,
           commandPayload: { __redoInput: replayInput },
           snapshotBefore: productSnapshot([editedBefore, deletedByUpdate]),
           snapshotAfter: productSnapshot([editedAfter, addedByUpdate]),

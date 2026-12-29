@@ -149,6 +149,7 @@ async function publishTerms(ctx: CommandRuntimeContext, terms: CustomerGroupTerm
 
 export const upsertCustomerGroupTerms: CommandHandler<TermsWriteInput, TermsWriteResult> = {
   id: TERMS_UPSERT_COMMAND_ID,
+  replayAuthorization: { features: ['customer_groups.terms.manage'] },
   atomicWrite: true,
   atomicReplay: true,
   authorizeReplay: ({ ctx }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.terms.manage'),

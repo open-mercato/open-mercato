@@ -1,7 +1,15 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandReplayCanReplayCheck,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -17,7 +25,19 @@ import {
 import { resolveAttachmentLinkAccess } from '../lib/attachmentLinkAccess'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
 import { isTechnicalSenderMessage } from '../lib/technicalSender'
-import { getAttachmentIdsForMessage, type MessageScopeInput } from './shared'
+import {
+  ensureMessageReplayScope,
+  getAttachmentIdsForMessage,
+  isMessageSenderOwnerForReplay,
+  messageReplayForbidden,
+  readOptionalString,
+  resolveConsistentId,
+  resolveConsistentOrganizationId,
+  resolveMessageRedoInput,
+  resolveMessageReplayActorUserId,
+  resolveMessageReplayEm,
+  type MessageScopeInput,
+} from './shared'
 
 const attachmentMutationScopeSchema = z.object({
   messageId: z.string().uuid(),
@@ -71,8 +91,92 @@ async function requireEditableDraftMessage(
   return message
 }
 
+async function evaluateDraftAttachmentReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = resolveMessageReplayActorUserId(ctx)
+  if (!actorUserId) return false
+  const em = resolveMessageReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const redoInput = resolveMessageRedoInput(operation, input, logEntry)
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (readOptionalString(redoInput.userId) !== actorUserId) return false
+  }
+
+  const messageIdRes = resolveConsistentId([
+    readOptionalString(redoInput?.messageId),
+    logEntry.resourceId,
+  ])
+  if (!messageIdRes.ok || !messageIdRes.value) return false
+
+  const initialTenantRes = resolveConsistentId([
+    readOptionalString(redoInput?.tenantId),
+    logEntry.tenantId,
+  ])
+  if (!initialTenantRes.ok || !initialTenantRes.value) return false
+
+  const message = await em.findOne(Message, {
+    id: messageIdRes.value,
+    tenantId: initialTenantRes.value,
+    deletedAt: null,
+  })
+  if (!message || !message.isDraft) return false
+
+  const tenantRes = resolveConsistentId([initialTenantRes.value, message.tenantId])
+  const redoOrgId = redoInput && 'organizationId' in redoInput
+    ? (redoInput.organizationId === null ? null : readOptionalString(redoInput.organizationId))
+    : undefined
+  const orgRes = resolveConsistentOrganizationId([
+    redoOrgId,
+    logEntry.organizationId,
+    message.organizationId ?? null,
+  ])
+  if (!tenantRes.ok || !tenantRes.value || !orgRes.ok) return false
+  if (!ensureMessageReplayScope(ctx, tenantRes.value, orgRes.value)) return false
+
+  return isMessageSenderOwnerForReplay(
+    ctx,
+    em,
+    { tenantId: tenantRes.value, organizationId: orgRes.value },
+    message,
+    actorUserId,
+  )
+}
+
+const authorizeDraftAttachmentReplay = async (args: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
+  const allowed = await evaluateDraftAttachmentReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw await messageReplayForbidden()
+}
+
+const canReplayDraftAttachments: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
+  try {
+    return await evaluateDraftAttachmentReplayAccess({ operation, ctx, logEntry, em })
+  } catch {
+    return false
+  }
+}
+
+const draftAttachmentReplayAuthorization = {
+  features: ['messages.attach_files'] as const,
+  canReplay: canReplayDraftAttachments,
+} as const
+
 const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.attachments.link_to_draft',
+  replayAuthorization: draftAttachmentReplayAuthorization,
+  authorizeReplay: authorizeDraftAttachmentReplay,
   async prepare(rawInput, ctx) {
     const input = linkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -166,6 +270,8 @@ const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
 
 const unlinkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.attachments.unlink_from_draft',
+  replayAuthorization: draftAttachmentReplayAuthorization,
+  authorizeReplay: authorizeDraftAttachmentReplay,
   async prepare(rawInput, ctx) {
     const input = unlinkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()

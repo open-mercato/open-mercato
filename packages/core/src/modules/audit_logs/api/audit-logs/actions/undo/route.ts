@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
@@ -15,12 +16,16 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { authorizeAuditReplayWithEntityManager, isAuditReplayOrganizationAllowed } from '@open-mercato/core/modules/audit_logs/lib/replayAuthorization'
+import {
+  authorizeAuditReplayWithEntityManager,
+  isAuditReplayScopeAuthorized,
+  resolveAuditReplayTargetScope,
+} from '@open-mercato/core/modules/audit_logs/lib/replayAuthorization'
 import {
   actionLogBelongsToAuth,
   resolveCanonicalAuthSubject,
   resolveActionLogActorSubject,
-} from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+} from '@open-mercato/shared/lib/commands/actor-subject'
 
 const logger = createLogger('audit_logs').child({ component: 'undo' })
 
@@ -82,6 +87,12 @@ export async function POST(req: Request) {
   } catch {
     rbac = null
   }
+  let em: EntityManager | null = null
+  try {
+    em = (container.resolve('em') as EntityManager | null | undefined) ?? null
+  } catch {
+    em = null
+  }
 
   const { organizationId, scope } = await resolveFeatureCheckContext({ container, auth, request: req })
   let singleOrganizationId: string | null
@@ -127,12 +138,61 @@ export async function POST(req: Request) {
     return undoTokenUnavailableResponse()
   }
   const scopedOrgId = canUndoTenant ? organizationId ?? null : singleOrganizationId
-  if (!isAuditReplayOrganizationAllowed({
-    scope,
-    organizationId: scopedOrgId,
-    targetOrganizationId: target.organizationId,
-    canReplayTenant: canUndoTenant,
-  })) {
+  const preflightCtx: CommandRuntimeContext = {
+    container,
+    auth,
+    organizationScope: scope,
+    selectedOrganizationId: scope.selectedId ?? organizationId ?? null,
+    organizationIds: scope.filterIds ?? null,
+    request: req,
+  }
+  let scopeAllowed = false
+  try {
+    const { resolvedScope } = await resolveAuditReplayTargetScope({
+      commandId: target.commandId,
+      operation: 'undo',
+      ctx: preflightCtx,
+      logEntry: target,
+      em,
+    })
+    scopeAllowed = rbac
+      ? await isAuditReplayScopeAuthorized({
+          em,
+          rbac,
+          auth,
+          log: target,
+          scope,
+          organizationId: scopedOrgId,
+          canReplayTenant: canUndoTenant,
+          selfFeature: 'audit_logs.undo_self',
+          tenantFeature: 'audit_logs.undo_tenant',
+          targetOrganizationId: resolvedScope.organizationId,
+          isTenantWide: resolvedScope.isTenantWide,
+          personalNullOrgSelfReplay: resolvedScope.personalNullOrgSelfReplay,
+          includeDeletedOrganization: resolvedScope.includeDeletedOrganization,
+          recordedParentOrganizationId: resolvedScope.recordedParentOrganizationId,
+          useEntityManager: false,
+        })
+      : false
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      logger.warn('Undo preflight rejected', { err, logId: target.id })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    }
+    logger.warn('Undo preflight scope resolution failed', {
+      err,
+      logId: target.id,
+      commandId: target.commandId,
+    })
+    reportTelemetryError(err, {
+      module: 'audit_logs',
+      code: 'audit_logs.undo_preflight_scope_failed',
+      attributes: { commandId: target.commandId },
+    })
+    scopeAllowed = false
+  }
+  if (!scopeAllowed) {
     return undoTokenUnavailableResponse()
   }
 
@@ -174,14 +234,27 @@ export async function POST(req: Request) {
       'audit_logs.error.undo_token_unavailable',
       'Undo token not available',
     )
-    ctx.replayTransactionGuard = ({ logEntry, transactionalEm }) =>
-      authorizeAuditReplayWithEntityManager(transactionalEm, replayRbac, logEntry, {
+    ctx.replayTransactionGuard = async ({ operation, logEntry, transactionalEm }) => {
+      const { resolvedScope: txScope } = await resolveAuditReplayTargetScope({
+        commandId: logEntry.commandId,
+        operation,
+        ctx,
+        logEntry,
+        em: transactionalEm,
+      })
+      await authorizeAuditReplayWithEntityManager(transactionalEm, replayRbac, logEntry, {
         auth,
         organizationId,
         selfFeature: 'audit_logs.undo_self',
         tenantFeature: 'audit_logs.undo_tenant',
         unavailableMessage,
+        targetOrganizationId: txScope.organizationId,
+        isTenantWide: txScope.isTenantWide,
+        personalNullOrgSelfReplay: txScope.personalNullOrgSelfReplay,
+        includeDeletedOrganization: txScope.includeDeletedOrganization,
+        recordedParentOrganizationId: txScope.recordedParentOrganizationId,
       })
+    }
     await commandBus.undo(undoToken, ctx)
     return NextResponse.json({ ok: true, logId: target.id })
   } catch (err) {
@@ -232,7 +305,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid or unavailable undo token', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
-        { status: 403, description: 'Undo blocked by organization or tenant scope', schema: errorSchema },
+        { status: 403, description: 'Forbidden — caller lacks required command replay permissions, superadmin privileges, or organization/tenant scope', schema: errorSchema },
         {
           status: 409,
           description:

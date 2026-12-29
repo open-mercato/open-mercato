@@ -1,7 +1,13 @@
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
-import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import {
   parseWithCustomFields,
   setCustomFieldsIfAny,
@@ -405,6 +411,11 @@ type CreateUserResult = { user: User; warning?: 'invite_email_failed' }
 const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResult> = {
   id: 'auth.users.create',
   atomicReplay: true,
+  replayAuthorization: {
+    undoFeatures: ['auth.users.delete'],
+    redoFeatures: ['auth.users.create'],
+    canReplay: (params) => canReplayUser('create', params),
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('create', params),
   authorizeReplay: (params) => authorizeUserReplay('create', params),
   async execute(rawInput, ctx) {
@@ -797,6 +808,10 @@ function isUniqueViolation(error: unknown): boolean {
 const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
   id: 'auth.users.update',
   atomicReplay: true,
+  replayAuthorization: {
+    custom: true,
+    canReplay: (params) => canReplayUser('update', params),
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('update', params),
   authorizeReplay: (params) => authorizeUserReplay('update', params),
   async prepare(rawInput, ctx) {
@@ -1289,6 +1304,11 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
 const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, User> = {
   id: 'auth.users.delete',
   atomicReplay: true,
+  replayAuthorization: {
+    undoFeatures: ['auth.users.create'],
+    redoFeatures: ['auth.users.delete'],
+    canReplay: (params) => canReplayUser('delete', params),
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('delete', params),
   authorizeReplay: (params) => authorizeUserReplay('delete', params),
   async prepare(input, ctx) {
@@ -1579,6 +1599,216 @@ function isSelfProfileReplay(
   if (!ctx.auth?.sub || ctx.auth.sub !== userId) return false
   const allowedKeys = new Set(['id', 'email', 'password', 'timezone'])
   return Object.keys(input).every((key) => allowedKeys.has(key) || input[key] === undefined)
+}
+
+async function hasUserReplayFeatureReadOnly(
+  rbacService: RbacService,
+  em: EntityManager,
+  actorUserId: string,
+  feature: string,
+  scope: { tenantId: string | null; organizationId: string | null },
+): Promise<boolean> {
+  if (typeof rbacService.userHasAllFeaturesWithEntityManager === 'function') {
+    return rbacService.userHasAllFeaturesWithEntityManager(em, actorUserId, [feature], scope)
+  }
+  if (typeof rbacService.userHasAllFeatures === 'function') {
+    return rbacService.userHasAllFeatures(actorUserId, [feature], scope)
+  }
+  const acl = typeof rbacService.loadAclWithEntityManager === 'function'
+    ? await rbacService.loadAclWithEntityManager(em, actorUserId, scope)
+    : typeof rbacService.loadAcl === 'function'
+      ? await rbacService.loadAcl(actorUserId, scope)
+      : null
+  if (!acl) return false
+  return authorizeFeatures([feature], {
+    grantedFeatures: acl.isSuperAdmin ? ['*'] : (Array.isArray(acl.features) ? acl.features : []),
+    unrestricted: acl.isSuperAdmin === true,
+  })
+}
+
+async function canReplayUser(
+  commandKind: UserReplayCommandKind,
+  params: {
+    operation: CommandReplayOperation
+    ctx: CommandRuntimeContext
+    logEntry: CommandUndoLogEntry
+    em: unknown
+  },
+): Promise<boolean> {
+  const { operation, ctx, logEntry, em } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const actorUserId = ctx.auth?.sub
+  if (!actorUserId) return false
+
+  try {
+    const undoPayload = extractUndoPayload<UndoPayload<UserUndoSnapshot>>(logEntry)
+    const before = undoPayload?.before ?? null
+    const after = undoPayload?.after ?? null
+    const passwordHashChanged = Boolean(
+      commandKind === 'update'
+        && before
+        && after
+        && 'passwordHash' in before
+        && 'passwordHash' in after
+        && before.passwordHash !== after.passwordHash,
+    )
+    const createdWithPassword = commandKind === 'create' && Boolean(
+      hasStoredPasswordInput(undefined, logEntry)
+        || (after && typeof after.passwordHash === 'string' && after.passwordHash.length > 0),
+    )
+    if (
+      createdWithPassword
+      || (commandKind === 'update' && (hasStoredPasswordInput(undefined, logEntry) || passwordHashChanged))
+    ) {
+      return false
+    }
+
+    const userId = logEntry.resourceId ?? before?.id ?? after?.id ?? null
+    if (!userId) return false
+
+    const resolvedEm = (em && typeof (em as Partial<EntityManager>).findOne === 'function')
+      ? (em as EntityManager)
+      : (ctx.transactionalEm ?? tryResolve<EntityManager>(ctx.container, 'em'))
+    const rbacService = tryResolve<RbacService>(ctx.container, 'rbacService')
+    if (!resolvedEm || !rbacService) return false
+
+    const storedReplayInput = extractStoredReplayInput(undefined, logEntry)
+    const replayInput = Object.keys(storedReplayInput).length
+      ? storedReplayInput
+      : deriveUserUpdateReplayInput(before, after)
+    const requiredFeature = commandKind === 'create'
+      ? operation === 'undo' ? 'auth.users.delete' : 'auth.users.create'
+      : commandKind === 'delete'
+        ? operation === 'undo' ? 'auth.users.create' : 'auth.users.delete'
+        : 'auth.users.edit'
+    const isSelfUpdate = commandKind === 'update' && isSelfProfileReplay(replayInput, ctx, userId)
+    if (!isSelfUpdate) {
+      const allowed = await hasUserReplayFeatureReadOnly(rbacService, resolvedEm, actorUserId, requiredFeature, {
+        tenantId: ctx.auth?.tenantId ?? null,
+        organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      })
+      if (!allowed) return false
+    }
+
+    const currentUser = await findOneWithDecryption(
+      resolvedEm,
+      User,
+      { id: userId, deletedAt: null },
+      {},
+      { tenantId: null, organizationId: null },
+    )
+    if (currentUser) {
+      const allowedIds = ctx.organizationScope?.allowedIds
+        ?? ctx.organizationIds
+        ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null)
+      await assertActorCanAccessUserTarget({
+        em: resolvedEm,
+        rbacService,
+        requireBoundRbac: false,
+        actorUserId,
+        tenantId: ctx.auth?.tenantId ?? null,
+        organizationId: ctx.auth?.orgId ?? null,
+        organizationScope: { allowedIds },
+        targetUserId: userId,
+      })
+      if (!isSelfUpdate) {
+        const currentTenantId = currentUser.tenantId ? String(currentUser.tenantId) : null
+        const currentOrganizationId = currentUser.organizationId ? String(currentUser.organizationId) : null
+        const hasCurrentOrgFeature = await hasUserReplayFeatureReadOnly(
+          rbacService,
+          resolvedEm,
+          actorUserId,
+          requiredFeature,
+          { tenantId: currentTenantId, organizationId: currentOrganizationId },
+        )
+        if (!hasCurrentOrgFeature) return false
+      }
+      await assertActorCanModifySuperAdminUserTarget({
+        em: resolvedEm,
+        rbacService,
+        requireBoundRbac: false,
+        actorUserId,
+        tenantId: ctx.auth?.tenantId ?? null,
+        organizationId: ctx.auth?.orgId ?? null,
+        targetUserId: userId,
+      })
+    }
+
+    const desiredState = operation === 'undo'
+      ? commandKind === 'create' ? null : before
+      : commandKind === 'delete' ? null : after
+    if (!desiredState) return true
+
+    const restoresMembership = commandKind !== 'update'
+      || Array.isArray(replayInput.roles)
+      || 'organizationId' in replayInput
+    if (restoresMembership) {
+      if (!isSelfUpdate) {
+        const hasDestinationFeature = await hasUserReplayFeatureReadOnly(
+          rbacService,
+          resolvedEm,
+          actorUserId,
+          requiredFeature,
+          { tenantId: desiredState.tenantId, organizationId: desiredState.organizationId ?? null },
+        )
+        if (!hasDestinationFeature) return false
+      }
+      const roles = await assertActorCanGrantRoleTokens({
+        em: resolvedEm,
+        rbacService,
+        requireBoundRbac: false,
+        actorUserId,
+        tenantId: desiredState.tenantId,
+        organizationId: desiredState.organizationId,
+        roleTokens: desiredState.roles,
+      })
+      await assertActorCanAssignUserDestination({
+        em: resolvedEm,
+        rbacService,
+        requireBoundRbac: false,
+        actorUserId,
+        tenantId: ctx.auth?.tenantId ?? null,
+        organizationId: ctx.auth?.orgId ?? null,
+        allowedOrganizationIds: ctx.organizationScope?.allowedIds ?? ctx.organizationIds,
+        destinationTenantId: desiredState.tenantId,
+        destinationOrganizationId: desiredState.organizationId,
+        roles,
+      })
+    }
+
+    const restoresAcls = commandKind !== 'update' && desiredState.acls.length > 0
+    if (restoresAcls) {
+      const hasAclManage = await hasUserReplayFeatureReadOnly(
+        rbacService,
+        resolvedEm,
+        actorUserId,
+        'auth.acl.manage',
+        {
+          tenantId: ctx.auth?.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+        },
+      )
+      if (!hasAclManage) return false
+      for (const acl of desiredState.acls) {
+        await assertActorCanGrantAcl({
+          em: resolvedEm,
+          rbacService,
+          requireBoundRbac: false,
+          actorUserId,
+          tenantId: acl.tenantId,
+          organizationId: desiredState.organizationId,
+          features: acl.features,
+          isSuperAdmin: acl.isSuperAdmin,
+          organizations: acl.organizations,
+          grantee: 'user',
+        })
+      }
+    }
+
+    return true
+  } catch {
+    return false
+  }
 }
 
 async function authorizeUserReplay(

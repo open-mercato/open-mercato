@@ -2,7 +2,7 @@ import { organizationEventScope } from '@open-mercato/shared/lib/events/organiza
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
-import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -16,10 +16,12 @@ import {
   authorizeDeviceReplay,
   applyPushRegistration,
   applySnapshot,
+  canReplayDevice,
   deviceEvents,
   deviceIndexer,
   isDeviceUniqueViolation,
   loadExistingDevice,
+  resolveDeviceReplayScope,
   serializeDevice,
   type DeviceSnapshot,
   type DeviceUndoPayload,
@@ -27,6 +29,11 @@ import {
 
 const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: string; deviceId: string; revived: boolean }> = {
   id: 'devices.user_devices.register',
+  replayAuthorization: {
+    features: [['devices.manage'], ['devices.admin']],
+    resolveScope: (params) => resolveDeviceReplayScope('register', params),
+    canReplay: (params) => canReplayDevice('register', params),
+  },
   authorizeReplay: (params) => authorizeDeviceReplay('register', params),
   async prepare(rawInput, ctx) {
     const parsed = registerDeviceCommandSchema.parse(rawInput)
@@ -165,9 +172,11 @@ const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: st
     const payload = extractUndoPayload<DeviceUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
+    ensureTenantScope(ctx, after.tenantId)
+    if (after.organizationId) ensureOrganizationScope(ctx, after.organizationId)
     const before = payload?.before ?? null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const device = await findOneWithDecryption(em, UserDevice, { id: after.id })
+    const device = await findOneWithDecryption(em, UserDevice, { id: after.id, tenantId: after.tenantId })
     if (!device) return
 
     await withAtomicFlush(

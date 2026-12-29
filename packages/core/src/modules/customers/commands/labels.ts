@@ -1,8 +1,15 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayCanReplayCheck,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+  ReplayRbacService,
+} from '@open-mercato/shared/lib/commands'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -138,8 +145,291 @@ function getAssignmentIdentifiers(assignment: CustomerLabelAssignment) {
   }
 }
 
+const LABEL_ASSIGNMENT_REPLAY_BASE_FEATURES = [
+  ['customers.companies.manage'],
+  ['customers.people.manage'],
+] as const
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function readRedoInputRecord(
+  logEntry: CommandUndoLogEntry | null | undefined,
+  explicitInput?: unknown,
+): Record<string, unknown> | null {
+  const direct = asPlainRecord(explicitInput)
+  if (direct && Object.keys(direct).length > 0) return direct
+  const payload = asPlainRecord(logEntry?.commandPayload)
+  if (!payload) return null
+  const redoInput = asPlainRecord(payload.__redoInput)
+  if (redoInput) return redoInput
+  if ('undo' in payload || 'value' in payload) return null
+  return payload
+}
+
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager {
+  if (explicitEm && typeof explicitEm === 'object') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  const baseEm = ctx.container.resolve('em') as EntityManager
+  return typeof baseEm.fork === 'function' ? baseEm.fork() : baseEm
+}
+
+async function hasLiveLabelReplayFeatures(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  required: string[],
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const userId = readNonEmptyString(ctx.auth?.sub)
+  if (!userId) return false
+  let rbac: ReplayRbacService | null = null
+  try {
+    rbac = (ctx.container.resolve('rbacService') as ReplayRbacService | undefined) ?? null
+  } catch {
+    rbac = null
+  }
+  if (!rbac) return false
+  if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function') {
+    return rbac.userHasAllFeaturesWithEntityManager(em, userId, required, scope)
+  }
+  if (typeof rbac.userHasAllFeatures === 'function') {
+    return rbac.userHasAllFeatures(userId, required, scope)
+  }
+  return false
+}
+
+async function evaluateLabelCreateReplayAccess(params: {
+  operation: 'undo' | 'redo'
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em: EntityManager
+  input?: unknown
+}): Promise<boolean> {
+  const { operation, ctx, logEntry, em, input } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const actorUserId = resolveActorUserId(ctx)
+  if (!actorUserId) return false
+
+  const payload = extractUndoPayload<LabelUndoPayload>(logEntry)
+  const after = (payload?.after ?? (logEntry.snapshotAfter as LabelSnapshot | null | undefined)) ?? null
+  const redoInput = operation === 'redo' ? readRedoInputRecord(logEntry, input) : null
+
+  const tenantId =
+    readNonEmptyString(after?.tenantId) ??
+    readNonEmptyString(redoInput?.tenantId) ??
+    readNonEmptyString(logEntry.tenantId) ??
+    readNonEmptyString(ctx.auth?.tenantId)
+  const organizationId =
+    readNonEmptyString(after?.organizationId) ??
+    readNonEmptyString(redoInput?.organizationId) ??
+    readNonEmptyString(logEntry.organizationId)
+
+  if (!tenantId || !organizationId) return false
+  try {
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
+  } catch {
+    return false
+  }
+
+  const labelId = readNonEmptyString(after?.id) ?? readNonEmptyString(logEntry.resourceId)
+  const liveLabel = labelId
+    ? await findOneWithDecryption(
+        em,
+        CustomerLabel,
+        { id: labelId, tenantId, organizationId },
+        undefined,
+        { tenantId, organizationId },
+      )
+    : null
+
+  const ownerUserIds: string[] = []
+  if (liveLabel) {
+    const owner = readNonEmptyString(liveLabel.userId)
+    if (!owner) return false
+    ownerUserIds.push(owner)
+  }
+  if (after) {
+    const owner = readNonEmptyString(after.userId)
+    if (!owner) return false
+    ownerUserIds.push(owner)
+  }
+  if (redoInput && 'userId' in redoInput && redoInput.userId !== undefined && redoInput.userId !== null) {
+    const owner = readNonEmptyString(redoInput.userId)
+    if (!owner) return false
+    ownerUserIds.push(owner)
+  }
+
+  if (ownerUserIds.length === 0) return false
+  return ownerUserIds.every((owner) => owner === actorUserId)
+}
+
+const canReplayLabelCreate: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
+  evaluateLabelCreateReplayAccess({
+    operation,
+    ctx,
+    logEntry,
+    em: resolveReplayEm(ctx, em),
+  })
+
+async function authorizeLabelCreateReplay({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<unknown>): Promise<void> {
+  const allowed = await evaluateLabelCreateReplayAccess({
+    operation,
+    ctx,
+    logEntry,
+    em: resolveReplayEm(ctx),
+    input,
+  })
+  if (!allowed) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('customers.errors.access_denied', 'Access denied'))
+  }
+}
+
+async function evaluateLabelAssignmentReplayAccess(params: {
+  operation: 'undo' | 'redo'
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em: EntityManager
+  input?: unknown
+}): Promise<boolean> {
+  const { operation, ctx, logEntry, em, input } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const actorUserId = resolveActorUserId(ctx)
+  if (!actorUserId || !readNonEmptyString(ctx.auth?.sub)) return false
+
+  const payload = extractUndoPayload<LabelAssignmentUndoPayload>(logEntry)
+  const before = (payload?.before ?? (logEntry.snapshotBefore as LabelAssignmentSnapshot | null | undefined)) ?? null
+  const after = (payload?.after ?? (logEntry.snapshotAfter as LabelAssignmentSnapshot | null | undefined)) ?? null
+  const snapshot = after ?? before
+  const redoInput = operation === 'redo' ? readRedoInputRecord(logEntry, input) : null
+
+  const tenantId =
+    readNonEmptyString(snapshot?.tenantId) ??
+    readNonEmptyString(redoInput?.tenantId) ??
+    readNonEmptyString(logEntry.tenantId) ??
+    readNonEmptyString(ctx.auth?.tenantId)
+  const organizationId =
+    readNonEmptyString(snapshot?.organizationId) ??
+    readNonEmptyString(redoInput?.organizationId) ??
+    readNonEmptyString(logEntry.organizationId)
+
+  if (!tenantId || !organizationId) return false
+  if (
+    before &&
+    after &&
+    (before.tenantId !== after.tenantId || before.organizationId !== after.organizationId)
+  ) {
+    return false
+  }
+  try {
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
+  } catch {
+    return false
+  }
+
+  const assignmentId = readNonEmptyString(snapshot?.id) ?? readNonEmptyString(logEntry.resourceId)
+  let entityId = readNonEmptyString(snapshot?.entityId) ?? readNonEmptyString(redoInput?.entityId)
+  let labelId = readNonEmptyString(snapshot?.labelId) ?? readNonEmptyString(redoInput?.labelId)
+
+  const liveAssignment = assignmentId
+    ? await findOneWithDecryption(
+        em,
+        CustomerLabelAssignment,
+        { id: assignmentId, tenantId, organizationId },
+        { populate: ['label', 'entity'] },
+        { tenantId, organizationId },
+      )
+    : null
+  if (liveAssignment) {
+    if (liveAssignment.userId !== actorUserId) return false
+    if (!labelId) {
+      labelId = typeof liveAssignment.label === 'string' ? liveAssignment.label : liveAssignment.label?.id ?? null
+    }
+    if (!entityId) {
+      entityId = typeof liveAssignment.entity === 'string' ? liveAssignment.entity : liveAssignment.entity?.id ?? null
+    }
+  }
+
+  if (snapshot?.userId && snapshot.userId !== actorUserId) return false
+  if (!labelId || !entityId) return false
+
+  const liveLabel = await findOneWithDecryption(
+    em,
+    CustomerLabel,
+    { id: labelId, tenantId, organizationId },
+    undefined,
+    { tenantId, organizationId },
+  )
+  if (!liveLabel || liveLabel.userId !== actorUserId) return false
+
+  const liveEntityKind = await resolveEntityKind(em, entityId, tenantId, organizationId)
+  if (!liveEntityKind) return false
+
+  const requiredFeatures = new Set<string>([
+    liveEntityKind === 'company' ? 'customers.companies.manage' : 'customers.people.manage',
+  ])
+  if (snapshot?.entityKind === 'company' || snapshot?.entityKind === 'person') {
+    requiredFeatures.add(
+      snapshot.entityKind === 'company' ? 'customers.companies.manage' : 'customers.people.manage',
+    )
+  }
+
+  return hasLiveLabelReplayFeatures(ctx, em, Array.from(requiredFeatures), { tenantId, organizationId })
+}
+
+const canReplayLabelAssignment: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
+  evaluateLabelAssignmentReplayAccess({
+    operation,
+    ctx,
+    logEntry,
+    em: resolveReplayEm(ctx, em),
+  })
+
+async function authorizeLabelAssignmentReplay({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<unknown>): Promise<void> {
+  const allowed = await evaluateLabelAssignmentReplayAccess({
+    operation,
+    ctx,
+    logEntry,
+    em: resolveReplayEm(ctx),
+    input,
+  })
+  if (!allowed) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('customers.errors.access_denied', 'Access denied'))
+  }
+}
+
 const createLabelCommand: CommandHandler<LabelCreateCommandInput, { labelId: string; slug: string; label: string }> = {
   id: 'customers.labels.create',
+  replayAuthorization: {
+    features: ['customers.people.manage'],
+    canReplay: canReplayLabelCreate,
+  },
+  authorizeReplay: authorizeLabelCreateReplay,
   async execute(rawInput, ctx) {
     const parsed = labelCreateCommandSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -222,12 +512,14 @@ const createLabelCommand: CommandHandler<LabelCreateCommandInput, { labelId: str
     const payload = extractUndoPayload<LabelUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
+    ensureTenantScope(ctx, after.tenantId)
+    ensureOrganizationScope(ctx, after.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const label = await findOneWithDecryption(
       em,
       CustomerLabel,
-      { id: after.id },
+      { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
       undefined,
       { tenantId: after.tenantId, organizationId: after.organizationId },
     )
@@ -249,6 +541,14 @@ const createLabelCommand: CommandHandler<LabelCreateCommandInput, { labelId: str
   },
   redo: makeCreateRedo<CustomerLabel, LabelSnapshot, LabelCreateCommandInput, { labelId: string; slug: string; label: string }>({
     entityClass: CustomerLabel,
+    findRow: ({ em, id, snapshot }) =>
+      findOneWithDecryption(
+        em,
+        CustomerLabel,
+        { id, tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
+        undefined,
+        { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
+      ),
     seedFromSnapshot: (snapshot) => ({
       id: snapshot.id,
       tenantId: snapshot.tenantId,
@@ -265,6 +565,11 @@ const createLabelCommand: CommandHandler<LabelCreateCommandInput, { labelId: str
 
 const assignLabelCommand: CommandHandler<LabelAssignCommandInput, { assignmentId: string; created: boolean; entityKind: 'person' | 'company' | null }> = {
   id: 'customers.labels.assign',
+  replayAuthorization: {
+    features: LABEL_ASSIGNMENT_REPLAY_BASE_FEATURES,
+    canReplay: canReplayLabelAssignment,
+  },
+  authorizeReplay: authorizeLabelAssignmentReplay,
   async execute(rawInput, ctx) {
     const parsed = labelAssignCommandSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -404,12 +709,14 @@ const assignLabelCommand: CommandHandler<LabelAssignCommandInput, { assignmentId
     const payload = extractUndoPayload<LabelAssignmentUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
+    ensureTenantScope(ctx, after.tenantId)
+    ensureOrganizationScope(ctx, after.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const assignment = await findOneWithDecryption(
       em,
       CustomerLabelAssignment,
-      { id: after.id },
+      { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
       undefined,
       { tenantId: after.tenantId, organizationId: after.organizationId },
     )
@@ -434,6 +741,8 @@ const assignLabelCommand: CommandHandler<LabelAssignCommandInput, { assignmentId
     if (!after) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for label assign' })
     }
+    ensureTenantScope(ctx, after.tenantId)
+    ensureOrganizationScope(ctx, after.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const label = await findOneWithDecryption(
       em,
@@ -503,6 +812,11 @@ const assignLabelCommand: CommandHandler<LabelAssignCommandInput, { assignmentId
 
 const unassignLabelCommand: CommandHandler<LabelUnassignCommandInput, { assignmentId: string | null; entityKind: 'person' | 'company' | null }> = {
   id: 'customers.labels.unassign',
+  replayAuthorization: {
+    features: LABEL_ASSIGNMENT_REPLAY_BASE_FEATURES,
+    canReplay: canReplayLabelAssignment,
+  },
+  authorizeReplay: authorizeLabelAssignmentReplay,
   async prepare(rawInput, ctx) {
     const parsed = labelUnassignCommandSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -649,6 +963,8 @@ const unassignLabelCommand: CommandHandler<LabelUnassignCommandInput, { assignme
     const payload = extractUndoPayload<LabelAssignmentUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const label = await findOneWithDecryption(

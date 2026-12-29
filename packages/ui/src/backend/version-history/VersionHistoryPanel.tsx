@@ -251,12 +251,14 @@ export function VersionHistoryPanel({
                       const statusLabel = getVersionHistoryStatusLabel(entry.executionState, t)
                       const actionLabel = getVersionHistoryActionLabel(entry, t)
                       const isRelatedEntry = entry.parentResourceKind != null
-                      const entryCanUndo = canUndoRedo !== undefined
+                      const entryCanUndo = (canUndoRedo !== undefined
                         ? canUndoRedo
-                        : (shouldAutoCheck ? canUndoEntry(permissions, entry.actorUserId) : true)
-                      const entryCanRedo = canUndoRedo !== undefined
+                        : (shouldAutoCheck ? canUndoEntry(permissions, entry.actorUserId) : true))
+                        && entry.canUndo !== false
+                      const entryCanRedo = (canUndoRedo !== undefined
                         ? canUndoRedo
-                        : (shouldAutoCheck ? canRedoEntry(permissions, entry.actorUserId) : true)
+                        : (shouldAutoCheck ? canRedoEntry(permissions, entry.actorUserId) : true))
+                        && entry.canRedo !== false
                       const canUndo = entryCanUndo
                         && Boolean(entry.undoToken)
                         && entry.executionState === 'done'

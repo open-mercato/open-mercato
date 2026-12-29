@@ -227,6 +227,9 @@ async function postAdjustment(
 const adjustCreditCommand: CommandHandler<CustomerCreditAdjustCommandInput, CreditAdjustCommandResult> = {
   id: CREDIT_ADJUST_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['customer_groups.credit.adjust'],
+  },
   atomicWrite: true,
   atomicReplay: true,
   async authorizeReplay({ ctx, logEntry }) {
@@ -237,10 +240,14 @@ const adjustCreditCommand: CommandHandler<CustomerCreditAdjustCommandInput, Cred
     ensureTenantScope(ctx, logEntry.tenantId)
     ensureOrganizationScope(ctx, logEntry.organizationId)
     const rbac = ctx.container.resolve('rbacService') as RbacService
-    if (!await rbac.userHasAllFeatures(ctx.auth.sub, ['customer_groups.credit.adjust'], {
+    const scope = {
       tenantId: logEntry.tenantId,
       organizationId: logEntry.organizationId,
-    })) {
+    }
+    const allowed = typeof rbac.userHasAllFeaturesWithEntityManager === 'function'
+      ? await rbac.userHasAllFeaturesWithEntityManager(commandEm(ctx), ctx.auth.sub, ['customer_groups.credit.adjust'], scope)
+      : await rbac.userHasAllFeatures(ctx.auth.sub, ['customer_groups.credit.adjust'], scope)
+    if (!allowed) {
       throw new CrudHttpError(403, { error: translate('customer_groups.errors.creditAdjustForbidden') })
     }
   },

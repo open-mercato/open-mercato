@@ -12,9 +12,14 @@ import {
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
 
-const mockRbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn(), resolveFeatureOrganizationAccess: jest.fn() }
+const mockRbac = {
+  userHasAllFeatures: jest.fn(),
+  getGrantedFeatures: jest.fn(),
+  resolveFeatureOrganizationAccess: jest.fn(),
+  loadAcl: jest.fn(),
+}
 const mockActionLogs = { list: jest.fn() }
-const mockEm = {}
+const mockEm: Record<string, unknown> = {}
 // Mirrors the real DI registration in `customers/di.ts` against the generic
 // `actionLogRedactionProvider` extension point (see
 // `audit_logs/lib/actionLogRedaction.ts`) — a missing token simulates the
@@ -49,9 +54,13 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveFeatureCheckContext: jest.fn(),
-}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => {
+  const actual = jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope')
+  return {
+    ...actual,
+    resolveFeatureCheckContext: jest.fn(),
+  }
+})
 
 jest.mock('@open-mercato/core/modules/audit_logs/api/audit-logs/display', () => ({
   loadAuditLogDisplayMaps: jest.fn(),
@@ -91,9 +100,12 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
     mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: [], organizations: null })
     customersModuleEnabled = true
     mockActionLogRedactors = null
     delete (mockEm as Record<string, unknown>).find
+    delete (mockEm as Record<string, unknown>).findOne
+    delete (mockEm as Record<string, unknown>).fork
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
     ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
       organizationId: 'org-1',
@@ -1197,6 +1209,451 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       registerAppDictionaryLoader(async () => ({}))
       invalidateDictionaryCache()
     }
+  })
+
+  describe('server-computed canUndo and canRedo', () => {
+    const registeredIds: string[] = []
+
+    async function registerTestCommand(handler: {
+      id: string
+      replayAuthorization?: Record<string, unknown>
+      authorizeReplay?: jest.Mock
+    }) {
+      const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+      commandRegistry.register({
+        id: handler.id,
+        execute: async () => undefined,
+        undo: async () => undefined,
+        ...(handler.replayAuthorization ? { replayAuthorization: handler.replayAuthorization as never } : {}),
+        ...(handler.authorizeReplay ? { authorizeReplay: handler.authorizeReplay } : {}),
+      })
+      registeredIds.push(handler.id)
+    }
+
+    afterEach(async () => {
+      const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+      for (const id of registeredIds.splice(0, registeredIds.length)) {
+        commandRegistry.unregister(id)
+      }
+      delete mockEm.findOne
+      delete mockEm.fork
+    })
+
+    it('computes canUndo true when command feature is granted and false when revoked', async () => {
+      const commandId = 'test.actions.declarative_undo'
+      await registerTestCommand({
+        id: commandId,
+        replayAuthorization: { features: ['catalog.products.manage'] },
+      })
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockActionLogs.list.mockResolvedValue({
+        items: [makeActionLogEntry({ id: 'a-1', commandId })],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      // Granted: audit_logs.undo_self + catalog.products.manage
+      mockRbac.userHasAllFeatures.mockImplementation(async (_sub: string, features: string[]) => (
+        features.every((f) => ['audit_logs.undo_self', 'catalog.products.manage'].includes(f))
+      ))
+      let res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      let data = await res.json()
+      expect(data.items[0].canUndo).toBe(true)
+      expect(data.items[0].canRedo).toBe(false)
+
+      // Revoked target feature -> canUndo false
+      mockRbac.userHasAllFeatures.mockImplementation(async (_sub: string, features: string[]) => (
+        features.every((f) => f === 'audit_logs.undo_self')
+      ))
+      res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      data = await res.json()
+      expect(data.items[0].canUndo).toBe(false)
+      expect(data.items[0].canRedo).toBe(false)
+    })
+
+    it('selects latest undone by highest updatedAt (not list order) for canRedo', async () => {
+      const commandId = 'test.actions.redo_updated_at'
+      await registerTestCommand({
+        id: commandId,
+        replayAuthorization: { features: ['catalog.products.manage'] },
+      })
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      // First item in list has an OLDER updatedAt than the second item!
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          makeActionLogEntry({
+            id: 'undone-older-in-time-first-in-list',
+            commandId,
+            executionState: 'undone',
+            undoToken: null,
+            updatedAt: new Date('2026-12-01T10:00:00.000Z'),
+          }),
+          makeActionLogEntry({
+            id: 'undone-newer-in-time-second-in-list',
+            commandId,
+            executionState: 'undone',
+            undoToken: null,
+            updatedAt: new Date('2026-12-01T12:00:00.000Z'),
+          }),
+        ],
+        total: 2,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.items[0]).toMatchObject({ id: 'undone-older-in-time-first-in-list', canUndo: false, canRedo: false })
+      expect(data.items[1]).toMatchObject({ id: 'undone-newer-in-time-second-in-list', canUndo: false, canRedo: true })
+    })
+
+    it('evaluates raw entries for post-redaction IDs without leaking redacted fields and skips dropped rows', async () => {
+      const commandId = 'test.actions.raw_vs_redacted'
+      const seenSnapshots: unknown[] = []
+      await registerTestCommand({
+        id: commandId,
+        replayAuthorization: {
+          features: ['catalog.products.manage'],
+          canReplay: async ({ logEntry }: { logEntry: { snapshotAfter?: unknown } }) => {
+            seenSnapshots.push(logEntry.snapshotAfter)
+            return (logEntry.snapshotAfter as { secretMarker?: string } | null)?.secretMarker === 'RAW-SECRET'
+          },
+        },
+      })
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogRedactors = [{
+        redact: jest.fn(async (entries: Array<Record<string, unknown>>) => entries
+          .filter((entry) => entry.id !== 'dropped-entry')
+          .map((entry) => ({
+            ...entry,
+            snapshotAfter: { secretMarker: '••••' },
+          }))),
+      }]
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          makeActionLogEntry({
+            id: 'kept-entry',
+            commandId,
+            resourceId: 'prod-1',
+            snapshotAfter: { secretMarker: 'RAW-SECRET' },
+          }),
+          makeActionLogEntry({
+            id: 'dropped-entry',
+            commandId,
+            resourceId: 'prod-2',
+            snapshotAfter: { secretMarker: 'DROPPED-SECRET' },
+          }),
+        ],
+        total: 2,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      const text = await res.text()
+      expect(text).not.toContain('RAW-SECRET')
+      expect(text).not.toContain('DROPPED-SECRET')
+      const data = JSON.parse(text)
+      expect(data.items).toHaveLength(1)
+      expect(data.items[0]).toMatchObject({ id: 'kept-entry', canUndo: true, snapshotAfter: { secretMarker: '••••' } })
+      // Dropped row was never evaluated; kept row saw raw snapshotAfter
+      expect(seenSnapshots).toEqual([{ secretMarker: 'RAW-SECRET' }])
+    })
+
+    it('bounds RBAC calls via per-request memoization, skips non-latest/stripped rows, and never calls createRequestContainer or em.fork in loops', async () => {
+      const commandId = 'test.actions.memoized_bounds'
+      const canReplaySpy = jest.fn(async () => true)
+      await registerTestCommand({
+        id: commandId,
+        replayAuthorization: {
+          features: ['catalog.products.manage'],
+          canReplay: canReplaySpy,
+        },
+      })
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      const forkSpy = jest.fn()
+      mockEm.fork = forkSpy
+
+      // 5 distinct resources x 4 entries each = 20 rows (1 latest done + 2 older done + 1 stripped done per resource)
+      const entries = []
+      for (let r = 1; r <= 5; r += 1) {
+        entries.push(
+          makeActionLogEntry({ id: `r${r}-stripped`, commandId, resourceId: `prod-${r}`, undoToken: null, strippedAt: new Date('2026-12-01T14:00:00.000Z') }),
+          makeActionLogEntry({ id: `r${r}-latest`, commandId, resourceId: `prod-${r}`, undoToken: `tok-${r}-latest` }),
+          makeActionLogEntry({ id: `r${r}-old-1`, commandId, resourceId: `prod-${r}`, undoToken: `tok-${r}-old-1` }),
+          makeActionLogEntry({ id: `r${r}-old-2`, commandId, resourceId: `prod-${r}`, undoToken: `tok-${r}-old-2` }),
+        )
+      }
+      mockActionLogs.list.mockResolvedValue({
+        items: entries,
+        total: entries.length,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+
+      // Only the 5 latest rows are true; all 15 older/stripped rows are false with 0 queries
+      for (let r = 1; r <= 5; r += 1) {
+        expect(data.items.find((i: { id: string }) => i.id === `r${r}-latest`).canUndo).toBe(true)
+        expect(data.items.find((i: { id: string }) => i.id === `r${r}-stripped`).canUndo).toBe(false)
+        expect(data.items.find((i: { id: string }) => i.id === `r${r}-old-1`).canUndo).toBe(false)
+        expect(data.items.find((i: { id: string }) => i.id === `r${r}-old-2`).canUndo).toBe(false)
+      }
+      expect(canReplaySpy).toHaveBeenCalledTimes(5)
+      // RBAC feature checks are O(distinct feature sets): view_tenant + undo_self + undo_tenant + catalog.products.manage = 4 calls total for 20 rows!
+      expect(mockRbac.userHasAllFeatures.mock.calls.length).toBeLessThanOrEqual(4)
+      expect(createRequestContainer).toHaveBeenCalledTimes(1)
+      expect(forkSpy).not.toHaveBeenCalled()
+    })
+
+    it('uses owner/target-kind canReplay and never invokes handler.authorizeReplay during GET /actions', async () => {
+      const authorizeReplaySpy = jest.fn(async () => {
+        throw new Error('authorizeReplay must never run during GET /actions')
+      })
+      const commandId = 'test.actions.owner_can_replay'
+      await registerTestCommand({
+        id: commandId,
+        authorizeReplay: authorizeReplaySpy,
+        replayAuthorization: {
+          features: ['messages.manage'],
+          canReplay: async ({ ctx, logEntry }: { ctx: { auth: { sub: string } | null }; logEntry: { snapshotBefore?: { ownerId?: string } | null } }) =>
+            ctx.auth?.sub === logEntry.snapshotBefore?.ownerId,
+        },
+      })
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          makeActionLogEntry({ id: 'own-msg', commandId, resourceId: 'msg-1', snapshotBefore: { ownerId: 'user-1' } }),
+          makeActionLogEntry({ id: 'other-msg', commandId, resourceId: 'msg-2', snapshotBefore: { ownerId: 'user-2' } }),
+        ],
+        total: 2,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.items[0]).toMatchObject({ id: 'own-msg', canUndo: true })
+      expect(data.items[1]).toMatchObject({ id: 'other-msg', canUndo: false })
+      expect(authorizeReplaySpy).not.toHaveBeenCalled()
+    })
+
+    it('supports non-transactional { custom: true, canReplay } preview (auth.users style) and denies { custom: true } without canReplay', async () => {
+      const customWithCanReplay = 'test.actions.custom_auth_users_update'
+      const customWithoutCanReplay = 'test.actions.custom_without_preview'
+      const authorizeReplaySpy = jest.fn(async () => undefined)
+      await registerTestCommand({
+        id: customWithCanReplay,
+        authorizeReplay: authorizeReplaySpy,
+        replayAuthorization: {
+          custom: true,
+          canReplay: async ({ ctx, em, logEntry }: { ctx: { transactionalEm?: unknown }; em: unknown; logEntry: { resourceId?: string | null } }) => {
+            // Non-transactional preview must receive em and never require ctx.transactionalEm
+            expect(ctx.transactionalEm).toBeUndefined()
+            expect(em).toBe(mockEm)
+            return logEntry.resourceId === 'user-allowed'
+          },
+        },
+      })
+      await registerTestCommand({
+        id: customWithoutCanReplay,
+        authorizeReplay: authorizeReplaySpy,
+        replayAuthorization: { custom: true },
+      })
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          makeActionLogEntry({ id: 'u-1', commandId: customWithCanReplay, resourceId: 'user-allowed' }),
+          makeActionLogEntry({ id: 'u-2', commandId: customWithCanReplay, resourceId: 'user-denied' }),
+          makeActionLogEntry({ id: 'u-3', commandId: customWithoutCanReplay, resourceId: 'user-no-preview' }),
+        ],
+        total: 3,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.items.map((i: { id: string; canUndo: boolean }) => [i.id, i.canUndo])).toEqual([
+        ['u-1', true],
+        ['u-2', false],
+        ['u-3', false],
+      ])
+      expect(authorizeReplaySpy).not.toHaveBeenCalled()
+    })
+
+    it('previews directory.organizations deleted target with unified includeDeletedOrganization rule', async () => {
+      const commandId = 'test.actions.directory_org_delete'
+      await registerTestCommand({
+        id: commandId,
+        replayAuthorization: {
+          features: ['directory.organizations.manage'],
+          resolveScope: async ({ logEntry }: { logEntry: { resourceId?: string | null; snapshotBefore?: { parentId?: string | null } | null } }) => ({
+            tenantId: 'tenant-1',
+            organizationId: logEntry.resourceId ?? null,
+            includeDeletedOrganization: true,
+            recordedParentOrganizationId: logEntry.snapshotBefore?.parentId ?? null,
+          }),
+        },
+      })
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-parent',
+      })
+      ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
+        organizationId: 'org-parent',
+        scope: { selectedId: 'org-parent', filterIds: ['org-parent'], allowedIds: ['org-parent'], tenantId: 'tenant-1' },
+      })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: () => [],
+      })
+      mockRbac.loadAcl.mockImplementation(async (_sub: string, scope: { organizationId: string | null; includeDeletedOrganization?: boolean }) => ({
+        isSuperAdmin: false,
+        features: scope.organizationId === 'org-parent' || scope.organizationId === 'org-deleted-child'
+          ? ['directory.organizations.manage']
+          : [],
+        organizations: ['org-parent'],
+      }))
+      mockEm.findOne = jest.fn(async (_entity: unknown, where: { id?: string }) => {
+        if (where.id === 'org-deleted-child') {
+          return { id: 'org-deleted-child', deletedAt: new Date('2026-12-20T00:00:00.000Z'), ancestorIds: ['org-parent'] }
+        }
+        if (where.id === 'org-deleted-outside') {
+          return { id: 'org-deleted-outside', deletedAt: new Date('2026-12-20T00:00:00.000Z'), ancestorIds: ['org-other'] }
+        }
+        return null
+      })
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          makeActionLogEntry({
+            id: 'del-in-scope',
+            commandId,
+            organizationId: null,
+            resourceKind: 'directory.organization',
+            resourceId: 'org-deleted-child',
+            snapshotBefore: { parentId: 'org-parent' },
+          }),
+          makeActionLogEntry({
+            id: 'del-out-of-scope',
+            commandId,
+            organizationId: null,
+            resourceKind: 'directory.organization',
+            resourceId: 'org-deleted-outside',
+            snapshotBefore: { parentId: 'org-other' },
+          }),
+        ],
+        total: 2,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.items.find((i: { id: string }) => i.id === 'del-in-scope').canUndo).toBe(true)
+      expect(data.items.find((i: { id: string }) => i.id === 'del-out-of-scope').canUndo).toBe(false)
+    })
+
+    it('fails closed to canUndo: false and reports unexpected non-CrudHttpError failures without failing GET', async () => {
+      const telemetry = await import('@open-mercato/shared/lib/telemetry/runtime')
+      const reportSpy = jest.spyOn(telemetry, 'reportTelemetryError').mockImplementation(() => {})
+      const commandId = 'test.actions.throwing_preview'
+      const boom = new Error('unexpected preview db failure')
+      await registerTestCommand({
+        id: commandId,
+        replayAuthorization: {
+          features: ['catalog.products.manage'],
+          canReplay: async () => {
+            throw boom
+          },
+        },
+      })
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({
+        items: [makeActionLogEntry({ id: 'err-entry', commandId })],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      try {
+        const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+        expect(res.status).toBe(200)
+        const data = await res.json()
+        expect(data.items[0]).toMatchObject({ id: 'err-entry', canUndo: false, canRedo: false })
+        expect(reportSpy).toHaveBeenCalledWith(boom, expect.objectContaining({
+          module: 'audit_logs',
+          code: 'audit_logs.replay_preview_evaluation_failed',
+        }))
+      } finally {
+        reportSpy.mockRestore()
+      }
+    })
   })
 })
 

@@ -62,6 +62,8 @@ export type ActionLogItem = {
   snapshotAfter?: unknown | null
   changes?: Record<string, unknown> | null
   context?: Record<string, unknown> | null
+  canUndo?: boolean
+  canRedo?: boolean
 }
 
 export function AuditLogsActions({
@@ -130,7 +132,8 @@ export function AuditLogsActions({
   }, [latestPerResource])
 
   const canUndoItem = React.useCallback((item: ActionLogItem) => Boolean(
-    item.undoToken && !item.strippedAt && item.executionState === 'done'
+    item.canUndo !== false
+    && item.undoToken && !item.strippedAt && item.executionState === 'done'
     && (!item.tenantId || operationStorageKey)
     && !refusedUndoTokens.includes(item.undoToken) && isLatestUndoableForItem(item)
     && canUndoEntry(permissions, item.actorUserId),
@@ -255,7 +258,7 @@ export function AuditLogsActions({
         </span>
       )
     }
-    const itemCanRedo = canRedoEntry(permissions, item.actorUserId)
+    const itemCanRedo = canRedoEntry(permissions, item.actorUserId) && item.canRedo !== false
     const canUndo = canUndoItem(item)
     const showRedo = itemCanRedo && item.executionState === 'undone'
     const canRedo = showRedo && isRedoCandidate(item)

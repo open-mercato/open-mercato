@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import type { CommandHandler, CommandReplayAuthorizationArgs, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { evaluateCommandReplayAuthorization, type ReplayRbacService } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { z } from 'zod'
 
 const registerCommand = jest.fn()
@@ -455,5 +456,113 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
     }
     expect(em.flush).not.toHaveBeenCalled()
     expect(em.remove).not.toHaveBeenCalled()
+  })
+
+  it('declares replayAuthorization with live-row/snapshot resolveScope', async () => {
+    const commands = loadCommands()
+    for (const kind of commandKinds) {
+      const policy = commands[kind].replayAuthorization as {
+        features?: readonly string[]
+        resolveScope?: (args: {
+          operation: ReplayOperation
+          ctx: CommandRuntimeContext
+          logEntry: CommandUndoLogEntry
+          em: unknown
+        }) => Promise<{ tenantId: string | null; organizationId: string | null; tenantWide?: boolean }>
+      }
+      expect(policy?.features).toEqual(['scheduler.jobs.manage'])
+      expect(typeof policy?.resolveScope).toBe('function')
+
+      // System-scoped job resolves to tenantId: null, tenantWide: true
+      const systemEm = makeEm(makeSnapshot({ scopeType: 'system', tenantId: null, organizationId: null }))
+      const systemScope = await policy.resolveScope!({
+        operation: 'undo',
+        ctx: makeCtx({ sub: 'super-1', isSuperAdmin: true, tenantId: TENANT_A, orgId: ORG_A }, systemEm),
+        logEntry: makeLogEntry(kind, { scopeType: 'system', tenantId: null, organizationId: null }),
+        em: systemEm,
+      })
+      expect(systemScope).toEqual({ tenantId: null, organizationId: null, tenantWide: true })
+
+      // Tenant-scoped job resolves to organizationId: null, tenantWide: true
+      const tenantEm = makeEm(makeSnapshot({ scopeType: 'tenant', tenantId: TENANT_A, organizationId: null }))
+      const tenantScope = await policy.resolveScope!({
+        operation: 'redo',
+        ctx: makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, tenantEm),
+        logEntry: makeLogEntry(kind, { scopeType: 'tenant', tenantId: TENANT_A, organizationId: null }),
+        em: tenantEm,
+      })
+      expect(tenantScope).toEqual({ tenantId: TENANT_A, organizationId: null, tenantWide: true })
+
+      // Org-scoped job resolves to concrete organizationId and tenantWide: false
+      const orgEm = makeEm(makeSnapshot({ scopeType: 'organization', tenantId: TENANT_A, organizationId: ORG_B }))
+      const orgScope = await policy.resolveScope!({
+        operation: 'undo',
+        ctx: makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_B }, orgEm),
+        logEntry: makeLogEntry(kind, { scopeType: 'organization', tenantId: TENANT_A, organizationId: ORG_B }),
+        em: orgEm,
+      })
+      expect(orgScope).toEqual({ tenantId: TENANT_A, organizationId: ORG_B, tenantWide: false })
+    }
+  })
+
+  describe.each(commandKinds)('scheduler.jobs.%s replay preview matches enforcement', (kind) => {
+    const orgJob = { scopeType: 'organization', tenantId: TENANT_A, organizationId: ORG_A }
+    const queueJob = { ...orgJob, targetType: 'queue', targetQueue: 'gated-queue', targetCommand: null }
+    const unlistedCommandJob = { ...orgJob, targetType: 'command', targetCommand: 'fixture.unlisted' }
+
+    it.each([
+      { label: 'queue target without its required feature', job: queueJob, grantedQueueFeatures: false, allowed: false },
+      { label: 'queue target with its required feature', job: queueJob, grantedQueueFeatures: true, allowed: true },
+      { label: 'command target outside the scheduler allowlist', job: unlistedCommandJob, grantedQueueFeatures: true, allowed: false },
+      { label: 'allowlisted command target', job: orgJob, grantedQueueFeatures: false, allowed: true },
+    ])('$label', async ({ job, grantedQueueFeatures, allowed }) => {
+      const handler = loadCommands()[kind]
+      const em = makeEm(makeSnapshot(job))
+      const ctx = makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, em, { grantedQueueFeatures })
+      const logEntry = makeLogEntry(kind, job)
+
+      for (const operation of operations) {
+        const preview = await evaluateCommandReplayAuthorization({
+          handler,
+          operation,
+          logEntry,
+          ctx,
+          em,
+          rbacService: ctx.container.resolve<ReplayRbacService>('rbacService'),
+          mode: 'preview',
+        })
+        const enforced = await handler.authorizeReplay!({
+          operation,
+          input: (logEntry.commandPayload as { __redoInput: unknown }).__redoInput,
+          ctx,
+          logEntry,
+        }).then(() => true, (err: { status?: number }) => {
+          expect(err).toMatchObject({ status: 403 })
+          return false
+        })
+        expect(enforced).toBe(allowed)
+        expect(preview.allowed).toBe(enforced)
+      }
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(em.remove).not.toHaveBeenCalled()
+    })
+  })
+
+  it('previews a redo with the recorded redo input and fails closed on unexpected errors', async () => {
+    const { update } = loadCommands()
+    const orgJob = { scopeType: 'organization', tenantId: TENANT_A, organizationId: ORG_A }
+    const em = makeEm(makeSnapshot(orgJob))
+    const ctx = makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, em)
+    const logEntry = makeLogEntry('update', orgJob)
+    ;(logEntry.commandPayload as Record<string, unknown>).__redoInput = {
+      id: JOB_ID, targetType: 'queue', targetQueue: 'gated-queue',
+    }
+    const policy = update.replayAuthorization as { canReplay: (params: unknown) => Promise<boolean> }
+    await expect(policy.canReplay({ operation: 'redo', ctx, logEntry, em })).resolves.toBe(false)
+    await expect(policy.canReplay({ operation: 'undo', ctx, logEntry, em })).resolves.toBe(true)
+
+    ;(em.findOne as jest.Mock).mockRejectedValueOnce(new Error('database unavailable'))
+    await expect(policy.canReplay({ operation: 'undo', ctx, logEntry, em })).rejects.toThrow('database unavailable')
   })
 })

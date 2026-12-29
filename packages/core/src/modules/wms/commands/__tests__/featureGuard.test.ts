@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { evaluateCommandReplayAuthorization } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   assertCommandFeatures,
@@ -708,5 +709,107 @@ describe('wms command target-organization feature guard (#13929)', () => {
       handler.execute({ id: WAREHOUSE_ID, name: 'Renamed' }, control3.ctx as never),
     ).rejects.toMatchObject({ status: 403 })
     expect(control3.resolve).not.toHaveBeenCalledWith('em')
+  })
+
+  it('stamps declarative replayAuthorization with snapshot resolveScope and enforces both undo and redo', async () => {
+    const cases = [
+      ['wms.warehouses.update', [['wms.manage_warehouses']]],
+      ['wms.asns.delete', [['wms.manage_asn']]],
+      ['wms.putaway-tasks.update', [['wms.manage_putaway']]],
+      ['wms.sales-order.assign-warehouse', [['wms.manage_reservations']]],
+      ['wms.sales-order.unassign-warehouse', [['wms.manage_reservations']]],
+    ] as const
+
+    for (const [commandId, expectedFeatures] of cases) {
+      const handler = commandRegistry.get(commandId)!
+      expect(handler.replayAuthorization).toBeDefined()
+      const policy = handler.replayAuthorization as {
+        features?: readonly (readonly string[])[]
+        resolveScope?: (args: {
+          operation: 'undo' | 'redo'
+          ctx: unknown
+          logEntry: unknown
+          em: unknown
+        }) => Promise<{ tenantId: string | null; organizationId: string | null }> | { tenantId: string | null; organizationId: string | null }
+      }
+      expect(policy.features).toEqual(expectedFeatures)
+      expect(typeof policy.resolveScope).toBe('function')
+
+      const userHasAllFeaturesWithEntityManager = jest.fn(
+        async (_em: unknown, _user: string, required: string[], scope: { organizationId: string | null }) =>
+          scope.organizationId === ORG_B && required.every((f) => expectedFeatures[0].includes(f)),
+      )
+      const { ctx, em } = createCtx({
+        rbac: {
+          userHasAllFeatures: jest.fn(async () => true),
+          userHasAllFeaturesWithEntityManager,
+        } as never,
+        selectedOrganizationId: ORG_B,
+        organizationIds: [ORG_A, ORG_B],
+        organizationScope: {
+          tenantId: TENANT,
+          selectedId: ORG_B,
+          allowedIds: [ORG_A, ORG_B],
+          filterIds: [ORG_A, ORG_B],
+        },
+      })
+
+      // Snapshot target scope (after -> before) takes precedence over logEntry / selected org
+      const snapshotLog = {
+        tenantId: TENANT,
+        organizationId: ORG_B,
+        commandPayload: {
+          undo: {
+            before: { id: RECORD_ID, tenantId: TENANT, organizationId: ORG_B },
+            after: { id: RECORD_ID, tenantId: TENANT, organizationId: ORG_A },
+          },
+        },
+      }
+      const resolvedFromSnapshot = await policy.resolveScope!({
+        operation: 'redo',
+        ctx,
+        logEntry: snapshotLog,
+        em,
+      })
+      expect(resolvedFromSnapshot).toEqual({ tenantId: TENANT, organizationId: ORG_A })
+
+      // Never substitutes ctx.selectedOrganizationId when log & snapshots have null organizationId
+      const nullOrgScope = await policy.resolveScope!({
+        operation: 'undo',
+        ctx,
+        logEntry: { tenantId: TENANT, organizationId: null },
+        em,
+      })
+      expect(nullOrgScope).toEqual({ tenantId: TENANT, organizationId: null })
+
+      // Both undo and redo evaluate via transactional RBAC in ORG_A (ignoring cached userHasAllFeatures=true)
+      for (const operation of ['undo', 'redo'] as const) {
+        const evalResult = await evaluateCommandReplayAuthorization({
+          handler: { id: handler.id, replayAuthorization: handler.replayAuthorization },
+          operation,
+          logEntry: snapshotLog as never,
+          ctx: ctx as never,
+          em,
+        })
+        expect(evalResult.allowed).toBe(false)
+        expect(evalResult.resolvedScope?.organizationId).toBe(ORG_A)
+
+        await expect(
+          handler.authorizeReplay!({
+            operation,
+            ctx: ctx as never,
+            input: {},
+            logEntry: snapshotLog as never,
+          }),
+        ).rejects.toMatchObject({ status: 403 })
+      }
+
+      expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+        em,
+        USER,
+        [expectedFeatures[0][0]],
+        { tenantId: TENANT, organizationId: ORG_A },
+      )
+    }
   })
 })

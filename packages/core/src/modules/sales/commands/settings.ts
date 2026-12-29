@@ -184,6 +184,7 @@ async function replayQuoteValidity(
 
 const saveQuoteValiditySettingsCommand: CommandHandler<QuoteValiditySettingsSaveInput, QuoteValiditySaveResult> = {
   id: 'sales.settings.quote_validity.save',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   atomicReplay: true,
   async authorizeReplay({ logEntry, ctx }) {
     const scope = quoteValidityReplayScopeSchema.parse(logEntry)

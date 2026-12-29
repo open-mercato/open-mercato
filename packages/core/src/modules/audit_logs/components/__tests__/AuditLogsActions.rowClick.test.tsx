@@ -610,4 +610,42 @@ describe('AuditLogsActions row controls', () => {
       expect.anything(),
     )
   })
+
+  it('hides row and header Undo buttons when canUndo is false without shifting Undo to an older entry for the same resource', async () => {
+    const items: ActionLogItem[] = [
+      { ...baseItem, id: 'log-latest', actionLabel: 'Latest edit', undoToken: 'token-latest', canUndo: false },
+      { ...baseItem, id: 'log-older', actionLabel: 'Older edit', undoToken: 'token-older', canUndo: true },
+    ]
+    renderWithProviders(<AuditLogsActions items={items} onRefresh={jest.fn()} />, {
+      dict: { 'audit_logs.actions.undo_record': 'Undo row', 'audit_logs.actions.undo': 'Undo header' },
+    })
+
+    await screen.findByText('Latest edit')
+    expect(screen.queryByRole('button', { name: 'Undo row' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo header' })).not.toBeInTheDocument()
+  })
+
+  it('hides row Redo button and contributed Redo menu item when canRedo is false', async () => {
+    const undoneUnauthorized: ActionLogItem = {
+      ...baseItem,
+      id: 'log-undone-denied',
+      executionState: 'undone',
+      undoToken: null,
+      canRedo: false,
+    }
+    const view = renderWithProviders(<AuditLogsActions items={[undoneUnauthorized]} onRefresh={jest.fn()} />, {
+      dict: { 'audit_logs.actions.redo_record': 'Redo row' },
+    })
+    await screen.findByText('Delete product')
+    expect(screen.queryByRole('button', { name: 'Redo row' })).not.toBeInTheDocument()
+    view.unmount()
+
+    addInspectAction()
+    renderWithProviders(<AuditLogsActions items={[undoneUnauthorized]} onRefresh={jest.fn()} />, {
+      dict: { 'audit_logs.actions.redo_record': 'Redo row' },
+    })
+    fireEvent.click(await findRowButton('Open actions'))
+    expect(await screen.findByRole('menuitem', { name: 'Inspect record' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Redo row' })).not.toBeInTheDocument()
+  })
 })

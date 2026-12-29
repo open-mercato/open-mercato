@@ -1075,3 +1075,77 @@ function resolveFeatureCheckOrganizationId(
     ?? (authOrgId && (!Array.isArray(allowedOrganizationIds) || allowedOrganizationIds.includes(authOrgId)) ? authOrgId : null)
     ?? (Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length ? allowedOrganizationIds[0] : null)
 }
+
+export type DeletedOrganizationFeatureAccess = {
+  readonly filterOrganizationIds: (
+    organizations: readonly { readonly id: string; readonly ancestorIds?: readonly string[] | null }[],
+  ) => string[]
+}
+
+export type DeletedOrganizationTargetScopeInput = {
+  readonly tenantId: string | null | undefined
+  readonly targetOrganizationId: string | null | undefined
+  readonly recordedParentOrganizationId?: string | null
+  readonly access: DeletedOrganizationFeatureAccess
+  readonly isParentAllowed?: (parentOrganizationId: string) => boolean
+}
+
+export async function isDeletedOrganizationTargetInScope(
+  em: Pick<EntityManager, 'findOne'>,
+  input: DeletedOrganizationTargetScopeInput,
+): Promise<boolean> {
+  const tenantId = normalizeOrganizationId(input.tenantId)
+  const targetOrganizationId = normalizeOrganizationId(input.targetOrganizationId)
+  if (!tenantId || !targetOrganizationId) return false
+  const target = await em.findOne(
+    Organization,
+    {
+      id: targetOrganizationId,
+      tenant: tenantId,
+    } as FilterQuery<Organization>,
+  )
+  if (!target || target.deletedAt == null) return false
+  const recordedParentOrganizationId = normalizeOrganizationId(input.recordedParentOrganizationId)
+  if (
+    recordedParentOrganizationId
+    && input.isParentAllowed?.(recordedParentOrganizationId) === true
+    && (await isOrganizationTargetAuthorizedByFeatureAccess(em, {
+      tenantId,
+      targetOrganizationId: recordedParentOrganizationId,
+      access: input.access,
+    }))
+  ) {
+    return true
+  }
+  const targetId = String(target.id)
+  const ancestorIds = Array.isArray(target.ancestorIds) ? target.ancestorIds : []
+  return input.access.filterOrganizationIds([{ id: targetId, ancestorIds }]).includes(targetId)
+}
+
+export async function isOrganizationTargetAuthorizedByFeatureAccess(
+  em: Pick<EntityManager, 'findOne'> | null | undefined,
+  input: {
+    readonly tenantId: string | null | undefined
+    readonly targetOrganizationId: string | null | undefined
+    readonly access: DeletedOrganizationFeatureAccess
+  },
+): Promise<boolean> {
+  const tenantId = normalizeOrganizationId(input.tenantId)
+  const targetOrganizationId = normalizeOrganizationId(input.targetOrganizationId)
+  if (!tenantId || !targetOrganizationId) return false
+  if (input.access.filterOrganizationIds([{ id: targetOrganizationId, ancestorIds: [] }]).includes(targetOrganizationId)) {
+    return true
+  }
+  if (!em) return false
+  const target = await em.findOne(
+    Organization,
+    {
+      id: targetOrganizationId,
+      tenant: tenantId,
+    } as FilterQuery<Organization>,
+  )
+  if (!target) return false
+  const targetId = String(target.id)
+  const ancestorIds = Array.isArray(target.ancestorIds) ? target.ancestorIds : []
+  return input.access.filterOrganizationIds([{ id: targetId, ancestorIds }]).includes(targetId)
+}

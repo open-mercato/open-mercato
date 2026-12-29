@@ -12,6 +12,7 @@ import {
 import { extractUndoPayload, resolveParentResourceKind } from './shared'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
+import { authorizeInteractionReplay, canReplayInteraction } from './interactions'
 
 type InteractionSnapshot = {
   interaction: {
@@ -116,6 +117,11 @@ function normalizeUndoCreateLogEntry(
 /** @deprecated Use interaction commands instead. Maintained as a compatibility bridge per SPEC-046b. */
 const createActivityCommand: CommandHandler<ActivityCreateInput, { activityId: string }> = {
   id: 'customers.activities.create',
+  replayAuthorization: {
+    features: [['customers.interactions.manage'], ['customers.activities.manage']],
+    canReplay: (params) => canReplayInteraction(params, 'activity_bridge'),
+  },
+  authorizeReplay: (params) => authorizeInteractionReplay(params, 'activity_bridge'),
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(activityCreateSchema, rawInput)
     const canonicalCreate = getRequiredHandler<
@@ -221,6 +227,11 @@ const createActivityCommand: CommandHandler<ActivityCreateInput, { activityId: s
 /** @deprecated Use interaction commands instead. Maintained as a compatibility bridge per SPEC-046b. */
 const updateActivityCommand: CommandHandler<ActivityUpdateInput, { activityId: string }> = {
   id: 'customers.activities.update',
+  replayAuthorization: {
+    features: [['customers.interactions.manage'], ['customers.activities.manage']],
+    canReplay: (params) => canReplayInteraction(params, 'activity_bridge'),
+  },
+  authorizeReplay: (params) => authorizeInteractionReplay(params, 'activity_bridge'),
   async prepare(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(activityUpdateSchema, rawInput)
     const canonicalUpdate = getRequiredHandler<
@@ -291,6 +302,11 @@ const updateActivityCommand: CommandHandler<ActivityUpdateInput, { activityId: s
 const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { activityId: string }> =
   {
     id: 'customers.activities.delete',
+    replayAuthorization: {
+      features: [['customers.interactions.manage'], ['customers.activities.manage']],
+      canReplay: (params) => canReplayInteraction(params, 'activity_bridge'),
+    },
+    authorizeReplay: (params) => authorizeInteractionReplay(params, 'activity_bridge'),
     async prepare(input, ctx) {
       const canonicalDelete = getRequiredHandler<
         { body?: Record<string, unknown>; query?: Record<string, unknown> },

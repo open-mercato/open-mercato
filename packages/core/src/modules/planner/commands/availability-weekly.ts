@@ -1,4 +1,10 @@
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
@@ -9,7 +15,8 @@ import {
   type PlannerAvailabilityWeeklyReplaceInput,
 } from '../data/validators'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { badRequest } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { assertAvailabilityWriteAccess } from '../api/access'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import {
   enforceCommandOptimisticLock,
@@ -103,7 +110,11 @@ async function loadWeeklySnapshots(
 }
 
 async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: AvailabilityRuleSnapshot): Promise<void> {
-  let record = await em.findOne(PlannerAvailabilityRule, { id: snapshot.id })
+  let record = await em.findOne(PlannerAvailabilityRule, {
+    id: snapshot.id,
+    tenantId: snapshot.tenantId,
+    organizationId: snapshot.organizationId,
+  })
   if (!record) {
     record = em.create(PlannerAvailabilityRule, {
       id: snapshot.id,
@@ -133,8 +144,147 @@ async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: 
   }
 }
 
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function extractStoredWeeklyRedoInput(
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): Record<string, unknown> | null {
+  const direct = asPlainRecord(input)
+  if (direct && !('undo' in direct)) return direct
+  const payload = asPlainRecord(logEntry.commandPayload)
+  if (payload && '__redoInput' in payload) {
+    return asPlainRecord(payload.__redoInput)
+  }
+  return null
+}
+
+async function authorizeWeeklyAvailabilityReplay(params: {
+  operation: CommandReplayOperation
+  input: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+}): Promise<void> {
+  const { operation, input, ctx, logEntry } = params
+  if (ctx.systemActor === true && !ctx.auth) return
+  const { translate } = await resolveTranslations()
+  if (!ctx.auth?.sub) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+
+  const payload = extractUndoPayload<WeeklyUndoPayload>(logEntry)
+  const before = Array.isArray(payload?.before)
+    ? payload.before
+    : Array.isArray(logEntry.snapshotBefore)
+      ? (logEntry.snapshotBefore as AvailabilityRuleSnapshot[])
+      : []
+  const after = Array.isArray(payload?.after)
+    ? payload.after
+    : Array.isArray(logEntry.snapshotAfter)
+      ? (logEntry.snapshotAfter as AvailabilityRuleSnapshot[])
+      : []
+  const redoInput = operation === 'redo' ? extractStoredWeeklyRedoInput(input, logEntry) : null
+  const allSnapshots = [...before, ...after]
+
+  const tenantIds = new Set<string>()
+  const organizationIds = new Set<string>()
+  for (const snapshot of allSnapshots) {
+    const tId = readNonEmptyString(snapshot.tenantId)
+    const oId = readNonEmptyString(snapshot.organizationId)
+    if (tId) tenantIds.add(tId)
+    if (oId) organizationIds.add(oId)
+  }
+  const inputTenantId = readNonEmptyString(redoInput?.tenantId)
+  const inputOrgId = readNonEmptyString(redoInput?.organizationId)
+  const logTenantId = readNonEmptyString(logEntry.tenantId)
+  const logOrgId = readNonEmptyString(logEntry.organizationId)
+  if (inputTenantId) tenantIds.add(inputTenantId)
+  if (inputOrgId) organizationIds.add(inputOrgId)
+  if (logTenantId) tenantIds.add(logTenantId)
+  if (logOrgId) organizationIds.add(logOrgId)
+
+  if (tenantIds.size === 0 || organizationIds.size === 0) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+  for (const tenantId of tenantIds) ensureTenantScope(ctx, tenantId)
+  for (const organizationId of organizationIds) ensureOrganizationScope(ctx, organizationId)
+
+  const defaultOrgId = Array.from(organizationIds)[0]
+  const subjects = new Map<string, { subjectType: string; subjectId: string; organizationId: string }>()
+  for (const snapshot of allSnapshots) {
+    const subjectType = readNonEmptyString(snapshot.subjectType)
+    const subjectId = readNonEmptyString(snapshot.subjectId)
+    if (!subjectType || !subjectId) continue
+    subjects.set(`${subjectType}:${subjectId}`, {
+      subjectType,
+      subjectId,
+      organizationId: readNonEmptyString(snapshot.organizationId) ?? defaultOrgId,
+    })
+  }
+  const inputSubjectType = readNonEmptyString(redoInput?.subjectType)
+  const inputSubjectId = readNonEmptyString(redoInput?.subjectId)
+  if (inputSubjectType && inputSubjectId) {
+    subjects.set(`${inputSubjectType}:${inputSubjectId}`, {
+      subjectType: inputSubjectType,
+      subjectId: inputSubjectId,
+      organizationId: inputOrgId ?? defaultOrgId,
+    })
+  }
+  if (subjects.size === 0) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+
+  const requiresUnavailability = allSnapshots.some((snapshot) => snapshot.kind === 'unavailability')
+  for (const subject of subjects.values()) {
+    await assertAvailabilityWriteAccess(
+      ctx,
+      {
+        subjectType: subject.subjectType,
+        subjectId: subject.subjectId,
+        requiresUnavailability,
+        organizationId: subject.organizationId,
+      },
+      translate,
+    )
+  }
+}
+
+async function canReplayWeeklyAvailability(params: {
+  operation: CommandReplayOperation
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em: unknown
+}): Promise<boolean> {
+  try {
+    await authorizeWeeklyAvailabilityReplay({
+      operation: params.operation,
+      input: undefined,
+      ctx: params.ctx,
+      logEntry: params.logEntry,
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
 const replaceWeeklyAvailabilityCommand: CommandHandler<PlannerAvailabilityWeeklyReplaceInput, { ok: true }> = {
   id: 'planner.availability.weekly.replace',
+  replayAuthorization: {
+    custom: true,
+    canReplay: canReplayWeeklyAvailability,
+  },
+  authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityWeeklyReplaceInput>) =>
+    authorizeWeeklyAvailabilityReplay(params),
   async prepare(input, ctx) {
     const parsed = plannerAvailabilityWeeklyReplaceSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -298,11 +448,21 @@ const replaceWeeklyAvailabilityCommand: CommandHandler<PlannerAvailabilityWeekly
     const before = payload?.before ?? []
     const after = payload?.after ?? []
     if (!before.length && !after.length) return
+    for (const snapshot of [...before, ...after]) {
+      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureOrganizationScope(ctx, snapshot.organizationId)
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (trx) => {
       if (after.length) {
         const ids = after.map((rule) => rule.id)
-        const records = await trx.find(PlannerAvailabilityRule, { id: { $in: ids } })
+        const tenantIds = Array.from(new Set(after.map((rule) => rule.tenantId)))
+        const organizationIds = Array.from(new Set(after.map((rule) => rule.organizationId)))
+        const records = await trx.find(PlannerAvailabilityRule, {
+          id: { $in: ids },
+          tenantId: { $in: tenantIds },
+          organizationId: { $in: organizationIds },
+        })
         records.forEach((record) => {
           record.deletedAt = new Date()
         })

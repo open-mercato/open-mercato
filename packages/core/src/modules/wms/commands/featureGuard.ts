@@ -1,4 +1,5 @@
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { enforceCommandReplayAuthorization } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
@@ -56,21 +57,40 @@ export function resolveInputFeatureScope(
   }
 }
 
-function extractReplayTargetScope(
+function readScopeFromRecord(value: unknown): { tenantId: string | null; organizationId: string | null } | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const tenantId = normalizeScopeId(record.tenantId)
+  const organizationId = normalizeScopeId(record.organizationId)
+  if (tenantId || organizationId) {
+    return { tenantId, organizationId }
+  }
+  return null
+}
+
+export function extractReplayTargetScope(
   logEntry: Parameters<typeof extractUndoPayload>[0],
 ): { tenantId?: string | null; organizationId?: string | null } {
   const payload = extractUndoPayload<Record<string, unknown>>(logEntry)
-  for (const candidate of [payload?.after, payload?.before]) {
-    if (!candidate || typeof candidate !== 'object') continue
-    const record = candidate as Record<string, unknown>
-    const tenantId = normalizeScopeId(record.tenantId)
-    const organizationId = normalizeScopeId(record.organizationId)
-    if (tenantId || organizationId) {
-      return { tenantId, organizationId }
-    }
+  const nestedAfter = payload?.after && typeof payload.after === 'object'
+    ? (payload.after as Record<string, unknown>).after
+    : undefined
+  const nestedBefore = payload?.before && typeof payload.before === 'object'
+    ? (payload.before as Record<string, unknown>).before
+    : undefined
+  const entry = logEntry && typeof logEntry === 'object' ? (logEntry as Record<string, unknown>) : null
+  for (const candidate of [
+    payload?.after,
+    nestedAfter,
+    payload?.before,
+    nestedBefore,
+    entry?.snapshotAfter,
+    entry?.snapshotBefore,
+  ]) {
+    const scope = readScopeFromRecord(candidate)
+    if (scope) return scope
   }
-  if (logEntry && typeof logEntry === 'object') {
-    const entry = logEntry as Record<string, unknown>
+  if (entry) {
     return {
       tenantId: normalizeScopeId(entry.tenantId),
       organizationId: normalizeScopeId(entry.organizationId),
@@ -158,6 +178,16 @@ export function withRequiredFeatures<TInput, TResult>(
 
   const guarded: CommandHandler<TInput, TResult> = {
     ...handler,
+    replayAuthorization: {
+      features: requirement,
+      resolveScope: ({ ctx, logEntry }) => {
+        const target = extractReplayTargetScope(logEntry)
+        return {
+          tenantId: target.tenantId ?? ctx.auth?.tenantId ?? null,
+          organizationId: target.organizationId ?? null,
+        }
+      },
+    },
     async execute(input, ctx) {
       await enforce(input, ctx)
       return handler.execute(input, ctx)
@@ -170,12 +200,31 @@ export function withRequiredFeatures<TInput, TResult>(
       return prepare.call(handler, input, ctx)
     }
   }
-  if (handler.undo && !handler.authorizeReplay) {
+  if ((handler.undo || handler.redo) && !handler.authorizeReplay) {
     guarded.authorizeReplay = async ({ operation, ctx, logEntry }) => {
-      if (operation !== 'undo') return
-      if (!ctx.auth) return
-      const replayScope = resolveInputFeatureScope(extractReplayTargetScope(logEntry), ctx)
-      await assertCommandFeatures(ctx, requirement, replayScope)
+      if (!ctx.auth && ctx.systemActor === true) return
+      const target = extractReplayTargetScope(logEntry)
+      if (ctx.auth) {
+        if (target.tenantId) ensureTenantScope(ctx, target.tenantId)
+        if (target.organizationId) ensureOrganizationScope(ctx, target.organizationId)
+      }
+      const em = ctx.transactionalEm ?? (() => {
+        try {
+          return ctx.container?.resolve?.('em')
+        } catch {
+          return undefined
+        }
+      })()
+      await enforceCommandReplayAuthorization({
+        handler: {
+          id: guarded.id,
+          replayAuthorization: guarded.replayAuthorization,
+        },
+        operation,
+        logEntry,
+        ctx,
+        em,
+      })
     }
   }
   return guarded

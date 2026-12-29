@@ -548,6 +548,13 @@ describe('sudo config commands through the command bus', () => {
       ctx,
       redoLogEntry: historicalLog,
       skipCacheInvalidation: true,
+    })).rejects.toMatchObject({ status: 403, message: 'Forbidden' })
+
+    await expect(new CommandBus().execute(commandId, {
+      input,
+      ctx: { ...ctx, auth: null, systemActor: true },
+      redoLogEntry: historicalLog,
+      skipCacheInvalidation: true,
     })).rejects.toThrow('[internal] Sudo configuration commands do not support replay')
 
     expect(logs.claimForRedo).not.toHaveBeenCalled()
