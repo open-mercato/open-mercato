@@ -580,11 +580,13 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
       ? 'encrypted'
       : 'plaintext'
     const isLongText = isLongTextSearchField(policy, field) || Boolean(params.multilineCustomFields?.has(lowerField))
+    const isHashOnlyField = isHashOnlySearchField(params.entityType, field)
     const enablePartials = !hasIdentifierSuffix(lowerField) && (isLongText ? longTextPartials : config.enablePartials)
     const seen = new Set<string>()
     let fieldTokenCount = 0
     for (const text of values) {
       if (collected.length >= recordLimit || fieldTokenCount >= fieldLimit) break
+      if (!isHashOnlyField && isSearchTokenUuid(text.trim())) continue
       const remainingLimit = Math.min(recordLimit - collected.length, fieldLimit - fieldTokenCount)
       const candidateLimit = fieldTokenCount + remainingLimit
       const tokenConfig = Number.isFinite(candidateLimit)
