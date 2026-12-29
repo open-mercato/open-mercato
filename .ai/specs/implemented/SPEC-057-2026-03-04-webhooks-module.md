@@ -1529,7 +1529,13 @@ Treat every outbound custom header value, including legacy values, as a secret. 
 
 TC-WEBHOOK-013 covers detail, update, editor round trips and destination changes. TC-WEBHOOK-017 covers organization-specific access.
 
+## Migration & Backward Compatibility for browser SSE event projection (#14673)
+
+`webhooks.delivery.succeeded`, `webhooks.delivery.failed`, and `webhooks.delivery.exhausted` now declare `clientPayloadFields: ['deliveryId', 'webhookId', 'organizationId', 'tenantId']`, and `webhooks.inbound.handler_failed` declares `clientPayloadFields: ['ingestionId', 'organizationId', 'tenantId']` in `packages/webhooks/src/modules/webhooks/events.ts`. Browser SSE frames delivered via `/api/events/stream` omit `eventType`, `errorMessage`, `responseStatus`, `durationMs`, `willRetry`, `sourceKey`, and `handlerId` so staff sessions lacking `webhooks.view` cannot observe webhook event types or error texts. The built-in webhook detail page (`/backend/webhooks/[id]`) reads only `webhookId` and keeps working unchanged; server-side subscribers (`failed-delivery-notification`) continue receiving the full server event payload unchanged. Event IDs, API routes, and database schema are unchanged. Because retaining unprojected browser payloads across a bridge release would keep the cross-permission disclosure exploitable, deprecation steps 1–3 are requested under the Emergency Security Exception in [the security exception record](../../../upgrade-notes/security-exceptions/2026-12-29-domain-and-webhook-browser-event-scoping.md) and [upgrade note](../../../upgrade-notes/unreleased/2026-12-29-domain-and-webhook-browser-event-scoping.md).
+
 ## 15. Changelog
+
+2026-12-29 — Project `webhooks.delivery.{succeeded,failed,exhausted}` and `webhooks.inbound.handler_failed` browser SSE payloads to scope and IDs via `clientPayloadFields` (#14673).
 
 2026-12-20 — Protect all outbound custom header values, including legacy headers (#13443).
 

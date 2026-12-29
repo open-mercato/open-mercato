@@ -1963,7 +1963,16 @@ None.
 9. Empty/loading/error states.
 10. Canonical URLs + email-domain awareness.
 
+## Migration & Backward Compatibility for browser SSE event projection (#14673)
+
+All seven `customer_accounts.domain_mapping.*` events (`created`, `verified`, `activated`, `dns_failed`, `tls_failed`, `deleted`, `replaced`) now declare `clientPayloadFields: ['id', 'organizationId', 'tenantId']` in `packages/core/src/modules/customer_accounts/events.ts`. Browser SSE frames delivered via `/api/events/stream` omit `hostname`, `replacedHostname`, `replacedDomainId`, `reason`, `detectedRecords`, `status`, and `retryCount` so staff sessions lacking `customer_accounts.domain.manage` cannot observe domain hostnames or DNS/TLS diagnostics. Server-side subscribers (`notifyDomainVerified`, `notifyDomainActivated`, `notifyDomainDnsFailed`, `notifyDomainTlsFailed`, cache invalidation) continue to receive the full server event payload unchanged. Event IDs, API routes, and database schema are unchanged. Because retaining unprojected browser payloads during a bridge release would keep the cross-permission disclosure exploitable, deprecation steps 1–3 are requested under the Emergency Security Exception in [the security exception record](../../../upgrade-notes/security-exceptions/2026-12-29-domain-and-webhook-browser-event-scoping.md) and [upgrade note](../../../upgrade-notes/unreleased/2026-12-29-domain-and-webhook-browser-event-scoping.md).
+
 ## Changelog
+
+### 2026-12-29 — Browser SSE payload projection for domain mapping events (#14673)
+
+- Added `clientPayloadFields: ['id', 'organizationId', 'tenantId']` to all seven `customer_accounts.domain_mapping.*` events so `/api/events/stream` delivers only scope and mapping IDs to staff browsers while keeping full server-side subscriber payloads intact.
+- Added unit tests (`domain-mapping-events-client-payload.test.ts`) and Playwright integration coverage (`TC-DOMAIN-14673-event-stream-projection.spec.ts`).
 
 ### 2026-11-21 — Enforce registered domain mutation guards (#9146)
 
