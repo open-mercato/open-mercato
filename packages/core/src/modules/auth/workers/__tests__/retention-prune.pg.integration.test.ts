@@ -22,7 +22,7 @@ import { setup as messagesSetup } from '../../../messages/setup'
 import messagesRetentionHandle, {
   handleMessagesRetentionPruneJob,
 } from '../../../messages/workers/retention-prune'
-import { PasswordReset, Role, Session, User, UserRole } from '../../data/entities'
+import { LoginToken, PasswordReset, Role, Session, User, UserRole } from '../../data/entities'
 import {
   AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR,
   AUTH_RETENTION_SCHEDULE_KEY,
@@ -217,7 +217,7 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
       dbName: 'auth_ret_pg_test',
       user: 'auth_ret_pg_test',
       password: 'auth_ret_pg_test',
-      entities: [Tenant, Organization, User, Role, UserRole, Session, PasswordReset, Message, MessageRecipient, MessageAccessToken],
+      entities: [Tenant, Organization, User, Role, UserRole, Session, PasswordReset, LoginToken, Message, MessageRecipient, MessageAccessToken],
       debug: false,
     })
     await orm.schema.create()
