@@ -14,6 +14,8 @@ jest.mock('../lib/identity/resolveEffectiveToolAcl', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (em: { findOne: (...args: unknown[]) => unknown }, entity: unknown, where: unknown) =>
     em.findOne(entity, where),
+  findWithDecryption: (em: { find: (...args: unknown[]) => unknown }, entity: unknown, where: unknown) =>
+    em.find(entity, where),
 }))
 import type { McpToolCallAuditEntry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-audit'
 import type {
@@ -174,7 +176,9 @@ function makeHarness(options: {
 }
 
 function makeGateway(harness: Harness) {
-  return createAgentExternalToolGateway({ resolve: jest.fn() } as never, harness.deps)
+  return createAgentExternalToolGateway({
+    resolve: jest.fn((name: string) => name === 'em' ? { find: async () => [] } : undefined),
+  } as never, harness.deps)
 }
 
 describe('agentExternalToolGateway', () => {

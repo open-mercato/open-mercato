@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { TimelineAmounts, visibleTimelineAmounts } from '../TimelineAmounts'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
@@ -109,5 +109,26 @@ describe('TimelineAmounts', () => {
     const openLine = screen.getByTestId('timeline-amounts').querySelector('[data-amount-line="open"]') as HTMLElement
     expect(openLine.className).toContain('flex-col')
     expect(openLine.querySelector('dt')?.className).toContain('truncate')
+  })
+
+  it('uses foreground contrast for amount labels on tinted headers and names the other-currencies popover', () => {
+    render(
+      <TimelineAmounts
+        amounts={[
+          { currency: 'EUR', open: 9000, weighted: 4000, won: 0 },
+          { currency: 'USD', open: 1000, weighted: 500, won: 0 },
+        ]}
+        showWon={false}
+        scopeLabel="Week 46"
+        highContrast
+      />,
+    )
+    const root = screen.getByTestId('timeline-amounts')
+    const dt = root.querySelector('[data-amount-line="open"] dt') as HTMLElement
+    expect(dt.className).toContain('text-foreground')
+    expect(dt.className).not.toContain('text-muted-foreground')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show totals in all currencies for Week 46' }))
+    expect(screen.getByRole('dialog', { name: 'Week 46' })).toBeInTheDocument()
   })
 })

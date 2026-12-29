@@ -1,5 +1,5 @@
 /**
- * Token-usage breakdown for a file-defined (OpenCode) agent's construction
+ * Token-usage breakdown for a file-defined agent's construction
  * elements. Estimated with the shared `o200k_base` tokenizer (see
  * `@open-mercato/shared/lib/ai/token-count`) — treat every number as an
  * estimate, not an exact model token count.
@@ -26,7 +26,7 @@ export type TokenizedFile = {
 }
 
 /**
- * A single raw definition file of a file-defined (OpenCode) agent, baked into
+ * A single raw definition file of a file-defined agent, baked into
  * `file-agents.generated.ts` at `yarn generate` time so the Files tab can read
  * the agent's source without any runtime filesystem access. `path` is relative
  * to the agent directory and ALWAYS `/`-separated on every platform (sub-agent

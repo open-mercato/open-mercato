@@ -260,7 +260,7 @@ export function TimelineLane({
               role="gridcell"
               className={`flex items-center border-l border-border px-2 py-2 text-xs ${
                 column.isCurrent ? 'bg-accent-indigo/5' : ''
-              } ${overdue ? 'font-semibold text-status-error-text' : 'text-muted-foreground'}`}
+              } ${overdue ? 'font-semibold text-status-error-text' : column.isCurrent ? 'text-foreground' : 'text-muted-foreground'}`}
             >
               {cell.total > 0
                 ? formatTimelineDealCount(t, locale, cell.total, cell.partial)

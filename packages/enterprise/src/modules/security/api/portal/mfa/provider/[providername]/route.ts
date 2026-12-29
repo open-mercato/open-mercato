@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { EnforcementAudience } from '../../../../../data/constants'
+import type { MfaEnforcementPolicy } from '../../../../../data/entities'
 import { portalMfaConfirmRequestSchema, portalMfaSetupRequestSchema } from '../../../../../data/validators'
 import type { MfaEnforcementService } from '../../../../../services/MfaEnforcementService'
-import { isMethodAllowedByPolicy } from '../../../../../services/PortalMfaGate'
+import { filterMethodsByPolicy, isMethodAllowedByPolicy } from '../../../../../services/PortalMfaGate'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../../openapi'
 import { securityApiError } from '../../../../i18n'
 import { mapMfaError, readJsonRecord, readString } from '../../../../mfa/_shared'
@@ -17,7 +18,7 @@ import {
 import {
   PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE,
   completePortalMfaSignIn,
-  loadPortalPendingChallenge,
+  loadPortalPendingEnrollment,
   mapPortalChallengeError,
   portalMfaChallengeGone,
   resolvePortalMfaEnrollmentContext,
@@ -48,6 +49,10 @@ const confirmResponseSchema = z.object({
   redirect: z.string().optional(),
 })
 
+const pendingErrorSchema = securityErrorSchema.extend({
+  ok: z.literal(false).optional(),
+})
+
 export const metadata = {
   POST: { requireAuth: false },
   PUT: { requireAuth: false },
@@ -61,16 +66,16 @@ type PortalPolicyScope = {
   organizationId: string | null
 }
 
-async function rejectMethodOutsidePortalPolicy(
+async function resolvePortalPolicyForProvider(
   context: PortalPolicyScope,
   providerType: string,
-): Promise<NextResponse | null> {
+): Promise<MfaEnforcementPolicy | null | NextResponse> {
   const policy = await context.mfaEnforcementService.resolveEffectivePolicy(
     context.tenantId,
     context.organizationId ?? undefined,
     EnforcementAudience.PORTAL,
   )
-  if (isMethodAllowedByPolicy(providerType, policy)) return null
+  if (isMethodAllowedByPolicy(providerType, policy)) return policy
   return securityApiError(403, PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE)
 }
 
@@ -97,15 +102,16 @@ export async function POST(req: Request, routeContext: ProviderRouteContext) {
 
   try {
     if (enrollment.mode === 'customer') {
-      const policyError = await rejectMethodOutsidePortalPolicy(enrollment.context, providerType)
-      if (policyError) return policyError
+      const policyOrError = await resolvePortalPolicyForProvider(enrollment.context, providerType)
+      if (policyOrError instanceof NextResponse) return policyOrError
       const reauthError = await enforcePortalReauth(enrollment.context, reauth, req)
       if (reauthError) return reauthError
     } else {
-      const challenge = await loadPortalPendingChallenge(enrollment.context)
-      if (challenge instanceof NextResponse) return challenge
-      const policyError = await rejectMethodOutsidePortalPolicy(enrollment.context, providerType)
-      if (policyError) return policyError
+      const pendingEnrollment = await loadPortalPendingEnrollment(enrollment.context)
+      if (pendingEnrollment instanceof NextResponse) return pendingEnrollment
+      if (!isMethodAllowedByPolicy(providerType, pendingEnrollment.policy)) {
+        return securityApiError(403, PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE)
+      }
     }
 
     const setup = await context.mfaService.setupMethod(context.principal, providerType, setupPayload, await buildPortalMfaRuntimeContext(context, req))
@@ -126,11 +132,25 @@ async function confirmForCustomer(
   setupId: string,
   payload: Record<string, unknown>,
 ): Promise<NextResponse> {
-  const policyError = await rejectMethodOutsidePortalPolicy(context, providerType)
-  if (policyError) return policyError
-  const existingMethods = await listPortalActiveMethods(context)
-  await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, await buildPortalMfaRuntimeContext(context, req))
-  if (existingMethods.length > 0) {
+  const policyOrError = await resolvePortalPolicyForProvider(context, providerType)
+  if (policyOrError instanceof NextResponse) return policyOrError
+  const runtimeContext = await buildPortalMfaRuntimeContext(context, req)
+  const locked = await context.mfaVerificationService.runWithEnrollmentConfirmationLock(
+    context.principal,
+    context.tenantId,
+    async () => {
+      const existingMethods = await listPortalActiveMethods(context)
+      const hadAllowedMethod = filterMethodsByPolicy(existingMethods, policyOrError).length > 0
+      await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
+      await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
+        tenantId: context.tenantId,
+        invalidatePendingSetups: !hadAllowedMethod,
+      })
+      return { firstMethod: existingMethods.length === 0 }
+    },
+    { mode: 'wait' },
+  )
+  if (!locked.acquired || !locked.value.firstMethod) {
     return NextResponse.json({ ok: true })
   }
 
@@ -146,25 +166,47 @@ async function confirmForPendingEnrollment(
   setupId: string,
   payload: Record<string, unknown>,
 ): Promise<NextResponse> {
-  const challenge = await loadPortalPendingChallenge(context)
-  if (challenge instanceof NextResponse) return challenge
-  const policyError = await rejectMethodOutsidePortalPolicy(context, providerType)
-  if (policyError) return policyError
+  const locked = await context.mfaVerificationService.runWithEnrollmentConfirmationLock(
+    context.principal,
+    context.tenantId,
+    async () => {
+      const pendingEnrollment = await loadPortalPendingEnrollment(context)
+      if (pendingEnrollment instanceof NextResponse) return pendingEnrollment
+      const { challenge, policy, existingMethods } = pendingEnrollment
+      if (!isMethodAllowedByPolicy(providerType, policy)) {
+        return securityApiError(403, PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE)
+      }
 
-  const existingMethods = await listPortalActiveMethods(context)
-  const firstMethod = existingMethods.length === 0
-  const runtimeContext = await buildPortalMfaRuntimeContext(context, req)
+      const firstMethod = existingMethods.length === 0
+      const runtimeContext = await buildPortalMfaRuntimeContext(context, req)
 
-  const claimed = await context.mfaVerificationService.markChallengeVerified(challenge.id, context.principal, providerType)
-  if (!claimed) return portalMfaChallengeGone()
+      const claimed = await context.mfaVerificationService.markChallengeVerified(challenge.id, context.principal, providerType)
+      if (!claimed) return portalMfaChallengeGone()
 
-  try {
-    await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
-  } catch (error) {
-    await context.mfaVerificationService.releaseChallengeClaim(challenge.id, context.principal)
-    throw error
-  }
+      try {
+        await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
+      } catch (error) {
+        try {
+          await context.mfaVerificationService.releaseChallengeClaim(challenge.id, context.principal)
+        } catch {
+          // Rethrowing rolls back the enclosing transaction, releasing the claim.
+        }
+        throw error
+      }
 
+      await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
+        tenantId: context.tenantId,
+        excludeChallengeId: challenge.id,
+        invalidatePendingSetups: true,
+      })
+
+      return { challenge, firstMethod }
+    },
+  )
+  if (!locked.acquired) return portalMfaChallengeGone()
+  if (locked.value instanceof NextResponse) return locked.value
+
+  const { challenge, firstMethod } = locked.value
   const needsRecoveryCodes = firstMethod
     || (await context.mfaService.countRemainingRecoveryCodes(context.principal, context.tenantId)) === 0
   const recoveryCodes = needsRecoveryCodes ? await context.mfaService.generateRecoveryCodes(context.principal) : null
@@ -220,7 +262,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 403, description: 'Cross-site request, missing feature, re-authentication required/failed, password required (`code: "password_required"`), or provider not allowed by the portal policy', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },
         { status: 409, description: 'Provider already configured', schema: securityErrorSchema },
-        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
+        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: pendingErrorSchema },
         { status: 429, description: 'Too many requests or failed re-authentication attempts', schema: securityErrorSchema },
       ],
     },
@@ -238,7 +280,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 401, description: 'Customer authentication or an enrolment-step pending sign-in required', schema: securityErrorSchema },
         { status: 403, description: 'Cross-site request, missing feature, or provider not allowed by the portal policy', schema: securityErrorSchema },
         { status: 404, description: 'Setup session not found or customer accounts module unavailable', schema: securityErrorSchema },
-        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
+        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: pendingErrorSchema },
         { status: 429, description: 'Too many requests', schema: securityErrorSchema },
       ],
     },

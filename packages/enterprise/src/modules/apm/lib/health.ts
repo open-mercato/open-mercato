@@ -5,6 +5,10 @@ import {
   createEmptyHistogram,
   mergeHistograms,
 } from './histogram'
+import {
+  evaluateOverviewRateLimitsSummary,
+  type ApmOverviewRateLimitsSummary,
+} from './rateLimitHealth'
 import type {
   ApmInstanceRole,
   ApmNormalizedSignalSummaryRow,
@@ -149,6 +153,7 @@ export type ApmOverviewResponse = {
     isolationViolation: boolean
     clusterIdentityUnverified: boolean
   }
+  rateLimits?: ApmOverviewRateLimitsSummary
 }
 
 const SLICE_COUNT = 24
@@ -702,6 +707,24 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
     degradedReasons.push('no_active_reporters')
   }
 
+  // 8b. Additive rate-limit summary (only fail-closed 503 and fail-open store degradation affect main SRE health)
+  let rateLimitsSummary: ApmOverviewRateLimitsSummary | undefined
+  if (raw.rateLimits && raw.rateLimits.schemaReady) {
+    const rlEval = evaluateOverviewRateLimitsSummary({
+      raw: raw.rateLimits,
+      config,
+      collectionEnabled,
+      hideTenants: hideTenantHealth,
+    })
+    rateLimitsSummary = rlEval.summary
+    if (rlEval.mainHealthCritical503) {
+      criticalReasons.push('rate_limit_store_fail_closed_503')
+    }
+    if (rlEval.mainHealthDegradedFailOpen) {
+      degradedReasons.push('rate_limit_store_degraded')
+    }
+  }
+
   let status: ApmHealthStatus
   let reasons: string[]
 
@@ -796,6 +819,7 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
       isolationViolation,
       clusterIdentityUnverified,
     },
+    ...(rateLimitsSummary ? { rateLimits: rateLimitsSummary } : {}),
   }
 }
 
@@ -843,6 +867,14 @@ export function enforceRuntimeTenantAttribution(
       hidden: true,
       items: [],
     },
+    ...(overview.rateLimits
+      ? {
+          rateLimits: {
+            ...overview.rateLimits,
+            patterns: overview.rateLimits.patterns.filter((p) => p !== 'tenant_concentrated'),
+          },
+        }
+      : {}),
   }
 }
 
@@ -915,6 +947,14 @@ export function enforceRuntimeCollectionState(
       isolationViolation: Boolean(overview.warnings?.isolationViolation),
       clusterIdentityUnverified: Boolean(overview.warnings?.clusterIdentityUnverified),
     },
+    ...(overview.rateLimits
+      ? {
+          rateLimits: {
+            ...overview.rateLimits,
+            level: 'paused',
+          },
+        }
+      : {}),
   }
 }
 

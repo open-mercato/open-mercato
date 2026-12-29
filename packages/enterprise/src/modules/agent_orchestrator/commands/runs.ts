@@ -45,8 +45,8 @@ const createAgentRunSchema = z.object({
    * shadow duplicate. Additive; ignored when an explicit `externalRunId` is set.
    */
   stampExternalRunIdFromId: z.boolean().optional(),
-  /** `eval` marks a replay so it never skews the agent's production metrics. */
-  source: z.enum(['runtime', 'eval']).optional(),
+  /** `eval` marks a replay and `draft` marks a Playground dry-run so neither skews production metrics. */
+  source: z.enum(['runtime', 'eval', 'draft']).optional(),
   /** Declared model id; stamped so the cockpit can show/filter runs by model. Null when the agent uses the tenant default. */
   model: z.string().min(1).max(100).nullable().optional(),
   /** Workflow process instance id this run belongs to (INVOKE_AGENT step); links the run to the process in traces. */

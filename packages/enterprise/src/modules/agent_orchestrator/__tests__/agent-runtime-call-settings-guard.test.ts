@@ -5,17 +5,16 @@ import type { AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import type { AgentRunCtx } from '../lib/runtime/persistence'
 
 const registeredEntries = new Map<string, AgentRegistryEntry>()
-const openCodeRun = jest.fn(async () => ({ kind: 'research', data: { via: 'opencode' } }))
+const externalStart = jest.fn(async () => ({
+  status: 'completed' as const,
+  output: { kind: 'research', data: { via: 'external' } },
+}))
 const nativeRun = jest.fn(async () => ({ kind: 'research', data: { via: 'native' } }))
 const enforceAgentInvocable = jest.fn(async () => undefined)
 
 jest.mock('../lib/sdk/defineAgent', () => ({
   ensureAgentsLoaded: jest.fn(async () => undefined),
   getAgentEntry: (id: string) => registeredEntries.get(id),
-}))
-
-jest.mock('../lib/runtime/openCodeAgentRunner', () => ({
-  OpenCodeAgentRunner: jest.fn().mockImplementation(() => ({ run: openCodeRun })),
 }))
 
 jest.mock('../lib/runtime/nativeAgentRunner', () => ({
@@ -37,8 +36,13 @@ jest.mock('../lib/runtime/admission', () => ({
 
 import { AgentRuntimeService } from '../lib/runtime/agentRuntime'
 import { AgentCallSettingsUnsupportedError, AgentInvokeDeniedError } from '../lib/runtime/errors'
+import { registerAgentRuntimeRunner } from '../lib/runtime/runnerRegistry'
 
-function entry(id: string, runtime: AgentRegistryEntry['runtime']): AgentRegistryEntry {
+function entry(
+  id: string,
+  runtime: AgentRegistryEntry['runtime'],
+  externalRunner?: string,
+): AgentRegistryEntry {
   return {
     id,
     moduleId: 'agent_orchestrator',
@@ -51,6 +55,7 @@ function entry(id: string, runtime: AgentRegistryEntry['runtime']): AgentRegistr
     description: id,
     instructions: 'BASE',
     runtime,
+    ...(externalRunner ? { externalRunner } : {}),
   }
 }
 
@@ -63,28 +68,33 @@ const ctx: AgentRunCtx = {
 function service() {
   return new AgentRuntimeService({
     container: { resolve: () => ({ fork: () => ({}) }) } as unknown as AwilixContainer,
-    commandBus: {} as never,
+    commandBus: {
+      execute: jest.fn(async () => ({ result: { runId: 'run-ext-1' } })),
+    } as never,
   })
 }
+
+let unregisterExternal: (() => void) | null = null
 
 beforeEach(() => {
   jest.clearAllMocks()
   registeredEntries.clear()
-  registeredEntries.set('test.file', entry('test.file', 'opencode'))
+  registeredEntries.set('test.external', entry('test.external', 'external', 'fake_guard_runner'))
   registeredEntries.set('test.native', entry('test.native', 'native'))
+  unregisterExternal = registerAgentRuntimeRunner({ key: 'fake_guard_runner', start: externalStart })
+})
+
+afterEach(() => {
+  unregisterExternal?.()
+  unregisterExternal = null
 })
 
 describe('AgentRuntimeService — per-call model settings', () => {
-  it('refuses callSettings for an OpenCode agent before the runner starts', async () => {
-    await expect(service().run('test.file', {}, { ...ctx, callSettings: { temperature: 0 } })).rejects.toBeInstanceOf(
-      AgentCallSettingsUnsupportedError,
-    )
-    expect(openCodeRun).not.toHaveBeenCalled()
-  })
-
-  it('runs an OpenCode agent normally when no callSettings are set', async () => {
-    await service().run('test.file', {}, { ...ctx, callSettings: {} })
-    expect(openCodeRun).toHaveBeenCalledTimes(1)
+  it('refuses callSettings for an external-runtime agent before the runner starts', async () => {
+    await expect(
+      service().run('test.external', {}, { ...ctx, callSettings: { temperature: 0 } }),
+    ).rejects.toBeInstanceOf(AgentCallSettingsUnsupportedError)
+    expect(externalStart).not.toHaveBeenCalled()
   })
 
   it('passes callSettings through to the native runner', async () => {
@@ -95,9 +105,9 @@ describe('AgentRuntimeService — per-call model settings', () => {
   })
 
   it('checks invoke access first, so a denied caller learns nothing about the runtime', async () => {
-    enforceAgentInvocable.mockRejectedValueOnce(new AgentInvokeDeniedError('test.file'))
-    await expect(service().run('test.file', {}, { ...ctx, callSettings: { temperature: 0 } })).rejects.toBeInstanceOf(
-      AgentInvokeDeniedError,
-    )
+    enforceAgentInvocable.mockRejectedValueOnce(new AgentInvokeDeniedError('test.external'))
+    await expect(
+      service().run('test.external', {}, { ...ctx, callSettings: { temperature: 0 } }),
+    ).rejects.toBeInstanceOf(AgentInvokeDeniedError)
   })
 })

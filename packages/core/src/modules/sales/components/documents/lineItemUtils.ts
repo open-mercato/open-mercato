@@ -19,17 +19,70 @@ import {
 } from '@open-mercato/shared/lib/decimal'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
 
-type TranslateWithFallback = (key: string, fallback?: string) => string
+type TranslateWithFallback = (
+  key: string,
+  fallback?: string,
+  params?: Record<string, string | number>,
+) => string
+
+export type TranslateLineItemServerErrorOptions = {
+  availableUnits?: ReadonlyArray<string | null | undefined>
+}
+
+const PREFERRED_SUGGESTED_UNIT_CODES = ['pc', 'kg', 'm', 'l', 'hour'] as const
+const MAX_SUGGESTED_UNIT_CODES = 6
+
+export function selectSuggestedUnitCodes(
+  availableUnits?: ReadonlyArray<string | null | undefined>,
+  limit = MAX_SUGGESTED_UNIT_CODES,
+): string[] {
+  if (!availableUnits?.length || limit <= 0) return []
+  const unique = new Map<string, string>()
+  for (const raw of availableUnits) {
+    if (typeof raw !== 'string') continue
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (!unique.has(key)) unique.set(key, trimmed)
+  }
+  if (!unique.size) return []
+  const selected: string[] = []
+  for (const preferred of PREFERRED_SUGGESTED_UNIT_CODES) {
+    const match = unique.get(preferred)
+    if (match) {
+      selected.push(match)
+      unique.delete(preferred)
+      if (selected.length >= limit) return selected
+    }
+  }
+  const remaining = Array.from(unique.values()).sort((left, right) => left.localeCompare(right))
+  for (const code of remaining) {
+    selected.push(code)
+    if (selected.length >= limit) break
+  }
+  return selected
+}
 
 export function translateLineItemServerError(
   message: string,
   t: TranslateWithFallback,
+  options?: TranslateLineItemServerErrorOptions,
 ): string {
+  if (message === "uom.unit_not_found") {
+    const suggestedUnits = selectSuggestedUnitCodes(options?.availableUnits)
+    if (suggestedUnits.length > 0) {
+      return t(
+        "sales.documents.items.errors.uom.unitNotFoundWithAvailable",
+        "The specified unit code is not recognized. Accepted units include: {{units}}.",
+        { units: suggestedUnits.join(", ") },
+      )
+    }
+    return t(
+      "sales.documents.items.errors.uom.unitNotFound",
+      "The specified unit code is not recognized. Use an accepted unit code (e.g. pc, kg, m, l, hour).",
+    )
+  }
   const translations: Record<string, { key: string; fallback: string }> = {
-    "uom.unit_not_found": {
-      key: "sales.documents.items.errors.uom.unitNotFound",
-      fallback: "The specified unit code was not found.",
-    },
     "uom.conversion_not_found": {
       key: "sales.documents.items.errors.uom.conversionNotFound",
       fallback: "No unit conversion found for this product.",

@@ -101,12 +101,13 @@ describe('agent_orchestrator encryption maps', () => {
       'agent_orchestrator:agent_process_definition',
       'agent_orchestrator:agent_process_run',
       'agent_orchestrator:agent_process',
+      'agent_orchestrator:agent_run_session',
     ]) {
       expect(byEntityId.has(retired)).toBe(false)
     }
   })
 
-  it('encrypts PII fields on agent_correction, agent_run_session, agent_run, and agent_tool_call', () => {
+  it('encrypts PII fields on agent_correction, agent_run, and agent_tool_call', () => {
     const byEntityId = new Map(defaultEncryptionMaps.map((map) => [map.entityId, map]))
     const fieldsOf = (entityId: string) =>
       (byEntityId.get(entityId)?.fields ?? []).map((field) =>
@@ -115,9 +116,6 @@ describe('agent_orchestrator encryption maps', () => {
 
     expect(fieldsOf('agent_orchestrator:agent_correction')).toEqual(
       expect.arrayContaining(['proposed_value', 'corrected_value', 'reason']),
-    )
-    expect(fieldsOf('agent_orchestrator:agent_run_session')).toEqual(
-      expect.arrayContaining(['outcome']),
     )
     expect(fieldsOf('agent_orchestrator:agent_run')).toEqual(
       expect.arrayContaining(['input', 'output', 'error_message']),
@@ -179,7 +177,7 @@ describe('agent_orchestrator encryption maps', () => {
       else process.env.TENANT_DATA_ENCRYPTION = originalToggle
     })
 
-    it('encrypts and decrypts agent_correction, agent_run_session, agent_run.error_message, and agent_tool_call.error_message', async () => {
+    it('encrypts and decrypts agent_correction, agent_run.error_message, and agent_tool_call.error_message', async () => {
       const service = buildService()
 
       const correction = {
@@ -206,23 +204,6 @@ describe('agent_orchestrator encryption maps', () => {
       expect(parseDecryptedFieldValue(decCorrection.proposed_value)).toEqual(correction.proposed_value)
       expect(parseDecryptedFieldValue(decCorrection.corrected_value)).toEqual(correction.corrected_value)
       expect(decCorrection.reason).toBe(correction.reason)
-
-      const session = { outcome: { kind: 'proposal', customer: 'Bob Smith', amount: 4200 } }
-      const encSession = await service.encryptEntityPayload(
-        'agent_orchestrator:agent_run_session',
-        session,
-        TENANT_ID,
-        ORG_ID,
-      )
-      expect(typeof encSession.outcome).toBe('string')
-      expect(String(encSession.outcome)).not.toContain('Bob Smith')
-      const decSession = await service.decryptEntityPayload(
-        'agent_orchestrator:agent_run_session',
-        encSession,
-        TENANT_ID,
-        ORG_ID,
-      )
-      expect(parseDecryptedFieldValue(decSession.outcome)).toEqual(session.outcome)
 
       const run = { error_message: 'Validation failed on IBAN PL61109010140000071219812874' }
       const encRun = await service.encryptEntityPayload('agent_orchestrator:agent_run', run, TENANT_ID, ORG_ID)
