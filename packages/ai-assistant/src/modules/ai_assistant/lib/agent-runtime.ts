@@ -1663,13 +1663,16 @@ export async function composeSystemPromptWithMeta(
   tenantId: string | null,
   organizationId: string | null,
   userId?: string | null,
+  options?: { skipPromptOverride?: boolean },
 ): Promise<ComposedSystemPromptWithMeta> {
-  const resolvedBase = await resolveSystemPromptWithOverrideMeta(
-    agent,
-    container,
-    tenantId,
-    organizationId,
-  )
+  const resolvedBase = options?.skipPromptOverride
+    ? { prompt: agent.systemPrompt, override: null }
+    : await resolveSystemPromptWithOverrideMeta(
+        agent,
+        container,
+        tenantId,
+        organizationId,
+      )
   const baseFromOverride = resolvedBase.prompt
   const unhydrated: ComposedSystemPromptWithMeta = {
     prompt: baseFromOverride,
@@ -1879,7 +1882,7 @@ function extractLoopOverrideFromRows(
  * tenant-wide model override (`AI-10`).
  */
 async function resolveRuntimeModelOverride(
-  agentId: string,
+  agentId: string | null,
   container: AwilixContainer | undefined,
   tenantId: string | null,
   organizationId: string | null,
@@ -1895,15 +1898,18 @@ async function resolveRuntimeModelOverride(
   try {
     const repo = new AiAgentRuntimeOverrideRepository(em)
     const hasGetExact = typeof (repo as { getExact?: unknown }).getExact === 'function'
-    const [agentRow, tenantRow] = hasGetExact
-      ? await Promise.all([
-          repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId }),
-          repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
-        ])
-      : [
-          await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId }),
-          null,
-        ]
+    const [agentRow, tenantRow] =
+      agentId === null
+        ? [null, await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null })]
+        : hasGetExact
+          ? await Promise.all([
+              repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId }),
+              repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
+            ])
+          : [
+              await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId }),
+              null,
+            ]
     if (!agentRow && !tenantRow) return null
     const providerId = agentRow?.providerId ?? tenantRow?.providerId ?? null
     const modelId = agentRow?.modelId ?? tenantRow?.modelId ?? null
@@ -1920,8 +1926,42 @@ async function resolveRuntimeModelOverride(
     }
   } catch (error) {
     logger.error('Runtime model override lookup failed; refusing to run without operator controls', { agentId, err: error })
-    reportAiAssistantError(error, 'ai_assistant.runtime_model_override_lookup_failed', { agentId })
+    reportAiAssistantError(error, 'ai_assistant.runtime_model_override_lookup_failed', { agentId: agentId ?? '(tenant-default)' })
     throw new AgentPolicyError('tenant_allowlist_unavailable', '[internal] Runtime policy unavailable.')
+  }
+}
+
+/**
+ * Precedence for per-call `agentDefinition` runs (e.g. UI-defined agents):
+ * - (a) both `defaultProvider` and `defaultModel` unset -> inherit tenant-wide
+ *   `providerId`, `modelId`, and `baseURL`.
+ * - (b) `defaultProvider` set with `defaultModel` unset -> omit tenant-wide
+ *   `providerId` and `modelId` (inheriting tenant-wide `baseURL` only when
+ *   `defaultProvider` matches the tenant-wide row's `providerId`) so
+ *   `model-factory` uses that provider's own default model.
+ * - (c) both set -> agent definition's `(defaultProvider, defaultModel)` pair
+ *   wins over tenant-wide defaults (inheriting tenant-wide `baseURL` only when
+ *   `defaultProvider` matches).
+ */
+function resolvePerCallTenantRuntimeOverride(
+  agentDefinition: AiAgentDefinition,
+  tenantWideOverride: HydratedRuntimeOverride | null,
+): HydratedRuntimeOverride | null {
+  if (!tenantWideOverride) return null
+  const defProvider = agentDefinition.defaultProvider?.trim() || null
+  const defModel = agentDefinition.defaultModel?.trim() || null
+  if (!defProvider && !defModel) {
+    return tenantWideOverride
+  }
+  const providerMatches =
+    Boolean(defProvider) &&
+    Boolean(tenantWideOverride.providerId) &&
+    tenantWideOverride.providerId!.trim().toLowerCase() === defProvider!.toLowerCase()
+  return {
+    providerId: null,
+    modelId: null,
+    baseURL: providerMatches ? tenantWideOverride.baseURL ?? null : null,
+    ...(tenantWideOverride.loop ? { loop: tenantWideOverride.loop } : {}),
   }
 }
 
@@ -1934,7 +1974,7 @@ async function resolveModerationOverrideValues(
   container: AwilixContainer | undefined,
   tenantId: string | null,
   organizationId: string | null,
-  agentId: string,
+  agentId: string | null,
 ): Promise<{ perAgentOverride: boolean | null; tenantWideOverride: boolean | null }> {
   const empty = { perAgentOverride: null, tenantWideOverride: null }
   if (!tenantId || !container) return empty
@@ -1949,7 +1989,7 @@ async function resolveModerationOverrideValues(
     const repo = new AiAgentRuntimeOverrideRepository(em)
     const hasGetExact = typeof (repo as { getExact?: unknown }).getExact === 'function'
     const [agentRow, tenantRow] = await Promise.all([
-      hasGetExact
+      agentId !== null && hasGetExact
         ? repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId })
         : Promise.resolve(null),
       repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
@@ -1960,7 +2000,7 @@ async function resolveModerationOverrideValues(
     }
   } catch (error) {
     logger.error('Moderation override lookup failed; failing safe with moderation enabled', { agentId, err: error })
-    reportAiAssistantError(error, 'ai_assistant.moderation_override_lookup_failed', { agentId })
+    reportAiAssistantError(error, 'ai_assistant.moderation_override_lookup_failed', { agentId: agentId ?? '(tenant-default)' })
     return { perAgentOverride: true, tenantWideOverride: true }
   }
 }
@@ -2043,6 +2083,7 @@ async function executeInputModerationGateForAgent(params: {
   }
   normalizedMessages: UIMessage[]
   attachmentContext: string | null
+  skipPerAgentOverride?: boolean
 }): Promise<void> {
   let moderationService: ModerationService | null = null
   try {
@@ -2056,7 +2097,7 @@ async function executeInputModerationGateForAgent(params: {
           params.container,
           params.authContext.tenantId,
           params.authContext.organizationId,
-          params.agent.id,
+          params.skipPerAgentOverride ? null : params.agent.id,
         )
       : { perAgentOverride: null, tenantWideOverride: null }
 
@@ -2694,6 +2735,19 @@ export interface RunAiAgentObjectOutputOverride<TSchema = ZodTypeAny> {
 export interface RunAiAgentObjectInput<TSchema = ZodTypeAny> {
   agentId: string
   /**
+   * Optional server-only ephemeral agent definition for trusted internal
+   * callers (e.g. org-scoped DB-backed UI agents executed via
+   * `NativeAgentRunner`). Never accept or deserialize from HTTP request bodies
+   * and never register into the process-global `agentsById` map.
+   *
+   * When provided:
+   * - Skips per-agent runtime overrides (`agentId` row) and all prompt overrides.
+   * - Reads only the tenant-wide default runtime override (`agentId: null`),
+   *   with the definition's own `defaultProvider`/`defaultModel` winning over it.
+   * - Continues enforcing `tenantAllowlistSnapshot`, `readOnly`, and tool ACLs.
+   */
+  agentDefinition?: AiAgentDefinition
+  /**
    * Accepts either a bare user prompt (wrapped as `[{ role: 'user', content }]`)
    * or a prebuilt `UIMessage[]` array — matches the source spec's
    * `RunAiAgentObjectInput` contract (§1149–1160).
@@ -2940,15 +2994,18 @@ function resolveStructuredOutput<TSchema>(
 export async function runAiAgentObject<TSchema = unknown>(
   input: RunAiAgentObjectInput<TSchema>,
 ): Promise<RunAiAgentObjectResult<TSchema>> {
-  const [mutationPolicyOverride, tenantRuntimeOverride, tenantAllowlistSnapshot] = await Promise.all([
-    resolveMutationPolicyOverride(
-      input.agentId,
-      input.container,
-      input.authContext.tenantId,
-      input.authContext.organizationId,
-    ),
+  const hasPerCallDefinition = Boolean(input.agentDefinition)
+  const [mutationPolicyOverride, rawTenantRuntimeOverride, tenantAllowlistSnapshot] = await Promise.all([
+    hasPerCallDefinition
+      ? Promise.resolve(null)
+      : resolveMutationPolicyOverride(
+          input.agentId,
+          input.container,
+          input.authContext.tenantId,
+          input.authContext.organizationId,
+        ),
     resolveRuntimeModelOverride(
-      input.agentId,
+      hasPerCallDefinition ? null : input.agentId,
       input.container,
       input.authContext.tenantId,
       input.authContext.organizationId,
@@ -2959,8 +3016,12 @@ export async function runAiAgentObject<TSchema = unknown>(
       input.authContext.organizationId,
     ),
   ])
+  const tenantRuntimeOverride = input.agentDefinition
+    ? resolvePerCallTenantRuntimeOverride(input.agentDefinition, rawTenantRuntimeOverride)
+    : rawTenantRuntimeOverride
   const { agent, tools, pendingActionIds, toolCallTimings } = await resolveAiAgentTools({
     agentId: input.agentId,
+    agentDefinition: input.agentDefinition,
     authContext: input.authContext,
     pageContext: input.pageContext,
     attachmentIds: input.attachmentIds,
@@ -2997,6 +3058,7 @@ export async function runAiAgentObject<TSchema = unknown>(
     input.authContext.tenantId,
     input.authContext.organizationId,
     input.authContext.userId,
+    hasPerCallDefinition ? { skipPromptOverride: true } : undefined,
   )
   // Untrusted attachment extracts are injected into delimited user message parts
   // (never into the privileged system prompt) to prevent prompt injection (`AI-11`).
@@ -3074,6 +3136,7 @@ export async function runAiAgentObject<TSchema = unknown>(
     resolvedModel: resolvedObjectModel,
     normalizedMessages,
     attachmentContext: attachmentUserContext,
+    skipPerAgentOverride: hasPerCallDefinition,
   })
 
   const hydratedMessages = attachAttachmentsToMessages(

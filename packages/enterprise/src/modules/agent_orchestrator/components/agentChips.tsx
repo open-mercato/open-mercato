@@ -20,7 +20,6 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
-  SquareCode,
   Stethoscope,
   Workflow,
   Zap,
@@ -51,7 +50,6 @@ export const AGENT_TYPE_ICON: Record<string, React.ComponentType<{ className?: s
 
 export const RUNTIME_ICON: Record<string, React.ComponentType<{ className?: string }>> = {
   native: Cpu,
-  opencode: SquareCode,
   external: Globe,
 }
 

@@ -64,6 +64,7 @@ import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMut
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { MessageCommandExecuteResult } from '../commands/shared'
 import {
   composeMessageRequestSchema as composeSchema,
@@ -592,13 +593,13 @@ export async function GET(req: Request) {
 
   const senderUserIds = Array.from(new Set(typedRows.map((row) => row.sender_user_id).filter(Boolean)))
   const senderUsers = senderUserIds.length > 0
-    ? await findWithDecryption(
+    ? (await findWithDecryption(
         em,
         User,
-        { id: { $in: senderUserIds } },
+        { id: { $in: senderUserIds }, tenantId: scope.tenantId },
         undefined,
         { tenantId: scope.tenantId, organizationId: scope.organizationId }
-      )
+      )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
     : []
 
   const senderMetaById = new Map<string, { name: string | null; email: string | null }>()
@@ -965,6 +966,9 @@ export async function POST(req: Request) {
     if (budgetResponse) return budgetResponse
     const policyResponse = getOutboundPolicyErrorResponse(error)
     if (policyResponse) return policyResponse
+    if (isCrudHttpError(error)) {
+      return Response.json(error.body, { status: error.status })
+    }
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return Response.json(interceptorRejection.body, { status: interceptorRejection.status })

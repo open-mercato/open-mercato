@@ -7,7 +7,7 @@ export const RUN_MANIFEST_VERSION = 1
 export const RUN_MANIFEST_MAX_CHARS = 4000
 export const RUN_MANIFEST_TOOL_ACL_DENIED_MAX = 25
 
-export type RunManifestRuntime = 'native' | 'opencode' | 'external'
+export type RunManifestRuntime = 'native' | 'external'
 export type RunManifestAgentSource = 'code' | 'file' | 'ui'
 export type RunManifestEntryPoint =
   | 'run_api'

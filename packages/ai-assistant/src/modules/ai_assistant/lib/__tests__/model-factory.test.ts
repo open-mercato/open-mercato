@@ -270,15 +270,6 @@ describe('createModelFactory', () => {
     expect(resolution.modelId).toBe('global-pinned-model')
   })
 
-  it('falls back to legacy OPENCODE_MODEL as env_default when OM_AI_MODEL is unset', () => {
-    const provider = makeProvider()
-    const env = { OPENCODE_MODEL: 'legacy-pinned-model' }
-    const factory = createModelFactory(fakeContainer, makeFactoryDeps(provider, env))
-    const resolution = factory.resolveModel({})
-    expect(resolution.source).toBe('env_default')
-    expect(resolution.modelId).toBe('legacy-pinned-model')
-  })
-
   it('lets OM_AI_<MODULE>_MODEL win over OM_AI_MODEL global env', () => {
     const provider = makeProvider()
     const env = {
@@ -305,22 +296,6 @@ describe('createModelFactory', () => {
     expect(resolveFirstConfiguredSpy).toHaveBeenCalledTimes(1)
     expect(resolveFirstConfiguredSpy).toHaveBeenCalledWith(
       expect.objectContaining({ order: ['openai'] }),
-    )
-  })
-
-  it('falls back to OPENCODE_PROVIDER when OM_AI_PROVIDER is unset', () => {
-    const provider = makeProvider({ id: 'anthropic' })
-    const resolveFirstConfiguredSpy = jest.fn(() => provider as unknown as ReturnType<
-      NonNullable<CreateModelFactoryDependencies['registry']>['resolveFirstConfigured']
-    >)
-    const env = { OPENCODE_PROVIDER: 'anthropic' }
-    const factory = createModelFactory(
-      fakeContainer,
-      makeFactoryDeps(provider, env, { resolveFirstConfiguredSpy }),
-    )
-    factory.resolveModel({})
-    expect(resolveFirstConfiguredSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ order: ['anthropic'] }),
     )
   })
 
