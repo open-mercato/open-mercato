@@ -59,6 +59,7 @@ Change AI model resolution precedence in `@open-mercato/ai-assistant` to follow 
 - **3.3** Run validation (scoped Jest tests, `@open-mercato/ai-assistant` typecheck/build, i18n checks).
 
 ## Progress
+PR: #14757
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -78,3 +79,4 @@ Change AI model resolution precedence in `@open-mercato/ai-assistant` to follow 
 - [x] 3.1 Update and expand model-factory unit and integration tests — adc67c5b367 (with allowlist fix a0b698da7dd)
 - [x] 3.2 Update and expand agent-runtime, settings, and agent-models route tests — 4c56eafed71
 - [x] 3.3 Run scoped validation checks for @open-mercato/ai-assistant and i18n — 4c56eafed71
+- [x] Post-review fix: normalize slash-qualified agent default provider in allowlist fallback — ca8283816c5
