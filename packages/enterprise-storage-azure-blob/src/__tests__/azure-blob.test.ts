@@ -1189,7 +1189,7 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
       })
       expect(settingsAllowlistedDriver.getContainer()).toBe('settings-approved-container')
 
-      // Invalid container in OM_STORAGE_AZURE_ALLOWED_CONTAINERS fails closed with invalid_settings
+      // Invalid container in OM_STORAGE_AZURE_ALLOWED_CONTAINERS or alias fails closed with invalid_settings
       expect(
         () =>
           new AzureBlobStorageDriver({
@@ -1199,6 +1199,21 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
             isSuperAdmin: false,
           }),
       ).toThrow(expect.objectContaining({ code: 'invalid_settings' }))
+
+      expect(
+        () =>
+          new AzureBlobStorageDriver({
+            settings: { container: 'attachments', accountName: 'testacct', accountKey: TEST_ACCOUNT_KEY },
+            config: { container: 'tenant-approved-container' },
+            env: { ...enterpriseEnv, [AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS]: '$web' },
+            isSuperAdmin: false,
+          }),
+      ).toThrow(
+        expect.objectContaining({
+          code: 'invalid_settings',
+          message: expect.stringContaining(AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS),
+        }),
+      )
 
       expect(
         azureBlobSettingsSchema.safeParse({

@@ -158,7 +158,7 @@ test.describe('TC-ATT-14665: Azure Blob partition container override restriction
         const uploadRes = await request.post('/api/attachments', {
           headers: { Authorization: `Bearer ${actor.token}`, ...actor.selectedOrgHeaders },
           multipart: {
-            entityId: 'attachments:attachment',
+            entityId: 'attachments:library',
             recordId: superAzureItem!.id,
             partitionCode: superAzureCode,
             file: {
@@ -168,7 +168,10 @@ test.describe('TC-ATT-14665: Azure Blob partition container override restriction
             },
           },
         })
-        expect([403, 500, 503]).toContain(uploadRes.status())
+        expect(uploadRes.status()).toBe(503)
+        const uploadBody = await readJsonSafe<{ code?: string; reason?: string }>(uploadRes)
+        expect(uploadBody?.code).toBe('ATTACHMENT_STORAGE_CONFIGURATION_INVALID')
+        expect(uploadBody?.reason).toBe('validator_rejected')
       }
     } finally {
       for (const item of createdPartitionIds.reverse()) {

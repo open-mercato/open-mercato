@@ -627,7 +627,10 @@ const credentialsEnvPrefixSchema = z
     'credentialsEnvPrefix must start with an uppercase letter and contain only A-Z, 0-9, and _',
   )
 
-function parseAllowedAzureBlobContainers(raw: string | undefined): string[] {
+function parseAllowedAzureBlobContainers(
+  raw: string | undefined,
+  envName: string = AZURE_BLOB_ALLOWED_CONTAINERS_ENV,
+): string[] {
   const containers: string[] = []
   const seen = new Set<string>()
   for (const trimmed of parseCommaSeparatedList(raw)) {
@@ -635,7 +638,7 @@ function parseAllowedAzureBlobContainers(raw: string | undefined): string[] {
     if (!parsed.success) {
       throw new StorageDriverError(
         'invalid_settings',
-        `Invalid container "${trimmed}" in ${AZURE_BLOB_ALLOWED_CONTAINERS_ENV}.`,
+        `Invalid container "${trimmed}" in ${envName}.`,
       )
     }
     if (!seen.has(parsed.data)) {
@@ -654,7 +657,7 @@ function readAzureBlobAllowedContainersFromEnv(
     AZURE_BLOB_ALLOWED_CONTAINERS_ENV,
     AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS,
   ]) {
-    for (const container of parseAllowedAzureBlobContainers(env[envName])) {
+    for (const container of parseAllowedAzureBlobContainers(env[envName], envName)) {
       merged.add(container)
     }
   }
