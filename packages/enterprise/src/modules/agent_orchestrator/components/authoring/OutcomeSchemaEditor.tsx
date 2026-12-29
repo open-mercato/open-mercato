@@ -143,7 +143,7 @@ export function OutcomeSchemaEditor({
       </Tabs>
 
       {validationErrors.length > 0 ? (
-        <Alert variant="destructive" data-testid="outcome-schema-errors">
+        <Alert status="error" data-testid="outcome-schema-errors">
           <AlertTitle>{t('agent_orchestrator.authoring.outcome.validationErrorTitle', 'Schema validation errors')}</AlertTitle>
           <AlertDescription>
             <ul className="list-disc pl-4 text-xs">

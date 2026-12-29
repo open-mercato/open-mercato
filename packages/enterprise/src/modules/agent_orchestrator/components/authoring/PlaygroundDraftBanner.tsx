@@ -22,7 +22,7 @@ export function PlaygroundDraftBanner({
 
   if (requestedAgentError) {
     return (
-      <Alert variant="destructive" data-testid="playground-agent-error">
+      <Alert status="error" data-testid="playground-agent-error">
         <AlertTitle>{t('agent_orchestrator.playground.draft.loadErrorTitle', 'Agent unavailable')}</AlertTitle>
         <AlertDescription className="space-y-3">
           <p>{requestedAgentError}</p>

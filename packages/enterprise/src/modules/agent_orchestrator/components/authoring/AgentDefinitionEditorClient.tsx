@@ -142,7 +142,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
 
       {editor.errorMessage ? (
         <div ref={editor.errorBannerRef} tabIndex={-1} data-testid="editor-error-banner">
-          <Alert variant="destructive">
+          <Alert status="error">
             <AlertTitle>{t('agent_orchestrator.authoring.errors.bannerTitle', 'Unable to save agent definition')}</AlertTitle>
             <AlertDescription>{editor.errorMessage}</AlertDescription>
           </Alert>
