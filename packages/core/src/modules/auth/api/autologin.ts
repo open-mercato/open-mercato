@@ -14,6 +14,7 @@ import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantE
 export const metadata = { requireAuth: false }
 
 const accessTokenMaxAgeSeconds = 60 * 60 * 8
+const TIMING_EQUALIZATION_TENANT_ID = '00000000-0000-0000-0000-000000000000'
 const logger = createLogger('auth').child({ component: 'autologin' })
 
 // Demo-only convenience: when OM_AUTOLOGIN_* credentials are configured, sign the
@@ -50,7 +51,9 @@ export async function GET(req: Request) {
 
   const proof = user ? capturePasswordSessionProof(user) : null
   const ok = await auth.verifyPassword(user, credentials.password)
-  const tenantActive = user ? await isStaffTenantActive(container.resolve('em'), user.tenantId) : false
+  const tenantLookupId = user?.tenantId ?? credentials.tenantId ?? TIMING_EQUALIZATION_TENANT_ID
+  const tenantLookupActive = await isStaffTenantActive(container.resolve('em'), tenantLookupId)
+  const tenantActive = user ? (user.tenantId == null ? true : tenantLookupActive) : false
   if (!user || !proof || !ok || !tenantActive) {
     // Misconfigured demo credentials — never loop; drop to the manual form.
     logger.warn('OM_AUTOLOGIN credentials did not resolve to a single valid user; falling back to login')
