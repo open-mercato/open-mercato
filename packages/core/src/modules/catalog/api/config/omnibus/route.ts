@@ -10,6 +10,7 @@ import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/aut
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
 import {
+  isSelectionRejectedByFeatureScope,
   resolveFeatureCheckContext,
   resolveFeatureScopedOrganizationIds,
   resolveOrganizationScopeForRequest,
@@ -70,20 +71,21 @@ async function resolveValidatedScope(
   auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
   req: Request,
 ): Promise<{ tenantId: string; organizationId: string | null; organizationScope: OrganizationScope }> {
+  const isGetRequest = req.method.toUpperCase() === 'GET'
   const rbacService = tryResolve<RbacService>(container, 'rbacService')
   let organizationScope: OrganizationScope
-  let delegatedOrganizationId: string | null | undefined
-  if (typeof rbacService?.resolveEffectiveOrganization === 'function') {
+  if (isGetRequest && typeof rbacService?.resolveEffectiveOrganization === 'function') {
     const featureContext = await resolveFeatureCheckContext({
       container,
       auth,
       request: req,
+      requiredFeatures: [OMNIBUS_CONFIG_READ_FEATURES[0]],
+      legacyFeatureSets: [[OMNIBUS_CONFIG_READ_FEATURES[1]]],
     })
     if (featureContext.outsideScope) {
       throw new CrudHttpError(403, { error: 'Forbidden' })
     }
     organizationScope = featureContext.scope
-    delegatedOrganizationId = featureContext.organizationId
   } else {
     organizationScope = await resolveOrganizationScopeForRequest({
       container,
@@ -95,9 +97,12 @@ async function resolveValidatedScope(
   if (hasEmptyAllowedScope) {
     throw new CrudHttpError(403, { error: 'Forbidden' })
   }
+  if (isSelectionRejectedByFeatureScope(organizationScope)) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
   if (organizationScope.selectionRejected) {
     const { translate } = await resolveTranslations()
-    const headers = req.method.toUpperCase() === 'GET'
+    const headers = isGetRequest
       ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
       : undefined
     throw new CrudHttpError(
@@ -121,9 +126,7 @@ async function resolveValidatedScope(
   }
   return {
     tenantId,
-    organizationId: delegatedOrganizationId !== undefined
-      ? delegatedOrganizationId
-      : deriveScopeOrganizationId(organizationScope),
+    organizationId: deriveScopeOrganizationId(organizationScope),
     organizationScope,
   }
 }

@@ -16,6 +16,7 @@ let guards: MutationGuard[] = []
 const resolveOrganizationScopeMock = jest.fn()
 const resolveFeatureScopedOrganizationIdsMock = jest.fn()
 const resolveFeatureCheckContextMock = jest.fn()
+const isSelectionRejectedByFeatureScopeMock = jest.fn(() => false)
 let emRegistered = false
 let resolveEffectiveOrganizationMock: jest.Mock | undefined
 const getValueMock = jest.fn(async () => storedValue)
@@ -64,6 +65,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) => isSelectionRejectedByFeatureScopeMock(...args),
   resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeMock(...args),
   resolveFeatureScopedOrganizationIds: (...args: unknown[]) => resolveFeatureScopedOrganizationIdsMock(...args),
   resolveFeatureCheckContext: (...args: unknown[]) => resolveFeatureCheckContextMock(...args),
@@ -116,6 +118,7 @@ describe('catalog omnibus config route', () => {
       tenantId,
     })
     resolveFeatureScopedOrganizationIdsMock.mockResolvedValue(null)
+    isSelectionRejectedByFeatureScopeMock.mockReturnValue(false)
   })
 
   it('declares view/manage features and exports openApi', () => {
@@ -608,7 +611,7 @@ describe('catalog omnibus config route', () => {
       expect(getValueMock).toHaveBeenCalledTimes(1)
     })
 
-    it('honors delegated resolveEffectiveOrganization outsideScope denial on GET', async () => {
+    it('honors delegated resolveEffectiveOrganization outsideScope denial on GET with omnibus read features', async () => {
       resolveEffectiveOrganizationMock = jest.fn()
       resolveFeatureCheckContextMock.mockResolvedValueOnce({
         organizationId: null,
@@ -619,8 +622,78 @@ describe('catalog omnibus config route', () => {
 
       const response = await GET(getRequest())
       expect(response.status).toBe(403)
-      expect(resolveFeatureCheckContextMock).toHaveBeenCalled()
+      expect(resolveFeatureCheckContextMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requiredFeatures: ['catalog.settings.view'],
+          legacyFeatureSets: [['catalog.settings.manage']],
+        }),
+      )
       expect(getValueMock).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 (not 422 cookie clear) when feature narrowing rejects a valid org selection on GET', async () => {
+      resolveEffectiveOrganizationMock = jest.fn()
+      const narrowedScope = {
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [organizationId],
+        tenantId,
+        selectionRejected: true,
+      }
+      resolveFeatureCheckContextMock.mockResolvedValueOnce({
+        organizationId: otherOrganizationId,
+        scope: narrowedScope,
+        allowedOrganizationIds: [organizationId],
+      })
+      isSelectionRejectedByFeatureScopeMock.mockReturnValueOnce(true)
+
+      const response = await GET(getRequest())
+      expect(response.status).toBe(403)
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(getValueMock).not.toHaveBeenCalled()
+    })
+
+    it('does not leak raw home auth.orgId when resolveEffectiveOrganization defers under multi-org GET or __all__ PATCH', async () => {
+      emRegistered = true
+      resolveEffectiveOrganizationMock = jest.fn()
+      storedValue = { enabled: false, lookbackDays: 45 }
+
+      // GET: resolveFeatureCheckContext falls back to organizationId = auth.orgId, while scope has selectedId: null.
+      // Route must derive null from scope and check live orgs via resolveFeatureScopedOrganizationIds.
+      resolveFeatureCheckContextMock.mockResolvedValueOnce({
+        organizationId,
+        scope: {
+          selectedId: null,
+          filterIds: [organizationId, otherOrganizationId],
+          allowedIds: [organizationId, otherOrganizationId],
+          tenantId,
+        },
+        allowedOrganizationIds: [organizationId, otherOrganizationId],
+      })
+      resolveFeatureScopedOrganizationIdsMock.mockResolvedValueOnce([otherOrganizationId])
+
+      const getRes = await GET(getRequest())
+      expect(getRes.status).toBe(200)
+      expect(resolveFeatureScopedOrganizationIdsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationIds: [organizationId, otherOrganizationId] }),
+      )
+      expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+
+      // PATCH: must use resolveOrganizationScopeForRequest (never resolveFeatureCheckContext) and pass null under __all__.
+      resolveFeatureCheckContextMock.mockClear()
+      const validate = jest.fn(async () => ({ ok: true }))
+      guards = [{ id: 'test.all', targetEntity: 'catalog.settings', operations: ['update'], validate }]
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId,
+      })
+
+      const patchRes = await PATCH(patchRequest({ lookbackDays: 55 }))
+      expect(patchRes.status).toBe(200)
+      expect(resolveFeatureCheckContextMock).not.toHaveBeenCalled()
+      expect(validate).toHaveBeenCalledWith(expect.objectContaining({ organizationId: null }))
     })
   })
 })
