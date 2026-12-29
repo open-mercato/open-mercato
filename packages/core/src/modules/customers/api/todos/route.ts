@@ -11,9 +11,12 @@ import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-merca
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
-import { isAllOrganizationsSelection } from '@open-mercato/shared/lib/scope/cookies'
 import {
-  getSelectedOrganizationFromRequest,
+  isAllOrganizationsSelection,
+  parseSelectedOrganizationCookie,
+  SELECTED_ORGANIZATION_COOKIE,
+} from '@open-mercato/shared/lib/scope/cookies'
+import {
   isSelectionRejectedByFeatureScope,
   type OrganizationScope,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -158,6 +161,17 @@ function collectTodoCustomValues(
 
 type TodoOrganizationScope = OrganizationScope | null | undefined
 
+function readRequestedOrganizationFromRequest(request: Request): string | null {
+  const cookieContainer = (request as { cookies?: { get?: (name: string) => { value: string } | undefined } }).cookies
+  if (cookieContainer && typeof cookieContainer.get === 'function') {
+    const val = cookieContainer.get(SELECTED_ORGANIZATION_COOKIE)?.value
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null
+  }
+  const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
+  const parsed = parseSelectedOrganizationCookie(cookieHeader)
+  return typeof parsed === 'string' && parsed.trim().length > 0 ? parsed.trim() : null
+}
+
 async function assertValidWriteOrganizationScope(
   request: Request,
   scope: TodoOrganizationScope,
@@ -166,10 +180,7 @@ async function assertValidWriteOrganizationScope(
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
-  const rawRequested = getSelectedOrganizationFromRequest(request)
-  const requestedOrganizationId = typeof rawRequested === 'string' && rawRequested.trim().length > 0
-    ? rawRequested.trim()
-    : null
+  const requestedOrganizationId = readRequestedOrganizationFromRequest(request)
   const requestedConcreteMismatch = Boolean(
     scope
     && requestedOrganizationId
@@ -177,7 +188,7 @@ async function assertValidWriteOrganizationScope(
     && requestedOrganizationId !== scope.selectedId,
   )
   if (scope?.selectionRejected || requestedConcreteMismatch) {
-    if (isSelectionRejectedByFeatureScope(scope)) {
+    if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
       throw forbidden()
     }
     const { translate } = await resolveTranslations()
