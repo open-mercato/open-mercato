@@ -11,7 +11,12 @@ import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-merca
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
-import { isSelectionRejectedByFeatureScope, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isAllOrganizationsSelection } from '@open-mercato/shared/lib/scope/cookies'
+import {
+  getSelectedOrganizationFromRequest,
+  isSelectionRejectedByFeatureScope,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -154,13 +159,24 @@ function collectTodoCustomValues(
 type TodoOrganizationScope = OrganizationScope | null | undefined
 
 async function assertValidWriteOrganizationScope(
+  request: Request,
   scope: TodoOrganizationScope,
   selectedOrganizationId: string | null,
 ): Promise<string | null> {
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
-  if (scope?.selectionRejected) {
+  const rawRequested = getSelectedOrganizationFromRequest(request)
+  const requestedOrganizationId = typeof rawRequested === 'string' && rawRequested.trim().length > 0
+    ? rawRequested.trim()
+    : null
+  const requestedConcreteMismatch = Boolean(
+    scope
+    && requestedOrganizationId
+    && !isAllOrganizationsSelection(requestedOrganizationId)
+    && requestedOrganizationId !== scope.selectedId,
+  )
+  if (scope?.selectionRejected || requestedConcreteMismatch) {
     if (isSelectionRejectedByFeatureScope(scope)) {
       throw forbidden()
     }
@@ -186,6 +202,7 @@ async function assertValidWriteOrganizationScope(
 }
 
 async function resolveTodoCreateOrganizationId(input: {
+  request: Request
   em: EntityManager
   container: { resolve: (name: string) => unknown }
   auth: { sub?: string | null; tenantId: string; isSuperAdmin?: boolean }
@@ -194,7 +211,11 @@ async function resolveTodoCreateOrganizationId(input: {
   organizationIds: readonly string[] | null
   entityId: string
 }): Promise<string> {
-  const validatedSelected = await assertValidWriteOrganizationScope(input.scope, input.selectedOrganizationId)
+  const validatedSelected = await assertValidWriteOrganizationScope(
+    input.request,
+    input.scope,
+    input.selectedOrganizationId,
+  )
   if (validatedSelected) return validatedSelected
 
   const isUnrestricted = isUnrestrictedOrganizationScope({
@@ -488,7 +509,9 @@ export async function GET(request: Request): Promise<Response> {
     )
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return withAdapterHeaders(NextResponse.json(err.body, { status: err.status }))
+      return withAdapterHeaders(
+        NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) }),
+      )
     }
     if (err instanceof z.ZodError) {
       return withAdapterHeaders(
@@ -513,6 +536,7 @@ export async function POST(request: Request): Promise<Response> {
     const commandBus = container.resolve('commandBus') as CommandBus
     let body = todoCreateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
     const targetOrganizationId = await resolveTodoCreateOrganizationId({
+      request,
       em,
       container,
       auth,
@@ -601,7 +625,9 @@ export async function POST(request: Request): Promise<Response> {
     )
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return withAdapterHeaders(NextResponse.json(err.body, { status: err.status }))
+      return withAdapterHeaders(
+        NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) }),
+      )
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -627,7 +653,7 @@ export async function PUT(request: Request): Promise<Response> {
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
     }
-    const validatedSelectedOrganizationId = await assertValidWriteOrganizationScope(scope, selectedOrganizationId)
+    const validatedSelectedOrganizationId = await assertValidWriteOrganizationScope(request, scope, selectedOrganizationId)
     const isUnrestricted = isUnrestrictedOrganizationScope({
       isSuperAdmin: auth.isSuperAdmin === true,
       allowedOrganizationIds: scope?.allowedIds,
@@ -714,7 +740,9 @@ export async function PUT(request: Request): Promise<Response> {
     )
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return withAdapterHeaders(NextResponse.json(err.body, { status: err.status }))
+      return withAdapterHeaders(
+        NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) }),
+      )
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -740,7 +768,7 @@ export async function DELETE(request: Request): Promise<Response> {
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
     }
-    const validatedSelectedOrganizationId = await assertValidWriteOrganizationScope(scope, selectedOrganizationId)
+    const validatedSelectedOrganizationId = await assertValidWriteOrganizationScope(request, scope, selectedOrganizationId)
     const isUnrestricted = isUnrestrictedOrganizationScope({
       isSuperAdmin: auth.isSuperAdmin === true,
       allowedOrganizationIds: scope?.allowedIds,
@@ -798,7 +826,9 @@ export async function DELETE(request: Request): Promise<Response> {
     )
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return withAdapterHeaders(NextResponse.json(err.body, { status: err.status }))
+      return withAdapterHeaders(
+        NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) }),
+      )
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

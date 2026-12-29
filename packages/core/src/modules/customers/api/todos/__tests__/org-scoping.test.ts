@@ -424,6 +424,46 @@ describe('todos POST/PUT/DELETE organization scoping', () => {
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
+  it('rejects POST, PUT, and DELETE with 422 when concrete om_selected_org cookie mismatches resolved scope.selectedId', async () => {
+    mockContext = buildContext({
+      organizationIds: [ORG_2],
+      selectedOrganizationId: ORG_2,
+      authOrgId: ORG_1,
+      allowedIds: [ORG_2],
+    })
+    const staleHeaders = {
+      'content-type': 'application/json',
+      cookie: `om_selected_org=${ORG_1}`,
+    }
+
+    const postRes = await POST(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'POST',
+        headers: staleHeaders,
+        body: JSON.stringify({ entityId: ENTITY_ID, title: 'Mismatched cookie' }),
+      }),
+    )
+    const putRes = await PUT(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'PUT',
+        headers: staleHeaders,
+        body: JSON.stringify({ id: TODO_ID, title: 'Mismatched cookie' }),
+      }),
+    )
+    const deleteRes = await DELETE(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'DELETE',
+        headers: staleHeaders,
+        body: JSON.stringify({ id: LINK_ID }),
+      }),
+    )
+
+    expect(postRes.status).toBe(422)
+    expect(putRes.status).toBe(422)
+    expect(deleteRes.status).toBe(422)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
   it('denies POST, PUT, and DELETE with 403 when selectedOrganizationId is outside allowedIds', async () => {
     mockContext = buildContext({
       organizationIds: [ORG_2],
