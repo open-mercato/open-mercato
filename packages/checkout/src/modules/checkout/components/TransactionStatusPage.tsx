@@ -148,16 +148,16 @@ export function TransactionStatusPage({
 
   const statusCopy = resolveStatusCopy(payload?.status ?? null, variant, payload?.link, t)
   const iconToneClassName = statusCopy.tone === 'success'
-    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+    ? 'border-status-success-border bg-status-success-bg text-status-success-text'
     : statusCopy.tone === 'error'
-      ? 'border-red-200 bg-red-50 text-red-700'
+      ? 'border-status-error-border bg-status-error-bg text-status-error-text'
       : statusCopy.tone === 'warning'
-        ? 'border-amber-200 bg-amber-50 text-amber-700'
+        ? 'border-status-warning-border bg-status-warning-bg text-status-warning-text'
         : 'border-border/70 bg-muted/30 text-foreground'
 
   return (
     <div className="mx-auto flex min-h-screen max-w-3xl items-center px-4 py-12">
-      <Card className="w-full rounded-xl border-white/70 bg-white/95 shadow-xl backdrop-blur">
+      <Card className="w-full rounded-xl border-border/70 bg-card/95 text-card-foreground shadow-xl backdrop-blur">
         <CardContent className="space-y-6 p-8 sm:p-10">
           <div className={cn(
             'mx-auto flex size-16 items-center justify-center rounded-full border',
@@ -169,7 +169,7 @@ export function TransactionStatusPage({
             />
           </div>
           <div className="space-y-3 text-center">
-            <h1 className="text-3xl font-semibold tracking-tight">{statusCopy.title}</h1>
+            <h1 className="text-3xl font-semibold tracking-tight text-card-foreground">{statusCopy.title}</h1>
             <p className="text-sm font-medium text-muted-foreground">
               {isChecking
                 ? t('checkout.statusPage.checking', 'Checking payment status...')
