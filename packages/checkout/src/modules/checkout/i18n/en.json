@@ -426,6 +426,7 @@
   "checkout.payPage.summary.amountDue": "Amount due",
   "checkout.payPage.summary.awaitingSelection": "Select an amount",
   "checkout.payPage.summary.checkoutLabel": "Checkout",
+  "checkout.payPage.summary.invalidAmount": "Invalid amount",
   "checkout.payPage.summary.liveState": "Live",
   "checkout.payPage.summary.previewState": "Preview",
   "checkout.payPage.summary.providerLabel": "Provider",

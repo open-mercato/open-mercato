@@ -1,10 +1,11 @@
 import {
   compareDecimals,
+  countDecimalPlaces,
   decimalToNumber,
-  decimalToString,
-  parseDecimal,
   resolveExactDecimal,
+  resolveIsoCurrencyDecimalPlaces,
 } from '@open-mercato/shared/lib/decimal'
+import { formatLocaleDecimalInput, parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
 
 /**
@@ -28,9 +29,18 @@ export type PayPageCustomAmountBounds = {
   customAmountMinExact?: string | null
   customAmountMax?: number | null
   customAmountMaxExact?: string | null
+  customAmountCurrencyCode?: string | null
+  customAmountCurrencyDecimalPlaces?: number | null
 }
 
-export type PayPageCustomAmountIssue = 'required' | 'min' | 'max'
+export type PayPageCustomAmountIssue = 'required' | 'min' | 'max' | 'precision'
+
+export type PayPageCustomAmountPrecisionError = {
+  amount: string
+  formattedAmount: string
+  currencyCode: string
+  decimalPlaces: number
+}
 
 const PLAIN_AMOUNT_DECIMAL_PLACES = 2
 
@@ -40,10 +50,20 @@ export function toPayPageAmount(legacy: unknown, exact: unknown): PayPageAmount 
   return { amount: decimalToNumber(amountExact), amountExact }
 }
 
-export function parsePayPageAmountInput(value: string): PayPageAmount {
-  const parsed = parseDecimal(value.trim())
-  if (!parsed) return { amount: null, amountExact: null }
-  return { amount: decimalToNumber(parsed), amountExact: decimalToString(parsed) }
+export function parsePayPageAmountInput(value: string, locale?: string): PayPageAmount {
+  const parsed = parseLocaleDecimal(value, locale)
+  if (parsed == null) return { amount: null, amountExact: null }
+  return { amount: decimalToNumber(parsed), amountExact: parsed }
+}
+
+export function formatPayPageAmountInput(
+  value: number | string | null | undefined,
+  locale?: string,
+  exact?: string | null,
+): string {
+  const resolved = resolveExactDecimal(exact, value)
+  if (resolved == null) return ''
+  return formatLocaleDecimalInput(resolved, locale)
 }
 
 /**
@@ -51,8 +71,8 @@ export function parsePayPageAmountInput(value: string): PayPageAmount {
  * exactly; a number keeps the current exact string only while it still stands
  * for the same value, so a widget changing the number is never overridden.
  */
-export function applyPayPageAmountValue(current: PayPageAmount, value: unknown): PayPageAmount {
-  if (typeof value === 'string') return parsePayPageAmountInput(value)
+export function applyPayPageAmountValue(current: PayPageAmount, value: unknown, locale?: string): PayPageAmount {
+  if (typeof value === 'string') return parsePayPageAmountInput(value, locale)
   if (typeof value !== 'number' || !Number.isFinite(value)) return { amount: null, amountExact: null }
   return { amount: value, amountExact: resolveExactDecimal(current.amountExact, value) }
 }
@@ -64,12 +84,56 @@ export function buildPayPageSubmitBody<TData extends PayPageSubmitBodyInput>(
   return { ...rest, amount: resolveExactDecimal(amountExact, amount) }
 }
 
+export function resolvePayPageCurrencyDecimalPlaces(
+  currencyCode: string | null | undefined,
+  configuredDecimalPlaces?: number | null,
+): number | null {
+  const isoDecimalPlaces = resolveIsoCurrencyDecimalPlaces(currencyCode)
+  const configured =
+    typeof configuredDecimalPlaces === 'number' && Number.isInteger(configuredDecimalPlaces) && configuredDecimalPlaces >= 0
+      ? configuredDecimalPlaces
+      : null
+  if (configured !== null && isoDecimalPlaces !== null) {
+    return Math.min(configured, isoDecimalPlaces)
+  }
+  return configured ?? isoDecimalPlaces
+}
+
+export function findPayPageCustomAmountPrecisionError(
+  value: PayPageAmount,
+  currencyCode: string | null | undefined,
+  locale?: string,
+  configuredDecimalPlaces?: number | null,
+): PayPageCustomAmountPrecisionError | null {
+  const submitted = resolveExactDecimal(value.amountExact, value.amount)
+  const normalizedCurrency = currencyCode?.trim().toUpperCase()
+  if (submitted == null || !normalizedCurrency) return null
+  const decimalPlaces = resolvePayPageCurrencyDecimalPlaces(normalizedCurrency, configuredDecimalPlaces)
+  if (decimalPlaces === null || countDecimalPlaces(submitted) <= decimalPlaces) return null
+  return {
+    amount: submitted,
+    formattedAmount: locale ? formatLocaleDecimalInput(submitted, locale) : submitted,
+    currencyCode: normalizedCurrency,
+    decimalPlaces,
+  }
+}
+
 export function validatePayPageCustomAmount(
   bounds: PayPageCustomAmountBounds,
   value: PayPageAmount,
 ): PayPageCustomAmountIssue | null {
   const submitted = resolveExactDecimal(value.amountExact, value.amount)
   if (submitted == null) return 'required'
+  if (
+    findPayPageCustomAmountPrecisionError(
+      value,
+      bounds.customAmountCurrencyCode,
+      undefined,
+      bounds.customAmountCurrencyDecimalPlaces,
+    ) != null
+  ) {
+    return 'precision'
+  }
   const minimum = resolveExactDecimal(bounds.customAmountMinExact, bounds.customAmountMin)
   const maximum = resolveExactDecimal(bounds.customAmountMaxExact, bounds.customAmountMax)
   if (maximum != null && compareDecimals(submitted, maximum) > 0) return 'max'

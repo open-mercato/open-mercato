@@ -1,5 +1,8 @@
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import deDictionary from '../../i18n/de.json'
 import enDictionary from '../../i18n/en.json'
+import esDictionary from '../../i18n/es.json'
+import koDictionary from '../../i18n/ko.json'
 import plDictionary from '../../i18n/pl.json'
 import {
   findCheckoutChargePrecisionError,
@@ -207,6 +210,40 @@ describe('findCheckoutChargePrecisionError', () => {
 
     await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '10.0051', currencyCode: 'USD' }))
       .resolves.toEqual({ error: 'Kwota 10.0051 ma więcej miejsc po przecinku, niż obsługuje waluta USD (2)' })
+  })
+
+  it.each([
+    {
+      locale: 'pl',
+      dictionary: plDictionary,
+      expected: 'Kwota 15,999 ma więcej miejsc po przecinku, niż obsługuje waluta PLN (2)',
+    },
+    {
+      locale: 'de',
+      dictionary: deDictionary,
+      expected: 'Der Betrag 15,999 hat mehr Nachkommastellen, als PLN unterstützt (2)',
+    },
+    {
+      locale: 'es',
+      dictionary: esDictionary,
+      expected: 'El importe 15,999 tiene más decimales de los que admite PLN (2)',
+    },
+    {
+      locale: 'en',
+      dictionary: enDictionary,
+      expected: 'Amount 15.999 has more decimal places than PLN supports (2)',
+    },
+    {
+      locale: 'ko',
+      dictionary: koDictionary,
+      expected: '금액 15.999의 소수 자릿수가 PLN에서 지원하는 자릿수(2)보다 많습니다',
+    },
+  ])('formats rejected amount using the active $locale decimal separator', async ({ locale, dictionary, expected }) => {
+    mockResolveTranslations.mockResolvedValue({ locale, translate: createFallbackTranslator(dictionary) })
+    const { container } = makeContainer()
+
+    await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '15.999', currencyCode: 'PLN' }))
+      .resolves.toEqual({ error: expected })
   })
 
   it('falls back to checkout English translations outside a request', async () => {

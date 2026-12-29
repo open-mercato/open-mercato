@@ -7,6 +7,7 @@ import {
   roundDecimal,
 } from '@open-mercato/shared/lib/decimal'
 import { findCurrencyAmountPrecisionError, resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
+import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import enDictionary from '@open-mercato/checkout/modules/checkout/i18n/en.json'
@@ -188,16 +189,25 @@ export async function findCheckoutChargePrecisionError(
   })
   if (!precisionError) return null
   let translate = createFallbackTranslator(enDictionary)
+  let locale: string | undefined
   try {
-    translate = (await resolveTranslations()).translate
+    const resolvedTranslations = await resolveTranslations()
+    translate = resolvedTranslations.translate
+    locale = resolvedTranslations.locale
   } catch {
     translate = createFallbackTranslator(enDictionary)
   }
+  const formattedAmount = locale
+    ? formatLocaleDecimalInput(precisionError.amount, locale)
+    : precisionError.amount
   return {
     error: translate(
       'checkout.errors.amountPrecisionExceeded',
       enDictionary['checkout.errors.amountPrecisionExceeded'],
-      precisionError,
+      {
+        ...precisionError,
+        amount: formattedAmount,
+      },
     ),
   }
 }

@@ -426,6 +426,7 @@
   "checkout.payPage.summary.amountDue": "청구 금액",
   "checkout.payPage.summary.awaitingSelection": "금액을 선택하세요",
   "checkout.payPage.summary.checkoutLabel": "체크아웃",
+  "checkout.payPage.summary.invalidAmount": "유효하지 않은 금액",
   "checkout.payPage.summary.liveState": "실시간",
   "checkout.payPage.summary.previewState": "미리보기",
   "checkout.payPage.summary.providerLabel": "제공업체",

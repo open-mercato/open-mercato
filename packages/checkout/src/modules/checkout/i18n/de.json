@@ -426,6 +426,7 @@
   "checkout.payPage.summary.amountDue": "Faelliger Betrag",
   "checkout.payPage.summary.awaitingSelection": "Betrag auswaehlen",
   "checkout.payPage.summary.checkoutLabel": "Checkout",
+  "checkout.payPage.summary.invalidAmount": "Ungültiger Betrag",
   "checkout.payPage.summary.liveState": "Live",
   "checkout.payPage.summary.previewState": "Vorschau",
   "checkout.payPage.summary.providerLabel": "Anbieter",

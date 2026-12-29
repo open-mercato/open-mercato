@@ -42,7 +42,9 @@ import { localizeStoredCheckoutCustomerFields } from '../lib/defaults'
 import {
   applyPayPageAmountValue,
   buildPayPageSubmitBody,
+  findPayPageCustomAmountPrecisionError,
   formatPayPageAmount,
+  formatPayPageAmountInput,
   parsePayPageAmountInput,
   toPayPageAmount,
   validatePayPageCustomAmount,
@@ -101,6 +103,7 @@ export type PayLinkPayload = {
   customAmountMax?: number | null
   customAmountMaxExact?: string | null
   customAmountCurrencyCode?: string | null
+  customAmountCurrencyDecimalPlaces?: number | null
   priceListItems?: PriceListItem[]
   collectCustomerDetails?: boolean
   customerFieldsSchema?: CustomerFieldDefinition[]
@@ -227,11 +230,13 @@ export type PayPagePricingProps = {
   payload: PayLinkPayload
   amount: number | null
   amountExact?: string | null
+  amountInput?: string
   selectedPriceItemId: string | null
   fieldErrors: FieldErrors
   inputsLocked: boolean
   formatAmount: (value: number | null | undefined, currencyCode?: string | null, exact?: string | null) => string
   onAmountChange: (value: string) => void
+  onAmountBlur?: () => void
   onPriceItemSelect: (item: PriceListItem) => void
   translateValidationMessage: (message: string | null | undefined, fieldPath?: string) => string
   themeTokens: PayPageThemeTokens
@@ -245,6 +250,7 @@ export type PayPageSummaryProps = {
   formatAmount: (value: number | null | undefined, currencyCode?: string | null, exact?: string | null) => string
   preview: boolean
   themeTokens: PayPageThemeTokens
+  amountInvalid?: boolean
 }
 
 export type PayPageLegalConsentProps = {
@@ -362,6 +368,7 @@ function setSubmitDataFieldValue(
   data: PayPageSubmitData,
   fieldPath: string,
   value: unknown,
+  locale?: string,
 ): PayPageSubmitData {
   if (fieldPath.startsWith('customerData.')) {
     const fieldKey = fieldPath.slice('customerData.'.length)
@@ -389,7 +396,7 @@ function setSubmitDataFieldValue(
   if (fieldPath === 'amount') {
     return {
       ...data,
-      ...applyPayPageAmountValue(data, value),
+      ...applyPayPageAmountValue(data, value, locale),
     }
   }
   if (fieldPath === 'selectedPriceItemId') {
@@ -404,10 +411,11 @@ function setSubmitDataFieldValue(
 function applySubmitDataSideEffects(
   data: PayPageSubmitData,
   sideEffects: Record<string, unknown> | undefined,
+  locale?: string,
 ): PayPageSubmitData {
   if (!sideEffects) return data
   return Object.entries(sideEffects).reduce(
-    (current, [fieldPath, value]) => setSubmitDataFieldValue(current, fieldPath, value),
+    (current, [fieldPath, value]) => setSubmitDataFieldValue(current, fieldPath, value, locale),
     data,
   )
 }
@@ -956,16 +964,22 @@ export function PayPagePricing({
   payload,
   amount,
   amountExact,
+  amountInput,
   selectedPriceItemId,
   fieldErrors,
   inputsLocked,
   formatAmount,
   onAmountChange,
+  onAmountBlur,
   onPriceItemSelect,
   translateValidationMessage,
   themeTokens,
 }: PayPagePricingProps) {
   const t = useT()
+  const locale = useLocale()
+  const customAmountId = 'checkout-custom-amount'
+  const customAmountErrorId = `${customAmountId}-error`
+  const displayedAmountInput = amountInput ?? formatPayPageAmountInput(amount, locale, amountExact)
 
   return (
     <section className="space-y-4">
@@ -991,13 +1005,20 @@ export function PayPagePricing({
 
       {payload.pricingMode === 'custom_amount' ? (
         <div className="space-y-2 rounded-xl border p-5" style={buildPanelStyle(themeTokens, 'default')}>
-          <label className="text-sm font-medium">{t('checkout.payPage.fields.customAmount', 'Amount')}</label>
+          <label htmlFor={customAmountId} className="text-sm font-medium">
+            {t('checkout.payPage.fields.customAmount', 'Amount')}
+          </label>
           <Input
+            id={customAmountId}
             className={READABLE_INPUT_CLASSNAME}
-            type="number"
-            value={amountExact ?? amount ?? ''}
+            type="text"
+            inputMode="decimal"
+            value={displayedAmountInput}
             disabled={inputsLocked}
             onChange={(event) => onAmountChange(event.target.value)}
+            onBlur={onAmountBlur}
+            aria-invalid={fieldErrors.amount ? true : undefined}
+            aria-describedby={fieldErrors.amount ? customAmountErrorId : undefined}
             placeholder={[
               payload.customAmountMin != null
                 ? formatAmount(payload.customAmountMin, payload.customAmountCurrencyCode, resolveExactDecimal(payload.customAmountMinExact, payload.customAmountMin))
@@ -1009,7 +1030,7 @@ export function PayPagePricing({
             style={buildReadableInputStyle(themeTokens, Boolean(fieldErrors.amount), inputsLocked)}
           />
           {fieldErrors.amount ? (
-            <p className="text-sm" style={buildValidationMessageStyle(themeTokens)}>
+            <p id={customAmountErrorId} className="text-sm" style={buildValidationMessageStyle(themeTokens)}>
               {translateValidationMessage(fieldErrors.amount, 'amount')}
             </p>
           ) : null}
@@ -1070,20 +1091,33 @@ export function PayPageSummary({
   formatAmount,
   preview,
   themeTokens,
+  amountInvalid,
 }: PayPageSummaryProps) {
   const t = useT()
-  const amountLabel = selectedAmount != null && currencyCode
-    ? formatAmount(selectedAmount, currencyCode, resolveExactDecimal(selectedAmountExact, selectedAmount))
-    : t('checkout.payPage.summary.awaitingSelection', 'Select an amount')
+  const hasPrecisionError = payload.pricingMode === 'custom_amount'
+    && findPayPageCustomAmountPrecisionError(
+      { amount: selectedAmount, amountExact: selectedAmountExact ?? null },
+      currencyCode ?? payload.customAmountCurrencyCode,
+      undefined,
+      payload.customAmountCurrencyDecimalPlaces,
+    ) != null
+  const isAmountInvalid = Boolean(amountInvalid || hasPrecisionError)
+  const amountLabel = isAmountInvalid
+    ? t('checkout.payPage.summary.invalidAmount', 'Invalid amount')
+    : selectedAmount != null && currencyCode
+      ? formatAmount(selectedAmount, currencyCode, resolveExactDecimal(selectedAmountExact, selectedAmount))
+      : t('checkout.payPage.summary.awaitingSelection', 'Select an amount')
 
   return (
     <section className="rounded-xl border p-5" style={buildPanelStyle(themeTokens, 'accent')}>
       <div className="flex items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="text-overline font-semibold uppercase tracking-widest text-current/70">
             {t('checkout.payPage.summary.amountDue', 'Amount due')}
           </div>
-          <div className="mt-2 text-4xl font-semibold">{amountLabel}</div>
+          <div className={isAmountInvalid ? 'mt-2 text-2xl font-semibold' : 'mt-2 text-4xl font-semibold'}>
+            {amountLabel}
+          </div>
         </div>
         <div
           className="rounded-full px-3 py-1 text-overline font-semibold uppercase tracking-widest"
@@ -1555,6 +1589,7 @@ function PayPageContent({
   const [acceptedLegalConsents, setAcceptedLegalConsents] = React.useState<Record<string, boolean>>({})
   const [amount, setAmount] = React.useState<number | null>(null)
   const [amountExact, setAmountExact] = React.useState<string | null>(null)
+  const [amountInput, setAmountInput] = React.useState('')
   const [selectedPriceItemId, setSelectedPriceItemId] = React.useState<string | null>(null)
   const [submissionError, setSubmissionError] = React.useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = React.useState<FieldErrors>({})
@@ -1612,6 +1647,16 @@ function PayPageContent({
     }
   }, [payload])
 
+  const previousLocaleRef = React.useRef(locale)
+  React.useEffect(() => {
+    if (previousLocaleRef.current === locale) return
+    previousLocaleRef.current = locale
+    if (payload?.pricingMode !== 'custom_amount') return
+    if (amountExact != null) {
+      setAmountInput(formatPayPageAmountInput(amount, locale, amountExact))
+    }
+  }, [amount, amountExact, locale, payload?.pricingMode])
+
   const formatAmount = React.useCallback(
     (value: number | null | undefined, currencyCode?: string | null, exact?: string | null) =>
       formatPayPageAmount(value, currencyCode, locale, exact),
@@ -1631,6 +1676,47 @@ function PayPageContent({
     ?? payload?.fixedPriceCurrencyCode
     ?? payload?.customAmountCurrencyCode
     ?? null
+  const customAmountPrecisionError = React.useMemo(() => {
+    if (payload?.pricingMode !== 'custom_amount') return null
+    return findPayPageCustomAmountPrecisionError(
+      { amount: effectiveAmount ?? null, amountExact: effectiveAmountExact ?? null },
+      payload.customAmountCurrencyCode,
+      locale,
+      payload.customAmountCurrencyDecimalPlaces,
+    )
+  }, [
+    effectiveAmount,
+    effectiveAmountExact,
+    locale,
+    payload?.customAmountCurrencyCode,
+    payload?.customAmountCurrencyDecimalPlaces,
+    payload?.pricingMode,
+  ])
+  const customAmountPrecisionMessage = React.useMemo(() => {
+    if (!customAmountPrecisionError) return null
+    return t(
+      'checkout.errors.amountPrecisionExceeded',
+      'Amount {amount} has more decimal places than {currencyCode} supports ({decimalPlaces})',
+      {
+        amount: customAmountPrecisionError.formattedAmount,
+        currencyCode: customAmountPrecisionError.currencyCode,
+        decimalPlaces: customAmountPrecisionError.decimalPlaces,
+      },
+    )
+  }, [customAmountPrecisionError, t])
+  const hasCustomAmountPrecisionError = customAmountPrecisionError != null
+  const effectiveFieldErrors = React.useMemo<FieldErrors>(() => {
+    if (customAmountPrecisionMessage) {
+      if (fieldErrors.amount) return fieldErrors
+      return { ...fieldErrors, amount: 'checkout.errors.amountPrecisionExceeded' }
+    }
+    if (fieldErrors.amount === 'checkout.errors.amountPrecisionExceeded') {
+      const next = { ...fieldErrors }
+      delete next.amount
+      return next
+    }
+    return fieldErrors
+  }, [customAmountPrecisionMessage, fieldErrors])
   const inputsLocked = isSubmitting || paymentSession != null
   const publicCustomFields = payload?.publicCustomFields ?? []
   const submitData = React.useMemo<PayPageSubmitData>(() => ({
@@ -1677,8 +1763,11 @@ function PayPageContent({
     if (trimmed === 'checkout.payPage.validation.documentRequired') {
       return t(trimmed, 'Accept {field} to continue.', { field: resolveFieldLabel(fieldPath ?? '') })
     }
+    if (trimmed === 'checkout.errors.amountPrecisionExceeded' && customAmountPrecisionMessage) {
+      return customAmountPrecisionMessage
+    }
     return t(trimmed, trimmed)
-  }, [resolveFieldLabel, t])
+  }, [customAmountPrecisionMessage, resolveFieldLabel, t])
 
   const clearFieldError = React.useCallback((fieldPath: string) => {
     setFieldErrors((current) => {
@@ -1689,13 +1778,20 @@ function PayPageContent({
     })
   }, [])
 
-  const applySubmitDataToState = React.useCallback((nextData: PayPageSubmitData) => {
-    setCustomerData(nextData.customerData)
-    setAcceptedLegalConsents(nextData.acceptedLegalConsents)
-    setAmount(nextData.amount)
-    setAmountExact(nextData.amountExact ?? null)
-    setSelectedPriceItemId(nextData.selectedPriceItemId)
-  }, [])
+  const applySubmitDataToState = React.useCallback(
+    (nextData: PayPageSubmitData, options?: { syncAmountInput?: boolean }) => {
+      submitDataRef.current = nextData
+      setCustomerData(nextData.customerData)
+      setAcceptedLegalConsents(nextData.acceptedLegalConsents)
+      setAmount(nextData.amount)
+      setAmountExact(nextData.amountExact ?? null)
+      if (options?.syncAmountInput) {
+        setAmountInput(formatPayPageAmountInput(nextData.amount, locale, nextData.amountExact))
+      }
+      setSelectedPriceItemId(nextData.selectedPriceItemId)
+    },
+    [locale],
+  )
 
   const validateBeforeSubmit = React.useCallback((): FieldErrors => {
     if (!payload) return {}
@@ -1714,7 +1810,11 @@ function PayPageContent({
         amountExact: effectiveAmountExact ?? null,
       })
       if (amountIssue === 'required') {
-        nextErrors.amount = 'checkout.payPage.validation.amountRequired'
+        nextErrors.amount = amountInput.trim().length > 0
+          ? 'checkout.validation.common.invalidNumber'
+          : 'checkout.payPage.validation.amountRequired'
+      } else if (amountIssue === 'precision') {
+        nextErrors.amount = 'checkout.errors.amountPrecisionExceeded'
       } else if (amountIssue === 'min') {
         nextErrors.amount = t(
           'checkout.payPage.validation.amountMin',
@@ -1744,6 +1844,7 @@ function PayPageContent({
     return nextErrors
   }, [
     acceptedLegalConsents,
+    amountInput,
     customerData,
     effectiveAmount,
     effectiveAmountExact,
@@ -1771,7 +1872,7 @@ function PayPageContent({
       themeMode: themeTokens.mode,
       themeTokens,
       preview: isPreview,
-      selectedAmount: effectiveAmount ?? null,
+      selectedAmount: hasCustomAmountPrecisionError ? null : (effectiveAmount ?? null),
       currencyCode: effectiveCurrencyCode,
       pricingMode: payload.pricingMode,
       customerSchema: localizedCustomerFieldsSchema,
@@ -1783,7 +1884,7 @@ function PayPageContent({
       paymentSession,
       paymentProviderKey: paymentSession?.providerKey ?? payload.gatewayProviderKey ?? null,
       paymentRendererKey: paymentSession?.type === 'embedded' ? paymentSession.rendererKey : null,
-      fieldErrors,
+      fieldErrors: effectiveFieldErrors,
       submissionError,
       inputsLocked,
       isSubmitting,
@@ -1796,12 +1897,13 @@ function PayPageContent({
     customerData,
     effectiveAmount,
     effectiveCurrencyCode,
+    effectiveFieldErrors,
+    hasCustomAmountPrecisionError,
     isPreview,
     isSubmitting,
     inputsLocked,
     payload,
     localizedCustomerFieldsSchema,
-    fieldErrors,
     paymentSession,
     paymentView,
     submissionError,
@@ -1867,16 +1969,19 @@ function PayPageContent({
             originalData: submitDataRef.current,
           },
         )
-        const adjustedData = applySubmitDataSideEffects(
-          setSubmitDataFieldValue(
-            nextData,
-            fieldPath,
-            result.fieldChange?.value !== undefined ? result.fieldChange.value : value,
-          ),
-          result.fieldChange?.sideEffects,
-        )
-        if (adjustedData !== nextData) {
-          applySubmitDataToState(adjustedData)
+        if (result.fieldChange?.value !== undefined || result.fieldChange?.sideEffects) {
+          const baseData = result.fieldChange?.value !== undefined
+            ? setSubmitDataFieldValue(nextData, fieldPath, result.fieldChange.value, locale)
+            : nextData
+          const adjustedData = applySubmitDataSideEffects(
+            baseData,
+            result.fieldChange?.sideEffects,
+            locale,
+          )
+          if (adjustedData !== nextData) {
+            const amountChanged = adjustedData.amount !== nextData.amount || adjustedData.amountExact !== nextData.amountExact
+            applySubmitDataToState(adjustedData, { syncAmountInput: amountChanged })
+          }
         }
         const nextMessage = result.fieldChange?.messages?.find((message) => message.severity === 'error')?.text
         if (nextMessage) {
@@ -1886,7 +1991,7 @@ function PayPageContent({
         logger.error('Error in onFieldChange', { err: error })
       }
     })()
-  }, [applySubmitDataToState, triggerPayPageFormEvent])
+  }, [applySubmitDataToState, locale, triggerPayPageFormEvent])
 
   const updateCustomerField = React.useCallback((fieldKey: string, value: unknown) => {
     const fieldPath = `customerData.${fieldKey}`
@@ -1966,9 +2071,11 @@ function PayPageContent({
             injectionContextRef.current,
           )
           if (transformed.data) {
+            const amountChanged = transformed.data.amount !== nextSubmitData.amount
+              || transformed.data.amountExact !== nextSubmitData.amountExact
             nextSubmitData = transformed.data
             if (transformed.applyToForm) {
-              applySubmitDataToState(nextSubmitData)
+              applySubmitDataToState(nextSubmitData, { syncAmountInput: amountChanged })
             }
           }
         } catch (error) {
@@ -2262,17 +2369,24 @@ function PayPageContent({
           payload={payload}
           amount={amount}
           amountExact={amountExact}
+          amountInput={amountInput}
           selectedPriceItemId={selectedPriceItemId}
-          fieldErrors={fieldErrors}
+          fieldErrors={effectiveFieldErrors}
           inputsLocked={inputsLocked}
           formatAmount={formatAmount}
           onAmountChange={(value) => {
-            const nextAmount = parsePayPageAmountInput(value)
+            setAmountInput(value)
+            const nextAmount = parsePayPageAmountInput(value, locale)
             const nextData = { ...submitDataRef.current, ...nextAmount }
             applySubmitDataToState(nextData)
             clearFieldError('amount')
             setSubmissionError(null)
             dispatchFieldChange('amount', nextAmount.amount, nextData)
+          }}
+          onAmountBlur={() => {
+            if (amountExact != null) {
+              setAmountInput(formatPayPageAmountInput(amount, locale, amountExact))
+            }
           }}
           onPriceItemSelect={(item) => {
             const nextData = {
@@ -2295,12 +2409,13 @@ function PayPageContent({
       <div data-component-handle={SUMMARY_HANDLE}>
         <SummaryComponent
           payload={payload}
-          selectedAmount={effectiveAmount}
-          selectedAmountExact={effectiveAmountExact}
+          selectedAmount={hasCustomAmountPrecisionError ? null : effectiveAmount}
+          selectedAmountExact={hasCustomAmountPrecisionError ? null : effectiveAmountExact}
           currencyCode={effectiveCurrencyCode}
           formatAmount={formatAmount}
           preview={isPreview}
           themeTokens={themeTokens}
+          amountInvalid={hasCustomAmountPrecisionError}
         />
       </div>
       <InjectionSpot spotId={extensionPoints.hosts.summaryAfter.spotId} context={injectionContext} />
