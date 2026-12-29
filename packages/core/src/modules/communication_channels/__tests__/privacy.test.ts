@@ -1,3 +1,4 @@
+import { hashForLookup, legacyHashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { validatePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
 import {
   CommunicationChannel,
@@ -6,7 +7,7 @@ import {
   MessageChannelLink,
   MessageReaction,
 } from '../data/entities'
-import { createCommunicationChannelsPrivacyHandler } from '../lib/privacy'
+import { createCommunicationChannelsPrivacyHandler, findExternalMessagesByLookup } from '../lib/privacy'
 import { createCredentialsService } from '../../integrations/lib/credentials-service'
 import { IntegrationCredentials } from '../../integrations/data/entities'
 import privacy from '../privacy'
@@ -179,6 +180,7 @@ describe('communication_channels privacy', () => {
       externalMessageId: 'ext-msg-1',
       direction: 'inbound',
       senderIdentifier: 'jan@example.com',
+      senderIdentifierHash: 'v2:seeded-hash',
       senderDisplayName: 'Jan Kowalski',
     })
     const linkIn = Object.assign(new MessageChannelLink(), {
@@ -243,9 +245,159 @@ describe('communication_channels privacy', () => {
     expect(conv.subject).toBeNull()
     expect(conv.contactPersonId).toBeNull()
     expect(extMsg.senderIdentifier).toBeNull()
+    expect(extMsg.senderIdentifierHash).toBeNull()
     expect(extMsg.senderDisplayName).toBeNull()
     expect(linkIn.channelPayload).toBeNull()
     expect(linkIn.channelMetadata).toBeNull()
     expect(linkOut.channelPayload).toEqual({ text: 'staff reply' })
+  })
+
+  it('matches external_messages via lookupHashCandidates (current, old pepper, legacy) with decrypted verification and paged null-hash fallback', async () => {
+    const prevPepper = process.env.LOOKUP_HASH_PEPPER
+    const prevOldPepper = process.env.LOOKUP_HASH_OLD_PEPPER
+    const prevKey = process.env.TENANT_DATA_ENCRYPTION_KEY
+    const prevFallback = process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    try {
+      delete process.env.TENANT_DATA_ENCRYPTION_KEY
+      delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+      process.env.LOOKUP_HASH_PEPPER = 'old-pepper-v1'
+      const oldPepperHash = hashForLookup('jan@example.com')
+      process.env.LOOKUP_HASH_PEPPER = 'current-pepper-v2'
+      process.env.LOOKUP_HASH_OLD_PEPPER = 'old-pepper-v1'
+      const currentPepperHash = hashForLookup('jan@example.com')
+      const legacyHash = legacyHashForLookup('jan@example.com')
+
+      const expectedCandidates = lookupHashCandidates('jan@example.com')
+      expect(expectedCandidates).toEqual([currentPepperHash, oldPepperHash, legacyHash])
+
+      const msgCurrent = Object.assign(new ExternalMessage(), {
+        id: '00000000-0000-4000-8000-000000000001',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        senderIdentifier: ' Jan@Example.com ',
+        senderIdentifierHash: currentPepperHash,
+      })
+      const msgOldPepper = Object.assign(new ExternalMessage(), {
+        id: '00000000-0000-4000-8000-000000000002',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        senderIdentifier: 'jan@example.com',
+        senderIdentifierHash: oldPepperHash,
+      })
+      const msgLegacy = Object.assign(new ExternalMessage(), {
+        id: '00000000-0000-4000-8000-000000000003',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        senderIdentifier: 'JAN@EXAMPLE.COM',
+        senderIdentifierHash: legacyHash,
+      })
+      // Simulated hash collision: hash matches candidate, decrypted sender does NOT match
+      const msgCollision = Object.assign(new ExternalMessage(), {
+        id: '00000000-0000-4000-8000-000000000004',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        senderIdentifier: 'other@example.com',
+        senderIdentifierHash: currentPepperHash,
+      })
+
+      // 501 null-hash rows across two pages so fallback exercises keyset pagination
+      const nullHashRows: ExternalMessage[] = Array.from({ length: 501 }, (_, idx) =>
+        Object.assign(new ExternalMessage(), {
+          id: `10000000-0000-4000-8000-${String(idx).padStart(12, '0')}`,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          senderIdentifier: idx === 500 ? 'jan@example.com' : `unrelated-${idx}@example.com`,
+          senderIdentifierHash: null,
+        }),
+      )
+
+      const indexedRows = [msgCurrent, msgOldPepper, msgLegacy, msgCollision]
+      const em = {
+        find: jest.fn(async (_entity: unknown, where: Record<string, unknown>, opts?: { limit?: number }) => {
+          const afterId = (where.id as { $gt?: string } | undefined)?.$gt
+          const limit = opts?.limit ?? 500
+          const hashFilter = where.senderIdentifierHash
+          if (hashFilter && typeof hashFilter === 'object' && '$in' in hashFilter) {
+            const set = new Set((hashFilter as { $in: string[] }).$in)
+            return indexedRows
+              .filter((row) => row.senderIdentifierHash != null && set.has(row.senderIdentifierHash))
+              .filter((row) => !afterId || row.id > afterId)
+              .slice(0, limit)
+          }
+          if (hashFilter === null) {
+            return nullHashRows
+              .filter((row) => !afterId || row.id > afterId)
+              .slice(0, limit)
+          }
+          return []
+        }),
+      }
+
+      const { messages, stats } = await findExternalMessagesByLookup(
+        em as never,
+        { tenantId: TENANT_ID, organizationId: ORG_ID },
+        { emails: ['jan@example.com'], phones: [] },
+      )
+
+      expect(messages.map((m) => m.id)).toEqual([
+        msgCurrent.id,
+        msgOldPepper.id,
+        msgLegacy.id,
+        nullHashRows[500].id,
+      ])
+      expect(stats).toEqual({
+        hashScanned: 4,
+        hashMatched: 3,
+        fallbackScanned: 501,
+        fallbackMatched: 1,
+        incomplete: false,
+      })
+      // 1 indexed query + 2 fallback pages (500 + 1)
+      expect(em.find).toHaveBeenCalledTimes(3)
+    } finally {
+      if (prevPepper === undefined) delete process.env.LOOKUP_HASH_PEPPER
+      else process.env.LOOKUP_HASH_PEPPER = prevPepper
+      if (prevOldPepper === undefined) delete process.env.LOOKUP_HASH_OLD_PEPPER
+      else process.env.LOOKUP_HASH_OLD_PEPPER = prevOldPepper
+      if (prevKey === undefined) delete process.env.TENANT_DATA_ENCRYPTION_KEY
+      else process.env.TENANT_DATA_ENCRYPTION_KEY = prevKey
+      if (prevFallback === undefined) delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+      else process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = prevFallback
+    }
+  })
+
+  it('scans hashed rows during phone lookups so formatted phone variants are never missed', async () => {
+    const formattedPhoneMsg = Object.assign(new ExternalMessage(), {
+      id: '20000000-0000-4000-8000-000000000001',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      senderIdentifier: '+48 123-456-789',
+      senderIdentifierHash: 'v2:different-format-hash',
+    })
+    const em = {
+      find: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+        if (where.senderIdentifierHash && typeof where.senderIdentifierHash === 'object') {
+          return []
+        }
+        // Fallback for phone lookups must NOT filter `senderIdentifierHash: null`
+        expect(where).not.toHaveProperty('senderIdentifierHash')
+        return [formattedPhoneMsg]
+      }),
+    }
+
+    const { messages, stats } = await findExternalMessagesByLookup(
+      em as never,
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      { emails: [], phones: ['+48123456789'] },
+    )
+
+    expect(messages.map((m) => m.id)).toEqual([formattedPhoneMsg.id])
+    expect(stats).toEqual({
+      hashScanned: 0,
+      hashMatched: 0,
+      fallbackScanned: 1,
+      fallbackMatched: 1,
+      incomplete: false,
+    })
   })
 })
