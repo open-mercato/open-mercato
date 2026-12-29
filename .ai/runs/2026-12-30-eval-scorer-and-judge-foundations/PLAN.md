@@ -17,7 +17,7 @@
 | 1 | 1.2 | Add list_recall and input_quote_match scorers plus custom scorer registry API | dispatch | done | c4b8367499f |
 | 1 | 1.3 | Add nullable min_pass_score column, migration, and backend suite threshold gating | dispatch | done | 038e772d501 |
 | 1 | 1.4 | Expose minPassScore in eval run UI, types, and all locale files | dispatch | done | 945b29caffe |
-| 1 | 1.5 | Fix wildcard assertion shadow toggle and file eval-set case name resolution | dispatch | todo | — |
+| 1 | 1.5 | Fix wildcard assertion shadow toggle and file eval-set case name resolution | dispatch | done | 2f84f17da8f |
 | 2 | 2.1 | Add optional fenced run.input context to LLM judge rubric and runner | dispatch | todo | — |
 | 2 | 2.2 | Wire LLM judge case gating, baseline regressions, and opt-in CI/CLI gate | dispatch | todo | — |
 | 2 | 2.3 | Capture LLM judge token, cost, and span telemetry with eval run UI display | dispatch | todo | — |

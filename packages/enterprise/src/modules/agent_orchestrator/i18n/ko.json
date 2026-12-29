@@ -687,6 +687,7 @@
   "agent_orchestrator.evalAssertions.flash.error": "작업에 실패했습니다.",
   "agent_orchestrator.evalAssertions.flash.saved": "검증 조건을 저장했습니다.",
   "agent_orchestrator.evalAssertions.flash.toggleError": "검증 조건을 업데이트할 수 없습니다",
+  "agent_orchestrator.evalAssertions.flash.wildcardGateProtected": "전역 게이트 검증 조건은 단일 에이전트에서 비활성화할 수 없습니다.",
   "agent_orchestrator.evalAssertions.form.allAgents": "모든 에이전트",
   "agent_orchestrator.evalAssertions.form.appliesTo": "적용 대상 (에이전트 id 또는 *)",
   "agent_orchestrator.evalAssertions.form.createTitle": "새 평가 검증 조건",
