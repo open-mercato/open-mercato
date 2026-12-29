@@ -355,11 +355,18 @@ test.describe('TC-AGENT-ATT-001 Tier 1: shared-instance ungated auth, error matr
       await withClient(async (client) => {
         await client.query(
           `insert into attachments
-            (id, entity_id, record_id, partition_code, storage_path, file_name, mime_type,
+            (id, entity_id, record_id, partition_code, storage_path, url, file_name, mime_type,
              file_size, tenant_id, organization_id, created_at)
-           values ($1, 'attachments:library', $2, $3, 'cross-org.txt', 'cross-org.txt', 'text/plain',
-                   10, $4, $5, now())`,
-          [otherOrgAttachmentId, randomUUID(), partitionCode, scope.tenantId, otherOrgId],
+           values ($1, 'attachments:library', $2, $3, 'cross-org.txt', $4, 'cross-org.txt', 'text/plain',
+                   10, $5, $6, now())`,
+          [
+            otherOrgAttachmentId,
+            randomUUID(),
+            partitionCode,
+            `/api/attachments/file/${otherOrgAttachmentId}`,
+            scope.tenantId,
+            otherOrgId,
+          ],
         )
       })
       uploadedIds.push(otherOrgAttachmentId)
@@ -693,6 +700,10 @@ test.describe('TC-AGENT-ATT-001 Tier 2: isolated-instance /agent-api, strict sto
         await client.query(
           `update attachment_partitions set storage_driver = 'integration-unregistered' where id = $1`,
           [partitionId],
+        )
+        await client.query(
+          `update attachments set storage_driver = 'integration-unregistered' where id = $1`,
+          [png.id],
         )
       })
 
