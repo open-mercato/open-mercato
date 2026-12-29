@@ -31,7 +31,7 @@ Database migration `Migration20261229140000_communication_channels_encryption` a
    yarn mercato communication_channels fill-lookup-hashes --dry-run
    yarn mercato communication_channels fill-lookup-hashes
    ```
-   Optional scope flags: `--tenant-id <uuid>` and `--organization-id <uuid>`.
+   Optional scope flags: `--tenant <uuid>` and `--org <uuid>` (aliases: `--tenantId`, `--tenant_id`, `--organization`, `--organizationId`, `--organization_id`).
 
 ### Notes for custom code and queries
 

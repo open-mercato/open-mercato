@@ -76,7 +76,7 @@ function fixture(
           const rowOrg = row.organizationId === undefined ? organizationId : row.organizationId
           return rowTenant === reqTenant && rowOrg === reqOrg && !row.hash && row.id > cursor
         })
-        .sort((a, b) => a.id.localeCompare(b.id))
+        .sort((left, right) => left.id.localeCompare(right.id))
         .slice(0, limit)
       return { command: 'SELECT', rowCount: selected.length, rows: selected }
     }
@@ -328,27 +328,42 @@ describe('communication_channels fill-lookup-hashes CLI', () => {
     expect(cmd?.help).toBe(FILL_LOOKUP_HASHES_USAGE)
   })
 
-  it('parses canonical flags, aliases, and dry-run variants', () => {
+  it('parses canonical flags, aliases recognized by runDatabaseCliCommand, case-insensitive duplicates, and dry-run variants', () => {
     expect(parseFillLookupHashesArgs([])).toEqual({ tenantId: undefined, organizationId: undefined, dryRun: false })
     expect(
-      parseFillLookupHashesArgs(['--tenant-id', tenantId, '--organization-id', organizationId, '--dry-run']),
+      parseFillLookupHashesArgs(['--tenant', tenantId, '--org', organizationId, '--dry-run']),
     ).toEqual({ tenantId, organizationId, dryRun: true })
     expect(
-      parseFillLookupHashesArgs(['--tenant', tenantId, '--org', organizationId, '--dry-run=false']),
+      parseFillLookupHashesArgs(['--tenantId', tenantId.toUpperCase(), '--tenant', tenantId, '--organization', organizationId, '--dry-run=false']),
     ).toEqual({ tenantId, organizationId, dryRun: false })
+    expect(
+      parseFillLookupHashesArgs([`--tenant_id=${tenantId}`, `--organization_id=${organizationId}`, '--dry-run', 'true']),
+    ).toEqual({ tenantId, organizationId, dryRun: true })
   })
 
-  it('rejects unknown flags, positional arguments, invalid UUIDs, conflicting aliases, and invalid dry-run values', () => {
+  it('rejects unknown flags, unsupported --tenant-id/--organization-id flags, positional args, empty dry-run, invalid UUIDs, and conflicting duplicates', () => {
     expect(() => parseFillLookupHashesArgs(['unexpected-positional'])).toThrow(/Usage:/)
     expect(() => parseFillLookupHashesArgs(['--dry-run', 'true', 'stray'])).toThrow(/Usage:/)
-    expect(() => parseFillLookupHashesArgs(['--unknown', '1'])).toThrow(/Usage:/)
-    expect(() => parseFillLookupHashesArgs(['--tenant-id', 'not-a-uuid'])).toThrow(/Usage:/)
-    expect(() => parseFillLookupHashesArgs(['--tenant', tenantId, '--tenant-id', tenantWithoutOrgId])).toThrow(
-      /Conflicting values/,
-    )
-    expect(() => parseFillLookupHashesArgs(['--org', organizationId, '--organization-id', otherOrganizationId])).toThrow(
-      /Conflicting values/,
-    )
+    expect(() => parseFillLookupHashesArgs(['--dry-run', ''])).toThrow(/Invalid value for --dry-run/)
+    expect(() => parseFillLookupHashesArgs(['--dry-run='])).toThrow(/Invalid value for --dry-run/)
     expect(() => parseFillLookupHashesArgs(['--dry-run=maybe'])).toThrow(/Invalid value for --dry-run/)
+    expect(() => parseFillLookupHashesArgs(['--dry-run', '--dry-run=false'])).toThrow(/Conflicting values/)
+    expect(() => parseFillLookupHashesArgs(['--unknown', '1'])).toThrow(/Usage:/)
+    expect(() => parseFillLookupHashesArgs(['--tenant-id', tenantId])).toThrow(/Usage:/)
+    expect(() => parseFillLookupHashesArgs(['--organization-id', organizationId])).toThrow(/Usage:/)
+    expect(() => parseFillLookupHashesArgs(['--tenant', 'not-a-uuid'])).toThrow(/Usage:/)
+    expect(() => parseFillLookupHashesArgs(['--tenant'])).toThrow(/Usage:/)
+    expect(() => parseFillLookupHashesArgs(['--tenant', tenantId, '--tenant', tenantWithoutOrgId])).toThrow(
+      /Conflicting values/,
+    )
+    expect(() => parseFillLookupHashesArgs(['--tenant', tenantId, '--tenantId', tenantWithoutOrgId])).toThrow(
+      /Conflicting values/,
+    )
+    expect(() => parseFillLookupHashesArgs(['--org', organizationId, '--org', otherOrganizationId])).toThrow(
+      /Conflicting values/,
+    )
+    expect(() => parseFillLookupHashesArgs(['--org', organizationId, '--organizationId', otherOrganizationId])).toThrow(
+      /Conflicting values/,
+    )
   })
 })

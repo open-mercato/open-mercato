@@ -1,70 +1,102 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
-import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { backfillCommunicationChannelsLookupHashes } from './lib/backfillLookupHashes'
 
-const fillLookupHashesOptionsSchema = z.strictObject({
-  'tenant-id': z.uuid().optional(),
-  tenant: z.uuid().optional(),
-  'organization-id': z.uuid().optional(),
-  org: z.uuid().optional(),
-  'dry-run': z.union([z.literal(true), z.string()]).optional(),
-})
+const TENANT_FLAGS = new Set(['--tenant', '--tenantId', '--tenant_id'])
+const ORG_FLAGS = new Set(['--org', '--organization', '--organizationId', '--organization_id'])
+const uuidSchema = z.uuid()
 
 export const FILL_LOOKUP_HASHES_USAGE =
-  'mercato communication_channels fill-lookup-hashes [--tenant-id <uuid>] [--organization-id <uuid>] [--dry-run]'
+  'mercato communication_channels fill-lookup-hashes [--tenant <uuid>] [--org <uuid>] [--dry-run]'
 
 export function parseFillLookupHashesArgs(rest: readonly string[]): {
   tenantId?: string
   organizationId?: string
   dryRun: boolean
 } {
+  const tenantIds: string[] = []
+  const organizationIds: string[] = []
+  let dryRun: boolean | undefined
+
+  const recordIdentity = (target: string[], rawValue: string | undefined, label: string) => {
+    if (!rawValue || rawValue.startsWith('--')) {
+      throw new Error(`Usage: ${FILL_LOOKUP_HASHES_USAGE}`)
+    }
+    const parsed = uuidSchema.safeParse(rawValue)
+    if (!parsed.success) {
+      throw new Error(`Usage: ${FILL_LOOKUP_HASHES_USAGE}`)
+    }
+    const normalized = parsed.data.toLowerCase()
+    if (target.length > 0 && target[0] !== normalized) {
+      throw new Error(`Conflicting values provided for ${label}.`)
+    }
+    target.push(normalized)
+  }
+
   for (let index = 0; index < rest.length; index += 1) {
     const token = rest[index]
     if (!token.startsWith('--')) {
       throw new Error(`Usage: ${FILL_LOOKUP_HASHES_USAGE}`)
     }
-    if (!token.includes('=')) {
-      const next = rest[index + 1]
-      if (next !== undefined && !next.startsWith('--')) {
-        index += 1
-      }
-    }
-  }
 
-  const parsed = fillLookupHashesOptionsSchema.safeParse(parseModuleCliOptions(rest))
-  if (!parsed.success) {
+    const eqIndex = token.indexOf('=')
+    const flag = eqIndex === -1 ? token : token.slice(0, eqIndex)
+    const hasInlineValue = eqIndex !== -1
+    const inlineValue = hasInlineValue ? token.slice(eqIndex + 1) : undefined
+
+    if (TENANT_FLAGS.has(flag)) {
+      const value = hasInlineValue ? inlineValue : rest[index + 1]
+      if (!hasInlineValue) index += 1
+      recordIdentity(tenantIds, value, '--tenant')
+      continue
+    }
+
+    if (ORG_FLAGS.has(flag)) {
+      const value = hasInlineValue ? inlineValue : rest[index + 1]
+      if (!hasInlineValue) index += 1
+      recordIdentity(organizationIds, value, '--org')
+      continue
+    }
+
+    if (flag === '--dry-run') {
+      let nextDryRun: boolean
+      if (hasInlineValue) {
+        const parsed = parseBooleanToken(inlineValue ?? '')
+        if (parsed === null) {
+          throw new Error('Invalid value for --dry-run. Use true or false.')
+        }
+        nextDryRun = parsed
+      } else {
+        const nextToken = rest[index + 1]
+        if (nextToken !== undefined && !nextToken.startsWith('--')) {
+          index += 1
+          const parsed = parseBooleanToken(nextToken)
+          if (parsed === null) {
+            throw new Error('Invalid value for --dry-run. Use true or false.')
+          }
+          nextDryRun = parsed
+        } else {
+          nextDryRun = true
+        }
+      }
+      if (dryRun !== undefined && dryRun !== nextDryRun) {
+        throw new Error('Conflicting values provided for --dry-run.')
+      }
+      dryRun = nextDryRun
+      continue
+    }
+
     throw new Error(`Usage: ${FILL_LOOKUP_HASHES_USAGE}`)
   }
 
-  const data = parsed.data
-  if (data['tenant-id'] && data.tenant && data['tenant-id'] !== data.tenant) {
-    throw new Error('Conflicting values provided for --tenant-id and --tenant.')
-  }
-  if (data['organization-id'] && data.org && data['organization-id'] !== data.org) {
-    throw new Error('Conflicting values provided for --organization-id and --org.')
-  }
-
-  const rawDryRun = data['dry-run']
-  let dryRun = false
-  if (rawDryRun === true) {
-    dryRun = true
-  } else if (typeof rawDryRun === 'string') {
-    const token = parseBooleanToken(rawDryRun)
-    if (token === null) {
-      throw new Error('Invalid value for --dry-run. Use true or false.')
-    }
-    dryRun = token
-  }
-
   return {
-    tenantId: data['tenant-id'] ?? data.tenant,
-    organizationId: data['organization-id'] ?? data.org,
-    dryRun,
+    tenantId: tenantIds[0],
+    organizationId: organizationIds[0],
+    dryRun: dryRun ?? false,
   }
 }
 

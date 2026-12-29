@@ -57,11 +57,6 @@ function makeHarness(opts: {
           ? { assignedUserId: opts.mappingAssignee }
           : null
       }
-      if (entity === ExternalConversation) {
-        return opts.conversationAssignee !== undefined
-          ? { assignedUserId: opts.conversationAssignee }
-          : null
-      }
       if (entity === MessageRecipient) {
         const userId = typeof where.recipientUserId === 'string' ? where.recipientUserId.toLowerCase() : ''
         return recipients.has(userId) ? { id: `rec-${userId}`, recipientUserId: where.recipientUserId } : null
@@ -72,6 +67,11 @@ function makeHarness(opts: {
   }
 
   findOneDecrypted.mockImplementation(async (_em: unknown, entity: unknown) => {
+    if (entity === ExternalConversation) {
+      return opts.conversationAssignee !== undefined
+        ? { id: CONVERSATION_ID, assignedUserId: opts.conversationAssignee }
+        : null
+    }
     if (entity === CommunicationChannel) {
       return opts.channelOwner !== undefined ? { id: CHANNEL_ID, userId: opts.channelOwner } : null
     }
@@ -287,7 +287,7 @@ describe('resolveDiscordProposalReviewer', () => {
     })
 
     const mappingCall = em.findOne.mock.calls.find(([entity]) => entity === ChannelThreadMapping)
-    const convCall = em.findOne.mock.calls.find(([entity]) => entity === ExternalConversation)
+    const convCall = findOneDecrypted.mock.calls.find(([, entity]) => entity === ExternalConversation)
     const channelCall = findOneDecrypted.mock.calls.find(([, entity]) => entity === CommunicationChannel)
 
     expect(mappingCall?.[1]).toEqual({
@@ -295,7 +295,7 @@ describe('resolveDiscordProposalReviewer', () => {
       tenantId: TENANT_ID,
       $or: [{ organizationId: ORG_ID }, { organizationId: null }],
     })
-    expect(convCall?.[1]).toEqual({
+    expect(convCall?.[2]).toEqual({
       id: CONVERSATION_ID,
       tenantId: TENANT_ID,
       $or: [{ organizationId: ORG_ID }, { organizationId: null }],
@@ -375,7 +375,7 @@ describe('resolveDiscordProposalReviewer', () => {
     })
 
     const mappingCall = em.findOne.mock.calls.find(([entity]) => entity === ChannelThreadMapping)
-    const convCall = em.findOne.mock.calls.find(([entity]) => entity === ExternalConversation)
+    const convCall = findOneDecrypted.mock.calls.find(([, entity]) => entity === ExternalConversation)
     const channelCall = findOneDecrypted.mock.calls.find(([, entity]) => entity === CommunicationChannel)
 
     expect(mappingCall?.[1]).toEqual({
@@ -383,7 +383,7 @@ describe('resolveDiscordProposalReviewer', () => {
       tenantId: TENANT_ID,
       organizationId: null,
     })
-    expect(convCall?.[1]).toEqual({
+    expect(convCall?.[2]).toEqual({
       id: CONVERSATION_ID,
       tenantId: TENANT_ID,
       organizationId: null,
