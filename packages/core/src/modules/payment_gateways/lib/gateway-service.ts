@@ -87,6 +87,10 @@ const manualActionStatusErrors = {
   cancel: ['payment_gateways.errors.cancelStatus', 'Cannot cancel a payment in status "{status}"'],
 } as const
 
+function isPendingRefundResult(result: RefundResult): boolean {
+  return result.providerData?.refundStatus === 'pending'
+}
+
 function assertManualActionAllowed(action: ManualGatewayAction, transaction: GatewayTransaction, translate: TranslateWithFallbackFn): void {
   const current = transaction.unifiedStatus as UnifiedPaymentStatus
   if (!canApplyManualAction(action, current) || (action === 'capture' && readGatewayMetadata(transaction.gatewayMetadata).finalCapture === true)) {
@@ -905,7 +909,10 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
             ...readGatewayMetadata(transaction.gatewayMetadata),
             refundResult: result.providerData,
           }
-          if (reservedAmount !== null) {
+          // Asynchronous providers (such as Autopay) acknowledge a refund request with
+          // `refundedAmount: 0` and `providerData.refundStatus: 'pending'` before settlement.
+          // Keep the reserved slice counted against the capture ceiling instead of settling it to 0.
+          if (reservedAmount !== null && !isPendingRefundResult(result)) {
             settleRefundedAmountExact(
               transaction,
               reservedAmount,
