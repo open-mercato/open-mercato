@@ -1,3 +1,6 @@
+import { asValue, createContainer } from 'awilix'
+import type { CurrencyPrecisionLookup, CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { idNamespace, parseAnchorDate, resolveOrderCount, resolveQuoteCount } from '../generator'
 import { PERF_PROFILES, type PerfProfileId, type PerfTier } from '../profile'
 import { buildPlaceholderRefs } from '../setup'
@@ -14,6 +17,25 @@ export const OTHER_SCOPE: SeedScope = {
 }
 
 export const TEST_ANCHOR = '2026-12-21'
+
+export function makeTestCurrencyContainer(
+  scope: SeedScope,
+  decimalPlacesByCode: Readonly<Record<string, number>> = { USD: 2, EUR: 2, PLN: 2 },
+): AppContainer {
+  const getCurrency = async (lookup: CurrencyPrecisionLookup) => {
+    const decimalPlaces = decimalPlacesByCode[lookup.code]
+    if (
+      lookup.tenantId !== scope.tenantId || lookup.organizationId !== scope.organizationId ||
+      decimalPlaces === undefined
+    ) return null
+    return { code: lookup.code, decimalPlaces, symbol: null }
+  }
+  const resolver: CurrencyPrecisionResolver = {
+    getCurrency,
+    getDecimalPlaces: async (lookup) => (await getCurrency(lookup))?.decimalPlaces ?? null,
+  }
+  return createContainer().register({ currencyPrecisionService: asValue(resolver) })
+}
 
 export function makeTestContext(overrides: Partial<{
   profileId: PerfProfileId

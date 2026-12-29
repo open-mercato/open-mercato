@@ -6,8 +6,15 @@ import {
   type AiAgentRunDispatchVia,
   type AiAgentRunDispatcher,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-run-dispatcher'
+import { isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments'
 import { ensureAgentsLoaded, getAgentEntry, type AgentRegistryEntry } from '../sdk/defineAgent'
-import { isAgentCallSettingsUnsupportedError, isAgentInvokeDeniedError, isAgentPrincipalMissingError } from './errors'
+import {
+  AGENT_ATTACHMENT_ERROR_STATUS,
+  isAgentAttachmentError,
+  isAgentCallSettingsUnsupportedError,
+  isAgentInvokeDeniedError,
+  isAgentPrincipalMissingError,
+} from './errors'
 import { agentResultPayload } from './agentResultPayload'
 import type { AgentEntryPoint, AgentInvoker, AgentRunCtx } from './persistence'
 import type { AgentRuntimeService } from './agentRuntime'
@@ -39,8 +46,8 @@ type DispatchPrincipal = {
  *
  * Abort: `dispatch.signal` is forwarded as `ctx.abortSignal` for cooperative
  * cancellation inside `AgentRuntimeService` / `NativeAgentRunner`, and raced
- * defensively at this seam so non-cooperative runtimes (OpenCode) still reject
- * at once when aborted.
+ * defensively at this seam so non-cooperative runtimes still reject at once
+ * when aborted.
  */
 export function createAiAgentRunDispatcher(container: DispatcherContainer): AiAgentRunDispatcher {
   void ensureAgentsLoaded().catch(() => undefined)
@@ -93,6 +100,25 @@ export function createAiAgentRunDispatcher(container: DispatcherContainer): AiAg
         if (isAgentCallSettingsUnsupportedError(error)) {
           throw new AiAgentDispatchDeniedError('agent_call_settings_unsupported', dispatch.agentId)
         }
+        if (isAgentAttachmentError(error)) {
+          throw new AiAgentDispatchDeniedError(
+            'agent_attachment_error',
+            dispatch.agentId,
+            error.message,
+            {
+              httpStatus: error.httpStatus ?? AGENT_ATTACHMENT_ERROR_STATUS[error.code],
+              detailCode: error.code,
+            },
+          )
+        }
+        if (isAttachmentStorageConfigurationError(error)) {
+          throw new AiAgentDispatchDeniedError(
+            'agent_attachment_error',
+            dispatch.agentId,
+            error.message,
+            { httpStatus: 503, detailCode: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID' },
+          )
+        }
         throw error
       }
     },
@@ -117,7 +143,6 @@ function resolveDispatchPrincipal(agentId: string, caller: AiAgentRunDispatchCal
 }
 
 async function isDisabledByOverride(entry: AgentRegistryEntry): Promise<boolean> {
-  if (entry.runtime === 'opencode') return false
   try {
     const { getAgent, listAgents } = await import(
       '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-registry'

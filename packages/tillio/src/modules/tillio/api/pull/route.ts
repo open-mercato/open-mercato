@@ -1,13 +1,11 @@
-import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { hasActiveJobOfType } from '@open-mercato/core/modules/progress/lib/active-jobs'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -25,6 +23,7 @@ import type { TillioCredentialsService } from '../../lib/operators-store'
 import { blockerSection, PULL_BLOCKER_MESSAGES } from '../../lib/pull-readiness'
 import { getTillioQueue, TILLIO_PULL_QUEUE } from '../../lib/queue'
 import { createTillioLock, tillioPullLockKey } from '../../lib/locking'
+import { resolveTillioRouteOrganizationId } from '../../lib/request-scope'
 
 const logger = createLogger('tillio').child({ component: 'pull-route' })
 
@@ -74,11 +73,11 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  if (!organizationId) return organizationScopeRequiredResponse()
+  const resolvedOrg = await resolveTillioRouteOrganizationId({ container, auth, request: req })
+  if (!resolvedOrg.ok) return resolvedOrg.response
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
   const em = container.resolve('em') as EntityManager
-  const scope: IntegrationScope = { organizationId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId: resolvedOrg.organizationId, tenantId: auth.tenantId }
 
   const { readiness, environment, operator } = await resolvePullContext(credentialsService, em, scope)
 
@@ -107,15 +106,15 @@ export async function POST(req: Request) {
   const body = parsedBody.data
 
   const container = await createRequestContainer()
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  if (!organizationId) return organizationScopeRequiredResponse()
+  const resolvedOrg = await resolveTillioRouteOrganizationId({ container, auth, request: req })
+  if (!resolvedOrg.ok) return resolvedOrg.response
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
   const progressService = resolveProgressService(container)
   const em = container.resolve('em') as EntityManager
-  const scope: IntegrationScope = { organizationId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId: resolvedOrg.organizationId, tenantId: auth.tenantId }
   const progressContext = {
     tenantId: auth.tenantId,
-    organizationId,
+    organizationId: scope.organizationId,
     userId: auth.sub ?? null,
   }
 
@@ -144,7 +143,7 @@ export async function POST(req: Request) {
     auth: {
       userId: auth.sub,
       tenantId: auth.tenantId,
-      organizationId,
+      organizationId: scope.organizationId,
     },
     input: {
       resourceKind: PHONE_CALL_RESOURCE_KIND,

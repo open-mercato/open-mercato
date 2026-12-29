@@ -6,6 +6,7 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 const WEBHOOK_ID = '123e4567-e89b-12d3-a456-426614174088'
 const CURRENT_VERSION = '2026-06-01T10:00:00.000Z'
 const STALE_VERSION = '2026-06-01T09:00:00.000Z'
+const INITIAL_WEBHOOK_SECRET = ['whsec', Buffer.from('rotate-secret-initial-fixture').toString('base64')].join('_')
 
 const mockLoggerInfo = jest.fn()
 const mockAudit = jest.fn()
@@ -65,7 +66,7 @@ import { POST } from '../rotate-secret/route'
 function buildWebhook() {
   return {
     id: WEBHOOK_ID,
-    secret: 'whsec_initialSecretValue123456',
+    secret: INITIAL_WEBHOOK_SECRET,
     previousSecret: null as string | null,
     previousSecretSetAt: null as Date | null,
     organizationId: 'org-1',
@@ -98,8 +99,8 @@ describe('POST /api/webhooks/[id]/rotate-secret (WHK-09)', () => {
     const body = (await response.json()) as { success: boolean; secret: string; previousSecretSetAt: string }
     expect(body.success).toBe(true)
     expect(body.secret).toMatch(/^whsec_/)
-    expect(body.secret).not.toBe('whsec_initialSecretValue123456')
-    expect(webhook.previousSecret).toBe('whsec_initialSecretValue123456')
+    expect(body.secret).not.toBe(INITIAL_WEBHOOK_SECRET)
+    expect(webhook.previousSecret).toBe(INITIAL_WEBHOOK_SECRET)
     expect(mockEm.transactional).toHaveBeenCalledTimes(1)
     expect(mockFindScopedWebhook).toHaveBeenCalledWith(mockTx, expect.anything(), WEBHOOK_ID, {
       lockMode: LockMode.PESSIMISTIC_WRITE,
@@ -121,7 +122,7 @@ describe('POST /api/webhooks/[id]/rotate-secret (WHK-09)', () => {
     }, mockTx)
     const serializedLog = JSON.stringify([mockLoggerInfo.mock.calls, mockAudit.mock.calls[0][0]])
     expect(serializedLog).not.toContain(body.secret)
-    expect(serializedLog).not.toContain('whsec_initialSecretValue123456')
+    expect(serializedLog).not.toContain(INITIAL_WEBHOOK_SECRET)
   })
 
   it('rejects a stale optimistic-lock version with 409 before mutating secrets', async () => {
@@ -139,7 +140,7 @@ describe('POST /api/webhooks/[id]/rotate-secret (WHK-09)', () => {
     const body = (await response.json()) as { code: string; currentUpdatedAt: string }
     expect(body.code).toBe('optimistic_lock_conflict')
     expect(body.currentUpdatedAt).toBe(CURRENT_VERSION)
-    expect(webhook.secret).toBe('whsec_initialSecretValue123456')
+    expect(webhook.secret).toBe(INITIAL_WEBHOOK_SECRET)
     expect(mockAudit).not.toHaveBeenCalled()
     expect(mockTx.flush).not.toHaveBeenCalled()
     expect(mockEmitWebhooksEvent).not.toHaveBeenCalled()

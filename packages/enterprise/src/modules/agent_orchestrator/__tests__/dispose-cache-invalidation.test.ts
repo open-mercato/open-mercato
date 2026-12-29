@@ -114,6 +114,7 @@ describe('dispose command — cached list reads', () => {
       agentId: 'deals.health_check',
       workflowInstanceId: null,
       stepId: null,
+      source: 'runtime',
       disposition: 'pending',
       dispositionByUserId: null,
     dispositionRule: null,

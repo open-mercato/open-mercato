@@ -7,6 +7,7 @@ import {
   findCurrentOpenMercatoEndpointOption,
   findOpenMercatoEndpointOption,
   getCurrentOpenMercatoEndpointOptions,
+  isSelectableOpenMercatoApiKeyProfile,
   validateOpenMercatoCallActions,
 } from '../openmercato-call-options'
 import type { OpenMercatoEndpointOption } from '../openmercato-call-options-types'
@@ -327,5 +328,17 @@ describe('OpenMercato call options', () => {
       'GET /api/auth_tools/status',
       'POST /api/business_rules/execute_preview',
     ])
+  })
+
+  test.each([
+    ['sessionTokenHash', { name: 'Normal Key', sessionTokenHash: 'hash-1', sessionToken: null, sessionUserId: null, sessionSecretEncrypted: null }, false],
+    ['sessionToken', { name: 'Normal Key', sessionTokenHash: null, sessionToken: 'tok-1', sessionUserId: null, sessionSecretEncrypted: null }, false],
+    ['sessionUserId', { name: 'Normal Key', sessionTokenHash: null, sessionToken: null, sessionUserId: 'user-1', sessionSecretEncrypted: null }, false],
+    ['sessionSecretEncrypted', { name: 'Normal Key', sessionTokenHash: null, sessionToken: null, sessionUserId: null, sessionSecretEncrypted: 'enc-1' }, false],
+    ['reserved __session_ prefix', { name: '__session_abc__', sessionTokenHash: null, sessionToken: null, sessionUserId: null, sessionSecretEncrypted: null }, false],
+    ['reserved __workflow_ prefix', { name: '__workflow_run__', sessionTokenHash: null, sessionToken: null, sessionUserId: null, sessionSecretEncrypted: null }, false],
+    ['standard operator profile key', { name: 'Automation Profile', sessionTokenHash: null, sessionToken: null, sessionUserId: null, sessionSecretEncrypted: null }, true],
+  ])('isSelectableOpenMercatoApiKeyProfile handles %s', (_label, key, expected) => {
+    expect(isSelectableOpenMercatoApiKeyProfile(key)).toBe(expected)
   })
 })

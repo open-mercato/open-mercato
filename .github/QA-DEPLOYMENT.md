@@ -98,7 +98,7 @@ Each deployment spins up a **fresh database** seeded with demo data. There is no
 
 1. Go to the repository on GitHub → **Actions** tab.
 2. Select **Deploy to Dokploy QA** from the workflow list on the left.
-3. Click **Run workflow** (top right of the workflow runs table).
+3. Click **Run workflow** (top right of the workflow runs table). Leave **Use workflow from** on `main`: runs from any other branch are skipped.
 4. Fill in the inputs:
 
    | Field | Required | What to enter |

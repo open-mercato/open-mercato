@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -16,6 +14,7 @@ import {
   TILLIO_OPERATOR_RESOURCE_KIND,
   TillioRevocationFailedError,
 } from '../../../lib/operators'
+import { resolveTillioRouteOrganizationId } from '../../../lib/request-scope'
 
 const idParamsSchema = z.object({ id: z.string().trim().min(1) })
 
@@ -46,15 +45,15 @@ export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string
   const force = parseBooleanWithDefault(new URL(req.url).searchParams.get('force'), false)
 
   const container = await createRequestContainer()
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  if (!organizationId) return organizationScopeRequiredResponse()
+  const resolvedOrg = await resolveTillioRouteOrganizationId({ container, auth, request: req })
+  if (!resolvedOrg.ok) return resolvedOrg.response
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
-  const scope: IntegrationScope = { organizationId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId: resolvedOrg.organizationId, tenantId: auth.tenantId }
 
   const guarded = await runRouteMutationGuards({
     container,
     req,
-    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId },
+    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId: scope.organizationId },
     input: {
       resourceKind: TILLIO_OPERATOR_RESOURCE_KIND,
       resourceId: operatorId,

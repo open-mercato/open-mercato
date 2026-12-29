@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -29,6 +27,7 @@ import {
   TillioEnvironmentNotReadyError,
   TillioOperatorLimitError,
 } from '../../lib/operators'
+import { resolveTillioRouteOrganizationId } from '../../lib/request-scope'
 
 const SUPPORTED_PLUGINS = ['Ringostat'] as const
 const logger = createLogger('tillio').child({ component: 'operators-route' })
@@ -62,11 +61,11 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  if (!organizationId) return organizationScopeRequiredResponse()
+  const resolvedOrg = await resolveTillioRouteOrganizationId({ container, auth, request: req })
+  if (!resolvedOrg.ok) return resolvedOrg.response
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
   const em = container.resolve('em') as EntityManager
-  const scope: IntegrationScope = { organizationId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId: resolvedOrg.organizationId, tenantId: auth.tenantId }
 
   const environment = await resolveEnvironment(credentialsService, scope)
   const integrationState = await readTillioIntegrationState(em, scope)
@@ -109,11 +108,11 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  if (!organizationId) return organizationScopeRequiredResponse()
+  const resolvedOrg = await resolveTillioRouteOrganizationId({ container, auth, request: req })
+  if (!resolvedOrg.ok) return resolvedOrg.response
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
   const em = container.resolve('em') as EntityManager
-  const scope: IntegrationScope = { organizationId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId: resolvedOrg.organizationId, tenantId: auth.tenantId }
 
   const environment = await resolveEnvironment(credentialsService, scope)
   const integrationState = await readTillioIntegrationState(em, scope)
@@ -143,7 +142,7 @@ export async function POST(req: Request) {
   const guarded = await runRouteMutationGuards({
     container,
     req,
-    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId },
+    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId: scope.organizationId },
     input: {
       resourceKind: TILLIO_OPERATOR_RESOURCE_KIND,
       operation: 'create',

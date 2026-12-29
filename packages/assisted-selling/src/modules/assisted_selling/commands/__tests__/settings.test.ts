@@ -246,7 +246,7 @@ describe('assisted_selling.settings.save', () => {
         { tenantId: '77777777-7777-4777-8777-777777777777', organizationId: ORG_ID, storeId: STORE_ID, mode: 'rep' },
         makeCtx(),
       ),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
     expect(loadAssistedSellingStoreSettingsMock).not.toHaveBeenCalled()
   })
 
