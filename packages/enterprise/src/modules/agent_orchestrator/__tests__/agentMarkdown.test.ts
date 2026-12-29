@@ -69,4 +69,106 @@ describe('parseAgentMarkdown', () => {
   it('returns null without frontmatter', () => {
     expect(parseAgentMarkdown('no frontmatter here')).toBeNull()
   })
+
+  it('parses block-mapping modelSettings including maxOutputTokens and reasoningEffort', () => {
+    const raw = [
+      '---',
+      'id: deals.reasoner',
+      'label: Deal reasoner',
+      'description: Deep deal analysis.',
+      'modelSettings:',
+      '  temperature: 0.2',
+      '  topP: 0.9',
+      '  topK: 40',
+      '  maxOutputTokens: 4096',
+      '  seed: 42',
+      '  presencePenalty: 0.1',
+      '  frequencyPenalty: -0.1',
+      '  reasoningEffort: high',
+      '  stopSequences:',
+      '    - END',
+      '    - DONE',
+      'tools: [customers.get_deal]',
+      '---',
+      'Analyze thoroughly.',
+    ].join('\n')
+
+    const parsed = parseAgentMarkdown(raw)
+    expect(parsed).not.toBeNull()
+    expect(parsed!.modelSettings).toEqual({
+      temperature: 0.2,
+      topP: 0.9,
+      topK: 40,
+      maxOutputTokens: 4096,
+      seed: 42,
+      presencePenalty: 0.1,
+      frequencyPenalty: -0.1,
+      reasoningEffort: 'high',
+      stopSequences: ['END', 'DONE'],
+    })
+    expect(parsed!.tools).toEqual(['customers.get_deal'])
+  })
+
+  it('parses inline object modelSettings (JSON and YAML flow syntax)', () => {
+    const jsonInline = [
+      '---',
+      'id: a.json',
+      'label: A',
+      'description: d',
+      'modelSettings: {"temperature": 0.3, "maxOutputTokens": 2048, "reasoningEffort": "medium", "stopSequences": ["STOP"]}',
+      '---',
+      'body',
+    ].join('\n')
+    expect(parseAgentMarkdown(jsonInline)!.modelSettings).toEqual({
+      temperature: 0.3,
+      maxOutputTokens: 2048,
+      reasoningEffort: 'medium',
+      stopSequences: ['STOP'],
+    })
+
+    const flowInline = [
+      '---',
+      'id: a.flow',
+      'label: A',
+      'description: d',
+      'modelSettings: { temperature: 0, seed: 7, reasoningEffort: none }',
+      '---',
+      'body',
+    ].join('\n')
+    expect(parseAgentMarkdown(flowInline)!.modelSettings).toEqual({
+      temperature: 0,
+      seed: 7,
+      reasoningEffort: 'none',
+    })
+  })
+
+  it('omits modelSettings when empty', () => {
+    const raw = ['---', 'id: a.empty', 'label: A', 'description: d', 'modelSettings: {}', '---', 'body'].join('\n')
+    expect(parseAgentMarkdown(raw)!.modelSettings).toBeUndefined()
+  })
+
+  it.each([
+    [
+      'raw providerOptions in block form',
+      ['---', 'id: a.bad', 'label: A', 'description: d', 'modelSettings:', '  providerOptions:', '    openai: {}', '---', 'body'].join('\n'),
+    ],
+    [
+      'raw providerOptions inline',
+      ['---', 'id: a.bad2', 'label: A', 'description: d', 'modelSettings: {"providerOptions": {"openai": {"user": "x"}}}', '---', 'body'].join('\n'),
+    ],
+    [
+      'invalid reasoningEffort value',
+      ['---', 'id: a.bad3', 'label: A', 'description: d', 'modelSettings:', '  reasoningEffort: extreme', '---', 'body'].join('\n'),
+    ],
+    [
+      'out-of-range maxOutputTokens',
+      ['---', 'id: a.bad4', 'label: A', 'description: d', 'modelSettings:', '  maxOutputTokens: 999999', '---', 'body'].join('\n'),
+    ],
+    [
+      'out-of-range temperature',
+      ['---', 'id: a.bad5', 'label: A', 'description: d', 'modelSettings:', '  temperature: 3.5', '---', 'body'].join('\n'),
+    ],
+  ])('rejects invalid modelSettings (%s)', (_label, raw) => {
+    expect(() => parseAgentMarkdown(raw)).toThrow(/invalid modelSettings/i)
+  })
 })

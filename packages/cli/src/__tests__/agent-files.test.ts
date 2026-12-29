@@ -250,4 +250,48 @@ describe('agent-files generator (Phase 4 sub-agents)', () => {
     const badExt = createAgentFilesExtension()
     expect(() => badExt.scanModule(makeCtx(badRepo, 'agent_examples'))).toThrow(/acceptedMediaTypes/i)
   })
+
+  it('emits validated modelSettings from AGENT.md frontmatter and rejects providerOptions or invalid values', () => {
+    const repo = makeRepo()
+    created.push(repo.root)
+    writeAgent(path.join(repo.appBase, 'agents', 'with_model_settings'), {
+      claude: [
+        '---',
+        'id: deals.tuned',
+        'label: Tuned deal check',
+        'description: Uses explicit modelSettings.',
+        'modelSettings:',
+        '  temperature: 0.2',
+        '  maxOutputTokens: 4096',
+        '  reasoningEffort: medium',
+        '---',
+        'Assess deal.',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+
+    const extension = createAgentFilesExtension()
+    extension.scanModule(makeCtx(repo, 'agent_examples'))
+    extension.generateOutput()
+
+    const manifest = fs.readFileSync(repo.manifestPath, 'utf8')
+    expect(manifest).toContain('modelSettings: {"temperature":0.2,"maxOutputTokens":4096,"reasoningEffort":"medium"}')
+
+    const badRepo = makeRepo()
+    created.push(badRepo.root)
+    writeAgent(path.join(badRepo.appBase, 'agents', 'bad_settings'), {
+      claude: [
+        '---',
+        'id: deals.bad_settings',
+        'label: Bad settings',
+        'description: Uses forbidden providerOptions.',
+        'modelSettings: {"providerOptions": {"openai": {"user": "x"}}}',
+        '---',
+        'body',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+    const badExt = createAgentFilesExtension()
+    expect(() => badExt.scanModule(makeCtx(badRepo, 'agent_examples'))).toThrow(/invalid modelSettings/i)
+  })
 })
