@@ -98,6 +98,30 @@ describe('BullMQSchedulerService', () => {
     })
   })
 
+  it('namespaces the scheduler-execution queue under REDIS_KEY_PREFIX when set', async () => {
+    const previousPrefix = process.env.REDIS_KEY_PREFIX
+    process.env.REDIS_KEY_PREFIX = 'om-stg'
+    try {
+      await service.register({
+        id: 'test-prefix',
+        name: 'Test Schedule',
+        isEnabled: true,
+        scheduleType: 'cron',
+        scheduleValue: '0 0 * * *',
+        timezone: 'UTC',
+        scopeType: 'system',
+      } as ScheduledJob)
+
+      expect(mockQueueConstructor).toHaveBeenCalledWith('scheduler-execution', {
+        connection: expect.objectContaining({ host: 'localhost', port: 6379 }),
+        prefix: 'om-stg:bull',
+      })
+    } finally {
+      if (previousPrefix === undefined) delete process.env.REDIS_KEY_PREFIX
+      else process.env.REDIS_KEY_PREFIX = previousPrefix
+    }
+  })
+
   describe('register', () => {
     it('falls back to repeatable jobs for BullMQ 5 releases without Job Schedulers', async () => {
       useLegacyQueue = true
@@ -513,12 +537,12 @@ describe('BullMQSchedulerService', () => {
 
     it('should remove orphaned BullMQ jobs', async () => {
       const dbSchedules = [
-        { id: 'schedule-1', name: 'Schedule 1', isEnabled: true },
+        { id: 'schedule-1', name: 'Schedule 1', isEnabled: true, scheduleType: 'cron', scheduleValue: '0 0 * * *', timezone: 'UTC', scopeType: 'system' },
       ] as ScheduledJob[]
 
       mockForkedEm.find.mockResolvedValue(dbSchedules)
       mockQueue.getJobSchedulers.mockResolvedValue([
-        { id: 'schedule-schedule-1', name: 'schedule-schedule-1', key: 'schedule-schedule-1' },
+        { id: 'schedule-schedule-1', name: 'schedule-schedule-1', key: 'schedule-schedule-1', pattern: '0 0 * * *', tz: 'UTC' },
         { id: 'schedule-schedule-2', name: 'schedule-schedule-2', key: 'schedule-schedule-2' },
       ])
 
@@ -531,6 +555,23 @@ describe('BullMQSchedulerService', () => {
       )
     })
 
+    it.each([
+      { pattern: '15 * * * *', tz: 'UTC' },
+      { pattern: '0 0 * * *', tz: 'Europe/Paris' },
+      { every: '3600000' },
+    ])('repairs drifted scheduler timing (%#)', async (timing) => {
+      mockForkedEm.find.mockResolvedValue([{
+        id: 'schedule-1', name: 'Schedule 1', isEnabled: true, scheduleType: 'cron',
+        scheduleValue: '0 0 * * *', timezone: 'UTC', scopeType: 'system',
+      }])
+      const key = 'schedule-schedule-1'
+      mockQueue.getJobSchedulers.mockResolvedValue([{ id: key, key, name: key, ...timing }])
+      await service.syncAll()
+      expect(mockQueue.upsertJobScheduler).toHaveBeenCalledWith(
+        key, expect.objectContaining({ pattern: '0 0 * * *', tz: 'UTC' }), expect.anything(),
+      )
+    })
+
     it('should leave existing job schedulers unchanged', async () => {
       const dbSchedules = [
         { id: 'schedule-1', name: 'Schedule 1', isEnabled: true, scheduleType: 'cron', scheduleValue: '0 0 * * *', timezone: 'UTC', scopeType: 'system' },
@@ -538,7 +579,7 @@ describe('BullMQSchedulerService', () => {
 
       mockForkedEm.find.mockResolvedValue(dbSchedules)
       mockQueue.getJobSchedulers.mockResolvedValue([
-        { id: 'schedule-schedule-1', name: 'schedule-schedule-1', key: 'schedule-schedule-1' },
+        { id: 'schedule-schedule-1', name: 'schedule-schedule-1', key: 'schedule-schedule-1', pattern: '0 0 * * *', tz: 'UTC' },
       ])
 
       await service.syncAll()
@@ -726,6 +767,44 @@ describe('BullMQSchedulerService', () => {
       } as ScheduledJob
 
       await expect(service.register(schedule)).rejects.toThrow('Unsupported schedule type: unknown')
+    })
+
+    it('preserves canonical retention options and job envelope shape', async () => {
+      const schedule = {
+        id: 'retention-1',
+        name: 'Retention check',
+        isEnabled: true,
+        scheduleType: 'interval',
+        scheduleValue: '5m',
+        timezone: 'UTC',
+        scopeType: 'tenant',
+        tenantId: 'tenant-1',
+        organizationId: null,
+      } as ScheduledJob
+
+      await service.register(schedule, { skipNextRunUpdate: true })
+
+      expect(mockQueue.upsertJobScheduler).toHaveBeenCalledWith(
+        'schedule-retention-1',
+        { tz: 'UTC', every: 5 * 60 * 1000 },
+        {
+          name: 'schedule-retention-1',
+          data: {
+            id: 'schedule-retention-1',
+            payload: {
+              scheduleId: 'retention-1',
+              tenantId: 'tenant-1',
+              organizationId: null,
+              scopeType: 'tenant',
+            },
+            createdAt: expect.any(String),
+          },
+          opts: {
+            removeOnComplete: { age: 86400 * 30, count: 1000 },
+            removeOnFail: { age: 86400 * 90, count: 5000 },
+          },
+        },
+      )
     })
   })
 })

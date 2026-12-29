@@ -18,7 +18,7 @@ import {
 } from '../data/entities'
 import { emitQueryIndexDeleteEvents, type QueryIndexEventEntry } from './shared'
 
-type EntityChild = { id: string; entity: CustomerEntity; tenantId: string; organizationId: string }
+type EntityChild = { id: string; entity: CustomerEntity | null; tenantId: string; organizationId: string }
 
 const indexedChildren: ReadonlyArray<readonly [EntityName<EntityChild>, string]> = [
   [CustomerActivity, E.customers.customer_activity],

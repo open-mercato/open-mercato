@@ -366,4 +366,130 @@ describePostgres('TokenSearchStrategy compact_v2 3-arm UNION ALL on PostgreSQL (
     expect(rotHits[0]!.partialMatch).toBeUndefined()
     expect(rotHits[1]).toMatchObject({ recordId: ROT_ONE_WORD_ID, score: 0.5, partialMatch: true })
   })
+
+  it('pages deduplicated single-word matches across tenant and catalogue arms in stable key order', async () => {
+    const cfg = resolveSearchConfig()
+    const fields = ['title', 'name', 'display_name', 'first_name'] as const
+    const fieldIds = await ensureSearchTokenFieldIds(db, fields)
+    const seedWord = async (entityType: string, entityId: string, tenantId: string | null, orgId: string | null, field: typeof fields[number], text: string) => {
+      const entityTypeId = await ensureSearchTokenEntityTypeId(db, entityType)
+      const key = await resolveSearchTokenWriteKey({ tenantId })
+      const { tokens } = tokenizeIndexField(text, cfg, { enablePartials: true })
+      await db.insertInto('search_tokens').values(tokens.map((token) => {
+        const { hash, keyVersion } = hashSearchToken(token, key)
+        return {
+          token_hash: hash,
+          tenant_id: tenantId,
+          organization_id: orgId,
+          entity_id: entityId,
+          entity_type: entityTypeId,
+          field: fieldIds.get(field)!,
+          key_version: keyVersion,
+        }
+      })).execute()
+    }
+
+    const dealIds = [randomUUID(), randomUUID()].sort()
+    const toggleId = randomUUID()
+    await seedWord('customers:customer_deal', dealIds[0], TENANT_A, ORG_A, 'title', 'Pulsar Alpha')
+    await seedWord('customers:customer_deal', dealIds[0], TENANT_A, ORG_A, 'name', 'Pulsar')
+    await seedWord('customers:customer_deal', dealIds[1], TENANT_A, ORG_A, 'title', 'Pulsar Beta')
+    await seedWord('customers:customer_deal', randomUUID(), TENANT_A, randomUUID(), 'title', 'Pulsar Elsewhere')
+    await seedWord('customers:customer_deal', randomUUID(), randomUUID(), ORG_A, 'title', 'Pulsar Foreign')
+    await seedWord('customers:customer_entity', CUSTOMER_ENTITY_ID, TENANT_A, ORG_A, 'display_name', 'Pulsar')
+    await seedWord('customers:customer_person_profile', PERSON_PROFILE_ID, TENANT_A, ORG_A, 'first_name', 'Pulsar')
+    await seedWord('feature_toggles:feature_toggle', toggleId, null, null, 'name', 'Pulsar Toggle')
+
+    const strategy = new TokenSearchStrategy(db)
+    const options = { tenantId: TENANT_A, organizationId: ORG_A, limit: 1 }
+    const pages = await Promise.all([0, 1, 2, 3, 4].map((offset) => strategy.search('Pulsar', { ...options, offset })))
+
+    expect(pages.map((page) => page.map((hit) => `${hit.entityId}:${hit.recordId}`))).toEqual([
+      [`customers:customer_deal:${dealIds[0]}`],
+      [`customers:customer_deal:${dealIds[1]}`],
+      [`customers:customer_person_profile:${PERSON_PROFILE_ID}`],
+      [`feature_toggles:feature_toggle:${toggleId}`],
+      [],
+    ])
+    for (const hit of pages.flat()) {
+      expect(hit.score).toBe(1)
+      expect(hit.partialMatch).toBeUndefined()
+    }
+  })
+
+  it('enforces options.fields in compact_v2 so hidden hs_code cannot match or clear partialMatch (#13949)', async () => {
+    const cfg = resolveSearchConfig()
+    const fieldIds = await ensureSearchTokenFieldIds(db, ['title', 'sku', 'hs_code'])
+    const entityTypeId = await ensureSearchTokenEntityTypeId(db, 'catalog:catalog_product')
+    const key = await resolveSearchTokenWriteKey({ tenantId: TENANT_A })
+    const productId = randomUUID()
+
+    const seedField = async (field: 'title' | 'sku' | 'hs_code', text: string) => {
+      const { tokens } = tokenizeIndexField(text, cfg, { enablePartials: true })
+      await db.insertInto('search_tokens').values(tokens.map((token) => {
+        const { hash, keyVersion } = hashSearchToken(token, key)
+        return {
+          token_hash: hash,
+          tenant_id: TENANT_A,
+          organization_id: ORG_A,
+          entity_id: productId,
+          entity_type: entityTypeId,
+          field: fieldIds.get(field)!,
+          key_version: keyVersion,
+        }
+      })).execute()
+    }
+
+    await seedField('title', 'Merino Jacket')
+    await seedField('sku', 'MRJ-901')
+    await seedField('hs_code', '85176299')
+
+    const strategy = new TokenSearchStrategy(db)
+    const publicFields = ['title', 'subtitle', 'description', 'sku', 'handle']
+
+    const withRealHsPrefix = await strategy.search('Merino 85176', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+      fields: publicFields,
+    })
+    const withBogusToken = await strategy.search('Merino zqxwv', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+      fields: publicFields,
+    })
+
+    expect(withRealHsPrefix).toEqual(withBogusToken)
+    expect(withRealHsPrefix).toHaveLength(1)
+    expect(withRealHsPrefix[0]).toMatchObject({ recordId: productId, partialMatch: true, score: 0.5 })
+
+    const hsCodeOnly = await strategy.search('85176299', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+      fields: publicFields,
+    })
+    expect(hsCodeOnly).toEqual([])
+
+    const publicControl = await strategy.search('Merino MRJ', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+      fields: publicFields,
+    })
+    expect(publicControl).toHaveLength(1)
+    expect(publicControl[0]).toMatchObject({ recordId: productId, score: 1 })
+    expect(publicControl[0]!.partialMatch).toBeUndefined()
+
+    // Staff search without fields still matches hs_code.
+    const staffSearch = await strategy.search('85176299', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+    })
+    expect(staffSearch).toHaveLength(1)
+    expect(staffSearch[0]).toMatchObject({ recordId: productId, score: 1 })
+    expect(staffSearch[0]!.partialMatch).toBeUndefined()
+  })
 })

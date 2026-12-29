@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-18-ai-deep-link-conversation-id-encoding",
+  "title": "AI assistant deep-link conversation id is interpolated unencoded into API paths",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/ai-deep-link-conversation-id-encoding",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T22:21:24.322Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/ui && npx jest src/ai/__tests__/AiAssistantLauncher.test.tsx src/ai/__tests__/ConversationShareDialog.test.tsx",
+    "red": {
+      "state": "8ead4e322a5f",
+      "code": 1,
+      "at": "2026-12-18T22:21:10.156Z"
+    },
+    "green": {
+      "state": "74e2194ac776",
+      "at": "2026-12-18T22:21:31.029Z"
+    }
+  },
+  "gate": {
+    "state": "dbb1026174f9",
+    "at": "2026-12-18T22:22:13.873Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 14
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 2
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 8
+      }
+    ],
+    "complete": false
+  }
+}

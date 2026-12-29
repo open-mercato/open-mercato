@@ -8,14 +8,14 @@
   "main": "./dist/index.js",
   "exports": {
     ".": {
-      "@open-mercato/source": "./src/index.ts",
-      "types": "./dist/index.d.ts",
+      "types": "./src/index.ts",
       "default": "./dist/index.js"
     },
     "./package.json": "./package.json"
   },
   "scripts": {
     "build": "node build.mjs",
+    "test": "node ../../node_modules/jest/bin/jest.js --config jest.config.cjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

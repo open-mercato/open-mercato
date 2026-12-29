@@ -11,6 +11,8 @@ import {
   hasAsnReceiptActivity,
   isAsnCloseable,
   putawayMetadataMatchesKey,
+  hasAppliedReceiveAttempt,
+  rememberAppliedReceiveAttempt,
   resolveAsnReceiveAttempt,
   resolvePutawayQuantityForAlreadyAtTargetRetry,
   shouldEnsurePutawayOnAlreadyAtTarget,
@@ -111,6 +113,16 @@ describe('asnReceiving QC helpers', () => {
     ).toBe(false)
   })
 
+  it('returns an exact four-place delta for a partial receipt', () => {
+    const attempt = resolveAsnReceiveAttempt({
+      lineId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      priorReceivedQty: 0.1,
+      receivedQty: 0.2,
+      targetReceivedQty: 0.3,
+    })
+    expect(attempt.applyQty).toBe(0.2)
+  })
+
   it('resolves stable attempt keys from absolute target for post-success retries', () => {
     const lineId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
     const first = resolveAsnReceiveAttempt({
@@ -205,9 +217,9 @@ describe('asnReceiving QC helpers', () => {
       targetReceivedQty: 4,
       idempotencyKey,
     })
-    // Client reuses the same idempotencyKey but advances absolute target after
-    // the first attempt succeeded (prior=4). applyQty must be positive and keys
-    // must differ so stock/putaway are not replayed against the first movement.
+    // Movement references still include the absolute target. The receive command
+    // settles a stored idempotency key before this derivation, so a lost-response
+    // retry that raises the target does not create a second movement.
     const higherTarget = resolveAsnReceiveAttempt({
       lineId,
       priorReceivedQty: 4,
@@ -224,6 +236,22 @@ describe('asnReceiving QC helpers', () => {
     expect(buildAsnReceivePutawayKey({ attemptKey: higherTarget.attemptKey })).not.toBe(
       buildAsnReceivePutawayKey({ attemptKey: first.attemptKey }),
     )
+  })
+
+  it('recognizes a stored attempt id and keeps the newest ids', () => {
+    const idempotencyKey = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    expect(hasAppliedReceiveAttempt(null, idempotencyKey)).toBe(false)
+    expect(hasAppliedReceiveAttempt([idempotencyKey], idempotencyKey)).toBe(true)
+    expect(hasAppliedReceiveAttempt([idempotencyKey], 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')).toBe(false)
+
+    const remembered = rememberAppliedReceiveAttempt(
+      Array.from({ length: 32 }, (_, index) => `key-${index}`),
+      idempotencyKey,
+    )
+    expect(remembered).toHaveLength(32)
+    expect(remembered?.[0]).toBe('key-1')
+    expect(remembered?.[31]).toBe(idempotencyKey)
+    expect(rememberAppliedReceiveAttempt([idempotencyKey], null)).toBeNull()
   })
 
   it('keeps QC-fail identical retries applyQty=0 (no audit qty inflation)', () => {

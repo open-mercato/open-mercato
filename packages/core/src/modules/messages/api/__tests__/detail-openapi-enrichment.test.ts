@@ -1,6 +1,7 @@
 import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi/generator'
 import type { Module, ModuleApiRouteFile } from '@open-mercato/shared/modules/registry'
 import { openApi } from '@open-mercato/core/modules/messages/api/[id]/route'
+import { messageDetailResponseSchema, messageTokenDetailResponseSchema } from '../openapi'
 
 const routePath = '/messages/{id}'
 
@@ -39,4 +40,15 @@ describe('GET /api/messages/{id} — published response contract', () => {
       expect.arrayContaining(['_channel', '_channelPayload', '_channelContact', '_reactions', '_meta']),
     )
   })
+
+  it.each([messageDetailResponseSchema, messageTokenDetailResponseSchema])(
+    'accepts registered external action links in the response data',
+    (schema) => {
+      const actionData = {
+        actions: [{ id: 'help', label: 'Help', href: 'https://docs.example.test/help' }],
+      }
+
+      expect(schema.shape.actionData.parse(actionData)).toEqual(actionData)
+    },
+  )
 })

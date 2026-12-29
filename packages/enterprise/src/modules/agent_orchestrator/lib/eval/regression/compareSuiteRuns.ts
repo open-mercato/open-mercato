@@ -2,7 +2,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalResult, AgentEvalSuiteRun } from '../../../data/entities'
 import { compareToBaseline, type EvalScope } from '../evalReplayService'
-import { readEvalSetPointer, resolveManifest, type EvalSetManifest } from '../manifest'
+import { loadSnapshotManifest, type EvalSetManifest } from '../manifest'
+import { SUITE_RUN_PLAIN_FIELDS } from '../suiteRunFields'
 import {
   caseStatusOf,
   groupCaseRunsByCase,
@@ -13,7 +14,7 @@ import {
   type CaseRunStatusSummary,
   type LoadedSuite,
 } from '../report/suiteAggregation'
-import { loadSuiteAgentVersions } from './suiteAgentVersions'
+import { suiteAgentVersions } from '../suiteAgentVersion'
 
 export type CaseChange = 'regressed' | 'fixed' | 'changed' | 'added' | 'removed' | 'unchanged'
 
@@ -154,8 +155,25 @@ export function classifyCaseChange(input: {
   return 'changed'
 }
 
-function firstAgentRunId(trials: ReadonlyArray<AgentEvalCaseRun>): string | null {
-  return trials.find((trial) => trial.agentRunId)?.agentRunId ?? null
+/**
+ * Selects the representative trace (`agentRunId`) for one side of a case comparison.
+ * When the aggregated case status is `failed` or `error`, prefers the first trial
+ * with that failing/erroring status so multi-trial (`--repeat > 1`) trace links
+ * land on the broken execution instead of an earlier passing trial.
+ */
+export function selectRepresentativeAgentRunId(
+  trials: ReadonlyArray<AgentEvalCaseRun>,
+  status: CaseRunStatusSummary,
+): string | null {
+  if (status === 'failed' || status === 'error') {
+    const exact = trials.find((trial) => trial.status === status && Boolean(trial.agentRunId))
+    if (exact?.agentRunId) return exact.agentRunId
+    const broken = trials.find(
+      (trial) => (trial.status === 'failed' || trial.status === 'error') && Boolean(trial.agentRunId),
+    )
+    if (broken?.agentRunId) return broken.agentRunId
+  }
+  return trials.find((trial) => Boolean(trial.agentRunId))?.agentRunId ?? null
 }
 
 /**
@@ -245,8 +263,8 @@ export function diffSuiteRuns(
       scoreDelta,
       baseTrials: before.length,
       headTrials: after.length,
-      baseAgentRunId: firstAgentRunId(before),
-      headAgentRunId: firstAgentRunId(after),
+      baseAgentRunId: selectRepresentativeAgentRunId(before, baseStatus),
+      headAgentRunId: selectRepresentativeAgentRunId(after, headStatus),
       flippedAssertions,
     }
   })
@@ -268,7 +286,7 @@ export function diffSuiteRuns(
   }
 }
 
-function toSummary(run: AgentEvalSuiteRun, agentVersions: Array<string | null>): SuiteRunSummary {
+function toSummary(run: AgentEvalSuiteRun): SuiteRunSummary {
   return {
     id: run.id,
     agentDefinitionId: run.agentDefinitionId,
@@ -278,16 +296,17 @@ function toSummary(run: AgentEvalSuiteRun, agentVersions: Array<string | null>):
     caseCount: run.caseCount,
     errorCount: run.errorCount,
     evalSetVersion: run.evalSetVersion ?? null,
-    manifestHash: readEvalSetPointer(run.summary)?.version ?? null,
-    agentVersions,
+    manifestHash: run.manifestHash ?? null,
+    agentVersions: suiteAgentVersions(run),
     createdAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt ? run.finishedAt.toISOString() : null,
   }
 }
 
 async function manifestOf(em: EntityManager, scope: EvalScope, run: AgentEvalSuiteRun): Promise<EvalSetManifest | null> {
-  const pointer = readEvalSetPointer(run.summary)
-  return pointer ? resolveManifest(em, scope, run.agentDefinitionId, pointer.version) : null
+  return run.evalSetSnapshotId
+    ? loadSnapshotManifest(em, scope, run.agentDefinitionId, run.evalSetSnapshotId)
+    : null
 }
 
 /**
@@ -301,8 +320,9 @@ export async function compareSuiteRuns(
   baseId: string,
   headId: string,
 ): Promise<SuiteRunComparison> {
-  const baseRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: baseId, ...scope }, undefined, scope)
-  const headRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: headId, ...scope }, undefined, scope)
+  const plain = { fields: [...SUITE_RUN_PLAIN_FIELDS] }
+  const baseRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: baseId, ...scope }, plain, scope)
+  const headRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: headId, ...scope }, plain, scope)
   if (!baseRun || !headRun) throw new EvalCompareError('not_found', 404)
   const active = (run: AgentEvalSuiteRun) => run.status === 'queued' || run.status === 'running'
   if (active(baseRun) || active(headRun)) throw new EvalCompareError('run_not_finished', 409)
@@ -310,7 +330,6 @@ export async function compareSuiteRuns(
 
   const baseSuite = await loadSuite(em, scope, baseRun.id)
   const headSuite = await loadSuite(em, scope, headRun.id)
-  const versions = await loadSuiteAgentVersions(em, scope, [baseRun.id, headRun.id])
   const baseManifest = await manifestOf(em, scope, baseRun)
   const headManifest = await manifestOf(em, scope, headRun)
 
@@ -331,8 +350,8 @@ export async function compareSuiteRuns(
   }
 
   return diffSuiteRuns(
-    { suite: baseSuite, summary: toSummary(baseRun, versions.get(baseRun.id) ?? []) },
-    { suite: headSuite, summary: toSummary(headRun, versions.get(headRun.id) ?? []) },
+    { suite: baseSuite, summary: toSummary(baseRun) },
+    { suite: headSuite, summary: toSummary(headRun) },
     assertionsById,
     labels,
   )

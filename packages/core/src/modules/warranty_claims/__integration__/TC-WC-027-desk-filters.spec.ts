@@ -318,7 +318,7 @@ test.describe('TC-WC-027: warranty claims desk filters', () => {
       await saveWarrantyClaimSettings(
         request,
         adminToken,
-        { slaAtRiskThresholdPct: 50 },
+        { slaHours: 8, slaAtRiskThresholdPct: 50, businessHours: null },
         settingsSnapshot.updatedAt,
       )
 

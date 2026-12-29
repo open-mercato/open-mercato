@@ -3,6 +3,7 @@ import {
   resolveLazySpawnMode,
   resolveLazyPollMs,
   resolveLazyRestart,
+  resolveLazyWorkerLimits,
 } from '../auto-spawn-workers'
 
 describe('resolveAutoSpawnWorkersMode', () => {
@@ -116,5 +117,23 @@ describe('resolveLazyRestart', () => {
 
   it('falls back to default for invalid values', () => {
     expect(resolveLazyRestart({ OM_AUTO_SPAWN_WORKERS_LAZY_RESTART: 'maybe' })).toBe(true)
+  })
+})
+
+describe('resolveLazyWorkerLimits', () => {
+  it('resolves each positive integer independently', () => {
+    expect(resolveLazyWorkerLimits({
+      OM_AUTO_SPAWN_WORKERS_IDLE_EXIT_MS: ' 1500 ',
+      OM_AUTO_SPAWN_WORKERS_MAX_SPAWNS_PER_TICK: '2',
+      OM_WORKER_MAX_OLD_SPACE_MB: '384',
+    })).toEqual({ idleExitMs: 1500, maxSpawnsPerTick: 2, maxOldSpaceMb: 384 })
+  })
+
+  it.each([undefined, '', '0', '-1', '1.5', 'Infinity', '1e3', '9007199254740992'])('ignores %s', (value) => {
+    expect(resolveLazyWorkerLimits({
+      OM_AUTO_SPAWN_WORKERS_IDLE_EXIT_MS: value,
+      OM_AUTO_SPAWN_WORKERS_MAX_SPAWNS_PER_TICK: value,
+      OM_WORKER_MAX_OLD_SPACE_MB: value,
+    })).toEqual({ idleExitMs: undefined, maxSpawnsPerTick: undefined, maxOldSpaceMb: undefined })
   })
 })

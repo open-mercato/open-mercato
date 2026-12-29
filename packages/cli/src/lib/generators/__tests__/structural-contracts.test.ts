@@ -18,6 +18,7 @@ import ts from 'typescript-js'
 import type { PackageResolver, ModuleEntry } from '../../resolver'
 import { generateModuleRegistry, generateModuleRegistryApp, generateModuleRegistryCli } from '../module-registry'
 import { generateModuleDi } from '../module-di'
+import { generateModuleInstrumentation } from '../module-instrumentation'
 import { generateModuleEntities } from '../module-entities'
 import { generateEntityIds } from '../entity-ids'
 
@@ -270,6 +271,7 @@ describe('auto-generated header', () => {
     const resolver = createMockResolver(enabled)
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
 
@@ -292,6 +294,7 @@ describe('TypeScript syntax validity', () => {
     const resolver = createMockResolver(enabled)
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
 
@@ -349,6 +352,22 @@ describe('di.generated.ts', () => {
     const content = readGenerated('di.generated.ts')
 
     expect(content).toContain('.filter(Boolean)')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// instrumentation-hooks.generated.ts
+// ---------------------------------------------------------------------------
+
+describe('instrumentation-hooks.generated.ts', () => {
+  it('exports an empty moduleInstrumentationHooks array with zero imports when no module provides instrumentation', async () => {
+    const enabled = scaffoldFixture()
+    const resolver = createMockResolver(enabled)
+    await generateModuleInstrumentation({ resolver, quiet: true })
+    const content = readGenerated('instrumentation-hooks.generated.ts')
+
+    expect(content).toContain('export const moduleInstrumentationHooks: ReadonlyArray<() => void | Promise<void>> = []')
+    expect(content).not.toContain('import ')
   })
 })
 
@@ -588,6 +607,43 @@ describe('frontend-routes.generated.ts', () => {
   it('contains orders frontend route with correct pattern', () => {
     expect(content).toContain('moduleId: "orders"')
     expect(content).toContain('resolvePageRouteMetadata("/",')
+  })
+
+  it('omits loadMetadata for frontend pages without a generateMetadata export', () => {
+    expect(content).not.toContain('loadMetadata')
+  })
+})
+
+describe('frontend-routes.generated.ts page generateMetadata', () => {
+  it('exposes a lazy loadMetadata only for frontend pages that export generateMetadata', async () => {
+    const enabled = scaffoldFixture()
+    touchFile(
+      pkgModulePath('orders', 'frontend', 'track', '[id]', 'page.tsx'),
+      "export async function generateMetadata() { return { title: 'Tracked' } }\nexport default function TrackPage() { return null }\n",
+    )
+    touchFile(
+      pkgModulePath('orders', 'frontend', 'aliased', 'page.tsx'),
+      "async function buildMetadata() { return { title: 'Aliased' } }\nexport { buildMetadata as generateMetadata }\nexport default function AliasedPage() { return null }\n",
+    )
+    touchFile(
+      pkgModulePath('orders', 'frontend', 'typed', 'page.tsx'),
+      "export type generateMetadata = () => void\nexport default function TypedPage() { return null }\n",
+    )
+    touchFile(
+      pkgModulePath('orders', 'backend', 'track', 'page.tsx'),
+      "export async function generateMetadata() { return { title: 'Backend' } }\nexport default function BackendTrackPage() { return null }\n",
+    )
+    const resolver = createMockResolver(enabled)
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    const frontend = readGenerated('frontend-routes.generated.ts')
+    const backend = readGenerated('backend-routes.generated.ts')
+
+    expect(countMatches(frontend, /loadMetadata: async \(\) =>/g)).toBe(2)
+    expect(frontend).toContain('return (mod as any).generateMetadata')
+    expect(frontend).toContain('import("@open-mercato/core/modules/orders/frontend/track/[id]/page")')
+    expect(frontend).toContain('import("@open-mercato/core/modules/orders/frontend/aliased/page")')
+    expect(backend).not.toContain('loadMetadata')
   })
 })
 
@@ -907,9 +963,25 @@ describe('inbox-actions.generated.ts', () => {
     expectExports(content, ['inboxActionConfigEntries', 'inboxActions', 'getInboxAction', 'getRegisteredActionTypes'])
   })
 
-  it('has orders module entry with actions property', () => {
-    expectModuleIds(content, ['orders'])
-    expect(content).toContain('actions:')
+  it('omits action provider imports when Inbox Ops is disabled', () => {
+    expect(content).not.toContain('/modules/orders/inbox-actions')
+    expect(content).toContain('entriesRaw: InboxActionConfigEntry[] = []')
+  })
+
+  it('registers actions only while Inbox Ops is enabled, independent of module order', async () => {
+    const enabled = scaffoldFixture()
+    touchFile(pkgModulePath('inbox_ops', 'index.ts'), "export const metadata = { name: 'inbox_ops' }\n")
+    const inboxOps = { id: 'inbox_ops', from: '@open-mercato/core' }
+    await generateModuleRegistry({ resolver: createMockResolver([...enabled, inboxOps]), quiet: true })
+    const withInboxOps = readGenerated('inbox-actions.generated.ts')
+    expectModuleIds(withInboxOps, ['orders'])
+    expect(withInboxOps).toContain('/modules/orders/inbox-actions')
+    expect(withInboxOps).toContain('actions:')
+
+    await generateModuleRegistry({ resolver: createMockResolver(enabled), quiet: true })
+    const withoutInboxOps = readGenerated('inbox-actions.generated.ts')
+    expect(withoutInboxOps).not.toContain('/modules/orders/inbox-actions')
+    expect(withoutInboxOps).toContain('entriesRaw: InboxActionConfigEntry[] = []')
   })
 })
 

@@ -10,7 +10,7 @@ The merged task reader includes native interactions, but its compatibility proje
 
 ## Proposed solution and architecture
 
-Keep the merged reader and its existing 403-only legacy fallback. Suppress the shared access-denied notice for the merged read probe, since a legacy-only role can recover through the adapter. Add optional `todoStatus` to canonical task projections and its OpenAPI response schema. The profile retains that value, falling back to the existing boolean when older servers or legacy providers omit it.
+Keep the merged reader and its 403-only legacy fallback. Both readers declare `customers.interactions.view`. A principal with the historical `customers.view` grant can still use the todos adapter when the merged read returns 403 (#11192). Suppress the shared access-denied notice for the merged read probe while the fallback is pending. Add optional `todoStatus` to canonical task projections and its OpenAPI response schema. The profile retains that value, falling back to the existing boolean when older servers or legacy providers omit it.
 
 For a canonical-source task whose current status is neither planned nor done, use the existing dictionary-backed interaction editor and existing `PUT /api/customers/interactions` endpoint. Map only supplied title/body/schedule/priority/custom fields and retain the loaded optimistic-lock version. Omit custom values that are empty both before and after submission, using the existing customer custom-value emptiness semantics, so an untouched unchecked default is not materialized. Retain explicit clears of previously populated fields. Existing adapter and external-provider planned/done writes keep their existing endpoint and boolean payload. Existing server permissions, mutation guards, command effects and tenant/organization scope remain authoritative.
 
@@ -20,7 +20,7 @@ No persistence or migration changes. `todoStatus?: string | null` is additive on
 
 ## Migration & Backward Compatibility
 
-Existing clients ignore the optional field. New clients fall back to the boolean for older responses. The binary todos adapter retains its request/response behavior. Rich native writes use an already-published canonical endpoint and its existing authorization; a denied canonical mutation must remain denied, with no downgrade to the binary adapter.
+Existing clients ignore the optional field. New clients fall back to the boolean for older responses. The binary todos adapter retains its request and response formats. Its GET method accepts `customers.view` as a deprecated, organization-scoped alternative through 0.12.x (`earliest-removal=0.13.0`). Before 0.13.0, migrate custom roles, user ACLs and API keys to `customers.interactions.view` where the principal should read CRM interactions. Canonical reads keep their declared guard. Rich native writes use the canonical endpoint and its existing management grant.
 
 ## Risks & Impact Review
 
@@ -34,7 +34,7 @@ Existing clients ignore the optional field. New clients fall back to the boolean
 
 `TC-CRM-090-task-profile-navigation.spec.ts` creates its own person and native tasks. For canceled/in_progress/waiting with unified mode off: assert merged GET status, canceled checkbox state, title-only dialog save through canonical PUT, whole-record preservation apart from title/version, reload persistence and screenshot. Existing navigation/reload cases cover both interaction modes. Hook/component/mapper regressions cover exact status, endpoint selection, old boolean/provider behavior and version forwarding.
 
-The same spec uses tenant-bound actors to exercise both sets of endpoint permissions in compatibility and unified modes. It verifies that a legacy-only reader receives a real 403 from the merged endpoint, then sees the adapter task through the fallback on the compatibility profile. It also checks denial on both routes without either grant, allowed access with a wildcard grant, and sibling-organization isolation for reads and writes.
+The same spec uses tenant-bound actors in compatibility and unified modes. It checks that the declared interaction read grant admits both task readers and displays native and adapter tasks on the profile. A legacy reader can see the adapter task and receives 403 on canonical reads and writes. The spec also checks missing grants, wildcard access and sibling-organization isolation. API-key coverage exercises the same adapter and canonical read boundary.
 
 ## Final compliance report
 
@@ -47,3 +47,5 @@ Same customers module; additive response only; existing guards, scoped commands 
 - 2026-11-14: Production whole-record QA exposed untouched checkbox-default persistence; preserve absent/empty custom values while retaining intentional clears.
 
 - 2026-11-20: Added real dispatcher and browser coverage for the role-dependent task readers.
+
+- 2026-12-09 — Declared `customers.interactions.view` on the todos reader and preserved scoped reads for `customers.view` through the deprecated GET-only bridge (#11192, `earliest-removal=0.13.0`).

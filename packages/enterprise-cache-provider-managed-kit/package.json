@@ -6,7 +6,7 @@
   "description": "Shared Enterprise activation gate, short-lived credential refresh and managed RESP connection helpers for the official Open Mercato managed cloud cache providers. Commercial package; requires Enterprise activation.",
   "type": "module",
   "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "types": "./src/index.ts",
   "sideEffects": false,
   "files": [
     "dist",
@@ -23,13 +23,11 @@
   },
   "exports": {
     ".": {
-      "@open-mercato/source": "./src/index.ts",
-      "types": "./dist/index.d.ts",
+      "types": "./src/index.ts",
       "default": "./dist/index.js"
     },
     "./registration": {
-      "@open-mercato/source": "./src/enterprise.ts",
-      "types": "./dist/enterprise.d.ts",
+      "types": "./src/enterprise.ts",
       "default": "./dist/enterprise.js"
     },
     "./package.json": "./package.json"

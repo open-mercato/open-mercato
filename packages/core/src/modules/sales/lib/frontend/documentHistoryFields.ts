@@ -1,7 +1,10 @@
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { registerChangeFieldValueFormatter } from '@open-mercato/core/modules/audit_logs/lib/changeRows'
+import { formatRecurrenceConflictValue } from '../recurrenceLabel'
 
 export const CHANGED_FIELD_LABELS: Record<string, { key: string; fallback: string }> = {
   lines: { key: 'sales.documents.items.title', fallback: 'Items' },
+  recurrence: { key: 'sales.recurring.section.dialogTitle', fallback: 'Recurring schedule' },
   productId: { key: 'sales.documents.history.fields.product', fallback: 'Product' },
   productVariantId: { key: 'sales.documents.history.fields.variant', fallback: 'Variant' },
   serviceId: { key: 'sales.documents.history.fields.service', fallback: 'Service' },
@@ -86,3 +89,5 @@ export function resolveChangedFieldLabel(t: TranslateFn, field: string): string 
 export function translateChangedField(t: TranslateFn, field: string): string {
   return resolveChangedFieldLabel(t, field) ?? humanizeChangedField(field)
 }
+
+registerChangeFieldValueFormatter('recurrence', formatRecurrenceConflictValue)

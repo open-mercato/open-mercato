@@ -8,7 +8,8 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@open-mercato/ui/primitives/tabs'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 
 type BullMQJob = {
@@ -42,35 +43,34 @@ export function JobLogsModal({
   scheduleName,
 }: JobLogsModalProps) {
   const t = useT()
+  const locale = useLocale()
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [job, setJob] = React.useState<BullMQJob | null>(null)
 
   React.useEffect(() => {
-    if (open && queueJobId && queueName) {
-      fetchJobDetails()
-    } else {
-      setLoading(false)
-      setError(null)
-      setJob(null)
-    }
-  }, [open, queueJobId, queueName])
-
-  const fetchJobDetails = async () => {
-    setLoading(true)
+    setJob(null)
     setError(null)
-    
-    try {
-      const { result } = await apiCallOrThrow(
-        `/api/scheduler/queue-jobs/${queueJobId}?queue=${queueName}`
-      )
-      setJob(result as BullMQJob)
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('scheduler.job_logs.load_failed', 'Failed to load job details'))
-    } finally {
+    if (!open || !queueJobId || !queueName) {
       setLoading(false)
+      return
     }
-  }
+    const controller = new AbortController()
+    const { signal } = controller
+    setLoading(true)
+    const url = '/api/scheduler/queue-jobs/' + encodeURIComponent(queueJobId) + '?queue=' + encodeURIComponent(queueName)
+    void apiCallOrThrow<BullMQJob>(url, { signal })
+      .then(({ result }) => {
+        if (!signal.aborted) setJob(result)
+      })
+      .catch(() => {
+        if (!signal.aborted) setError(t('scheduler.job_logs.load_failed', 'Failed to load job details'))
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [open, queueJobId, queueName, t])
 
   const getStateBadgeVariant = (state: string): 'destructive' | 'secondary' | 'default' | 'outline' => {
     switch (state) {
@@ -158,7 +158,7 @@ export function JobLogsModal({
                   <div>
                     <Label className="text-sm font-medium">{t('scheduler.job_logs.processed', 'Processed')}</Label>
                     <p className="mt-1 text-sm">
-                      {new Date(job.processedOn).toLocaleString()}
+                      {formatDisplayDateTime(job.processedOn, locale)}
                     </p>
                   </div>
                 )}
@@ -167,7 +167,7 @@ export function JobLogsModal({
                   <div>
                     <Label className="text-sm font-medium">{t('scheduler.job_logs.finished', 'Finished')}</Label>
                     <p className="mt-1 text-sm">
-                      {new Date(job.finishedOn).toLocaleString()}
+                      {formatDisplayDateTime(job.finishedOn, locale)}
                     </p>
                   </div>
                 )}

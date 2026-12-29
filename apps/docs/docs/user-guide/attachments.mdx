@@ -40,7 +40,7 @@ Click any row, or use **Edit metadata**, to open the detail dialog.
 
 - Open the storage settings page in **Settings** to configure attachment partitions.
 - **Private partitions** keep files behind authentication; **public partitions** can expose direct file or image URLs.
-- **OCR and text extraction** can be enabled per partition, with optional model overrides.
+- **OCR and text extraction** can be enabled per partition. The partition dialog shows a read-only disclosure indicating whether your deployment processes scanned pages **on-host** (for example local Ollama or Tesseract), via an **external** provider, is **disabled** (`OM_DOCUMENT_OCR_PROVIDER=off`), or is **unavailable** (such as missing credentials or Enterprise activation). Per-partition model overrides appear when supported by the active provider (`open-mercato/openai`). See [Pluggable document OCR providers](../architecture/document-ocr-providers) for deployment configuration.
 - In demo or self-service onboarding environments, partition settings can be locked by environment configuration.
 
 ![Storage settings page showing attachment partition settings locked in demo mode](/screenshots/open-mercato-attachment-partitions.png)

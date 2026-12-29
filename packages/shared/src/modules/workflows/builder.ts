@@ -26,6 +26,8 @@
 
 import type {
   CodeWorkflowDefinition,
+  CodeWorkflowDefinitionData,
+  CodeWorkflowErrorHandler,
   CodeStepDefinition,
   CodeTransitionDefinition,
   CodeTriggerDefinition,
@@ -48,6 +50,10 @@ interface WorkflowBuilderConfig<TSteps extends readonly StepInput<string>[]> {
   steps: TSteps
   transitions: TransitionInput<TSteps[number]['stepId']>[]
   triggers?: CodeTriggerDefinition[]
+  contextSchema?: CodeWorkflowDefinitionData['contextSchema']
+  io?: CodeWorkflowDefinitionData['io']
+  interpolation?: CodeWorkflowDefinitionData['interpolation']
+  errorHandler?: CodeWorkflowErrorHandler<TSteps[number]['stepId']>
 }
 
 interface StepInput<TStepId extends string> {
@@ -59,10 +65,12 @@ interface StepInput<TStepId extends string> {
   userTaskConfig?: CodeStepDefinition['userTaskConfig']
   subWorkflowConfig?: CodeStepDefinition['subWorkflowConfig']
   signalConfig?: CodeStepDefinition['signalConfig']
-  activities?: CodeActivityDefinition[]
+  activities?: readonly CodeActivityDefinition[]
   timeout?: string
   retryPolicy?: { maxAttempts: number; backoffMs: number }
   preConditions?: CodeStepDefinition['preConditions']
+  errorDirective?: CodeStepDefinition['errorDirective']
+  milestone?: string
 }
 
 interface TransitionInput<TStepId extends string> {
@@ -73,8 +81,11 @@ interface TransitionInput<TStepId extends string> {
   trigger: TransitionTrigger
   preConditions?: CodeTransitionDefinition['preConditions']
   postConditions?: CodeTransitionDefinition['postConditions']
-  activities?: CodeActivityDefinition[]
+  condition?: CodeTransitionDefinition['condition']
+  activities?: readonly CodeActivityDefinition[]
   continueOnActivityFailure?: boolean
+  kind?: CodeTransitionDefinition['kind']
+  outcomeKind?: string
   priority?: number
 }
 
@@ -108,10 +119,12 @@ export function defineWorkflow<const TSteps extends readonly StepInput<string>[]
     ...(step.userTaskConfig !== undefined && { userTaskConfig: step.userTaskConfig }),
     ...(step.subWorkflowConfig !== undefined && { subWorkflowConfig: step.subWorkflowConfig }),
     ...(step.signalConfig !== undefined && { signalConfig: step.signalConfig }),
-    ...(step.activities !== undefined && { activities: step.activities }),
+    ...(step.activities !== undefined && { activities: [...step.activities] }),
     ...(step.timeout !== undefined && { timeout: step.timeout }),
     ...(step.retryPolicy !== undefined && { retryPolicy: step.retryPolicy }),
     ...(step.preConditions !== undefined && { preConditions: step.preConditions }),
+    ...(step.errorDirective !== undefined && { errorDirective: step.errorDirective }),
+    ...(step.milestone !== undefined && { milestone: step.milestone }),
   }))
 
   const transitions: CodeTransitionDefinition[] = config.transitions.map((t) => ({
@@ -122,8 +135,11 @@ export function defineWorkflow<const TSteps extends readonly StepInput<string>[]
     ...(t.transitionName !== undefined && { transitionName: t.transitionName }),
     ...(t.preConditions !== undefined && { preConditions: t.preConditions }),
     ...(t.postConditions !== undefined && { postConditions: t.postConditions }),
-    ...(t.activities !== undefined && { activities: t.activities }),
+    ...(t.condition !== undefined && { condition: t.condition }),
+    ...(t.activities !== undefined && { activities: [...t.activities] }),
     ...(t.continueOnActivityFailure !== undefined && { continueOnActivityFailure: t.continueOnActivityFailure }),
+    ...(t.kind !== undefined && { kind: t.kind }),
+    ...(t.outcomeKind !== undefined && { outcomeKind: t.outcomeKind }),
     ...(t.priority !== undefined && { priority: t.priority }),
   }))
 
@@ -138,6 +154,10 @@ export function defineWorkflow<const TSteps extends readonly StepInput<string>[]
       steps,
       transitions,
       ...(config.triggers !== undefined && { triggers: config.triggers }),
+      ...(config.contextSchema !== undefined && { contextSchema: config.contextSchema }),
+      ...(config.io !== undefined && { io: config.io }),
+      ...(config.interpolation !== undefined && { interpolation: config.interpolation }),
+      ...(config.errorHandler !== undefined && { errorHandler: config.errorHandler }),
     },
     moduleId: '', // Set by generator/factory at registration time
   }

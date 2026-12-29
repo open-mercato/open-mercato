@@ -163,7 +163,7 @@ All HTTP providers (`ollama`, `openrouter`, `azure`, `google`, `claude` API mode
 
 1. **URL safety & SSRF protection**: Route outbound requests through `@open-mercato/shared/lib/url-safety` (`resolveSafeOutboundUrl` / `safeOutboundFetch`) for all external providers, rejecting embedded URL credentials, non-HTTPS URLs (except explicit test-stub loopback overrides when allowed in settings/tests), private/link-local/metadata IP ranges, and `3xx` redirects (`redirect: 'manual'` followed by explicit rejection of 300–399 status codes so API keys and image bytes are never forwarded on redirect).
 2. **Ollama private-host opt-in**: `@open-mercato/ocr-provider-ollama` allows loopback (`127.0.0.1`, `localhost`, `::1`) over `http:` by default (`processingLocation: 'on-host'`). Non-loopback private/LAN hosts require explicit `OLLAMA_OCR_ALLOW_PRIVATE_HOSTS=true` (otherwise blocked by `resolveSafeOutboundUrl`).
-3. **Response size bounds**: Stream/read response bodies with a hard byte ceiling (`DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024`, 2 MiB; overridable via `maxResponseBytes` setting up to 8 MiB) before JSON parsing.
+3. **Response size bounds**: Stream/read response bodies with a hard byte ceiling (`DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024`, 2 MiB; overridable via `maxResponseBytes` setting up to 8 MiB) before JSON parsing. The OCR wrapper uses the shared `readBoundedResponse` byte reader and maps overflow to the existing transient provider error. The shared reader supports an abort signal for pending reads and truncation for callers that consume only a prefix. OCR uses strict rejection.
 4. **URL normalization**: Normalize trailing slashes consistently:
    - `OPENROUTER_BASE_URL`: strip trailing `/`; default `https://openrouter.ai/api/v1`; append `/chat/completions` and `/models`.
    - `ANTHROPIC_BASE_URL`: strip trailing `/` and trailing `/v1`; default `https://api.anthropic.com`; append `/v1/messages` and `/v1/models`.
@@ -234,6 +234,7 @@ No new UI screens or components beyond the read-only partition disclosure in `.a
 - **Additive Only**: All seven additional packages, their registrations, and their environment variables are strictly additive and opt-in. Removing or switching `OM_DOCUMENT_OCR_PROVIDER` requires only updating env vars and restarting OCR-consuming processes (web, workers, CLI).
 - **Standalone Template Compatibility**: `packages/create-app/template` ships with `@open-mercato/ocr-provider-openai` only; existing standalone apps need no mandatory dependency additions unless opting into an additional provider.
 - **No Deprecations or Schema Changes**: Zero removed exports, zero changed routes, zero database migrations.
+- **Bounded response reader (#7597)**: The shared import is additive. The OCR text helper retains its arguments, byte limit settings, text encoding and overflow error. Existing provider callers need no migration.
 
 ## 📝 Risks & Impact Review
 
@@ -275,6 +276,10 @@ Implemented alongside `.ai/specs/2026-12-07-document-ocr-providers.md` in a sing
 | Test coverage & Delta archive | PASS | Offline conformance + unit tests per package, host/UI integration coverage, live local smoke qualification, and Step 8 Delta archival. |
 
 ## Changelog
+
+- 2026-12-13 — Reported bounded-response cancellation cleanup failures without changing overflow, truncation or abort results.
+
+- 2026-12-12 — Implemented the #7597 shared bounded response reader and migrated the OCR text wrapper while preserving its existing transient overflow error.
 
 - 2026-12-08 — Added extension specification for seven additional document OCR provider packages (Ollama, OpenRouter, Microsoft Azure OCR, Google OCR, Claude, Antigravity, Codex) and incorporated architectural review hardening (partition model override guard, SSRF/redirect protection, CLI env allowlist & tool lockdown, template-sync transform, complete env/MIME matrices, and Delta archive step).
 

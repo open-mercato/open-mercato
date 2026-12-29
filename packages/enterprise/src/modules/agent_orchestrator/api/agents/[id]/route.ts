@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAgentEntry, ensureAgentsLoaded, type AgentRegistryEntry } from '../../../lib/sdk/defineAgent'
+import type { AgentRegistryEntry } from '../../../lib/sdk/defineAgent'
+import { getStaticAgent, resolveAgentRegistry } from '../../../lib/sdk/agentRegistry'
 import { resolveAgentDefinitionSource } from '../../../lib/sdk/agentDefinitionSource'
 import { getSkillEntry, ensureSkillsLoaded } from '../../../lib/sdk/defineSkill'
 import { getAgentSkill } from '../../../lib/runtime/fileAgentSkills'
@@ -15,6 +17,7 @@ import { agentTypeSchema } from '../../../data/validators'
 import { integrityRuleListItemSchema, listIntegrityRules } from '../../../lib/guardrails/integrity/ruleList'
 import { resolveIntegritySet } from '../../../lib/guardrails/integrity/integritySets'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { loadInvokerAcl } from '../../../lib/access/agentInvokeAccess'
 import { invokerFromAuth } from '../../../lib/access/invokeDenial'
@@ -56,12 +59,15 @@ const agentDetailSchema = z.object({
   // null semantics (undeclared type, un-narrowed catalogue).
   agentType: agentTypeSchema.nullable(),
   allowedActions: z.array(z.string()).nullable(),
-  runtime: z.enum(['in-process', 'native', 'opencode', 'external']),
+  runtime: z.enum(['native', 'external']),
+  /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
+  externalRunner: z.string().nullable(),
   // Where the agent is authored (`file` = an agents/<id>/ directory), independent
   // of the runtime it executes on — file agents run natively by default.
   source: z.enum(['code', 'file']),
   tools: z.array(z.string()),
   skills: z.array(z.string()),
+  acceptedMediaTypes: z.array(z.enum(['image', 'pdf', 'file'])),
   skillDetails: z.array(skillDetailSchema),
   subAgents: z.array(z.string()),
   label: z.string(),
@@ -77,7 +83,7 @@ const agentDetailSchema = z.object({
   defaultProvider: z.string().nullable(),
   defaultModel: z.string().nullable(),
   loop: z.object({ maxSteps: z.number().optional() }).nullable(),
-  // Baked token-usage estimate for file-defined (opencode) agents; null otherwise.
+  // Baked token-usage estimate for file-defined agents; null otherwise.
   tokenUsage: tokenUsageSchema.nullable(),
   // Declared output-integrity rules (pipeline order; empty when none) and the
   // integrity set's content-hash version (null when the agent declares none).
@@ -92,18 +98,14 @@ const errorSchema = z.object({ error: z.string() })
 
 const AGENTS_MANAGE_FEATURE = 'agent_orchestrator.agents.manage'
 
-type RouteContext = { params: Promise<{ id: string }> }
-
-type RequestAuth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+type RouteContext = { params: Promise<{ id: string }>; auth?: AuthContext | null }
 
 async function loadPrincipalForManager(
-  req: Request,
-  auth: RequestAuth,
+  container: AwilixContainer,
+  auth: NonNullable<AuthContext>,
+  organizationId: string | null,
   entry: Pick<AgentRegistryEntry, 'id' | 'principal'>,
 ): Promise<AgentPrincipalSummary | undefined> {
-  const container = await createRequestContainer()
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = scope?.selectedId ?? null
   const acl = await loadInvokerAcl(container, invokerFromAuth(auth), { tenantId: auth.tenantId ?? null, organizationId })
   if (!authorizeFeatures([AGENTS_MANAGE_FEATURE], { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin })) {
     return undefined
@@ -114,11 +116,22 @@ async function loadPrincipalForManager(
 }
 
 export async function GET(req: Request, ctx: RouteContext) {
-  const auth = await getAuthFromRequest(req)
+  const auth = ctx.auth ?? null
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { id } = await ctx.params
-  await Promise.all([ensureAgentsLoaded(), ensureSkillsLoaded()])
-  const entry = getAgentEntry(id)
+  const container = await createRequestContainer()
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const organizationId = scope?.selectedId ?? null
+  const [entry] = await Promise.all([
+    auth.tenantId && organizationId
+      ? resolveAgentRegistry(container).get(
+          id,
+          { tenantId: auth.tenantId, organizationId },
+          { includeSensitive: false, allowStale: true },
+        )
+      : getStaticAgent(id),
+    ensureSkillsLoaded(),
+  ])
   if (!entry) return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
 
   // Tenant presentation overrides + the row's lock version (best-effort — never
@@ -126,11 +139,13 @@ export async function GET(req: Request, ctx: RouteContext) {
   let icon: string | null = null
   let tags: string[] = []
   let iconUpdatedAt: string | null = null
-  if (auth.tenantId && auth.orgId) {
+  if (auth.tenantId) {
     try {
-      const container = await createRequestContainer()
+      const presentationOrgId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
       const em = (container.resolve('em') as EntityManager).fork()
-      const row = await getAgentSettingRow(em, { tenantId: auth.tenantId, organizationId: auth.orgId }, entry.id)
+      const row = presentationOrgId
+        ? await getAgentSettingRow(em, { tenantId: auth.tenantId, organizationId: presentationOrgId }, entry.id)
+        : null
       if (row) {
         icon = isAgentIconName(row.icon) ? row.icon : null
         tags = normalizeAgentTags(row.tags)
@@ -142,7 +157,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       iconUpdatedAt = null
     }
   }
-  const principal = await loadPrincipalForManager(req, auth, entry)
+  const principal = await loadPrincipalForManager(container, auth, organizationId, entry)
   const skillDetails = entry.skills.map((skillId) => {
     const skill = getSkillEntry(skillId)
     if (skill) {
@@ -154,7 +169,7 @@ export async function GET(req: Request, ctx: RouteContext) {
         tools: skill.tools,
       }
     }
-    // File-defined (OpenCode) agents carry agent-local skills (their SKILL.md
+    // File-defined agents carry agent-local skills (their SKILL.md
     // content) in `fileAgentSkills`, NOT the in-process `defineSkill` registry —
     // so resolve those from there, else the drawer shows the empty-default fallback.
     const fileSkill = getAgentSkill(entry.id, skillId)
@@ -173,9 +188,11 @@ export async function GET(req: Request, ctx: RouteContext) {
     agentType: entry.agentType ?? null,
     allowedActions: entry.allowedActions ? [...entry.allowedActions] : null,
     runtime: entry.runtime,
+    externalRunner: entry.externalRunner ?? null,
     source: resolveAgentDefinitionSource(entry),
     tools: entry.tools,
     skills: entry.skills,
+    acceptedMediaTypes: entry.acceptedMediaTypes ? [...entry.acceptedMediaTypes] : [],
     skillDetails,
     subAgents: entry.subAgents,
     label: entry.label,

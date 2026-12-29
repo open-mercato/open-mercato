@@ -1,0 +1,155 @@
+---
+title: Standalone Mode
+description: Enable, author and test in-app guided tours with anchors, the tour registry, launchers and per-user progress
+---
+
+# Standalone Mode
+
+Standalone mode shows guided tours to signed-in users inside the Open Mercato backend. A tour is an ordered list of steps. Each step highlights a registered **anchor** (a stable element identifier), shows a popover and advances when the user clicks, presses Next, navigates, or a client-broadcast event fires. Progress is stored per user.
+
+## Enabling
+
+Standalone tours need four things. If any is missing the tour endpoints answer `404` and the runtime stays idle.
+
+1. **The package is installed and the module is enabled.** `@open-mercato/guided-tours` is opt-in. In the create-app template the `guided_tours` entry in `src/modules.ts` is commented out. Uncomment it, then run `yarn generate` and `yarn db:migrate` (the module adds the `guided_tour_states` table).
+2. **`GUIDED_TOUR_ENABLED=true`** in the environment. This is the master switch shared with [Embedded Mode](./embedded).
+3. **The `guided_tours.standalone` feature toggle is on.** Setup seeds it as a boolean toggle that defaults to `false`. Turn it on globally, or override it per tenant, in the Feature Toggles admin page.
+4. **The user holds the `guided_tours.view` feature.** Setup grants it to the `admin` and `employee` roles. Grant it to other roles in the role editor.
+
+A tour is listed for a user only when the user also holds every feature in the tour's `requiredFeatures`.
+
+## Authoring Anchors
+
+Each module declares its anchors in `<module>/tour-anchors.ts` and marks the matching elements.
+
+```ts
+// packages/core/src/modules/workflows/tour-anchors.ts
+import { defineTourAnchors } from '@open-mercato/shared/lib/guided-tours/registry'
+
+export const tourAnchors = defineTourAnchors([
+  {
+    id: 'workflows.definitions.row',
+    description: 'A row in the workflow definitions table',
+    routes: ['/backend/definitions'],
+    params: { id: 'string' },
+  },
+])
+```
+
+```tsx
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
+
+<div {...tourAnchorProps('workflows.definition.steps')}>...</div>
+```
+
+`DataTable` accepts a `tourAnchor` prop that stamps the anchor on every row. Pass `params` to derive parameters from the row:
+
+```tsx
+<DataTable
+  tourAnchor={{ anchor: 'workflows.definitions.row', params: (row) => ({ id: row.id }) }}
+  ...
+/>
+```
+
+### Conventions
+
+- **Id format.** `<module>.<area>.<name>`: a lower-case module id, then at least two dot-separated segments of lower-case letters, digits and hyphens. The first segment must equal the declaring module id.
+- **Parameters.** Declared in `params` with type `string` or `number`. A step selects a specific instance with `anchorParams`, which must match the element's `data-tour-params`. Only declared keys are exposed. Values are strings or numbers of at most 64 characters.
+- **No personal data.** Never put names, emails, search terms or free text in an anchor id or parameter. Use opaque identifiers.
+- **Routes.** `routes` lists the backend route patterns where the anchor can appear. Every route must exist in the backend route manifest.
+- **Each declared anchor needs real usage.** A literal `data-tour="..."`, `tourAnchorProps('...')` or `anchor: '...'` must exist in the module source tree.
+
+### Contract and backward compatibility
+
+Anchor ids are a public contract. They are **additive-only**: never rename or remove one in a single release. To retire an anchor, keep it, add `deprecated: { replacedBy, earliestRemoval }`, ship a bridge for at least one minor version and note it in `UPGRADE_NOTES.md`. Moving an element is fine as long as the anchor id keeps resolving on its declared routes.
+
+## Authoring Tours
+
+Declare tours in `<module>/guided-tours.ts`. This is the reference tour shipped by the `workflows` module (abridged):
+
+```ts
+import { defineGuidedTours } from '@open-mercato/shared/lib/guided-tours/tour-definition'
+
+export const guidedTours = defineGuidedTours([
+  {
+    id: 'workflows.first-run',
+    version: 1,
+    titleKey: 'workflows.tours.firstRun.title',
+    requiredFeatures: ['workflows.definitions.view', 'workflows.instances.create'],
+    autoStart: false,
+    steps: [
+      {
+        key: 'pick-definition',
+        anchor: 'workflows.definitions.row',
+        route: '/backend/definitions',
+        titleKey: 'workflows.tours.firstRun.definitions.title',
+        bodyKey: 'workflows.tours.firstRun.definitions.body',
+        placement: 'bottom',
+        advanceOn: { type: 'route', route: '/backend/definitions/visual-editor' },
+      },
+      {
+        key: 'start-instance',
+        anchor: 'workflows.definition.start-button',
+        route: '/backend/definitions/visual-editor',
+        titleKey: 'workflows.tours.firstRun.start.title',
+        advanceOn: { type: 'event', event: 'workflows.instance.started' },
+      },
+    ],
+  },
+])
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | `<module>.<name>`: lower-case, for example `workflows.first-run`. Unique across modules. |
+| `version` | Positive integer. Bump it when steps change in a way that should restart the tour for everyone. |
+| `titleKey`, step `titleKey`, `bodyKey` | i18n keys. Every key must exist in the module's `en` locale. |
+| `requiredFeatures` | Features the user must hold for the tour to be listed. |
+| `autoStart` | `true` starts the tour once for users who have no saved state for it. |
+| step `key` | Unique within the tour. Stored as the user's current position. |
+| step `anchor`, `anchorParams` | The anchor to highlight and optional parameters that select a specific element. |
+| step `route` | Route the step lives on. The runtime navigates there when needed. |
+| step `placement` | `top`, `bottom`, `left`, `right` or `auto`. |
+| step `advanceOn` | `{ type: 'click' }`, `{ type: 'next' }`, `{ type: 'route', route }` or `{ type: 'event', event }`. |
+
+An `event` step advances on a DOM Event Bridge event, so the event must be declared with `clientBroadcast: true`.
+
+## Launching
+
+- **Help menu.** The topbar help menu shows **Guided tours**, which opens a dialog listing the tours available to the user with their status, and lets them start, resume or restart one. The menu item is gated by the `guided_tours.view` feature only. If the tenant toggle is off, the dialog shows an empty state.
+- **URL.** Open any backend page with `?tour=<id>` to start that tour. The parameter is removed from the address bar after it is read.
+- **Auto start.** The first tour with `autoStart: true` and no saved state starts once per page load.
+- **Resume.** A tour that is `in_progress` resumes automatically after a page reload, on its saved step. If several are in progress, the most recently updated one resumes.
+
+## Progress and Versions
+
+Progress is stored per tenant, organization, user and tour in `guided_tour_states`, with a status of `in_progress`, `completed` or `dismissed`, the current `stepKey` and timestamps.
+
+- `GET /api/guided_tours/tours` lists the tours eligible for the current user with their steps and saved state.
+- `PUT /api/guided_tours/states/{tourId}` saves `{ tourVersion, status, stepKey? }`. `tourVersion` must equal the tour's current version, otherwise the API answers `422`. An unknown tour or step also answers `422`. The request goes through mutation guards and the optimistic lock.
+- **Version reset.** A saved state from an older `version` is ignored: the tour is listed as not started and the next save replaces the row.
+- **Conflicts (`409`).** When two sessions save at once, the **most advanced progress wins**. The ranking is `in_progress` (by step index), then `dismissed`, then `completed`. The client resends if its progress is further along, otherwise it adopts the server state.
+
+## Testing
+
+A static coverage gate runs in the package unit tests (`yarn workspace @open-mercato/guided-tours test`, file `anchor-coverage.test.ts`). It discovers every module's `tour-anchors.ts` and `guided-tours.ts` and enforces:
+
+1. Anchor ids match the schema, start with the declaring module id and are unique.
+2. Every declared anchor has a literal usage in its module source tree.
+3. Every anchor route and every step route exists in the backend route manifest, and every step anchor is in the registry.
+4. Every tour and step i18n key exists in the module's `en` locale.
+5. Every `advanceOn` event is declared with `clientBroadcast: true`.
+
+Run it after adding anchors or tours, and also run `yarn generate` so the registries are regenerated. The standalone integration tests live in `packages/guided-tours/src/modules/guided_tours/__integration__/`.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+| --- | --- |
+| `GET /api/guided_tours/tours` answers `404` | `GUIDED_TOUR_ENABLED` is not `true`, or the `guided_tours.standalone` toggle is off for the tenant. |
+| `403` or no help menu item | The user lacks `guided_tours.view`. |
+| A tour is missing from the list | The user lacks one of its `requiredFeatures`, or the tour is not in the generated registry. Run `yarn generate`. |
+| The popover never appears | The anchor is not rendered on the step's route, or its `anchorParams` do not match `data-tour-params`. |
+| An `event` step never advances | The event is not declared with `clientBroadcast: true`. |
+| Progress save answers `422` | `tourVersion` differs from the tour's current version, or the step key is unknown. |
+| Users see a finished tour again | Its `version` was bumped. This is expected. |

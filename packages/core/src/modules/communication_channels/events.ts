@@ -30,6 +30,18 @@ const events = [
     category: 'custom',
   },
   {
+    id: 'communication_channels.system_email.sent',
+    label: 'System Email Sent (Queued Delivery)',
+    entity: 'system_email_delivery',
+    category: 'custom',
+  },
+  {
+    id: 'communication_channels.message.delivery_status',
+    label: 'Message Delivery Status Reported by Provider',
+    entity: 'external_message',
+    category: 'custom',
+  },
+  {
     id: 'communication_channels.conversation.created',
     label: 'External Conversation Created',
     entity: 'external_conversation',
@@ -48,6 +60,13 @@ const events = [
     category: 'custom',
   },
   // ── Channel lifecycle events ─────────────────────────────
+  {
+    id: 'communication_channels.channel.connected',
+    label: 'Channel Connected',
+    entity: 'communication_channel',
+    category: 'lifecycle',
+    clientBroadcast: true,
+  },
   {
     id: 'communication_channels.channel.requires_reauth',
     label: 'Channel Requires Re-authentication',
@@ -82,6 +101,12 @@ const events = [
     entity: 'communication_channel',
     category: 'lifecycle',
     clientBroadcast: true,
+  },
+  {
+    id: 'communication_channels.channel.inbound_sources_changed',
+    label: 'Channel Inbound Sources Changed',
+    entity: 'communication_channel',
+    category: 'lifecycle',
   },
   // ── Reaction events ──────────────────────────────────────
   {

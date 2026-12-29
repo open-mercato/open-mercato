@@ -54,6 +54,31 @@ describe('useRevealError', () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(2)
   })
 
+  it('scrolls only the opted-in dialog body when revealing a rejected save', () => {
+    render(<div data-dialog-content data-testid="shell"><div data-error-scroll-container data-testid="body"><ErrorSurface rejection={{}} /></div></div>)
+    const body = screen.getByTestId('body')
+    const target = screen.getByRole('alert')
+    const scrollTo = jest.fn()
+    body.scrollTo = scrollTo
+    body.scrollTop = 100
+    Object.defineProperty(body, 'clientTop', { value: 2 })
+    jest.spyOn(body, 'getBoundingClientRect').mockReturnValue({ top: 80 } as DOMRect)
+    jest.spyOn(target, 'getBoundingClientRect').mockReturnValue({ top: 480 } as DOMRect)
+    target.style.scrollMarginTop = '24px'
+    flushFrames()
+    expect(target).toHaveFocus()
+    expect(scrollTo).toHaveBeenCalledWith({ top: 474, behavior: 'instant' })
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    expect(screen.getByTestId('shell').scrollTop).toBe(0)
+  })
+
+  it('preserves page error scrolling when the opt-in is outside a dialog', () => {
+    render(<div data-error-scroll-container><ErrorSurface rejection={{}} /></div>)
+    flushFrames()
+    expect(screen.getByRole('alert')).toHaveFocus()
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
   it('cancels a queued reveal when the error clears or the surface unmounts', () => {
     const { rerender, unmount } = render(<ErrorSurface rejection={{}} />)
     rerender(<ErrorSurface rejection={null} />)

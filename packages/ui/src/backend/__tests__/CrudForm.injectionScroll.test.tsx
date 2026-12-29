@@ -34,6 +34,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { CrudForm, type CrudField } from '../CrudForm'
 import * as customFieldForms from '../utils/customFieldForms'
 import { createCrudFormError } from '../utils/serverErrors'
+import { withErrorFocusTarget } from '../utils/useRevealError'
 
 const originalResponse = Object.getOwnPropertyDescriptor(globalThis, 'Response')
 beforeAll(() => {
@@ -59,6 +60,36 @@ describe('CrudForm injection-block scroll behavior', () => {
     scrollSpy = jest.fn()
     // jsdom does not implement scrollIntoView
     ;(Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scrollSpy
+  })
+
+  it.each(['rewrites', 'removes'])('focuses the available message when a widget %s the requested field error', async (action) => {
+    const alertRef = React.createRef<HTMLParagraphElement>()
+    const rewritten = 'Choose a different value.'
+    const transformed = action === 'rewrites' ? { description: rewritten } : {}
+    triggerEventMock.mockImplementation(async (event: string, data: Record<string, unknown>) => ({
+      ok: true,
+      data: event === 'transformValidation' ? transformed : data,
+    }))
+    const { container } = renderWithProviders(
+      <CrudForm
+        fields={[{
+          id: 'description', label: 'Description', type: 'custom', rendersOwnError: true,
+          component: ({ error }) => error ? <p ref={alertRef} role="alert" tabIndex={-1}>{error}</p> : null,
+        }]}
+        injectionSpotId="crud-form:example.todo"
+        onSubmit={() => {
+          const error = createCrudFormError('Invalid draft', { description: 'Invalid draft' })
+          throw withErrorFocusTarget(error, alertRef)
+        }}
+      />,
+    )
+    await act(async () => { fireEvent.submit(container.querySelector('form')!) })
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toBeInTheDocument())
+    if (action === 'rewrites') expect(alertRef.current).toHaveTextContent(rewritten)
+    else expect(alertRef.current).toBeNull()
+    const target = alertRef.current ?? container.querySelector('[data-crud-form-error]')
+    await waitFor(() => expect(target).toHaveFocus())
+    expect(scrollSpy.mock.instances).toEqual([target])
   })
 
   it.each(['replacement', 'in-place'])('shows a localized rejection when the %s transform removes all field errors', async (mode) => {

@@ -262,7 +262,7 @@ test.describe('TC-WF-8165: bounded Work Inbox pagination', () => {
       // Verify the Claim next affordance is rendered and row claim action works.
       await expect(page.getByRole('button', { name: /claim next/i })).toBeVisible()
       const extremeRow = page.locator('tbody tr', { hasText: extremeTitle })
-      const actionsTrigger = extremeRow.getByTestId('work-inbox-task-actions').getByRole('button', { name: /open actions/i })
+      const actionsTrigger = extremeRow.locator('[data-actions-cell]').getByRole('button', { name: /open actions/i })
       await actionsTrigger.click()
       const claimMenuItem = page.getByRole('menuitem', { name: /^claim(\s+task)?$/i })
       await expect(claimMenuItem).toBeVisible({ timeout: 5_000 })

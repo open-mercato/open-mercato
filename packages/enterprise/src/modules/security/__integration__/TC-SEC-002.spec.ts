@@ -138,6 +138,7 @@ const outageLocales = [
     submit: 'Sign in',
     code: 'Verification code',
     error: 'An error occurred. Please try again.',
+    alert: 'Service temporarily unavailable. Please try again in a moment.',
   },
   {
     locale: 'pl',
@@ -145,6 +146,7 @@ const outageLocales = [
     submit: 'Zaloguj się',
     code: 'Kod weryfikacyjny',
     error: 'Wystąpił błąd. Spróbuj ponownie.',
+    alert: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.',
   },
 ]
 
@@ -214,7 +216,10 @@ for (const messages of outageLocales) {
       expect(denied.status()).toBe(500)
       expect(await denied.json()).toEqual({ ok: false, error: messages.error })
       expect(await denied.headerValues('set-cookie')).toEqual([])
-      await expect(page.getByRole('alert').and(page.getByText(messages.error, { exact: true }))).toBeVisible()
+      const availabilityAlert = page.getByTestId('login-service-unavailable')
+      await expect(availabilityAlert).toBeVisible()
+      await expect(availabilityAlert).toHaveRole('alert')
+      await expect(availabilityAlert).toHaveText(messages.alert)
       await expect(submit).toBeEnabled()
       await expect(passwordInput).toBeEnabled()
 
@@ -224,6 +229,7 @@ for (const messages of outageLocales) {
       expect(await pending.json()).toMatchObject({ mfa_required: true, challenge_id: expect.any(String) })
       const codeInput = page.getByLabel(messages.code, { exact: true })
       await expect(codeInput).toBeVisible()
+      await expect(availabilityAlert).toBeHidden()
       await codeInput.fill(generateNextTotpCode(secret))
       await codeInput.press('Enter')
       await expect(page).toHaveURL(/\/backend(?:[/?#]|$)/)

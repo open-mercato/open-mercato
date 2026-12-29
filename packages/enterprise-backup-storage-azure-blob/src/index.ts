@@ -191,16 +191,13 @@ function classifyAzureError(
   return new BackupStorageDriverError(fallback, `Azure Blob operation failed: ${message}`, { cause: error })
 }
 
-export function createAzureBlobDriverFromContainer(
-  settings: AzureBlobBackupStorageSettings,
-  containerClient: AzureContainerClientLike,
-): BackupStorageDriverInstance {
+function resolveAzureBlobDescriptor(settings: AzureBlobBackupStorageSettings) {
   const normalizedPrefix = normalizeStoragePrefix(settings.prefix, 'backups')
   const { accountName, endpointHost } = resolveAzureIdentity(settings)
   const timeoutMs = settings.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS
   const fingerprint = computeAzureBlobFingerprint(settings)
 
-  const descriptor: BackupStorageTargetDescriptor = {
+  return {
     providerId: AZURE_BLOB_PROVIDER_ID,
     kind: 'azure-blob',
     mode: 'remote',
@@ -218,7 +215,16 @@ export function createAzureBlobDriverFromContainer(
       prefix: normalizedPrefix,
       endpointHost,
     },
-  }
+  } satisfies BackupStorageTargetDescriptor
+}
+
+export function createAzureBlobDriverFromContainer(
+  settings: AzureBlobBackupStorageSettings,
+  containerClient: AzureContainerClientLike,
+): BackupStorageDriverInstance {
+  const descriptor = resolveAzureBlobDescriptor(settings)
+  const normalizedPrefix = descriptor.destination.prefix
+  const { timeoutMs } = descriptor
 
   const blobName = (storagePrefix: string, relativePath: string): string => {
     const cleanPrefix = normalizeStoragePrefix(storagePrefix, normalizedPrefix)
@@ -400,6 +406,7 @@ export const azureBlobBackupStorageDriver = defineBackupStorageDriver<AzureBlobB
   mode: 'remote',
   edition: 'enterprise',
   settingsSchema: azureBlobSettingsSchema,
+  resolveStaticDescriptor: resolveAzureBlobDescriptor,
   async create(settings): Promise<BackupStorageDriverInstance> {
     requireEnterpriseBackupStorageEnabled()
     const { BlobServiceClient, StorageSharedKeyCredential } = await import('@azure/storage-blob')

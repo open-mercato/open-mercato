@@ -76,4 +76,48 @@ describe('installCustomEntitiesFromModules checksum (#5920)', () => {
     ]
     expect(sets[0].fields[0].encrypted).toBe(true)
   })
+
+  it('reinstalls and passes privacyPolicy when CustomEntitySpec.privacy changes', async () => {
+    const { upsertCustomEntity } = await import('../register')
+    const upsertMock = upsertCustomEntity as jest.Mock
+    upsertMock.mockReset()
+    upsertMock.mockResolvedValue('updated')
+
+    const cache = createCache()
+    getModules.mockReturnValue([
+      {
+        id: 'a',
+        customEntities: [{ id: entityId, label: 'One', global: true }],
+        customFieldSets: [{ entity: entityId, fields: [{ key: 'title', kind: 'text' }] }],
+      },
+    ])
+    await installCustomEntitiesFromModules(em, cache as never)
+    expect(upsertMock).toHaveBeenCalledTimes(1)
+
+    getModules.mockReturnValue([
+      {
+        id: 'a',
+        customEntities: [
+          {
+            id: entityId,
+            label: 'One',
+            global: true,
+            privacy: { classification: 'no_personal_data', reason: 'Reference fixture' },
+          },
+        ],
+        customFieldSets: [{ entity: entityId, fields: [{ key: 'title', kind: 'text' }] }],
+      },
+    ])
+    const result = await installCustomEntitiesFromModules(em, cache as never)
+    expect(result.skipped).toBe(0)
+    expect(result.synchronized).toBe(1)
+    expect(upsertMock).toHaveBeenCalledTimes(2)
+    expect(upsertMock).toHaveBeenLastCalledWith(
+      em,
+      entityId,
+      expect.objectContaining({
+        privacyPolicy: { classification: 'no_personal_data', reason: 'Reference fixture' },
+      }),
+    )
+  })
 })

@@ -408,7 +408,7 @@ Define route interceptors in `api/interceptors.ts` and export `interceptors`.
 - For CRUD list narrowing, prefer writing `query.ids` (comma-separated UUIDs). The CRUD factory merges/intersects `ids` with existing `id` filters.
 - Custom (non-CRUD) API routes are opt-in: call `runCustomRouteAfterInterceptors(...)` from `@open-mercato/shared/lib/crud/custom-route-interceptor`.
 - For unauthenticated custom routes (e.g. login), pass route-local context with empty identity values (`userId`, `tenantId`, `organizationId`) unless the route has a trusted authenticated principal.
-- Phase-1 custom-route contract supports `after` hooks only and JSON body mutation (`merge`/`replace`) without header/cookie mutation.
+- Phase-1 custom-route contract supports `after` hooks only: JSON body (`merge`/`replace`) and response `headers` (case-insensitive).
 
 ## Component Replacement
 
@@ -502,14 +502,12 @@ Grant new features per § ACL Grant Sync.
 - Only encrypt/decrypt when tenant data encryption is enabled
 - Query index: keep `entity_indexes.doc` encrypted at rest; use `decryptIndexDocCustomFields`, `decryptIndexDocForSearch`
 - Vector search: `result_title`/`result_subtitle`/`result_icon` encrypted at rest
-- GDPR fields: declare in `encryption.ts` `defaultEncryptionMaps`; a deployed module also needs a `buildEncryptionMapBackfillSql` migration (empty `down()`), else existing tenants stay plaintext
+- GDPR fields: use `encryption.ts` default maps and `buildEncryptionMapBackfillSql` with empty `down()` for deployed modules. Classify each new table and update `privacy.ts` and `data-exit.ts` per [module development](../../.ai/docs/module-development.md).
 
 ## Command Side Effects
 
-- Implement write operations via the Command pattern (don’t mutate domain state directly inside route handlers). Reference: `src/modules/customers/commands/*`.
-- Include `indexer: { entityType, cacheAliases }` in both `emitCrudSideEffects` and `emitCrudUndoSideEffects`
-- This ensures undo refreshes the query index and caches
-- Reference: customers commands at `src/modules/customers/commands/people.ts`
+- Implement writes via the Command pattern (never mutate domain state in route handlers); see `src/modules/customers/commands/people.ts`
+- Include `indexer: { entityType, cacheAliases }` in `emitCrudSideEffects` and `emitCrudUndoSideEffects` so undo refreshes indexes and caches
 
 ## Entity Update Safety — `withAtomicFlush`
 
@@ -679,8 +677,7 @@ const crud = makeCrudRoute({
 When the opt-in CRUD list cache (`ENABLE_CRUD_API_CACHE`) is enabled, the factory stores the **enriched** list payload and partitions cache entries by the active-enricher signature (the ACL/tenant-filtered enricher ids for the caller). On a cache hit it must decide whether to re-run enrichers or serve the stored enriched fields directly:
 
 - The cache-hit path **skips re-running enrichers only when every active enricher opted in with `cacheableOnListHit: true`** (record-pure cohort). Otherwise it re-runs all active enrichers on a hit and the cache stores the base (pre-enrichment) payload.
-- Set `cacheableOnListHit: true` **only** when the enricher's output for a record is a pure function of that record's own cached state and is invalidated together with it (e.g. fields derived from the same module's own per-record data). The shipped `example.customer-todo-count` enricher keeps the default `false`: it reads other modules' tables (todos and per-customer priority) the list cache does not invalidate on, so it must re-run on every hit.
-- Leave it `false` (the fail-closed default) for any enricher whose output depends on data the list cache does not invalidate on: cross-module / cross-entity reads (e.g. a product image fetched for a sales line), wall-clock-relative values (e.g. "days in stage"), or aggregates over other tables. These MUST re-run on every request so the response reflects current data.
+- Set `cacheableOnListHit: true` **only** when the enricher's output for a record is a pure function of that record's own cached state and is invalidated together with it. Leave it `false` (fail-closed default) for cross-module/cross-entity reads, wall-clock values, or aggregates over other tables so every request reflects current data.
 
 ### Response Enricher Rules
 
@@ -688,6 +685,7 @@ When the opt-in CRUD list cache (`ENABLE_CRUD_API_CACHE`) is enabled, the factor
 - MUST namespace enriched fields with `_moduleName` prefix (e.g. `_example.todoCount`)
 - MUST use `features` array for ACL gating — enricher runs only if user has all listed features
 - MUST keep `cacheableOnListHit` at `false` (default) unless the enriched output is record-pure and invalidated with the host record — opting in on a cross-module/time-relative enricher serves stale data from the shared list cache
+- Opt-in empty-scope short-circuiting (`presenceGuard`) with automatic post-commit invalidation: see `apps/docs/docs/framework/widget-injection.md` (`Empty-Scope Presence Guard`)
 - Export fields are stripped: `_meta` and `_`-prefixed fields are removed from CSV/Excel exports
 - Enrichers run after `CrudHooks.afterList`, before HTTP response serialization
 - `critical: true` propagates errors to the HTTP response; `false` (default) uses fallback silently

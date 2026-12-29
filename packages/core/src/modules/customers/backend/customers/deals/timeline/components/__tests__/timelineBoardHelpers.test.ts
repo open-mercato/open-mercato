@@ -68,6 +68,9 @@ describe('isTimelineItemDraggable', () => {
   it('blocks read-only users, closed deals and undated deals', () => {
     expect(isTimelineItemDraggable(OPEN_ITEM, { ...base, canManage: false })).toBe(false)
     expect(isTimelineItemDraggable({ ...OPEN_ITEM, status: 'Won' }, base)).toBe(false)
+    expect(isTimelineItemDraggable({ ...OPEN_ITEM, status: '  Signed  ' }, base, {
+      won: ['signed'], lost: ['declined'], closed: ['archived'],
+    })).toBe(false)
     expect(isTimelineItemDraggable({ ...OPEN_ITEM, expectedCloseAt: null }, base)).toBe(false)
   })
 })

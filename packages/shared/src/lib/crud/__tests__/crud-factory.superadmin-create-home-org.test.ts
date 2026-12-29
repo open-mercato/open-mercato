@@ -146,6 +146,15 @@ describe('CRUD create for a superadmin with no organization selection (#11834)',
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
 
+  it('treats a blank organization cookie as no selection', async () => {
+    const response = await route.POST(createRequest('om_selected_org='))
+
+    expect(response.status).toBe(201)
+    expect(scopeCalls).toEqual([{ selectedId: undefined }, { selectedId: homeOrgId }])
+    expect(capturedCtx[0].selectedOrganizationId).toBe(homeOrgId)
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+  })
+
   it('does not pick the home organization in a tenant the superadmin switched into', async () => {
     currentAuth = { sub: 'user-1', tenantId: otherTenantId, orgId: homeOrgId, isSuperAdmin: true, actorTenantId: tenantId, actorOrgId: homeOrgId }
     currentScope = allOrganizationsScope(otherTenantId)

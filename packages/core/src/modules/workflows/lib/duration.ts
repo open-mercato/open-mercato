@@ -147,6 +147,55 @@ export function calculateDueDate(duration: string, from: Date = new Date()): Dat
   return new Date(from.getTime() + parseDuration(duration))
 }
 
+const ISO_DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
+const ISO_DATE_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})$/
+
+function utcDate(year: number, monthIndex: number, day: number, hours = 0, minutes = 0, seconds = 0, ms = 0): Date {
+  const date = new Date(Date.UTC(2000, 0, 1, hours, minutes, seconds, ms))
+  date.setUTCFullYear(year, monthIndex, day)
+  return date
+}
+
+function isCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false
+  return day <= utcDate(year, month, 0).getUTCDate()
+}
+
+/**
+ * Parse an ABSOLUTE deadline (`userTaskConfig.deadlineAt`, already
+ * interpolated) into an instant, or `null` when it is not one.
+ *
+ * Deliberately strict, because a deadline the author got wrong must surface
+ * rather than quietly become some other date:
+ * - an ISO date (`2026-10-20`) means the END of that day in UTC
+ *   (`23:59:59.999Z`) — "due on the 20th" is not breached at its first minute;
+ * - an ISO datetime MUST carry `Z` or an explicit offset, because a naive one
+ *   would be read in whatever timezone the worker process happens to run in;
+ * - a `Date` instance is accepted as-is (a context value set in-process);
+ * - anything else — free text, an impossible calendar date (`2026-02-30`),
+ *   a template that did not resolve, an empty value — is `null`.
+ */
+export function parseAbsoluteDeadline(value: unknown): Date | null {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+
+  const dateOnly = ISO_DATE_ONLY.exec(text)
+  if (dateOnly) {
+    const [year, month, day] = dateOnly.slice(1, 4).map(Number)
+    if (!isCalendarDate(year, month, day)) return null
+    return utcDate(year, month - 1, day, 23, 59, 59, 999)
+  }
+
+  const dateTime = ISO_DATE_TIME.exec(text)
+  if (!dateTime) return null
+  const [year, month, day, hour, minute, second] = dateTime.slice(1, 7).map((part) => Number(part ?? 0))
+  if (!isCalendarDate(year, month, day) || hour > 23 || minute > 59 || second > 59) return null
+  const instant = new Date(text)
+  return Number.isNaN(instant.getTime()) ? null : instant
+}
+
 /**
  * Largest delay Node's `setTimeout` honours (a signed 32-bit millisecond count,
  * ~24.86 days). A longer delay is not rejected — it fires after 1 ms with only a
@@ -163,10 +212,75 @@ export const MAX_TIMER_DELAY_MS = 2_147_483_647
  */
 export const MAX_INLINE_WAIT_MS = 60_000
 
-export function assertInProcessWaitDelay(delayMs: number): number {
-  if (delayMs > MAX_TIMER_DELAY_MS) {
+const IDLE_IN_TX_WAIT_MARGIN_MS = 10_000
+const IDLE_IN_TX_WAIT_MARGIN_RATIO = 0.25
+
+export interface InProcessWaitLimitOptions {
+  /** Postgres `idle_in_transaction_session_timeout` in ms, if active (<= 0 means disabled). */
+  idleInTransactionTimeoutMs?: number | null
+  /** Inline WAIT duration already consumed in the current execution batch. */
+  elapsedWaitMs?: number
+}
+
+/**
+ * Largest synchronous WAIT duration safe to sleep inside a DB transaction
+ * guarded by `idle_in_transaction_session_timeout`, reserving headroom for
+ * preceding queries and post-wake commits.
+ *
+ * Returns `MAX_TIMER_DELAY_MS` when the timeout is unset, non-finite, or `<= 0`.
+ */
+export function resolveSafeInlineWaitLimitMs(
+  idleInTransactionTimeoutMs?: number | null
+): number {
+  if (
+    typeof idleInTransactionTimeoutMs !== 'number' ||
+    !Number.isFinite(idleInTransactionTimeoutMs) ||
+    idleInTransactionTimeoutMs <= 0
+  ) {
+    return MAX_TIMER_DELAY_MS
+  }
+  const marginMs = Math.min(
+    IDLE_IN_TX_WAIT_MARGIN_MS,
+    Math.floor(idleInTransactionTimeoutMs * IDLE_IN_TX_WAIT_MARGIN_RATIO)
+  )
+  return Math.min(MAX_TIMER_DELAY_MS, Math.max(0, idleInTransactionTimeoutMs - marginMs))
+}
+
+/**
+ * Threshold above which a synchronous WAIT ending its transition is routed to
+ * the activity queue instead of slept inline. Never exceeds
+ * `MAX_INLINE_WAIT_MS`, and tightens automatically when Postgres
+ * `idle_in_transaction_session_timeout` is lower (e.g. 30 s in CI/ephemeral).
+ */
+export function resolveInlineWaitQueueThresholdMs(
+  idleInTransactionTimeoutMs?: number | null
+): number {
+  return Math.min(MAX_INLINE_WAIT_MS, resolveSafeInlineWaitLimitMs(idleInTransactionTimeoutMs))
+}
+
+export function assertInProcessWaitDelay(
+  delayMs: number,
+  options: InProcessWaitLimitOptions = {}
+): number {
+  const { idleInTransactionTimeoutMs, elapsedWaitMs = 0 } = options
+  const limitMs = resolveSafeInlineWaitLimitMs(idleInTransactionTimeoutMs)
+  const totalDelayMs = elapsedWaitMs + delayMs
+  const exceedsLimit = delayMs > limitMs || (delayMs > 0 && totalDelayMs > limitMs)
+
+  if (exceedsLimit) {
+    const isIdleTxLimit =
+      limitMs < MAX_TIMER_DELAY_MS &&
+      typeof idleInTransactionTimeoutMs === 'number' &&
+      Number.isFinite(idleInTransactionTimeoutMs) &&
+      idleInTransactionTimeoutMs > 0
+    const reason = elapsedWaitMs > 0 && delayMs <= limitMs
+      ? `WAIT activity: cumulative inline wait of ${totalDelayMs}ms cannot be slept in-process`
+      : `WAIT activity: a ${delayMs}ms delay cannot be slept in-process`
+    const limitDetail = isIdleTxLimit
+      ? `limit ${limitMs}ms with idle_in_transaction_session_timeout=${idleInTransactionTimeoutMs}ms`
+      : `limit ${limitMs}ms`
     throw new Error(
-      `WAIT activity: a ${delayMs}ms delay cannot be slept in-process (limit ${MAX_TIMER_DELAY_MS}ms); make it the last activity of its transition, mark it async, or use a WAIT_FOR_TIMER step`
+      `${reason} (${limitDetail}); make it the last activity of its transition, mark it async, or use a WAIT_FOR_TIMER step`
     )
   }
   return delayMs

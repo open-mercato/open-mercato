@@ -4,22 +4,23 @@ import {
   linkContactPayloadSchema,
   logActivityPayloadSchema,
   draftReplyPayloadSchema,
-} from '../inbox_ops/data/validators'
+} from '@open-mercato/inbox-ops/modules/inbox_ops/data/validators'
 import type {
   CreateContactPayload,
   LinkContactPayload,
   LogActivityPayload,
   DraftReplyPayload,
-} from '../inbox_ops/data/validators'
+} from '@open-mercato/inbox-ops/modules/inbox_ops/data/validators'
 import {
   asHelperContext,
   ExecutionError,
   executeCommand,
   resolveEntityClass,
+  resolveProposalCompanyId,
   resolveCustomerEntityIdByEmail,
   resolveContactIdByNameAndType,
-} from '../inbox_ops/lib/executionHelpers'
-import { splitPersonName, stripTitleFromName } from '../inbox_ops/lib/contactValidation'
+} from '@open-mercato/inbox-ops/modules/inbox_ops/lib/executionHelpers'
+import { splitPersonName, stripTitleFromName } from '@open-mercato/inbox-ops/modules/inbox_ops/lib/contactValidation'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -32,9 +33,10 @@ const logger = createLogger('customers')
 async function resolveOrCreateCompany(
   hCtx: ReturnType<typeof asHelperContext>,
   companyName: string,
+  details?: Pick<CreateContactPayload, 'email' | 'phone'>,
 ): Promise<string | null> {
   const CustomerEntityClass = resolveEntityClass(hCtx, 'CustomerEntity')
-  if (CustomerEntityClass) {
+  if (CustomerEntityClass && !details?.email && !details?.phone) {
     const allCompanies = await findWithDecryption(
       hCtx.em,
       CustomerEntityClass,
@@ -63,6 +65,8 @@ async function resolveOrCreateCompany(
         tenantId: hCtx.tenantId,
         displayName: companyName.trim(),
         legalName: companyName.trim(),
+        ...(details?.email && { primaryEmail: details.email.trim().toLowerCase() }),
+        ...(details?.phone && { primaryPhone: details.phone }),
         source: 'ai_inbox',
         status: 'active',
       },
@@ -133,7 +137,7 @@ async function executeCreateContactAction(
   if (payload.type === 'company') {
     // Use find-or-create to prevent duplicates when a person action with the
     // same companyName already created this company (or vice versa).
-    const companyId = await resolveOrCreateCompany(hCtx, payload.name)
+    const companyId = await resolveOrCreateCompany(hCtx, payload.name, payload)
     if (!companyId) {
       throw new ExecutionError('Company creation did not return an entity ID', 500)
     }
@@ -148,7 +152,8 @@ async function executeCreateContactAction(
   // in the execution engine, and company creation is an integral part of contact setup.
   let companyEntityId: string | null = null
   if (payload.companyName) {
-    companyEntityId = await resolveOrCreateCompany(hCtx, payload.companyName)
+    companyEntityId = await resolveProposalCompanyId(hCtx, action.proposalId, payload.companyName)
+      ?? await resolveOrCreateCompany(hCtx, payload.companyName)
   }
 
   const personInput: Record<string, unknown> = {
@@ -185,10 +190,19 @@ async function executeCreateContactAction(
 // link_contact
 // ---------------------------------------------------------------------------
 
-function executeLinkContactAction(
+async function executeLinkContactAction(
   action: { id: string; proposalId: string; payload: unknown },
-): { createdEntityId?: string | null; createdEntityType?: string | null; matchedEntityId?: string | null; matchedEntityType?: string | null } {
+  ctx: InboxActionExecutionContext,
+) {
   const payload = action.payload as LinkContactPayload
+  const helper = asHelperContext(ctx)
+  const CustomerEntity = resolveEntityClass(helper, 'CustomerEntity')
+  if (!CustomerEntity) throw new ExecutionError('Contact service unavailable', 503)
+  const scope = { tenantId: helper.tenantId, organizationId: helper.organizationId }
+  const contact = await findOneWithDecryption(helper.em, CustomerEntity, {
+    ...scope, id: payload.contactId, kind: payload.contactType, deletedAt: null,
+  }, { fields: ['id'] }, scope)
+  if (!contact) throw new ExecutionError('Contact not found', 404)
   return {
     createdEntityId: payload.contactId,
     createdEntityType: payload.contactType === 'company' ? 'customer_company' : 'customer_person',
@@ -321,7 +335,7 @@ export const inboxActions: InboxActionDefinition[] = [
     label: 'Link Contact',
     promptSchema: `link_contact payload:
 { emailAddress: string (email), contactId: uuid, contactType: "person"|"company", contactName: string }`,
-    execute: (action) => Promise.resolve(executeLinkContactAction(action)),
+    execute: executeLinkContactAction,
   },
   {
     type: 'log_activity',

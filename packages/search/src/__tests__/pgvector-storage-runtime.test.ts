@@ -109,7 +109,12 @@ describe('pgvector runtime pool integration', () => {
     jest.mocked(resolveDatabaseConnectionUrl).mockReturnValueOnce('postgres://restricted/db')
     const driver = createPgVectorDriver()
     await driver.ensureReady()
-    expect(Pool).toHaveBeenCalledWith({ connectionString: 'postgres://restricted/db' })
+    expect(Pool).toHaveBeenCalledWith({
+      connectionString: 'postgres://restricted/db',
+      max: 4,
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 30_000,
+    })
     expect(configureDatabasePool).toHaveBeenCalledWith(data.pool, expect.objectContaining({ purpose: 'runtime' }))
     await driver.close()
   })

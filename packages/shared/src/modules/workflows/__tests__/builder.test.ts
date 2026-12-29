@@ -227,6 +227,8 @@ describe('defineWorkflow()', () => {
     expect(step).not.toHaveProperty('activities')
     expect(step).not.toHaveProperty('timeout')
     expect(step).not.toHaveProperty('retryPolicy')
+    expect(step).not.toHaveProperty('errorDirective')
+    expect(step).not.toHaveProperty('milestone')
   })
 
   test('includes optional step fields when provided', () => {
@@ -242,6 +244,24 @@ describe('defineWorkflow()', () => {
           timeout: 'P1D',
           retryPolicy: { maxAttempts: 3, backoffMs: 1000 },
           userTaskConfig: { assignedTo: 'manager', slaDuration: 'P1D' },
+          milestone: 'order_reviewed',
+          errorDirective: { mode: 'continueWithFallback', fallbackValue: { approved: false } },
+          activities: [
+            {
+              activityId: 'set_status',
+              activityName: 'Set status',
+              activityType: 'SET_VARIABLE',
+              timeoutMs: 5000,
+              config: { assignments: [{ path: 'status', value: 'reviewed' }] },
+            },
+            {
+              activityId: 'triage_agent',
+              activityName: 'Triage agent',
+              activityType: 'INVOKE_AGENT',
+              timeoutMs: 30000,
+              config: { agentId: 'triage', input: {}, onResult: { alwaysAsk: true } },
+            },
+          ],
         },
       ] as const,
       transitions: [],
@@ -252,6 +272,24 @@ describe('defineWorkflow()', () => {
     expect(step.timeout).toBe('P1D')
     expect(step.retryPolicy).toEqual({ maxAttempts: 3, backoffMs: 1000 })
     expect(step.userTaskConfig).toMatchObject({ assignedTo: 'manager', slaDuration: 'P1D' })
+    expect(step.milestone).toBe('order_reviewed')
+    expect(step.errorDirective).toEqual({ mode: 'continueWithFallback', fallbackValue: { approved: false } })
+    expect(step.activities).toEqual([
+      {
+        activityId: 'set_status',
+        activityName: 'Set status',
+        activityType: 'SET_VARIABLE',
+        timeoutMs: 5000,
+        config: { assignments: [{ path: 'status', value: 'reviewed' }] },
+      },
+      {
+        activityId: 'triage_agent',
+        activityName: 'Triage agent',
+        activityType: 'INVOKE_AGENT',
+        timeoutMs: 30000,
+        config: { agentId: 'triage', input: {}, onResult: { alwaysAsk: true } },
+      },
+    ])
   })
 
   test('does not include optional transition fields when not provided', () => {
@@ -266,9 +304,108 @@ describe('defineWorkflow()', () => {
     expect(transition).not.toHaveProperty('transitionName')
     expect(transition).not.toHaveProperty('preConditions')
     expect(transition).not.toHaveProperty('postConditions')
+    expect(transition).not.toHaveProperty('condition')
     expect(transition).not.toHaveProperty('activities')
     expect(transition).not.toHaveProperty('continueOnActivityFailure')
+    expect(transition).not.toHaveProperty('kind')
+    expect(transition).not.toHaveProperty('outcomeKind')
     expect(transition).not.toHaveProperty('priority')
+  })
+
+  test('includes optional transition condition, kind, and outcomeKind when provided', () => {
+    const workflow = defineWorkflow({
+      workflowId: 'test.workflow',
+      workflowName: 'Test',
+      steps: [
+        { stepId: 'start', stepName: 'Start', stepType: 'START' as const },
+        { stepId: 'branch', stepName: 'Branch', stepType: 'IF_ELSE' as const },
+        { stepId: 'end', stepName: 'End', stepType: 'END' as const },
+      ] as const,
+      transitions: [
+        {
+          transitionId: 'start-to-branch',
+          fromStepId: 'start',
+          toStepId: 'branch',
+          trigger: 'auto' as const,
+          condition: { field: 'amount', operator: '>', value: 100 },
+          kind: 'normal',
+        },
+        {
+          transitionId: 'branch-outcome',
+          fromStepId: 'branch',
+          toStepId: 'end',
+          trigger: 'auto' as const,
+          kind: 'outcome',
+          outcomeKind: 'approved',
+        },
+      ],
+    })
+
+    expect(workflow.definition.transitions[0]).toMatchObject({
+      transitionId: 'start-to-branch',
+      condition: { field: 'amount', operator: '>', value: 100 },
+      kind: 'normal',
+    })
+    expect(workflow.definition.transitions[0]).not.toHaveProperty('outcomeKind')
+    expect(workflow.definition.transitions[1]).toMatchObject({
+      transitionId: 'branch-outcome',
+      kind: 'outcome',
+      outcomeKind: 'approved',
+    })
+    expect(workflow.definition.transitions[1]).not.toHaveProperty('condition')
+  })
+
+  test('omits optional definition fields when not provided', () => {
+    const workflow = defineWorkflow({
+      workflowId: 'test.workflow',
+      workflowName: 'Test',
+      steps: minimalSteps,
+      transitions: minimalTransitions,
+    })
+
+    expect(workflow.definition).not.toHaveProperty('contextSchema')
+    expect(workflow.definition).not.toHaveProperty('io')
+    expect(workflow.definition).not.toHaveProperty('interpolation')
+    expect(workflow.definition).not.toHaveProperty('errorHandler')
+  })
+
+  test('includes optional definition contextSchema, io, interpolation, and errorHandler when provided', () => {
+    const contextSchema = {
+      input: {
+        fields: [
+          { name: 'orderId', type: 'text' as const, label: 'Order ID', required: true },
+          { name: 'channel', type: 'select' as const, options: ['web', 'pos'] },
+        ],
+      },
+    }
+    const io = {
+      inputs: [{ name: 'orderId', type: 'text' as const, label: 'Order ID', required: true }],
+      outputs: [{ name: 'approved', type: 'boolean' as const, label: 'Approved', required: false }],
+    }
+    const errorHandler = { stepId: 'handle_error' as const }
+
+    const workflow = defineWorkflow({
+      workflowId: 'test.workflow',
+      workflowName: 'Test',
+      steps: [
+        { stepId: 'start', stepName: 'Start', stepType: 'START' as const },
+        { stepId: 'handle_error', stepName: 'Handle Error', stepType: 'AUTOMATED' as const },
+        { stepId: 'end', stepName: 'End', stepType: 'END' as const },
+      ] as const,
+      transitions: [
+        { transitionId: 't1', fromStepId: 'start', toStepId: 'end', trigger: 'auto' as const },
+        { transitionId: 't2', fromStepId: 'handle_error', toStepId: 'end', trigger: 'auto' as const },
+      ],
+      contextSchema,
+      io,
+      interpolation: 'strict',
+      errorHandler,
+    })
+
+    expect(workflow.definition.contextSchema).toEqual(contextSchema)
+    expect(workflow.definition.io).toEqual(io)
+    expect(workflow.definition.interpolation).toBe('strict')
+    expect(workflow.definition.errorHandler).toEqual(errorHandler)
   })
 
   test('works correctly with as const steps (key type safety feature)', () => {

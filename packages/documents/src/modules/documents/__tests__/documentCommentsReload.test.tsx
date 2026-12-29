@@ -1,11 +1,18 @@
 /** @jest-environment jsdom */
 
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 
 const apiCallMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const runMutationMock = jest.fn()
 const retryLastMutationMock = jest.fn()
+const mockSearchParams = new URLSearchParams()
+
+jest.mock('next/navigation', () => ({ useSearchParams: () => mockSearchParams }))
+jest.mock('@open-mercato/ui/backend/detail', () => ({
+  LoadingMessage: () => null,
+  ErrorMessage: ({ label }: { label: string }) => <p>{label}</p>,
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -24,10 +31,11 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() })
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (key: string) => key === 'documents.users.unknown' ? 'Unknown user' : key
-  return { useT: () => translate }
+  return { useT: () => translate, useLocale: () => 'en' }
 })
 
 import { useDocumentComments } from '../backend/documents/[id]/useDocumentComments'
+import { CommentsRail } from '../backend/documents/[id]/CommentsRail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 
 function comment(id: string, documentId: string) {
@@ -59,6 +67,112 @@ function pagePayload(documentId: string, page: number, totalPages: number) {
 async function flushPromises(iterations = 4): Promise<void> {
   for (let index = 0; index < iterations; index += 1) await Promise.resolve()
 }
+
+describe('comment notification destinations', () => {
+  const documentId = 'document-one'
+  const thread = comment('root', documentId)
+  const reply = { ...comment('reply', documentId), parentCommentId: thread.id }
+  const rail = () => <CommentsRail documentId={documentId} editor={null} canComment={false} />
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    apiCallMock.mockReset()
+    Element.prototype.scrollIntoView = jest.fn()
+  })
+
+  afterEach(() => { mockSearchParams.delete('commentId') })
+
+  it('waits for the linked reply on an older page and focuses it once', async () => {
+    mockSearchParams.set('commentId', reply.id)
+    let finish!: (value: unknown) => void
+    apiCallMock.mockResolvedValueOnce({ ok: true, result: pagePayload(documentId, 1, 2) })
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    const view = render(rail())
+    await act(async () => { await flushPromises() })
+    expect(flash).not.toHaveBeenCalled()
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
+    await act(async () => finish({ ok: true, result: { items: [{ ...thread, replies: [reply] }] } }))
+    expect(document.activeElement).toBe(screen.getByText('reply').closest('article'))
+    view.rerender(rail())
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes for same-document links and reports a removed target without stealing focus', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, result: { items: [thread] } })
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ ...thread, replies: [reply] }] } })
+      .mockResolvedValueOnce({ ok: true, result: { items: [comment('other', documentId)] } })
+    const view = render(rail())
+    await screen.findByText('root')
+    mockSearchParams.set('commentId', reply.id)
+    view.rerender(rail())
+    const linked = await screen.findByText('reply')
+    expect(document.activeElement).toBe(linked.closest('article'))
+    expect(flash).not.toHaveBeenCalled()
+    mockSearchParams.set('commentId', thread.id)
+    view.rerender(rail())
+    await screen.findByText('other')
+    expect(flash).toHaveBeenCalledWith('documents.comments.notFound', 'info')
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(apiCallMock).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('comment mention recipients', () => {
+  const documentId = 'document-one'
+  const users = [
+    { id: 'one', label: 'Alex', secondary: 'first@example.com' },
+    { id: 'two', label: 'Alex Smith', secondary: 'second@example.com' },
+    { id: 'three', label: 'Alex', secondary: 'third@example.com' },
+  ]
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+    jest.clearAllMocks()
+    apiCallMock.mockReset().mockImplementation(async (path: string) => {
+      if (path.endsWith('/access-check')) return { ok: true, result: { withoutAccess: [] } }
+      if (path.includes('/principals?')) return { ok: true, result: { items: users } }
+      return { ok: true, result: pagePayload(documentId, 1, 1) }
+    })
+    apiCallOrThrowMock.mockReset().mockResolvedValue({ ok: true })
+    runMutationMock.mockReset().mockImplementation(({ operation }: { operation: () => Promise<unknown> }) => operation())
+  })
+
+  afterEach(() => jest.useRealTimers())
+
+  async function pick(email: string) {
+    fireEvent.click(screen.getByRole('button', { name: 'documents.comments.actions.mention' }))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Alex' } })
+    await act(async () => { jest.advanceTimersByTime(250) })
+    fireEvent.click(screen.getByText(email))
+  }
+
+  it.each([
+    ['second@example.com', '@Alex Smith ', 0, 'two'],
+    ['second@example.com', '@Alex Smith', 11, 'two'],
+    ['third@example.com', '@Alex ', 0, 'three'],
+    ['third@example.com', '@Alex ', 6, 'one'],
+    ['first@example.com', '@Alex @Alex ', 12, 'one'],
+  ] as const)('checks and submits only surviving recipients after selecting %s and editing to %s at %i', async (email, value, caret, recipient) => {
+    render(<CommentsRail documentId={documentId} editor={null} canComment canShare />)
+    await pick('first@example.com')
+    await pick(email)
+    const textarea = screen.getByRole('textbox')
+    fireEvent.change(textarea, { target: { value, selectionStart: caret } })
+    fireEvent.change(textarea, { target: { value: `Review ${value}`, selectionStart: 7 } })
+    fireEvent.change(textarea, { target: { value: `Review ${value.trim()}!` } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'documents.comments.actions.send' }))
+    })
+    const checks = apiCallMock.mock.calls.filter(([path]) => path.endsWith('/access-check'))
+    expect(checks).toHaveLength(1)
+    expect(JSON.parse(checks[0][1].body)).toEqual({ userIds: [recipient] })
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body)).toMatchObject({
+      body: `Review ${value.trim()}!`,
+      mentions: [{ userId: recipient }],
+    })
+  })
+})
 
 describe('document comments reload', () => {
   beforeEach(() => {

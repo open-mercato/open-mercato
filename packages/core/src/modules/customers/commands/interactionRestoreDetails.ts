@@ -1,5 +1,9 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { E } from '#generated/entities.ids.generated'
+import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
-import type { CustomerInteraction } from '../data/entities'
+import { CustomerInteraction, type CustomerEntity } from '../data/entities'
 
 /**
  * Interaction columns a Person/Company delete snapshot must carry so that undo can recreate each interaction
@@ -13,6 +17,9 @@ export type InteractionRestoreDetails = {
   channelId?: string | null
   durationMinutes?: number | null
   location?: string | null
+  meetingUrl?: string | null
+  meetingProvider?: string | null
+  meetingDetails?: CustomerInteraction['meetingDetails']
   allDay?: boolean | null
   recurrenceRule?: string | null
   recurrenceEnd?: Date | string | null
@@ -31,6 +38,9 @@ const INTERACTION_RESTORE_DETAIL_KEYS = [
   'channelId',
   'durationMinutes',
   'location',
+  'meetingUrl',
+  'meetingProvider',
+  'meetingDetails',
   'allDay',
   'recurrenceRule',
   'recurrenceEnd',
@@ -50,6 +60,9 @@ export function captureInteractionRestoreDetails(interaction: CustomerInteractio
     channelId: interaction.channelId ?? null,
     durationMinutes: interaction.durationMinutes ?? null,
     location: interaction.location ?? null,
+    meetingUrl: interaction.meetingUrl ?? null,
+    meetingProvider: interaction.meetingProvider ?? null,
+    meetingDetails: interaction.meetingDetails ?? null,
     allDay: interaction.allDay ?? null,
     recurrenceRule: interaction.recurrenceRule ?? null,
     recurrenceEnd: interaction.recurrenceEnd ?? null,
@@ -84,6 +97,9 @@ export function restoreInteractionRestoreDetails(
     channelId: snapshot.channelId ?? null,
     durationMinutes: snapshot.durationMinutes ?? null,
     location: snapshot.location ?? null,
+    meetingUrl: snapshot.meetingUrl ?? null,
+    meetingProvider: snapshot.meetingProvider ?? null,
+    meetingDetails: snapshot.meetingDetails ?? null,
     allDay: snapshot.allDay ?? null,
     recurrenceRule: snapshot.recurrenceRule ?? null,
     recurrenceEnd: recurrenceEnd as Date | null,
@@ -111,4 +127,84 @@ export function omitInteractionRestoreDetails<TSnapshot extends { interactions?:
       return visible
     }),
   }
+}
+
+export type InteractionSnapshot = {
+  id: string
+  interactionType: string
+  title: string | null
+  body: string | null
+  status: string
+  scheduledAt: Date | null
+  timezone?: string | null
+  occurredAt: Date | null
+  priority: number | null
+  authorUserId: string | null
+  ownerUserId: string | null
+  appearanceIcon: string | null
+  appearanceColor: string | null
+  source: string | null
+  dealId: string | null
+  createdAt: Date
+  updatedAt: Date
+  deletedAt: Date | null
+  custom?: Record<string, unknown>
+} & InteractionRestoreDetails
+
+const CUSTOM_FIELD_BATCH_SIZE = 500
+
+export async function loadInteractionSnapshots(
+  em: EntityManager,
+  entity: CustomerEntity,
+  includeRestoreDetails = false,
+): Promise<InteractionSnapshot[]> {
+  const scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
+  const interactions = await findWithDecryption(
+    em,
+    CustomerInteraction,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' } },
+    scope,
+  )
+  const snapshots: InteractionSnapshot[] = []
+  for (let offset = 0; offset < interactions.length; offset += CUSTOM_FIELD_BATCH_SIZE) {
+    const batch = interactions.slice(offset, offset + CUSTOM_FIELD_BATCH_SIZE)
+    const recordIds = batch.map(({ id }) => id)
+    const values = await loadCustomFieldValues({
+      em,
+      entityId: E.customers.customer_interaction,
+      recordIds,
+      tenantIdByRecord: Object.fromEntries(recordIds.map((id) => [id, scope.tenantId])),
+      organizationIdByRecord: Object.fromEntries(recordIds.map((id) => [id, scope.organizationId])),
+      tenantFallbacks: [scope.tenantId],
+    })
+    for (const interaction of batch) {
+      const custom = Object.fromEntries(Object.entries(values[interaction.id] ?? {})
+        .filter(([key]) => key.startsWith('cf_'))
+        .map(([key, value]) => [key.slice(3), value]))
+      snapshots.push({
+        id: interaction.id,
+        interactionType: interaction.interactionType,
+        title: interaction.title ?? null,
+        body: interaction.body ?? null,
+        status: interaction.status,
+        scheduledAt: interaction.scheduledAt ?? null,
+        timezone: interaction.timezone ?? null,
+        occurredAt: interaction.occurredAt ?? null,
+        priority: interaction.priority ?? null,
+        authorUserId: interaction.authorUserId ?? null,
+        ownerUserId: interaction.ownerUserId ?? null,
+        appearanceIcon: interaction.appearanceIcon ?? null,
+        appearanceColor: interaction.appearanceColor ?? null,
+        source: interaction.source ?? null,
+        dealId: interaction.dealId ?? null,
+        createdAt: interaction.createdAt,
+        updatedAt: interaction.updatedAt,
+        deletedAt: interaction.deletedAt ?? null,
+        ...(includeRestoreDetails ? captureInteractionRestoreDetails(interaction) : {}),
+        custom,
+      })
+    }
+  }
+  return snapshots
 }

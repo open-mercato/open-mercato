@@ -20,7 +20,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('../../lib/embedding-config', () => ({
-  resolveEmbeddingConfig: jest.fn().mockResolvedValue(null),
+  resolveEmbeddingRuntimeConfig: jest.fn().mockResolvedValue({ config: null, source: 'env' }),
 }))
 
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -36,7 +36,7 @@ function buildResults(): SearchResult[] {
     organizationId: 'org-1',
     score: 1,
     source: (['fulltext', 'vector', 'tokens'] as SearchStrategyId[])[index],
-    presenter: { title: recordId, badge: 'Person' },
+    presenter: { title: recordId, subtitle: 'Person' },
     links: [{ href: `/backend/demo/${recordId}`, label: 'Open person', kind: 'primary' }],
   }))
 }

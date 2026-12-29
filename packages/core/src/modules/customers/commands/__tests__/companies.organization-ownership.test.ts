@@ -99,7 +99,7 @@ describe('customers.companies.create organization ownership (#8675)', () => {
 
   it('rejects a foreign tenant input even when the organization belongs to that tenant', async () => {
     const state = harness()
-    await expect(create({ tenantId: ids.otherTenant, organizationId: ids.foreign }, state.ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(create({ tenantId: ids.otherTenant, organizationId: ids.foreign }, state.ctx)).rejects.toMatchObject({ status: 404 })
     expectNoWrites(state)
   })
 
@@ -133,7 +133,11 @@ describe('customers.companies.create organization ownership (#8675)', () => {
 
   it.each([ids.organization, ids.sibling])('preserves valid same-tenant creation in %s', async (organizationId) => {
     const state = harness()
-    await expect(create({ organizationId }, state.ctx)).resolves.toEqual({ entityId: 'company-entity', companyId: 'company-profile' })
+    await expect(create({ organizationId }, state.ctx)).resolves.toEqual({
+      entityId: 'company-entity',
+      companyId: 'company-profile',
+      relationshipTypes: { before: [], after: [], changed: false },
+    })
     for (const entity of [CustomerEntity, CustomerCompanyProfile]) {
       expect(state.em.create).toHaveBeenCalledWith(entity, expect.objectContaining({ organizationId, tenantId: ids.tenant }))
     }

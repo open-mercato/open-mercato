@@ -27,3 +27,13 @@ export type MailboxComposeTransaction = {
     message: { messageId: string; threadId: string },
   ) => Promise<void>
 }
+
+/**
+ * Optional runtime-context hook for `messages.messages.compose`: runs first
+ * inside the compose transaction, before anything is written. Throwing aborts
+ * the compose, so a caller can bind its own precondition (a lock and a version
+ * check) to the same transaction as the message write.
+ */
+export type ComposeTransactionGuard = {
+  composeTransactionGuard?: (em: EntityManager) => Promise<void>
+}

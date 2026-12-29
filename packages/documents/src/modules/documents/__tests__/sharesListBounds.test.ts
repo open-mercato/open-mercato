@@ -68,8 +68,8 @@ function shareRow(index: number): DocumentShare {
   })
 }
 
-function request(): Request {
-  return new Request(`http://localhost/api/documents/${DOCUMENT_ID}/shares`)
+function request(query = ''): Request {
+  return new Request(`http://localhost/api/documents/${DOCUMENT_ID}/shares${query}`)
 }
 
 function context() {
@@ -110,6 +110,41 @@ describe('document shares listing bounds', () => {
     // The principal-label fan-out must follow the truncated list, not the read.
     const labelledPrincipalIds = mockResolveUserLabels.mock.calls[0]?.[2] as string[] | undefined
     expect(labelledPrincipalIds).toHaveLength(DOCUMENTS_MAX_LISTED_SHARES)
+  })
+
+  it('continues after the last visible share even when timestamps tie and that share has been removed', async () => {
+    const rows = Array.from({ length: DOCUMENTS_MAX_LISTED_SHARES + 1 }, (_row, index) => shareRow(index))
+    const boundary = rows[DOCUMENTS_MAX_LISTED_SHARES - 1]!
+    const remaining = rows[DOCUMENTS_MAX_LISTED_SHARES]!
+    mockFindWithDecryption.mockResolvedValueOnce(rows).mockResolvedValueOnce([remaining])
+    const first = await (await GET(request(), context())).json()
+    const second = await GET(request(`?cursor=${encodeURIComponent(first.nextCursor)}`), context())
+    expect(second.status).toBe(200)
+    expect(mockFindWithDecryption).toHaveBeenLastCalledWith(
+      expect.anything(),
+      DocumentShare,
+      {
+        documentId: DOCUMENT_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        deletedAt: null,
+        $or: [
+          { createdAt: { $gt: boundary.createdAt } },
+          { createdAt: boundary.createdAt, id: { $gt: boundary.id } },
+        ],
+      },
+      { orderBy: { createdAt: 'ASC', id: 'ASC' }, limit: DOCUMENTS_MAX_LISTED_SHARES + 1 },
+      { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
+    )
+    const lastPage = await second.json()
+    expect(lastPage).toMatchObject({ items: [{ id: remaining.id }], truncated: false })
+    expect(lastPage.nextCursor).toBeUndefined()
+  })
+
+  it.each(['?cursor=invalid', '?cursor=one&cursor=two'])('rejects invalid continuation %s', async (query) => {
+    const response = await GET(request(query), context())
+    expect(response.status).toBe(400)
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
   it('reports an under-cap share list as complete', async () => {

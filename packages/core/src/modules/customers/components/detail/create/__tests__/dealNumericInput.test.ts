@@ -1,4 +1,4 @@
-import { sanitizeAmount, sanitizeProbability } from '../dealNumericInput'
+import { isValidDealProbabilityInput, parseDealAmount, parseDealProbability, sanitizeAmount } from '../dealNumericInput'
 
 describe('sanitizeAmount', () => {
   it('strips non-numeric characters', () => {
@@ -40,24 +40,88 @@ describe('sanitizeAmount', () => {
     expect(sanitizeAmount('1,250', locale)).toBe('1250')
     expect(sanitizeAmount('1,250.50', locale)).toBe('1250.50')
   })
+
+  it.each(['de', 'es', 'pl'])('treats dot-grouped thousands as integer thousands in %s (#9072)', (locale) => {
+    expect(sanitizeAmount('15.000', locale)).toBe('15000')
+    expect(sanitizeAmount('1.250.000', locale)).toBe('1250000')
+    expect(sanitizeAmount('1.250.000,50', locale)).toBe('1250000.50')
+    expect(sanitizeAmount('0.125', locale)).toBe('0.125')
+  })
+
+  it('keeps single-dot numbers as decimals in English (#9072)', () => {
+    expect(sanitizeAmount('15.000', 'en')).toBe('15.000')
+  })
 })
 
-describe('sanitizeProbability', () => {
-  it('keeps digits only', () => {
-    expect(sanitizeProbability('5a0')).toBe('50')
-    expect(sanitizeProbability('2.5')).toBe('25')
+describe('parseDealAmount (#9072)', () => {
+  it.each(['de', 'es', 'pl'])('parses dot-grouped thousands in %s while preserving negative values for validation', (locale) => {
+    expect(parseDealAmount('15.000', locale)).toBe('15000')
+    expect(parseDealAmount('1.250.000', locale)).toBe('1250000')
+    expect(parseDealAmount('1.250,50', locale)).toBe('1250.5')
+    expect(parseDealAmount('12,50', locale)).toBe('12.5')
+    expect(parseDealAmount('0.125', locale)).toBe('0.125')
+    expect(parseDealAmount('-1', locale)).toBe('-1')
   })
-  it('clamps values above 100', () => {
-    expect(sanitizeProbability('150')).toBe('100')
-    expect(sanitizeProbability('9999')).toBe('100')
+
+  it('keeps English decimal semantics', () => {
+    expect(parseDealAmount('15.000', 'en')).toBe('15')
+    expect(parseDealAmount('15,000', 'en')).toBe('15000')
   })
-  it('accepts the full 0–100 range', () => {
-    expect(sanitizeProbability('0')).toBe('0')
-    expect(sanitizeProbability('25')).toBe('25')
-    expect(sanitizeProbability('100')).toBe('100')
+})
+
+describe('parseDealProbability (#9307)', () => {
+  it('returns undefined for empty or missing input', () => {
+    expect(parseDealProbability('')).toBeUndefined()
+    expect(parseDealProbability('   ')).toBeUndefined()
+    expect(parseDealProbability(null)).toBeUndefined()
+    expect(parseDealProbability(undefined)).toBeUndefined()
   })
-  it('returns empty for no digits', () => {
-    expect(sanitizeProbability('')).toBe('')
-    expect(sanitizeProbability('abc')).toBe('')
+
+  it('accepts whole numbers from 0 to 100 as strings or numbers', () => {
+    expect(parseDealProbability('0')).toBe(0)
+    expect(parseDealProbability('33')).toBe(33)
+    expect(parseDealProbability(' 42 ')).toBe(42)
+    expect(parseDealProbability('100')).toBe(100)
+    expect(parseDealProbability(0)).toBe(0)
+    expect(parseDealProbability(33)).toBe(33)
+    expect(parseDealProbability(100)).toBe(100)
+  })
+
+  it.each([
+    '7.5',
+    '7,5',
+    '0.5',
+    '0,5',
+    '33.5',
+    '33,5',
+    '7.0',
+    '7,0',
+    '12.0000000000000001',
+    '12,0000000000000001',
+    '7.',
+    '7,',
+    '-5',
+    '101',
+    '150',
+    '1e2',
+    '5a0',
+    'abc',
+    7.5,
+    0.5,
+    33.5,
+    -1,
+    101,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ])('rejects invalid probability input %p without rewriting it', (input) => {
+    expect(parseDealProbability(input)).toBeNull()
+    expect(isValidDealProbabilityInput(input)).toBe(false)
+  })
+
+  it('reports empty and valid whole numbers as valid input', () => {
+    expect(isValidDealProbabilityInput('')).toBe(true)
+    expect(isValidDealProbabilityInput('0')).toBe(true)
+    expect(isValidDealProbabilityInput('33')).toBe(true)
+    expect(isValidDealProbabilityInput('100')).toBe(true)
   })
 })

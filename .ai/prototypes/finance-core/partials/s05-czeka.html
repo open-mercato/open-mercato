@@ -1,0 +1,18 @@
+<!--meta
+{
+  "id": "s05-czeka", "order": 5.2, "label": "05b Zamknięcie — okres czeka na akceptację",
+  "task": "Po przekazaniu okres ma status \"czeka na akceptację\"; kontroler dostaje zadanie w obiegu.",
+  "base": "s05", "overlay": "modal",
+  "refs": ["Figma 14:40222"],
+  "notes": ["Komunikat wynikowy po 05a. \"Otwórz obieg\" prowadzi do obiegu akceptacji (ekran 17), \"Zamknij\" wraca na pulpit. Do czasu decyzji kontrolera księgowania w sierpniu pozostają otwarte."]
+}
+meta-->
+<div class="fin-modal">
+  <div class="fin-modal-head"><div><b>Okres czeka na akceptację</b><small>Sierpień 2026</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s01"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-option"><div><b>Kontroler finansowy</b><small>Wymagana decyzja przed zamknięciem</small></div></div>
+    <div class="fin-option"><div><b>Wynik okresu</b><small class="num">489 460,00 PLN</small></div></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s01">Zamknij</button><a class="btn btn-primary" href="#s17" data-goto="s17">Otwórz obieg</a></div>
+</div>

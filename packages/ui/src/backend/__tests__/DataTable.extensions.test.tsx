@@ -476,7 +476,7 @@ describe('DataTable extensions', () => {
     const checkSelection = async (expected: Row[]) => {
       if (expected.length) {
         expect(screen.getByText(`${expected.length} selected`)).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: 'Inspect native' }))
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Inspect native' })) })
         expect(native).toHaveBeenLastCalledWith(expected)
       } else {
         expect(screen.queryByText(/^[1-9]\d* selected$/)).not.toBeInTheDocument()

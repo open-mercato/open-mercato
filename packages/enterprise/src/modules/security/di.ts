@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asClass, asFunction } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -12,9 +13,15 @@ import { MfaService } from './services/MfaService'
 import { MfaVerificationService } from './services/MfaVerificationService'
 import { MfaEnforcementService } from './services/MfaEnforcementService'
 import { MfaAdminService } from './services/MfaAdminService'
+import { SignInActivityService } from './services/SignInActivityService'
 import { SudoChallengeService } from './services/SudoChallengeService'
+import { CustomerMfaPrincipalResolver } from './services/CustomerMfaPrincipalResolver'
+import { PortalMfaGate } from './services/PortalMfaGate'
+import { CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
 import { mfaProviders as defaultMfaProviders } from './security.mfa-providers'
 import { createLoginMfaAdmissionService } from './lib/login-mfa-admission'
+import { createSecurityPrivacyHandler } from './lib/privacy'
+import type { EntityManager } from '@mikro-orm/postgresql'
 
 export function register(container: AppContainer) {
 
@@ -32,16 +39,25 @@ export function register(container: AppContainer) {
 
     return mfaProviderRegistry
     }),
+    customerMfaPrincipalResolver: asScopedService((scope) => new CustomerMfaPrincipalResolver(scope)),
     passwordService: asClass(PasswordService).scoped(),
     mfaService: asClass(MfaService).scoped(),
     mfaVerificationService: asClass(MfaVerificationService).scoped(),
     mfaEnforcementService: asClass(MfaEnforcementService).scoped(),
     mfaAdminService: asClass(MfaAdminService).scoped(),
+    signInActivityService: asClass(SignInActivityService).scoped(),
     sudoChallengeService: asClass(SudoChallengeService).scoped(),
     loginMfaAdmissionService: asFunction((cradle: Record<string, unknown>) =>
       createLoginMfaAdmissionService({ resolve: (name: string) => cradle[name] }),
     ).proxy().scoped(),
+    securityPrivacyHandler: asScopedService((scope) =>
+      createSecurityPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
+
+  if (!hasEnabledModulesRegistry() || isModuleEnabled('customer_accounts')) {
+    container.register({ [CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY]: asClass(PortalMfaGate).scoped() })
+  }
 }
 
 defineProcessDiRegistrar(register)

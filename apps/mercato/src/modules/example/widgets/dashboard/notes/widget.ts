@@ -5,6 +5,7 @@ const NotesWidgetClient = lazyDashboardWidget(() => import('./widget.client'))
 const widget: DashboardWidgetModule<NotesSettings> = {
   metadata: {
     id: 'example.dashboard.notes',
+    visualization: 'text',
     title: 'Notes',
     description: 'Keep personal notes or reminders directly on the dashboard.',
     features: ['dashboards.view', 'example.widgets.notes'],

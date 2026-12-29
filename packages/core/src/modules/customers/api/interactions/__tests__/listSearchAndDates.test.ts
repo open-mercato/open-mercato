@@ -222,7 +222,7 @@ describe('interaction appointment filters', () => {
     expect(compiled.sql).toMatch(/where lower\(attendee ->> 'userId'\) = \$\d+/)
     expect(compiled.sql).toMatch(/coalesce\(occurred_at, scheduled_at\) < \$\d+/)
     expect(compiled.sql).toMatch(/make_interval\(mins => coalesce\(duration_minutes, 30\)\) > \$\d+/)
-    expect(compiled.sql).toMatch(/local_day \+ interval '1 day'/)
+    expect(compiled.sql).toContain('local_day + make_interval(days => greatest(1, round(duration_minutes / 1440.0)::integer))')
     expect(compiled.sql).toMatch(/least\(default_start/)
     expect(compiled.sql).toMatch(/least\(default_end/)
     expect(compiled.sql).toMatch(/occurred_at is null and scheduled_at < /)
@@ -285,5 +285,45 @@ describe('interaction disjunction isolation (#8883)', () => {
       expect(compiled.sql).toContain('"entity_id" =')
       expect(compiled.parameters).toEqual(expect.arrayContaining([tenantId, orgId, entityId]))
     }
+  })
+})
+
+describe('includeLinked filter', () => {
+  test('uses parameterized linked_entities @> ?::jsonb when includeLinked=true', async () => {
+    const entityId = '44444444-4444-4444-8444-444444444444'
+    const response = await GET(new Request(
+      `https://example.test/api/customers/interactions?entityId=${entityId}&includeLinked=true`,
+    ))
+    expect(response.status).toBe(200)
+    const compiled = rowsQuery()!
+    expect(compiled.sql).toMatch(/\(entity_id = \$\d+ or linked_entities @> \$\d+::jsonb\)/)
+    expect(compiled.sql).not.toContain(entityId)
+    expect(compiled.parameters).toEqual(expect.arrayContaining([
+      entityId,
+      JSON.stringify([{ type: 'person', id: entityId }]),
+    ]))
+  })
+
+  test('omits linked_entities filter when includeLinked is not set', async () => {
+    const entityId = '44444444-4444-4444-8444-444444444444'
+    const response = await GET(new Request(
+      `https://example.test/api/customers/interactions?entityId=${entityId}`,
+    ))
+    expect(response.status).toBe(200)
+    const compiled = rowsQuery()!
+    expect(compiled.sql).toContain('"entity_id" =')
+    expect(compiled.sql).not.toContain('linked_entities @>')
+  })
+
+  test('preserves descendant organizations from scope.filterIds when parent organization is selected (#11959)', async () => {
+    resolveScope.mockReturnValue({ filterIds: [orgId, secondOrgId], selectedId: orgId })
+    const dealId = '55555555-5555-4555-8555-555555555555'
+    const response = await GET(new Request(
+      `https://example.test/api/customers/interactions?dealId=${dealId}`,
+    ))
+    expect(response.status).toBe(200)
+    const compiled = rowsQuery()!
+    expect(compiled.sql).toContain('"organization_id" in')
+    expect(compiled.parameters).toEqual(expect.arrayContaining([tenantId, orgId, secondOrgId, dealId]))
   })
 })

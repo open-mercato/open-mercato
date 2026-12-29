@@ -11,12 +11,20 @@ const afterSuccessMock = jest.fn()
 const commandExecuteMock = jest.fn()
 const translateMock = jest.fn((key: string, fallback?: string) => fallback ?? key)
 
+const findOneWithDecryptionMock = jest.fn()
+const em = { fork: () => em }
+
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'em') return em
     if (name === 'commandBus') return { execute: commandExecuteMock }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
@@ -51,6 +59,7 @@ describe('communication_channels set-primary route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+    findOneWithDecryptionMock.mockResolvedValue({ id: channelId, userId, organizationId, channelType: 'email' })
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })
   })
 

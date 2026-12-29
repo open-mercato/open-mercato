@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node", "jest"],
+    "paths": {
+      "@open-mercato/shared/*": ["../shared/src/*"],
+      "@open-mercato/enterprise-storage-kit": ["../enterprise-storage-kit/src/index.ts"],
+      "@open-mercato/enterprise-storage-kit/conformance": ["../enterprise-storage-kit/src/conformance.ts"]
+    }
+  },
+  "include": [
+    "src/**/*.ts"
+  ]
+}

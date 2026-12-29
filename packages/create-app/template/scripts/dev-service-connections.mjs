@@ -72,15 +72,11 @@ async function bounded(operation, timeoutMs) {
   } finally { clearTimeout(timer) }
 }
 
-// A Redis URL that belongs to an optional feature is only verified when that
-// feature is switched on: .env.example ships DOCUMENTS_COLLAB_REDIS_URL, but
-// realtime collaboration stays off until NEXT_PUBLIC_DOCUMENTS_COLLAB_URL is set,
-// so a machine without Redis must not fail setup on it.
-const OPTIONAL_REDIS_KEYS = { DOCUMENTS_COLLAB_REDIS_URL: 'NEXT_PUBLIC_DOCUMENTS_COLLAB_URL' }
-
 export function redisKeyInUse(key, settings) {
-  const enabledBy = OPTIONAL_REDIS_KEYS[key]
-  return !enabledBy || Boolean(settings[enabledBy]?.trim())
+  if (key !== 'DOCUMENTS_COLLAB_REDIS_URL') return true
+  const mode = settings.DOCUMENTS_COLLAB_MODE?.trim().toLowerCase()
+  if (mode) return mode === 'managed' || mode === 'external'
+  return Boolean(settings.DOCUMENTS_COLLAB_URL?.trim() || settings.NEXT_PUBLIC_DOCUMENTS_COLLAB_URL?.trim())
 }
 
 export async function verifyServiceConnections({ projectDir = process.cwd(), envFiles = [], env = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, loadModule = loadClientModule, fetchImpl = fetch, log = console.log } = {}) {

@@ -280,11 +280,12 @@ test.describe('TC-AGENT-TRACE-005: step metadata and trace capture settings', ()
       expect(llmSpans).toHaveLength(2)
       const first = llmSpans.find((span) => span.attributes?.['gen_ai.request.temperature'] !== undefined)
       expect(first?.attributes?.['gen_ai.request.max_tokens'], 'numeric strings are coerced on ingest').toBe(256)
-      expect(first?.attributes?.inputTokens, 'legacy keys are backfilled on ingest').toBe(120)
-      expect(first?.attributes?.outputTokens).toBe(40)
+      expect(first?.attributes?.['gen_ai.usage.input_tokens']).toBe(120)
+      expect(first?.attributes?.inputTokens, 'retired bare usage keys are not written on ingest').toBeUndefined()
+      expect(first?.attributes?.outputTokens).toBeUndefined()
       const second = llmSpans.find((span) => span !== first)
       expect(second?.attributes?.['gen_ai.response.finish_reasons']).toEqual(['stop'])
-      expect(second?.attributes?.finishReason).toBe('stop')
+      expect(second?.attributes?.finishReason).toBeUndefined()
 
       await login(page, 'admin')
       await page.goto(`/backend/traces/${runId}`, { waitUntil: 'domcontentloaded' })
@@ -313,6 +314,137 @@ test.describe('TC-AGENT-TRACE-005: step metadata and trace capture settings', ()
         body: await page.screenshot({ fullPage: true }),
         contentType: 'image/png',
       })
+    } finally {
+      await deleteAgentRunsWithTraceByIds(runIds).catch(() => undefined)
+    }
+  })
+
+  test('trace header and explorer usage show run-level reasoning tokens when present and omit them when absent', async ({ page, request }) => {
+    test.slow()
+    const adminToken = await getAuthToken(request, 'admin')
+    const runIds: string[] = []
+    try {
+      const startedAt = new Date(Date.now() - 4_000).toISOString()
+      const secondStartedAt = new Date(Date.now() - 2_000).toISOString()
+      const withReasoningIngest = await postSignedTrace(request, adminToken, {
+        runtime: 'native',
+        externalRunId: `it-trace-005-reasoning-${randomUUID()}`,
+        agentId: OVERRIDE_AGENT_ID,
+        status: 'ok' as const,
+        model: 'o3-mini',
+        inputTokens: 1200,
+        outputTokens: 800,
+        output: { kind: 'research', data: { ok: true } },
+        spans: [
+          {
+            externalSpanId: 'llm-r1',
+            sequence: 0,
+            name: 'chat o3-mini',
+            kind: 'llm' as const,
+            startedAt,
+            durationMs: 600,
+            attributes: {
+              'gen_ai.operation.name': 'chat',
+              'gen_ai.provider.name': 'openai',
+              'gen_ai.request.model': 'o3-mini',
+              'gen_ai.usage.input_tokens': 700,
+              'gen_ai.usage.output_tokens': 500,
+              'gen_ai.usage.reasoning.output_tokens': 180,
+              'om.capture.fidelity': 'reported',
+            },
+          },
+          {
+            externalSpanId: 'llm-r2',
+            sequence: 1,
+            name: 'chat o3-mini',
+            kind: 'llm' as const,
+            startedAt: secondStartedAt,
+            durationMs: 500,
+            attributes: {
+              'gen_ai.operation.name': 'chat',
+              'gen_ai.provider.name': 'openai',
+              'gen_ai.request.model': 'o3-mini',
+              'gen_ai.usage.input_tokens': 500,
+              'gen_ai.usage.output_tokens': 300,
+              'gen_ai.usage.reasoning.output_tokens': 120,
+              'om.capture.fidelity': 'reported',
+            },
+          },
+        ],
+      })
+      test.skip(withReasoningIngest.status() === 401, INGEST_SKIP_REASON)
+      expect(withReasoningIngest.status(), await withReasoningIngest.text()).toBe(202)
+      const withReasoning = await readJsonSafe<{ runId?: string }>(withReasoningIngest)
+      expect(typeof withReasoning?.runId).toBe('string')
+      runIds.push(withReasoning!.runId!)
+
+      const withoutReasoningIngest = await postSignedTrace(request, adminToken, {
+        runtime: 'native',
+        externalRunId: `it-trace-005-no-reasoning-${randomUUID()}`,
+        agentId: OVERRIDE_AGENT_ID,
+        status: 'ok' as const,
+        model: 'gpt-4o-mini',
+        inputTokens: 500,
+        outputTokens: 200,
+        output: { kind: 'research', data: { ok: true } },
+        spans: [
+          {
+            externalSpanId: 'llm-nr1',
+            sequence: 0,
+            name: 'chat gpt-4o-mini',
+            kind: 'llm' as const,
+            startedAt,
+            durationMs: 400,
+            attributes: {
+              'gen_ai.operation.name': 'chat',
+              'gen_ai.provider.name': 'openai',
+              'gen_ai.request.model': 'gpt-4o-mini',
+              'gen_ai.usage.input_tokens': 500,
+              'gen_ai.usage.output_tokens': 200,
+              'om.capture.fidelity': 'reported',
+            },
+          },
+        ],
+      })
+      expect(withoutReasoningIngest.status(), await withoutReasoningIngest.text()).toBe(202)
+      const withoutReasoning = await readJsonSafe<{ runId?: string }>(withoutReasoningIngest)
+      expect(typeof withoutReasoning?.runId).toBe('string')
+      runIds.push(withoutReasoning!.runId!)
+
+      await login(page, 'admin')
+      await page.goto(`/backend/traces/${withReasoning!.runId!}`, { waitUntil: 'domcontentloaded' })
+      const tokensMetric = page
+        .getByTestId('run-metric')
+        .filter({ hasText: englishMessage('agent_orchestrator.traces.detail.tokens') })
+        .first()
+      await expect(tokensMetric).toBeVisible({ timeout: 15_000 })
+      await expect(tokensMetric).toContainText('1,200 in · 800 out (incl. 300 reasoning)')
+
+      const explorerDetail = page.getByTestId('trace-explorer-detail')
+      await explorerDetail
+        .getByRole('tab', { name: englishMessage('agent_orchestrator.traces.explorer.tab.details') })
+        .click()
+      await expect(
+        explorerDetail.getByText(englishMessage('agent_orchestrator.traces.explorer.reasoningTokens'), { exact: true }),
+      ).toBeVisible()
+      await expect(explorerDetail).toContainText('300 (part of output)')
+
+      await page.goto(`/backend/traces/${withoutReasoning!.runId!}`, { waitUntil: 'domcontentloaded' })
+      const noReasoningMetric = page
+        .getByTestId('run-metric')
+        .filter({ hasText: englishMessage('agent_orchestrator.traces.detail.tokens') })
+        .first()
+      await expect(noReasoningMetric).toBeVisible({ timeout: 15_000 })
+      await expect(noReasoningMetric).toContainText('500 in · 200 out')
+      await expect(noReasoningMetric).not.toContainText('reasoning')
+
+      const noReasoningDetail = page.getByTestId('trace-explorer-detail')
+      await noReasoningDetail
+        .getByRole('tab', { name: englishMessage('agent_orchestrator.traces.explorer.tab.details') })
+        .click()
+      await expect(
+        noReasoningDetail.getByText(englishMessage('agent_orchestrator.traces.explorer.reasoningTokens'), { exact: true }),
+      ).toHaveCount(0)
     } finally {
       await deleteAgentRunsWithTraceByIds(runIds).catch(() => undefined)
     }

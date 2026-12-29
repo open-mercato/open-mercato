@@ -18,10 +18,16 @@ jest.mock('../queue', () => ({
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
 import { registerDataSyncAdapter } from '../adapter-registry'
 import { startDataSyncRun, type StartDataSyncRunInput } from '../start-run'
+import { SyncRunOverlapError } from '../sync-run-service'
 
 const REGISTRY_KEY = Symbol.for('@open-mercato/data-sync/adapter-registry')
 const SCOPE = { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-1' }
@@ -42,12 +48,20 @@ function buildAdapter(overrides: Partial<DataSyncAdapter> = {}): DataSyncAdapter
 
 function buildServices() {
   const createJob = jest.fn(async () => ({ id: 'progress-1' }))
-  const createRun = jest.fn(async () => ({ id: 'run-1' }))
+  const failJob = jest.fn(async () => ({ id: 'progress-1' }))
+  const markStatus = jest.fn(async (): Promise<{ progressJobId: string } | null> => ({ progressJobId: 'progress-1' }))
+  const createRun = jest.fn(async (
+    _input: Parameters<SyncRunService['createRun']>[0],
+    _scope: Parameters<SyncRunService['createRun']>[1],
+    prepareProgressJob: NonNullable<Parameters<SyncRunService['createRun']>[2]>,
+  ) => ({ id: 'run-1', progressJobId: await prepareProgressJob() }))
   return {
     createJob,
     createRun,
-    progressService: { createJob } as unknown as ProgressService,
-    syncRunService: { createRun } as unknown as SyncRunService,
+    failJob,
+    markStatus,
+    progressService: { createJob, failJob } as unknown as ProgressService,
+    syncRunService: { createRun, markStatus } as unknown as SyncRunService,
   }
 }
 
@@ -94,8 +108,35 @@ describe('startDataSyncRun — adapter-described progress job', () => {
     })
 
     expect(result.progressJob).toBeNull()
-    expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ progressJobId: null }), expect.anything())
+    await expect(createRun.mock.results[0].value).resolves.toMatchObject({ progressJobId: null })
     expect(mockEnqueue).toHaveBeenCalledTimes(1)
+  })
+
+
+  it.each([true, false])('fails progress after an enqueue error only when pending run compensation succeeds (%s)', async (compensated) => {
+    const { syncRunService, progressService, markStatus, failJob } = buildServices()
+    const failure = new Error('queue connection unavailable')
+    mockEnqueue.mockRejectedValueOnce(failure)
+    if (!compensated) markStatus.mockResolvedValueOnce(null)
+
+    await expect(startDataSyncRun({
+      syncRunService,
+      progressService,
+      scope: SCOPE,
+      input: { integrationId: 'sync_feed', entityType: 'sales.order', direction: 'import' },
+    })).rejects.toBe(failure)
+
+    expect(markStatus).toHaveBeenCalledWith(
+      'run-1', 'failed', SCOPE, 'Failed to start sync run', { expectedStatus: 'pending' },
+    )
+    if (compensated) {
+      expect(failJob).toHaveBeenCalledWith('progress-1', { errorMessage: 'Failed to start sync run' }, SCOPE)
+    } else {
+      expect(failJob).not.toHaveBeenCalled()
+    }
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'data_sync', code: 'data_sync.enqueue_failed',
+    })
   })
 
   it('keeps the core defaults when the adapter declares no hook', async () => {
@@ -110,7 +151,7 @@ describe('startDataSyncRun — adapter-described progress job', () => {
     const { createJob, createRun } = await start()
 
     expect(createdJob(createJob)).toEqual(DEFAULT_JOB)
-    expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ progressJobId: 'progress-1' }), expect.anything())
+    await expect(createRun.mock.results[0].value).resolves.toMatchObject({ progressJobId: 'progress-1' })
   })
 
   it('keeps the core defaults when the hook answers undefined', async () => {
@@ -248,6 +289,79 @@ describe('startDataSyncRun — adapter-described progress job', () => {
 
     expect(describeProgressJob).not.toHaveBeenCalled()
     expect(createJob).not.toHaveBeenCalled()
-    expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ progressJobId: null }), expect.anything())
+    await expect(createRun.mock.results[0].value).resolves.toMatchObject({ progressJobId: null })
+  })
+
+  it('does not create a progress job or enqueue a run that was refused admission', async () => {
+    const { syncRunService, progressService, createRun, createJob } = buildServices()
+    createRun.mockRejectedValueOnce(new SyncRunOverlapError())
+    const onAdmitted = jest.fn()
+
+    await expect(startDataSyncRun({
+      syncRunService,
+      progressService,
+      scope: SCOPE,
+      input: { integrationId: 'sync_feed', entityType: 'sales.order', direction: 'import' },
+      onAdmitted,
+    })).rejects.toBeInstanceOf(SyncRunOverlapError)
+    expect(onAdmitted).not.toHaveBeenCalled()
+    expect(createJob).not.toHaveBeenCalled()
+    expect(mockEnqueue).not.toHaveBeenCalled()
+  })
+})
+
+describe('startDataSyncRun — adapter-declared default page size', () => {
+  beforeEach(() => {
+    clearGlobalRegistry()
+    jest.clearAllMocks()
+    mockGetIntegration.mockReturnValue({ providerKey: 'feed-provider' })
+  })
+
+  afterEach(clearGlobalRegistry)
+
+  function queuedBatchSize(): unknown {
+    expect(mockEnqueue).toHaveBeenCalledTimes(1)
+    return (mockEnqueue.mock.calls[0][0] as { batchSize: unknown }).batchSize
+  }
+
+  it('enqueues core’s default when neither the caller nor an adapter names one', async () => {
+    registerDataSyncAdapter(buildAdapter())
+
+    await start()
+
+    expect(queuedBatchSize()).toBe(100)
+  })
+
+  it('enqueues the adapter’s declared default for the entity type', async () => {
+    registerDataSyncAdapter(buildAdapter({
+      defaultBatchSize: (entityType) => (entityType === 'sales.order' ? 500 : undefined),
+    }))
+
+    await start()
+    expect(queuedBatchSize()).toBe(500)
+
+    mockEnqueue.mockClear()
+    await start({ entityType: 'catalog.product' })
+    expect(queuedBatchSize()).toBe(100)
+  })
+
+  it('prefers an explicit page size over the declaration', async () => {
+    registerDataSyncAdapter(buildAdapter({ defaultBatchSize: () => 500 }))
+
+    await start({ batchSize: 25 })
+
+    expect(queuedBatchSize()).toBe(25)
+  })
+
+  it('falls back to core’s default when the declaration is unusable', async () => {
+    registerDataSyncAdapter(buildAdapter({
+      defaultBatchSize: () => {
+        throw new Error('[internal] adapter hook blew up')
+      },
+    }))
+
+    await start()
+
+    expect(queuedBatchSize()).toBe(100)
   })
 })

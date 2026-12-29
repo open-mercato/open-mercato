@@ -15,11 +15,11 @@ export const notificationTypes: NotificationTypeDefinition[] = [
         id: 'view',
         labelKey: 'common.view',
         variant: 'outline',
-        href: '/backend/business-rules/{sourceEntityId}',
+        href: '/backend/rules/{sourceEntityId}',
         icon: 'external-link',
       },
     ],
-    linkHref: '/backend/business-rules/{sourceEntityId}',
+    linkHref: '/backend/rules/{sourceEntityId}',
     expiresAfterHours: 168, // 7 days
   },
 ]

@@ -1,3 +1,6 @@
+import type { SubscriberContext } from '@open-mercato/events'
+import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
+
 export const metadata = {
   event: 'customer_accounts.user.deleted',
   persistent: false,
@@ -11,12 +14,22 @@ type Payload = {
 }
 
 type EventBus = { emitEvent: (name: string, body: unknown, options?: unknown) => Promise<void> }
-type HandlerContext = { resolve: <T = unknown>(name: string) => T }
+type HandlerContext = Pick<SubscriberContext, 'resolve' | 'eventScope'>
 
 export default async function handle(payload: Payload, ctx: HandlerContext) {
   const userId = typeof payload?.id === 'string' ? payload.id : null
   const tenantId = typeof payload?.tenantId === 'string' ? payload.tenantId : null
   if (!userId || !tenantId) return
+  const organizationId = payload.organizationId ?? null
+  if (
+    !ctx.eventScope
+    || hasDatabaseInferredTenant(ctx)
+    || ctx.eventScope.allowAllTenants
+    || ctx.eventScope.tenantId !== tenantId
+    || ctx.eventScope.organizationId !== organizationId
+  ) {
+    return
+  }
   let bus: EventBus | null = null
   try {
     bus = ctx.resolve<EventBus>('eventBus')
@@ -29,12 +42,12 @@ export default async function handle(payload: Payload, ctx: HandlerContext) {
     {
       entityType: 'customer_accounts:customer_user',
       recordId: userId,
-      organizationId: payload.organizationId ?? null,
+      organizationId,
       tenantId,
     },
     {
       tenantId,
-      organizationId: payload.organizationId ?? null,
+      organizationId,
     },
   ).catch(() => undefined)
 }

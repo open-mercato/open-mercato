@@ -191,7 +191,7 @@ function returnSnapshot() {
 }
 
 function calculation() {
-  return jest.fn(async () => ({ totals: {}, lines: [{}] }))
+  return jest.fn(async () => ({ currencyCode: 'USD', totals: {}, lines: [{ line: { currencyCode: 'USD' } }] }))
 }
 
 function expectScopedOrderLock() {

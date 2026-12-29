@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
@@ -77,6 +79,8 @@ describe('dictionary custom write routes mutation guard', () => {
     mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
     mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
   })
+
+  afterEach(() => registerMutationGuards([]))
 
   it('runs the mutation guard lifecycle when creating a dictionary', async () => {
     em.findOne.mockResolvedValueOnce(null)
@@ -164,6 +168,29 @@ describe('dictionary custom write routes mutation guard', () => {
 
     expect(response.status).toBe(423)
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('persists values rewritten by a registered dictionary update guard', async () => {
+    const dictionary = makeDictionaryRecord()
+    em.findOne.mockResolvedValueOnce(dictionary)
+    registerMutationGuards([{ moduleId: 'test', guards: [{
+      id: 'test.dictionary-name',
+      targetEntity: 'dictionaries.dictionary',
+      operations: ['update'],
+      validate: async () => ({ ok: true, modifiedPayload: { name: 'Approved name' } }),
+    }] }])
+
+    const response = await updateDictionary(
+      new Request(`http://localhost/api/dictionaries/${dictionaryId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: 'Requested name' }),
+      }),
+      { params: { dictionaryId } },
+    )
+
+    expect(response.status).toBe(200)
+    expect(dictionary.name).toBe('Approved name')
+    expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
   it('runs the mutation guard lifecycle when deleting a dictionary', async () => {

@@ -5,6 +5,7 @@ export {
   AI_ASSISTANT_LAUNCHER_OPEN_EVENT,
   type AiAssistantLauncherAgent,
   type AiAssistantLauncherProps,
+  type AiAssistantLauncherOpenDetail,
 } from './AiAssistantLauncher'
 export {
   AiDockProvider,

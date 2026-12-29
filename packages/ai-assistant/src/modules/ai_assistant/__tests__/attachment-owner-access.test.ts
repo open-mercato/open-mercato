@@ -38,6 +38,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
 }))
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerAttachmentAccessResolvers } from '@open-mercato/core/modules/attachments'
 import attachmentsAiTools from '../ai-tools/attachments-pack'
 import { resolveAttachmentParts } from '../lib/attachment-parts'
 import { checkAttachmentScope } from '../lib/pending-action-recheck'
@@ -84,9 +85,23 @@ const describeScoped = async (input: {
   }
 }
 const reassignScopedAttachments = jest.fn()
+const rbacService = {
+  loadAcl: jest.fn(async () => ({
+    isSuperAdmin: false,
+    organizations: ['org-1'],
+    features: ['attachments.view', 'attachments.manage', 'customers.people.view', 'customers.people.manage'],
+  })),
+  getEffectiveFeatures: jest.fn(async () => [
+    'attachments.view',
+    'attachments.manage',
+    'customers.people.view',
+    'customers.people.manage',
+  ]),
+}
 const container = {
   resolve: (name: string) => {
     if (name === 'em') return em
+    if (name === 'rbacService') return rbacService
     if (name === 'attachmentService') return { describeScoped, reassignScopedAttachments }
     return undefined
   },
@@ -104,7 +119,20 @@ beforeEach(() => {
   findOneWithDecryptionMock.mockReset()
   evaluateAttachmentRowAccessMock.mockReset()
   reassignScopedAttachments.mockReset().mockResolvedValue(true)
+  registerAttachmentAccessResolvers([{
+    moduleId: 'documents',
+    resolvers: [{
+      id: 'documents.document-attachments',
+      targetPartition: '*',
+      targetEntity: 'documents:document',
+      resolve: async () => ({ ok: true }),
+    }],
+  }])
   denyIds()
+})
+
+afterEach(() => {
+  registerAttachmentAccessResolvers([])
 })
 
 describe('attachments.* tools', () => {
@@ -190,7 +218,7 @@ describe('attachments.* tools', () => {
 
 describe('chat attachment bridge', () => {
   it('drops an attachment the owner policy denies before it reaches the model', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(protectedRow)
+    findWithDecryptionMock.mockResolvedValueOnce([protectedRow])
     denyIds('protected')
     const parts = await resolveAttachmentParts({
       attachmentIds: ['protected'],
@@ -202,7 +230,7 @@ describe('chat attachment bridge', () => {
   })
 
   it('evaluates a key-authenticated turn as the key, with the verified user of a session key', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(plainRow)
+    findWithDecryptionMock.mockResolvedValueOnce([plainRow])
     await resolveAttachmentParts({
       attachmentIds: ['plain'],
       authContext: {
@@ -218,19 +246,19 @@ describe('chat attachment bridge', () => {
     const rowsById: Record<string, typeof protectedRow> = {
       plain: plainRow, protected: protectedRow, plain2: { ...plainRow, id: 'plain2', fileName: 'plain2.pdf' },
     }
-    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: { id: string }) => rowsById[where.id] ?? null)
+    findWithDecryptionMock.mockResolvedValueOnce(Object.values(rowsById))
     denyIds('protected')
     const parts = await resolveAttachmentParts({
       attachmentIds: ['plain', 'protected', 'plain2', 'plain'],
       authContext: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1', features: [], isSuperAdmin: false },
       container: container as never,
     })
-    expect(parts.map((part) => part.attachmentId)).toEqual(['plain', 'plain2', 'plain'])
+    expect(parts.map((part) => part.attachmentId)).toEqual(['plain', 'plain2'])
     expect(evaluateAttachmentRowAccessMock).toHaveBeenCalledTimes(1)
   })
 
   it('drops every attachment when the owner access evaluation fails', async () => {
-    findOneWithDecryptionMock.mockResolvedValueOnce(plainRow)
+    findWithDecryptionMock.mockResolvedValueOnce([plainRow])
     evaluateAttachmentRowAccessMock.mockRejectedValueOnce(new Error('partition lookup failed'))
     const parts = await resolveAttachmentParts({
       attachmentIds: ['plain'],

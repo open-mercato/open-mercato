@@ -98,12 +98,14 @@ Use shared helpers from `@open-mercato/core/helpers/integration/*`. These are pu
 | `@open-mercato/core/helpers/integration/salesFixtures` | `createSalesQuoteFixture`, `createSalesOrderFixture`, `createOrderLineFixture`, `deleteSalesEntityIfExists` | Sales API fixture lifecycle |
 | `@open-mercato/core/helpers/integration/salesUi` | `createSalesDocument`, `addCustomLine`, `updateLineQuantity`, `deleteLine`, `addAdjustment`, `addPayment`, `addShipment`, `readGrandTotalGross` | Sales document UI interactions and totals assertions |
 | `@open-mercato/core/helpers/integration/queue` | `drainIntegrationQueue` | Drains local queue jobs in the correct app context; standalone runs spawn from `OM_TEST_APP_ROOT` so worker env/package resolution matches the app under test |
-| `@open-mercato/core/helpers/integration/authFixtures` | `createRoleFixture`, `deleteRoleIfExists`, `createUserFixture`, `deleteUserIfExists` | Role and user fixture lifecycle |
+| `@open-mercato/core/helpers/integration/authFixtures` | `createRoleFixture`, `deleteRoleIfExists`, `createUserFixture`, `deleteUserIfExists`, `createOrganizationFixture`, `deleteOrganizationIfExists`, `setRoleAclFeatures`, `setUserAclVisibility`, `apiRequestWithSelectedOrg` | Role, user, organization, and ACL fixture lifecycle |
+| `@open-mercato/core/helpers/integration/scopedActorFixtures` | `createMinimalRoleUser`, `createMultiOrgAdmin` | Non-superadmin actors with explicit Role ACL features and multi-org selected-vs-home organization scoping (reference: `TC-CRM-SCOPED-ACTOR-001`) |
 | `@open-mercato/core/helpers/integration/generalFixtures` | `readJsonSafe`, `getTokenContext`, `expectId`, `deleteEntityByPathIfExists` | General-purpose test utilities |
 | `@open-mercato/core/helpers/integration/dictionariesFixtures` | `createDictionaryFixture` | Dictionary fixture creation |
 | `@open-mercato/core/helpers/integration/requestBudget` | `measureRequest`, `expectWithinBudget` | Request budgets (#8993): per-request statements, encryption-policy reads, containers and schema probes from the integration-mode `x-om-request-cost` headers. Reference: `TC-CUSTOMERS-BUDGET-001`. Lower a budget in the PR that makes a route cheaper; raise one only on purpose |
 | `@open-mercato/core/modules/integrations/lib/oauth/testing/fakeAuthorizationServer` | `startFakeAuthorizationServer` | In-process fake OAuth2 authorization server (rotation modes, injected failures, revocation, counters) for Jest suites of OAuth grant code; no `@playwright/test` import |
 | `@open-mercato/core/helpers/integration/oauthGrantTestRoute` | `isOAuthGrantTestRouteAvailable`, `connectTestGrant`, `refreshTestGrant`, `corruptTestGrant`, `resetTestGrants` | Drives the `test_oauth_grant` grant through the test-only route (`OM_ENABLE_TEST_OAUTH_GRANTS`); skip the spec when unavailable, `resetTestGrants` in setup and teardown |
+| `@open-mercato/core/helpers/integration/appInstance` | `startIsolatedAppInstance`, `isolatedAppInstanceUnavailableReason` | Starts a dedicated Next server from the same build/DB with custom env (`beforeAll` / `afterAll`) for features gated by instance env vars |
 
 Import pattern from module tests:
 
@@ -116,7 +118,14 @@ Queue-backed tests:
 - If a test creates a local queue job and then waits for a result, call `drainIntegrationQueue('<queue-name>')` instead of importing worker handlers or `createRequestContainer` directly in the spec.
 - This is required for standalone parity (`OM_TEST_APP_ROOT`) because the Playwright process is the monorepo, while the job was created by the scaffolded app. The helper runs the drain from the target app root so env, generated files, package versions, and encryption keys match.
 
+Instance-env-gated feature tests:
+- Tests for features enabled by an instance-level environment variable MUST use `startIsolatedAppInstance` (with `isolatedAppInstanceUnavailableReason()` for non-ephemeral skips) rather than env-dependent `test.skip`, and MUST NOT change the shared CI instance's environment.
+
 > **Barrel import** (subset): `@open-mercato/core/testing/integration` re-exports the most common helpers as a single import for convenience.
+
+### Multi-organization tests
+
+> **Multi-organization tests.** A test of behavior that depends on the selected organization MUST include a case where a non-superadmin actor (`createMultiOrgAdmin`) acts with a selected organization other than its home organization. Keep the superadmin case where the code under test has superadmin-specific behavior (an `isSuperAdmin` branch, cross-tenant selection, "All organizations"). Do not replace existing superadmin cases. Permission-boundary tests use `createMinimalRoleUser` with an explicit feature list, never the seeded `admin`/`employee` roles. Never modify the seeded roles from a test.
 
 ---
 
@@ -451,7 +460,7 @@ These accounts are created via `mercato init` command:
 | Admin | `admin@acme.com` | `secret` |
 | Employee | `employee@acme.com` | `secret` |
 
-**Note:** Superadmin has access to all features across all tenants. Admin has full access within their organization. Employee has limited access based on role configuration.
+**Note:** Superadmin has access to all features across all tenants (and its `auth.orgId` follows the `om_selected_org` cookie). Seeded `Admin` and `Employee` are shared, broad-privilege roles scoped to their home organization — do not rely on them for multi-org selected-vs-home tests (`createMultiOrgAdmin`) or permission-boundary tests (`createMinimalRoleUser`), and never mutate seeded roles from a test.
 
 ---
 

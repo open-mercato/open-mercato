@@ -24,4 +24,6 @@ export {
   aclTemplate,
   setupTemplate,
   moduleIndexTemplate,
+  privacyTemplate,
+  dataExitTemplate,
 } from './module-files'

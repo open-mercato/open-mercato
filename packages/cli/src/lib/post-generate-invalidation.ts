@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { purgeConfiguredCachePatternsAcrossTenantScopes } from '@open-mercato/shared/lib/cache/maintenance'
+import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
 import {
   CacheProviderError,
   isCacheProviderError,
@@ -52,11 +53,22 @@ function touchGeneratedFiles(appDir: string): string[] {
  */
 async function purgeStructuralCacheEntries(appDir: string): Promise<number> {
   const providerId = readSelectedCacheProviderId(process.env)
-  if (!providerId) return purgeConfiguredCachePatternsAcrossTenantScopes(STRUCTURAL_CACHE_PATTERNS)
+  const recordSealer = createTenantCacheRecordSealer(async () => {
+    const { loadBootstrapData, prepareKmsDriverFromAppRoot } = await import('@open-mercato/shared/lib/bootstrap/dynamicLoader')
+    await prepareKmsDriverFromAppRoot(appDir)
+    const { getOrm, registerOrmEntities } = await import('@open-mercato/shared/lib/db/mikro')
+    const { TenantDataEncryptionService } = await import('@open-mercato/shared/lib/encryption/tenantDataEncryptionService')
+    const { entities } = await loadBootstrapData(appDir)
+    registerOrmEntities(entities)
+    const orm = await getOrm()
+    return new TenantDataEncryptionService(orm.em, { defaultEncryptionMaps: [] })
+  })
+  const options = { recordSealer }
+  if (!providerId) return purgeConfiguredCachePatternsAcrossTenantScopes(STRUCTURAL_CACHE_PATTERNS, options)
   try {
     await loadCacheProviderManifest(appDir)
     await prepareCacheProviderSelection()
-    return await purgeConfiguredCachePatternsAcrossTenantScopes(STRUCTURAL_CACHE_PATTERNS)
+    return await purgeConfiguredCachePatternsAcrossTenantScopes(STRUCTURAL_CACHE_PATTERNS, options)
   } catch (error) {
     if (isCacheProviderError(error)) throw error
     throw new CacheProviderError('unavailable', 'Cache provider structural purge failed', { cause: error })

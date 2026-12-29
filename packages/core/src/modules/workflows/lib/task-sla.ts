@@ -18,9 +18,14 @@
  * scheduling arithmetic is unit-testable without a workflow.
  */
 
-import { LockMode, type EntityManager } from '@mikro-orm/core'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { LockMode, raw, type EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
-import { StepInstance, UserTask, WorkflowInstance } from '../data/entities'
+import type { EntityManager as SqlEntityManager } from '@mikro-orm/postgresql'
+import { observeInstanceWait, resumeObservedInstanceWait } from './instance-resume-claim'
+import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
+import { reportErrorSafely } from './report-error-safely'
+import { StepInstance, UserTask, WorkflowEvent, WorkflowInstance } from '../data/entities'
 import type { TaskOnBreach, TaskReminder } from '../data/validators'
 import { parseDuration } from './duration'
 import { resolveTaskBreachHandling, type TaskBreachHandling } from './breach-routing'
@@ -85,6 +90,7 @@ export function computeTaskSlaSchedule(options: {
   const entries: TaskSlaScheduleEntry[] = []
   const invalidOffsets: string[] = []
 
+  const seenReminderFireAt = new Set<string>()
   for (const reminder of options.reminders ?? []) {
     const offset = reminder?.offset
     if (typeof offset !== 'string' || !offset.length) continue
@@ -101,9 +107,13 @@ export function computeTaskSlaSchedule(options: {
     const remindAtMs = deadlineMs - offsetMs
     if (remindAtMs <= nowMs || remindAtMs >= deadlineMs) continue
 
+    const fireAt = new Date(remindAtMs).toISOString()
+    if (seenReminderFireAt.has(fireAt)) continue
+    seenReminderFireAt.add(fireAt)
+
     entries.push({
       phase: 'reminder',
-      fireAt: new Date(remindAtMs).toISOString(),
+      fireAt,
       delayMs: remindAtMs - nowMs,
     })
   }
@@ -161,9 +171,9 @@ export async function scheduleUserTaskSla(
   if (!deadlineAt) return []
 
   const jobIds: string[] = []
-  try {
-    const { enqueueTaskSlaJob } = await import('./activity-executor')
-    for (const entry of schedule.entries) {
+  for (const entry of schedule.entries) {
+    try {
+      const { enqueueTaskSlaJob } = await import('./activity-executor')
       const jobId = await enqueueTaskSlaJob({
         workflowInstanceId: options.workflowInstanceId,
         stepInstanceId: options.stepInstanceId,
@@ -178,13 +188,15 @@ export async function scheduleUserTaskSla(
         userId: options.userId,
       })
       jobIds.push(jobId)
+    } catch (error) {
+      reportErrorSafely(error, { module: 'workflows', code: 'workflows.task_sla.schedule_failed' })
+      logger.error('Failed to schedule task SLA job', {
+        component: 'task-sla',
+        taskId: options.userTaskId,
+        phase: entry.phase,
+        err: error,
+      })
     }
-  } catch (error) {
-    logger.error('Failed to schedule task SLA jobs', {
-      component: 'task-sla',
-      taskId: options.userTaskId,
-      err: error,
-    })
   }
 
   return jobIds
@@ -199,9 +211,84 @@ export interface RunTaskSlaJobOptions {
   branchInstanceId?: string | null
   phase: TaskSlaPhase
   deadlineAt: string
+  /** Scheduled ISO timestamp of this SLA job; uniquely identifies a reminder slot on a multi-reminder task. */
+  fireAt?: string
   tenantId: string
   organizationId: string
   userId?: string
+}
+
+type SqlConnectionLike = {
+  execute: (sql: string, params?: unknown[], method?: 'all' | 'get' | 'run', ctx?: unknown) => Promise<unknown>
+}
+
+type SqlCapableEntityManager = EntityManager & {
+  getConnection?: () => SqlConnectionLike
+  getTransactionContext?: () => unknown
+}
+
+/**
+ * Atomically claim one reminder slot (`reminderKey`) in `user_tasks.reminders_sent`
+ * without touching `updated_at` so reminder delivery never triggers spurious 409
+ * optimistic-lock conflicts on concurrent `/reassign` requests.
+ */
+async function claimTaskReminder(
+  em: EntityManager,
+  task: UserTask,
+  reminderKey: string,
+  sentAt: string,
+  deadlineMs: number,
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  const scopedEm = em as SqlCapableEntityManager
+  if (typeof scopedEm.getConnection === 'function') {
+    const ctx = typeof scopedEm.getTransactionContext === 'function'
+      ? scopedEm.getTransactionContext()
+      : undefined
+    const rows = await scopedEm.getConnection().execute(
+      `update user_tasks
+          set reminders_sent = coalesce(reminders_sent, '{}'::jsonb) || jsonb_build_object(?::text, ?::text)
+        where id = ?
+          and tenant_id = ?
+          and organization_id = ?
+          and status in ('PENDING', 'IN_PROGRESS')
+          and escalated_at is null
+          and (due_date is null or due_date = ?)
+          and not jsonb_exists(coalesce(reminders_sent, '{}'::jsonb), ?)
+        returning id`,
+      [reminderKey, sentAt, task.id, scope.tenantId, scope.organizationId, new Date(deadlineMs), reminderKey],
+      'all',
+      ctx,
+    )
+    if (Array.isArray(rows) && rows.length > 0) {
+      task.remindersSent = { ...(task.remindersSent ?? {}), [reminderKey]: sentAt }
+      return true
+    }
+    return false
+  }
+
+  // Fallback for unit-test mock EntityManagers that do not expose `getConnection()`.
+  const existing = task.remindersSent ?? {}
+  if (Object.prototype.hasOwnProperty.call(existing, reminderKey)) {
+    return false
+  }
+  const nextRemindersSent = { ...existing, [reminderKey]: sentAt }
+  const claimed = await em.nativeUpdate(
+    UserTask,
+    {
+      id: task.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      status: task.status,
+      escalatedAt: null,
+    },
+    { remindersSent: nextRemindersSent },
+  )
+  if (claimed > 0) {
+    task.remindersSent = nextRemindersSent
+    return true
+  }
+  return false
 }
 
 /**
@@ -218,35 +305,76 @@ export async function runTaskSlaJob(
 ): Promise<TaskSlaOutcome> {
   const { tenantId, organizationId } = options
 
-  const task = await em.findOne(UserTask, {
+  const scope = { tenantId, organizationId }
+  const task = await findOneWithDecryption(em as SqlEntityManager, UserTask, {
     id: options.userTaskId,
     tenantId,
     organizationId,
-  }, { disableIdentityMap: true })
+  }, { disableIdentityMap: true }, scope)
 
   if (!task) return 'noop'
   if (!OPEN_TASK_STATUSES.includes(task.status as (typeof OPEN_TASK_STATUSES)[number])) return 'noop'
 
   const deadlineMs = Date.parse(options.deadlineAt)
-  if (Number.isNaN(deadlineMs)) return 'noop'
+  if (Number.isNaN(deadlineMs) || task.escalatedAt) return 'noop'
+  if (task.dueDate && task.dueDate.getTime() !== deadlineMs) return 'noop'
+  // External queues may only support a short delay. Every hop keeps the
+  // original timestamp, so an early delivery never triggers an escalation.
+  const fireAt = options.phase === 'breach' ? options.deadlineAt : options.fireAt
+  const fireMs = fireAt ? Date.parse(fireAt) : Date.now()
+  if (!Number.isFinite(fireMs)) return 'noop'
+  const remaining = fireMs - Date.now()
+  if (remaining > 0 && fireAt) {
+    const { enqueueTaskSlaJob } = await import('./activity-executor')
+    await enqueueTaskSlaJob({ ...options, fireAt, delayMs: remaining })
+    return 'noop'
+  }
 
   if (options.phase === 'reminder') {
     // A reminder that arrives after the deadline has nothing left to warn
     // about, and one for an already-breached task is strictly noise.
-    if (task.escalatedAt) return 'noop'
     if (Date.now() >= deadlineMs) return 'noop'
 
-    await logTaskSlaEvent(em, container, options, 'USER_TASK_REMINDER_DUE', {
-      taskId: task.id,
-      taskName: task.taskName,
-      dueDate: options.deadlineAt,
-    })
+    const reminderKey = options.fireAt ?? options.deadlineAt
+    if (task.remindersSent && Object.prototype.hasOwnProperty.call(task.remindersSent, reminderKey)) {
+      return 'noop'
+    }
 
+    const sentAt = new Date().toISOString()
+    const runReminderClaim = async (trx: EntityManager): Promise<boolean> => {
+      const previousReminder = await findOneWithDecryption(trx as SqlEntityManager, WorkflowEvent, {
+        ...scope,
+        workflowInstanceId: options.workflowInstanceId,
+        stepInstanceId: options.stepInstanceId,
+        eventType: 'USER_TASK_REMINDER_DUE',
+        [raw((alias) => `${alias}.event_data ->> 'taskId'`)]: task.id,
+        [raw((alias) => `${alias}.event_data ->> 'fireAt'`)]: reminderKey,
+      }, {}, scope)
+      if (previousReminder) return false
+
+      const claimed = await claimTaskReminder(trx, task, reminderKey, sentAt, deadlineMs, scope)
+      if (!claimed) return false
+
+      await logTaskSlaEvent(trx, container, options, 'USER_TASK_REMINDER_DUE', {
+        taskId: task.id,
+        taskName: task.taskName,
+        dueDate: options.deadlineAt,
+        fireAt: reminderKey,
+      })
+      return true
+    }
+
+    const transactionalEm = em as EntityManager & {
+      transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
+    }
+    const claimed = typeof transactionalEm.transactional === 'function'
+      ? await transactionalEm.transactional(runReminderClaim)
+      : await runReminderClaim(em)
+
+    if (!claimed) return 'noop'
     await emitTaskSlaEvent(em, 'workflows.task.reminder_due', task, options)
     return 'reminded'
   }
-
-  if (task.escalatedAt) return 'noop'
 
   const now = new Date()
   const handling = await resolveBreachHandling(em, task, options, now)
@@ -329,7 +457,7 @@ interface ResolvedBreachHandling {
   outcome: BreachOutcome
   detail?: Record<string, unknown>
   taskChanges?: Partial<Pick<UserTask,
-    'status' | 'assignedTo' | 'assignedToRoles' | 'claimedBy' | 'claimedAt' |
+    'status' | 'assigneeKind' | 'assignedTo' | 'assignedToRoles' | 'claimedBy' | 'claimedAt' |
     'escalatedTo' | 'reassignedAt' | 'reassignReason'
   >>
   attention?: { instance: WorkflowInstance; stepId: string | null }
@@ -376,18 +504,18 @@ async function resolveBreachHandling(
   let instance: WorkflowInstance | null = null
 
   try {
-    const stepInstance = await em.findOne(StepInstance, {
+    const scope = { tenantId: options.tenantId, organizationId: options.organizationId }
+    const stepInstance = await findOneWithDecryption(em as SqlEntityManager, StepInstance, {
+      workflowInstanceId: options.workflowInstanceId,
       id: options.stepInstanceId,
       tenantId: options.tenantId,
       organizationId: options.organizationId,
-    })
+    }, {}, scope)
     stepId = stepInstance?.stepId ?? null
 
-    instance = await em.findOne(WorkflowInstance, {
-      id: options.workflowInstanceId,
-      tenantId: options.tenantId,
-      organizationId: options.organizationId,
-    })
+    instance = await findOneWithDecryption(em as SqlEntityManager, WorkflowInstance, {
+      id: options.workflowInstanceId, deletedAt: null, ...scope,
+    }, {}, scope)
 
     if (stepId && instance) {
       const definition = await findDefinitionForInstance(em, instance, {
@@ -411,6 +539,7 @@ async function resolveBreachHandling(
   } catch (error) {
     // A definition the engine can no longer read must not strand the breach:
     // the task can still be marked escalated and the event can still fire.
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.task_sla.resolve_failed' })
     logger.error('Failed to resolve breach handling; falling back to notify-only', {
       component: 'task-sla',
       taskId: task.id,
@@ -433,6 +562,7 @@ async function resolveBreachHandling(
     return {
       outcome: 'reassigned',
       taskChanges: {
+        assigneeKind: 'user',
         assignedTo: resolution.assignedTo,
         assignedToRoles: resolution.assignedToRoles,
         claimedBy: null,
@@ -462,7 +592,7 @@ async function resolveBreachHandling(
       return { outcome: 'route_skipped_branch', detail: { transitionId: resolution.transition.transitionId } }
     }
 
-    if (isRunClosedToUserTasks(instance?.status)) {
+    if (instance?.status !== 'PAUSED' || instance.currentStepId !== stepId) {
       return {
         outcome: 'route_skipped_closed_run',
         detail: { transitionId: resolution.transition.transitionId, status: instance?.status },
@@ -497,16 +627,23 @@ async function markInstanceForAttention(
   task: UserTask,
   now: Date
 ): Promise<void> {
-  instance.metadata = {
-    ...(instance.metadata || {}),
-    attention: {
-      reason: 'DISPOSITION_SLA_BREACH',
-      ...(stepId ? { stepId } : {}),
-      at: now.toISOString(),
-    },
-  }
-  instance.updatedAt = now
-  await em.flush()
+  await em.transactional(async trx => {
+    const scope = { tenantId: task.tenantId, organizationId: task.organizationId }
+    const current = await findOneWithDecryption(trx as SqlEntityManager, WorkflowInstance, {
+      id: instance.id, deletedAt: null, ...scope,
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
+    if (!current || isRunClosedToUserTasks(current.status) || current.currentStepId !== stepId) return
+    current.metadata = {
+      ...(current.metadata || {}),
+      attention: {
+        reason: 'DISPOSITION_SLA_BREACH',
+        ...(stepId ? { stepId } : {}),
+        at: now.toISOString(),
+      },
+    }
+    current.updatedAt = now
+    await trx.flush()
+  })
 
   logger.warn('Agent disposition deadline passed; run marked for attention', {
     component: 'task-sla',
@@ -534,16 +671,16 @@ async function resumeAfterBreachRoute(
   route: { stepId: string; toStepId: string; transitionId?: string }
 ): Promise<void> {
   try {
-    const resumeInstanceId = await em.transactional(async (transactionEm) => {
+    const resume = await em.transactional(async (transactionEm) => {
       const scope = { tenantId: options.tenantId, organizationId: options.organizationId }
       const instance = await findOneWithDecryption(
         transactionEm as import('@mikro-orm/postgresql').EntityManager,
         WorkflowInstance,
-        { id: options.workflowInstanceId, ...scope },
+        { id: options.workflowInstanceId, deletedAt: null, ...scope },
         { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scope,
       )
-      if (!instance || isRunClosedToUserTasks(instance.status)) return
+      if (instance?.status !== 'PAUSED' || instance.currentStepId !== route.stepId) return
 
       const stepHandler = container.resolve<typeof stepHandlerModule>('stepHandler')
       const transitionHandler = container.resolve<typeof transitionHandlerModule>('transitionHandler')
@@ -555,12 +692,17 @@ async function resumeAfterBreachRoute(
         {},
         scope,
       )
-      if (stepInstance) {
-        await stepHandler.exitStep(transactionEm, stepInstance, {
-          userTaskId: task.id,
-          slaBreached: true,
-        })
-      }
+      if (stepInstance?.stepId !== route.stepId || stepInstance.stepType !== 'USER_TASK') return
+      const definition = await findDefinitionForInstance(transactionEm, instance, scope)
+      if (!definition) return
+      const userId = await resolveWorkflowDefinitionExecutionUserId(
+        transactionEm as SqlEntityManager, definition, options.userId,
+      ) ?? undefined
+      if (!await resumeObservedInstanceWait(transactionEm, instance, observeInstanceWait(instance))) return
+      await stepHandler.exitStep(transactionEm, stepInstance, {
+        userTaskId: task.id,
+        slaBreached: true,
+      })
 
       const transitionResult = await transitionHandler.executeTransition(
         transactionEm,
@@ -570,7 +712,7 @@ async function resumeAfterBreachRoute(
         route.toStepId,
         {
           workflowContext: instance.context,
-          userId: options.userId,
+          userId,
           transitionId: route.transitionId,
         },
       )
@@ -578,7 +720,7 @@ async function resumeAfterBreachRoute(
       if (!transitionResult.success) {
         const { handleTransitionFailure } = await import('./workflow-executor')
         const failure = await handleTransitionFailure(transactionEm, container, instance, transitionResult, {
-          evalContext: { workflowContext: instance.context, userId: options.userId },
+          evalContext: { workflowContext: instance.context, userId },
           fromStepId: route.stepId,
           toStepId: route.toStepId,
           source: 'task-sla-breach',
@@ -586,11 +728,11 @@ async function resumeAfterBreachRoute(
         if (failure.kind === 'failed' || failure.kind === 'parked') return
       }
 
-      return instance.id
+      return { instanceId: instance.id, userId }
     })
-    if (resumeInstanceId) {
+    if (resume) {
       const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
-      await workflowExecutor.executeWorkflow(em, container, resumeInstanceId, { userId: options.userId })
+      await workflowExecutor.executeWorkflow(em, container, resume.instanceId, { userId: resume.userId })
     }
   } catch (error) {
     logger.error('Failed to follow the SLA-breach route', {
@@ -636,6 +778,8 @@ async function logTaskSlaEvent(
       organizationId: options.organizationId,
     })
   } catch (error) {
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.task_sla.log_failed' })
+    if (eventType === 'USER_TASK_REMINDER_DUE') throw error
     logger.error('Failed to log task SLA workflow event', {
       component: 'task-sla',
       taskId: options.userTaskId,
@@ -652,11 +796,10 @@ async function emitTaskSlaEvent(
   options: RunTaskSlaJobOptions
 ): Promise<void> {
   try {
-    const instance = await em.findOne(WorkflowInstance, {
-      id: options.workflowInstanceId,
-      tenantId: options.tenantId,
-      organizationId: options.organizationId,
-    })
+    const scope = { tenantId: options.tenantId, organizationId: options.organizationId }
+    const instance = await findOneWithDecryption(em as SqlEntityManager, WorkflowInstance, {
+      id: options.workflowInstanceId, deletedAt: null, ...scope,
+    }, {}, scope)
 
     await emitWorkflowsEvent(
       eventId,
@@ -674,9 +817,10 @@ async function emitTaskSlaEvent(
         tenantId: options.tenantId,
         organizationId: options.organizationId,
       },
-      { persistent: true }
+      { persistent: true, ...organizationEventScope(options) }
     )
   } catch (error) {
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.task_sla.emit_failed' })
     logger.error('Failed to emit task SLA event', {
       component: 'task-sla',
       taskId: task.id,

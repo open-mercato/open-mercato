@@ -185,7 +185,7 @@ test.describe('TC-AGENT-ACC-011: audit entry → agent run links', () => {
       runIds = await insertAgentRunFixtures([fixture])
       proposalIds = await insertAgentProposalFixtures([{ ...fixture, runId: runIds[0], disposition: 'approved' }])
       await withClient((client) => client.query(
-        'update agent_proposals set disposition_by = $1, disposition_reason = $2 where id = $3',
+        'update agent_proposals set disposition_by_user_id = $1, disposition_reason = $2 where id = $3',
         [userId, reason, proposalIds[0]],
       ))
 

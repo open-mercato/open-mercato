@@ -1,27 +1,32 @@
 "use client"
 
 import * as React from 'react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { formatDisplayDateTime, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { isMaintenanceStatus, resolveWidgetMode, type MaintenanceStatus, type MaintenanceWidgetMode } from './status'
 
 const POLL_INTERVAL_MS = 30_000
 const STATUS_PATH = '/api/maintenance/status'
 
-function formatUntil(until: string | null, locale: string | undefined): string | null {
-  if (!until) return null
-  const parsed = new Date(until)
-  if (Number.isNaN(parsed.getTime())) return null
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(parsed)
+function formatUntil(
+  until: string | null,
+  locale: string | undefined,
+  settings: DisplaySettings,
+): string | null {
+  return formatDisplayDateTime(until, locale, settings)
 }
 
 export default function MaintenanceStatusWidget(
   _props: InjectionWidgetComponentProps<Record<string, unknown>, Record<string, unknown>>,
 ) {
   const t = useT()
+  const appLocale = useOptionalLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [status, setStatus] = React.useState<MaintenanceStatus | null>(null)
   const [mode, setMode] = React.useState<MaintenanceWidgetMode | null>(null)
   const modeRef = React.useRef<MaintenanceWidgetMode | null>(null)
@@ -57,8 +62,8 @@ export default function MaintenanceStatusWidget(
 
   if (!status || !mode || mode === 'hidden') return null
 
-  const locale = typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined
-  const untilLabel = formatUntil(status.until, locale)
+  const locale = appLocale ?? (typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined)
+  const untilLabel = formatUntil(status.until, locale, dateLocaleSettings)
 
   if (mode === 'bypass-banner') {
     return (

@@ -21,6 +21,7 @@ import { matchRoutePattern, type RouteMatchParams } from '../../../modules/regis
 import { loadCustomFieldDefinitionIndex } from '../custom-fields'
 import { selectDefinitionForRecord } from '../custom-field-definition-index'
 import { CrudHttpError, isCrudHttpError } from '../errors'
+import { recordCrudConflict } from '../conflict-metrics'
 import { bridgeLegacyGuard, runMutationGuards, type MutationGuardInput } from '../mutation-guard-registry'
 import { getAllMutationGuardInstances } from '../mutation-guard-store'
 import { normalizeIsoToken } from '../optimistic-lock'
@@ -547,6 +548,7 @@ export async function runCrudFormSectionMutation<Payload extends PayloadRecord, 
           const currentUpdatedAt = normalizeIsoToken(body.currentUpdatedAt)
           const expectedUpdatedAt = normalizeIsoToken(body.expectedUpdatedAt)
           if (currentUpdatedAt && expectedUpdatedAt) {
+            recordCrudConflict('optimistic_lock', input.resourceKind, 'crud')
             throw new CrudHttpError(409, {
               error: OPTIMISTIC_LOCK_CONFLICT_ERROR,
               code: OPTIMISTIC_LOCK_CONFLICT_CODE,

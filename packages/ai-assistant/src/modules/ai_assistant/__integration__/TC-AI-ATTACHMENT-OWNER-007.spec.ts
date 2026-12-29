@@ -12,6 +12,7 @@ import {
 import {
   deletePendingActionInDb,
   readCatalogProductTitleInDb,
+  readProductApprovalSnapshot,
   readPendingActionStateInDb,
   seedPendingActionInDb,
 } from './helpers/aiAssistantFixtures'
@@ -55,7 +56,11 @@ test('TC-AI-ATTACHMENT-OWNER-007: confirming a pending action re-checks attachme
     let productId: string | null = null
 
     const seed = async (createdByUserId: string, attachmentIds: string[], title: string) => {
+      if (!productId) throw new Error('[internal] Missing attachment product fixture')
+      const snapshot = await readProductApprovalSnapshot(productId, tenantId, organizationId)
       const row = await seedPendingActionInDb({
+        targetRecordId: productId, recordVersion: snapshot.recordVersion,
+        fieldDiff: [{ field: 'title', before: snapshot.title, after: title }],
         tenantId, organizationId, createdByUserId, agentId: AGENT_ID, toolName: TOOL_NAME,
         normalizedInput: { productId, title }, attachmentIds,
       })

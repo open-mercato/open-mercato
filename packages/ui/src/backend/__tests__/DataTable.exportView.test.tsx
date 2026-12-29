@@ -47,9 +47,11 @@ function mountTable(exporter: DataTableExportConfig, isLoading = false, tableCol
 }
 
 async function chooseFormat(format = 'CSV') {
-  fireEvent.click(screen.getByRole('button', { name: 'Export' }))
+  const trigger = screen.getByRole('button', { name: 'Export' })
+  fireEvent.click(trigger)
   fireEvent.click(within(screen.getByRole('menu')).getByRole('button', { name: format }))
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  await waitFor(() => expect(trigger).toBeEnabled())
 }
 
 it('exports accessor values and IDs from the ordered rows and visible columns of the saved perspective', async () => {
@@ -128,8 +130,91 @@ it('supplies the current view to explicit URL builders and preserves the legacy 
     await chooseFormat()
     expect(legacyUrl).toHaveBeenCalledWith('csv')
     expect(open).toHaveBeenCalledWith('/legacy', '_blank', 'noopener,noreferrer')
+    expect(open).toHaveBeenCalledTimes(2)
   } finally {
     open.mockRestore()
+  }
+})
+
+const fullExportHref = '/api/customers/companies?exportScope=full&all=true&format=csv'
+
+function interceptFullExport(respond: () => Promise<Response>) {
+  const browser = window as Window & { __omOriginalFetch?: typeof fetch }
+  const previousFetch = browser.__omOriginalFetch
+  const fetchMock = jest.fn(async (input: RequestInfo | URL) => (
+    String(input).endsWith(fullExportHref) ? respond() : new Response('{}')
+  ))
+  browser.__omOriginalFetch = fetchMock
+  return {
+    fetchMock,
+    restore: () => { browser.__omOriginalFetch = previousFetch },
+  }
+}
+
+it.each([
+  [422, 'EXPORT_SORT_ROW_CAP_EXCEEDED', 'Too many rows to export with this sort. Narrow your filters or sort by a non-encrypted column, such as ID.'],
+  [422, 'OTHER_FAILURE', 'Could not export the data. Please try again.'],
+  [500, 'EXPORT_SORT_ROW_CAP_EXCEEDED', 'Could not export the data. Please try again.'],
+])('reports CRUD export failure (%s, %s) in the current page', async (status, code, message) => {
+  const request = interceptFullExport(async () => (
+    new Response(JSON.stringify({ code }), { status, headers: { 'content-type': 'application/json' } })
+  ))
+  const open = jest.spyOn(window, 'open').mockImplementation(() => null)
+  const listener = jest.fn()
+  window.addEventListener('flash', listener)
+  try {
+    mountTable({ full: { getUrl: () => fullExportHref } })
+    await chooseFormat()
+    expect(request.fetchMock).toHaveBeenCalledWith(new URL(fullExportHref, window.location.href), expect.anything())
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ detail: { message, type: 'error' } }))
+    expect(open).not.toHaveBeenCalled()
+  } finally {
+    window.removeEventListener('flash', listener)
+    open.mockRestore()
+    request.restore()
+  }
+})
+
+it('keeps formatted custom URLs on the navigation path', async () => {
+  const href = '/api/custom-file?format=csv'
+  const request = interceptFullExport(async () => new Response('{}'))
+  const open = jest.spyOn(window, 'open').mockImplementation(() => null)
+  try {
+    mountTable({ full: { getUrl: () => href } })
+    await chooseFormat()
+    expect(request.fetchMock.mock.calls.some(([input]) => String(input).endsWith(href))).toBe(false)
+    expect(open).toHaveBeenCalledWith(href, '_blank', 'noopener,noreferrer')
+  } finally {
+    open.mockRestore()
+    request.restore()
+  }
+})
+
+it('guards the full export until it completes and navigates to redirected downloads', async () => {
+  let finishRequest: (response: Response) => void = () => undefined
+  const pendingResponse = new Promise<Response>((resolve) => { finishRequest = resolve })
+  const request = interceptFullExport(() => pendingResponse)
+  const open = jest.spyOn(window, 'open').mockImplementation(() => null)
+  try {
+    mountTable({ full: { getUrl: () => fullExportHref } })
+    const trigger = screen.getByRole('button', { name: 'Export' })
+    fireEvent.click(trigger)
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('button', { name: 'CSV' }))
+    expect(trigger).toBeDisabled()
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(request.fetchMock).toHaveBeenCalledWith(
+      new URL(fullExportHref, window.location.href),
+      expect.objectContaining({ mode: 'same-origin', redirect: 'manual' }),
+    )
+
+    const redirect = new Response('', { status: 302 })
+    Object.defineProperty(redirect, 'type', { value: 'opaqueredirect' })
+    finishRequest(redirect)
+    await waitFor(() => expect(trigger).toBeEnabled())
+    expect(open).toHaveBeenCalledWith(fullExportHref, '_blank', 'noopener,noreferrer')
+  } finally {
+    open.mockRestore()
+    request.restore()
   }
 })
 

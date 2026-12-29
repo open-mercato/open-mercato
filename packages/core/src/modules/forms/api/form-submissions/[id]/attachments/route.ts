@@ -18,10 +18,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { AttachmentService } from '../../../../services/attachment-service'
+import type { FormVersionCompiler } from '../../../../services/form-version-compiler'
+import type { RolePolicyService } from '../../../../services/role-policy-service'
 import { FormSubmissionActor } from '../../../../data/entities'
 import {
   mapAttachmentError,
   parseUploadBody,
+  resolveAttachmentRolePolicy,
   resolveFieldUploadConfig,
 } from '../../../attachment-helpers'
 
@@ -39,6 +42,9 @@ export async function POST(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   const parsed = await parseUploadBody(req)
   if (parsed instanceof NextResponse) return parsed
@@ -56,6 +62,17 @@ export async function POST(
   })
   if (!actor) {
     return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 })
+  }
+
+  const policy = await resolveAttachmentRolePolicy(em, {
+    organizationId: auth.orgId,
+    tenantId: auth.tenantId,
+    submissionId,
+    role: actor.role ?? null,
+  }, container.resolve('formVersionCompiler') as FormVersionCompiler,
+  container.resolve('formsRolePolicyService') as RolePolicyService)
+  if (!policy?.canWrite(parsed.fieldKey)) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
   }
 
   const config = await resolveFieldUploadConfig(em, {
@@ -97,12 +114,13 @@ const uploadResponseSchema = z.object({
 
 const postMethodDoc: OpenApiMethodDoc = {
   summary: 'Upload an attachment (authenticated)',
-  description: 'Stores an encrypted file for a file-typed field. Caller must be an active actor on the submission.',
+  description: 'Stores an encrypted file for a file-typed field the actor role can edit in the submission’s pinned version. Caller must be an active actor on the submission.',
   tags: ['Forms Runtime'],
   responses: [{ status: 201, description: 'Attachment stored', schema: uploadResponseSchema }],
   errors: [
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'No active actor row for user', schema: errorSchema },
+    { status: 404, description: 'Submission not found, or field not editable by the actor role', schema: errorSchema },
     { status: 413, description: 'File empty or oversize', schema: errorSchema },
     { status: 422, description: 'Disallowed type / invalid field / scan rejected', schema: errorSchema },
   ],

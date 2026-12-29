@@ -45,3 +45,18 @@ export function resolveLazyRestart(env: AutoSpawnEnvSource = process.env): boole
   const parsed = parseBooleanToken(env.OM_AUTO_SPAWN_WORKERS_LAZY_RESTART)
   return parsed === null ? true : parsed
 }
+
+function readPositiveInteger(value: string | undefined): number | undefined {
+  const raw = value?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return undefined
+  const parsed = Number(raw)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+export function resolveLazyWorkerLimits(env: AutoSpawnEnvSource) {
+  return {
+    idleExitMs: readPositiveInteger(env.OM_AUTO_SPAWN_WORKERS_IDLE_EXIT_MS),
+    maxSpawnsPerTick: readPositiveInteger(env.OM_AUTO_SPAWN_WORKERS_MAX_SPAWNS_PER_TICK),
+    maxOldSpaceMb: readPositiveInteger(env.OM_WORKER_MAX_OLD_SPACE_MB),
+  }
+}

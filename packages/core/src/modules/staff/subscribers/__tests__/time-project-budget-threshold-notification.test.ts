@@ -48,7 +48,11 @@ import handle, {
 } from '../time-project-budget-threshold-notification'
 
 const em = { fork: () => ({ marker: 'forked-em' }) }
-const ctx = { resolve: <T,>(_name: string) => em as unknown as T }
+const ctx = {
+  resolve: <T,>(_name: string) => em as unknown as T,
+  tenantId: tenantA,
+  organizationId,
+}
 
 const payload = { id: timeEntryId, tenantId: tenantA, organizationId }
 
@@ -141,7 +145,26 @@ describe('staff time project budget threshold subscriber', () => {
         thresholdPercent: 80,
         percent: 80,
       }),
-      { persistent: true },
+      { persistent: true, tenantId: tenantA, organizationId },
+    )
+  })
+
+  it('does not promote payload scope when subscriber context scope is missing or mismatched', async () => {
+    loadTimeProjectBudgetStateForEntry.mockImplementation(async () => hoursProject())
+    computeProjectFinancials.mockImplementation(async () => financials({ totalMinutes: 80 * 60, cost: null }))
+
+    await handle(payload, { resolve: <T,>(_name: string) => em as unknown as T })
+    expect(emitStaffEvent).toHaveBeenLastCalledWith(
+      'staff.timesheets.time_project.budget_threshold_reached',
+      expect.objectContaining({ timeProjectId }),
+      { persistent: true, tenantId: null, organizationId: null },
+    )
+
+    await handle(payload, { ...ctx, tenantId: tenantB })
+    expect(emitStaffEvent).toHaveBeenLastCalledWith(
+      'staff.timesheets.time_project.budget_threshold_reached',
+      expect.objectContaining({ timeProjectId }),
+      { persistent: true, tenantId: null, organizationId: null },
     )
   })
 

@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
+import { waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { extensionSpotChildId } from '@open-mercato/shared/modules/widgets/extension-points'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
@@ -47,10 +48,10 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 0,
 }))
 
-function renderCreatePage(): CapturedCrudFormProps {
+async function renderCreatePage(): Promise<CapturedCrudFormProps> {
   capturedCrudFormProps.length = 0
   renderWithProviders(<CreateCompanyPage />)
-  expect(capturedCrudFormProps).toHaveLength(1)
+  await waitFor(() => expect(capturedCrudFormProps).toHaveLength(1))
   return capturedCrudFormProps[0]
 }
 
@@ -59,7 +60,7 @@ describe('company create page injection host', () => {
 
   it('returns the created ID and waits for lifecycle completion before navigating', async () => {
     jest.mocked(createCrud).mockResolvedValue({ result: { id: 'new-company' }, response: {} as Response })
-    const props = renderCreatePage()
+    const props = await renderCreatePage()
     const values: CompanyFormValues = { displayName: 'Example Company' }
 
     const result = await props.onSubmit?.(values)
@@ -73,36 +74,36 @@ describe('company create page injection host', () => {
     expect(createCrud).toHaveBeenCalledTimes(1)
   })
 
-  it('binds the canonical company CrudForm spot declared by the module', () => {
-    const props = renderCreatePage()
+  it('binds the canonical company CrudForm spot declared by the module', async () => {
+    const props = await renderCreatePage()
 
     expect(props.injectionSpotId).toBe(extensionPoints.hosts.companyForm.spotId)
     expect(props.injectionSpotId).toBe('crud-form:customers.company')
   })
 
-  it('does not fall back to the spot derived from the first entity id', () => {
-    const props = renderCreatePage()
+  it('does not fall back to the spot derived from the first entity id', async () => {
+    const props = await renderCreatePage()
 
     expect(typeof props.injectionSpotId).toBe('string')
     expect(props.injectionSpotId).not.toBe('crud-form:customers.customer_entity')
   })
 
-  it('bridges the previously auto-derived legacy spot id so its widgets keep rendering', () => {
-    const props = renderCreatePage()
+  it('bridges the previously auto-derived legacy spot id so its widgets keep rendering', async () => {
+    const props = await renderCreatePage()
 
     expect(props.legacyInjectionSpotId).toBe('crud-form:customers.customer_entity')
   })
 
-  it('exposes the same field-widget slot that the company edit surface exposes', () => {
-    const props = renderCreatePage()
+  it('exposes the same field-widget slot that the company edit surface exposes', async () => {
+    const props = await renderCreatePage()
 
     expect(extensionSpotChildId(props.injectionSpotId as string, 'fields')).toBe(
       'crud-form:customers.company:fields',
     )
   })
 
-  it('keeps the existing entity ids so custom fields resolve unchanged', () => {
-    const props = renderCreatePage()
+  it('keeps the existing entity ids so custom fields resolve unchanged', async () => {
+    const props = await renderCreatePage()
 
     expect(props.entityIds).toEqual([
       E.customers.customer_entity,

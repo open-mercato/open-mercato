@@ -1,9 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { CheckoutTransaction } from '../data/entities'
 import { reportGatewayStatusSyncFailure } from '../lib/gateway-status-sync'
+import { checkoutStatusAfterRefund, isRefundStatus, readGatewaySettlement } from '../lib/gateway-settlement'
+import { isIdempotentCheckoutTransactionStatusConflict } from '../lib/utils'
 
 export const metadata = {
   event: 'payment_gateways.payment.captured',
@@ -11,9 +15,10 @@ export const metadata = {
   id: 'checkout-gateway-payment-captured',
 }
 
-export default async function handle(
+export async function applySettlement(
   payload: { paymentId?: string; transactionId?: string },
   { organizationId, tenantId }: { organizationId?: string | null; tenantId?: string | null },
+  refundOnly = false,
 ) {
   if (!payload.paymentId) return
   if (!organizationId || !tenantId) {
@@ -73,6 +78,27 @@ export default async function handle(
 
   const transaction = await findCheckoutTransaction()
   if (!transaction) return
+  const gatewayTransactionId = payload.transactionId ?? transaction.gatewayTransactionId
+  if (!gatewayTransactionId || (transaction.gatewayTransactionId && transaction.gatewayTransactionId !== gatewayTransactionId)) return
+  const paymentStatus = await readGatewaySettlement(container, em, gatewayTransactionId, transaction, scope)
+  if (isRefundStatus(paymentStatus)) {
+    const status = checkoutStatusAfterRefund(transaction.status, paymentStatus)
+    if (transaction.status === status && transaction.paymentStatus === paymentStatus) return
+    await commandBus.execute('checkout.transaction.updateStatus', {
+      input: { id: payload.paymentId, status, paymentStatus, gatewayTransactionId, ...scope },
+      ctx: {
+        container,
+        auth: null,
+        tenantId,
+        organizationScope: null,
+        selectedOrganizationId: organizationId,
+        organizationIds: [organizationId],
+      },
+    })
+    return
+  }
+  if (refundOnly || paymentStatus !== 'captured' || transaction.paymentStatus === 'refunded') return
+  if (transaction.status === 'completed' && transaction.paymentStatus === 'captured') return
   if (transaction.status === 'expired') {
     try {
       await refundLateCapture(transaction)
@@ -94,7 +120,7 @@ export default async function handle(
         id: payload.paymentId,
         status: 'completed',
         paymentStatus: 'captured',
-        gatewayTransactionId: payload.transactionId ?? null,
+        gatewayTransactionId,
         organizationId,
         tenantId,
       },
@@ -123,11 +149,23 @@ export default async function handle(
       }
       return
     }
-    reportGatewayStatusSyncFailure(error, {
-      event: metadata.event,
-      paymentId: payload.paymentId,
-      organizationId,
-      tenantId,
+    const context = { event: metadata.event, paymentId: payload.paymentId, organizationId, tenantId }
+    if ((isCrudHttpError(error) && error.status === 404) || isIdempotentCheckoutTransactionStatusConflict(error)) {
+      reportGatewayStatusSyncFailure(error, context)
+      return
+    }
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'checkout',
+      code: 'checkout.gateway_payment_captured_update_status_failed',
+      attributes: context,
     })
+    throw error
   }
+}
+
+export default async function handle(
+  payload: Parameters<typeof applySettlement>[0],
+  scope: Parameters<typeof applySettlement>[1],
+) {
+  return applySettlement(payload, scope)
 }

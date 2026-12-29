@@ -10,6 +10,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { filterAiToolAttachments, resolveAiToolAttachmentActor } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
+import { authorizeAttachmentParentEntityRequest } from '@open-mercato/core/modules/attachments/lib/parent-entity-access'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -238,6 +239,19 @@ const transferRecordAttachmentsTool = defineAiTool({
       for (const [organizationId, group] of byOrganization) {
         const auth = resolveAiToolAttachmentActor(ctx, scope.tenantId, organizationId)
         if (!auth) continue
+        const parentDecision = await authorizeAttachmentParentEntityRequest({
+          container: ctx.container,
+          em: transaction,
+          auth,
+          entityId: input.fromEntityType,
+          recordId: input.fromRecordId,
+          action: 'manage',
+          tenantId: scope.tenantId,
+          organizationId,
+        })
+        if (!parentDecision.ok) {
+          throw new CrudHttpError(parentDecision.status, await resolveAttachmentTransferDeniedMessage())
+        }
         const { allowed } = await filterAttachmentRowsByOwnerAccess({
           ...ctx, organizationId, em: transaction,
         }, group, 'metadata')

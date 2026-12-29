@@ -53,13 +53,14 @@ test.describe('TC-AUTH-EMAIL-001: Auth transactional email uses system channel',
       const resetEmail = await waitForCapturedSystemEmail(
         request,
         token,
-        (email) => email.metadata?.to === passwordUserEmail && String(email.metadata?.subject ?? '').includes('Password reset requested'),
+        (email) => email.metadata?.to === passwordUserEmail && email.metadata?.subject === 'Reset your password',
         { description: 'password reset email' },
       )
       expect(String(resetEmail.metadata?.from ?? '')).toContain('@')
       expect(resetEmail.scope.tenantId).toBe(scope.tenantId)
       expect(resetEmail.scope.organizationId).toBe(scope.organizationId)
       expect(resetEmail.content.bodyFormat).toBe('html')
+      expect(resetEmail.content.html ?? resetEmail.content.text ?? '').toContain('/reset/')
 
       await clearCapturedSystemEmails(request, token)
       const inviteCreateResponse = await apiRequest(request, 'POST', '/api/auth/users', {

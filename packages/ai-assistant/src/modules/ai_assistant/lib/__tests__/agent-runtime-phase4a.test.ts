@@ -3,8 +3,8 @@
  *
  * Verifies that `resolveRuntimeModelOverride` is called once per turn (both
  * `runAiAgentText` and `runAiAgentObject`), that its return value is threaded
- * into `createModelFactory.resolveModel`, and that a repository failure falls
- * open (warn + fall through) without failing the chat turn.
+ * into `createModelFactory.resolveModel`, and that a repository failure
+ * stops the turn before any model can run.
  */
 
 import type { AiAgentDefinition } from '../ai-agent-definition'
@@ -68,6 +68,8 @@ jest.mock('@open-mercato/shared/lib/ai/llm-provider-registry', () => ({
 }))
 
 const getDefaultMock = jest.fn()
+const getExactMock = jest.fn()
+const getAllowlistSnapshotMock = jest.fn()
 
 jest.mock(
   '../../data/repositories/AiAgentRuntimeOverrideRepository',
@@ -75,6 +77,18 @@ jest.mock(
     return {
       AiAgentRuntimeOverrideRepository: jest.fn().mockImplementation(() => ({
         getDefault: getDefaultMock,
+        getExact: getExactMock,
+      })),
+    }
+  },
+)
+
+jest.mock(
+  '../../data/repositories/AiTenantModelAllowlistRepository',
+  () => {
+    return {
+      AiTenantModelAllowlistRepository: jest.fn().mockImplementation(() => ({
+        getSnapshot: getAllowlistSnapshotMock,
       })),
     }
   },
@@ -83,7 +97,7 @@ jest.mock(
 import { z } from 'zod'
 import { resetAgentRegistryForTests, seedAgentRegistryForTests } from '../agent-registry'
 import { toolRegistry } from '../tool-registry'
-import { runAiAgentText, runAiAgentObject } from '../agent-runtime'
+import { runAiAgentText, runAiAgentObject, type RunAiAgentTextInput } from '../agent-runtime'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -149,12 +163,16 @@ function makeContainer(em: ReturnType<typeof makeFakeEm>) {
 }
 
 describe('Phase 4a — runtime model override hydration in agent-runtime', () => {
+  const originalBaseUrlAllowlist = process.env.AI_RUNTIME_BASEURL_ALLOWLIST
   let warnSpy: jest.Mock
 
   beforeEach(() => {
     jest.clearAllMocks()
     resetAgentRegistryForTests()
     toolRegistry.clear()
+    getExactMock.mockResolvedValue(null)
+    getDefaultMock.mockResolvedValue(null)
+    getAllowlistSnapshotMock.mockResolvedValue(null)
     streamTextMock.mockImplementation(() => fakeStreamResult())
     generateObjectMock.mockResolvedValue({ object: { result: 'ok' }, finishReason: 'stop', usage: {} })
     warnSpy = testLogger.warn
@@ -163,6 +181,8 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
 
   afterEach(() => {
     warnSpy.mockRestore()
+    if (originalBaseUrlAllowlist === undefined) delete process.env.AI_RUNTIME_BASEURL_ALLOWLIST
+    else process.env.AI_RUNTIME_BASEURL_ALLOWLIST = originalBaseUrlAllowlist
   })
 
   afterAll(() => {
@@ -171,7 +191,8 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
   })
 
   describe('runAiAgentText', () => {
-    it('calls getDefault exactly once per turn with agentId + tenantId + organizationId', async () => {
+    it('reads per-agent exact row and org/tenant default row separately per turn', async () => {
+      getExactMock.mockResolvedValue(null)
       getDefaultMock.mockResolvedValue(null)
       seedAgentRegistryForTests([
         makeAgent({ id: 'customers.assistant', moduleId: 'customers' }),
@@ -187,15 +208,21 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
         container: container as never,
       })
 
-      expect(getDefaultMock).toHaveBeenCalledTimes(1)
-      expect(getDefaultMock).toHaveBeenCalledWith({
+      expect(getExactMock).toHaveBeenCalledTimes(1)
+      expect(getExactMock).toHaveBeenCalledWith({
         tenantId: 'tenant-1',
         organizationId: 'org-1',
         agentId: 'customers.assistant',
       })
+      expect(getDefaultMock).toHaveBeenCalledTimes(1)
+      expect(getDefaultMock).toHaveBeenCalledWith({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        agentId: null,
+      })
     })
 
-    it('uses model from tenantOverride row when the repo returns one', async () => {
+    it('uses model from org/tenant default row when agent has no explicit defaultModel', async () => {
       getDefaultMock.mockResolvedValue({
         providerId: 'tenant-provider',
         modelId: 'tenant-model-from-db',
@@ -216,6 +243,130 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
 
       expect(createModelMock).toHaveBeenCalledWith(
         expect.objectContaining({ modelId: 'tenant-model-from-db' }),
+      )
+    })
+
+    it('lets agentDefaultModel beat org/tenant default DB row (agentId: null)', async () => {
+      getExactMock.mockResolvedValue(null)
+      getDefaultMock.mockResolvedValue({
+        providerId: 'tenant-provider',
+        modelId: 'tenant-default-model-from-db',
+        baseUrl: null,
+      })
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'customers.assistant',
+          moduleId: 'customers',
+          defaultModel: 'agent-pinned-model',
+        }),
+      ])
+
+      const container = makeContainer(makeFakeEm())
+
+      await runAiAgentText({
+        agentId: 'customers.assistant',
+        messages: baseMessages as never,
+        authContext: baseAuth,
+        container: container as never,
+      })
+
+      expect(createModelMock).toHaveBeenCalledWith(
+        expect.objectContaining({ modelId: 'agent-pinned-model' }),
+      )
+    })
+
+    it('lets per-agent DB override (agentId !== null) beat agentDefaultModel and org/tenant default', async () => {
+      getExactMock.mockResolvedValue({
+        agentId: 'customers.assistant',
+        providerId: 'tenant-provider',
+        modelId: 'per-agent-override-model',
+        baseUrl: null,
+      })
+      getDefaultMock.mockResolvedValue({
+        agentId: null,
+        providerId: 'tenant-provider',
+        modelId: 'tenant-default-model-from-db',
+        baseUrl: null,
+      })
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'customers.assistant',
+          moduleId: 'customers',
+          defaultModel: 'agent-pinned-model',
+        }),
+      ])
+
+      const container = makeContainer(makeFakeEm())
+
+      await runAiAgentText({
+        agentId: 'customers.assistant',
+        messages: baseMessages as never,
+        authContext: baseAuth,
+        container: container as never,
+      })
+
+      expect(createModelMock).toHaveBeenCalledWith(
+        expect.objectContaining({ modelId: 'per-agent-override-model' }),
+      )
+    })
+
+    it('lets org/tenant default DB row beat module_env and global_env when agent has no explicit model', async () => {
+      const prevModuleEnv = process.env.OM_AI_CUSTOMERS_MODEL
+      const prevGlobalEnv = process.env.OM_AI_MODEL
+      process.env.OM_AI_CUSTOMERS_MODEL = 'module-env-model'
+      process.env.OM_AI_MODEL = 'global-env-model'
+      try {
+        getExactMock.mockResolvedValue(null)
+        getDefaultMock.mockResolvedValue({
+          agentId: null,
+          providerId: 'tenant-provider',
+          modelId: 'tenant-default-beats-env',
+          baseUrl: null,
+        })
+        seedAgentRegistryForTests([
+          makeAgent({ id: 'customers.assistant', moduleId: 'customers' }),
+        ])
+
+        await runAiAgentText({
+          agentId: 'customers.assistant',
+          messages: baseMessages as never,
+          authContext: baseAuth,
+          container: makeContainer(makeFakeEm()) as never,
+        })
+
+        expect(createModelMock).toHaveBeenCalledWith(
+          expect.objectContaining({ modelId: 'tenant-default-beats-env' }),
+        )
+      } finally {
+        if (prevModuleEnv === undefined) delete process.env.OM_AI_CUSTOMERS_MODEL
+        else process.env.OM_AI_CUSTOMERS_MODEL = prevModuleEnv
+        if (prevGlobalEnv === undefined) delete process.env.OM_AI_MODEL
+        else process.env.OM_AI_MODEL = prevGlobalEnv
+      }
+    })
+
+    it('still overrides a disallowed agentDefaultModel via the tenant allowlist', async () => {
+      getAllowlistSnapshotMock.mockResolvedValue({
+        allowedProviders: ['tenant-provider'],
+        allowedModelsByProvider: { 'tenant-provider': ['allowed-only-model'] },
+      })
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'customers.assistant',
+          moduleId: 'customers',
+          defaultModel: 'disallowed-agent-model',
+        }),
+      ])
+
+      await runAiAgentText({
+        agentId: 'customers.assistant',
+        messages: baseMessages as never,
+        authContext: baseAuth,
+        container: makeContainer(makeFakeEm()) as never,
+      })
+
+      expect(createModelMock).toHaveBeenCalledWith(
+        expect.objectContaining({ modelId: 'allowed-only-model' }),
       )
     })
 
@@ -265,7 +416,7 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
       )
     })
 
-    it('falls open when the repo throws — warns and continues without override', async () => {
+    it('refuses chat when operator policy cannot be read', async () => {
       getDefaultMock.mockRejectedValue(new Error('DB connection failed'))
       seedAgentRegistryForTests([
         makeAgent({ id: 'customers.assistant', moduleId: 'customers', defaultModel: 'agent-default' }),
@@ -273,21 +424,13 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
 
       const container = makeContainer(makeFakeEm())
 
-      const response = await runAiAgentText({
+      await expect(runAiAgentText({
         agentId: 'customers.assistant',
         messages: baseMessages as never,
         authContext: baseAuth,
         container: container as never,
-      })
-
-      expect(response).toBeInstanceOf(Response)
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Runtime model override lookup failed'),
-        expect.anything(),
-      )
-      expect(createModelMock).toHaveBeenCalledWith(
-        expect.objectContaining({ modelId: 'agent-default' }),
-      )
+      })).rejects.toMatchObject({ code: 'tenant_allowlist_unavailable' })
+      expect(createModelMock).not.toHaveBeenCalled()
     })
 
     it('skips getDefault when no container is provided', async () => {
@@ -304,8 +447,15 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
       expect(getDefaultMock).not.toHaveBeenCalled()
     })
 
-    it('suppresses both overrides when allowRuntimeOverride is false', async () => {
+    it('suppresses request, per-agent, and org/tenant default overrides when allowRuntimeOverride is false', async () => {
+      getExactMock.mockResolvedValue({
+        agentId: 'customers.assistant',
+        providerId: null,
+        modelId: 'per-agent-model-should-be-suppressed',
+        baseUrl: null,
+      })
       getDefaultMock.mockResolvedValue({
+        agentId: null,
         providerId: null,
         modelId: 'tenant-model-should-be-suppressed',
         baseUrl: null,
@@ -329,61 +479,122 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
         requestOverride: { providerId: null, modelId: 'request-model-should-be-suppressed', baseURL: null },
       })
 
-      // tenantOverride and requestOverride are both skipped; agent default wins
+      // requestOverride, per-agent override, and org/tenant default are all skipped; agent default wins
       expect(createModelMock).toHaveBeenCalledWith(
         expect.objectContaining({ modelId: 'pinned-agent-model' }),
       )
     })
 
-    describe('stored tenant baseURL is re-checked against the current allowlist (issue #7228)', () => {
-      const originalAllowlist = process.env.AI_RUNTIME_BASEURL_ALLOWLIST
-
-      afterEach(() => {
-        if (originalAllowlist === undefined) delete process.env.AI_RUNTIME_BASEURL_ALLOWLIST
-        else process.env.AI_RUNTIME_BASEURL_ALLOWLIST = originalAllowlist
-      })
-
-      async function runWithStoredBaseUrl(baseUrl: string) {
+    describe('stored base URL selection', () => {
+      function runWithStoredBaseUrl(
+        baseUrl: string | null,
+        overrides: Pick<RunAiAgentTextInput, 'baseUrlOverride' | 'requestOverride'> = {},
+        agentOverrides: Pick<AiAgentDefinition, 'allowRuntimeOverride' | 'defaultBaseUrl'> = {},
+      ) {
         getDefaultMock.mockResolvedValue({ providerId: null, modelId: null, baseUrl })
-        seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
-        await runAiAgentText({
+        seedAgentRegistryForTests([
+          makeAgent({ id: 'customers.assistant', moduleId: 'customers', ...agentOverrides }),
+        ])
+        return runAiAgentText({
           agentId: 'customers.assistant',
           messages: baseMessages as never,
           authContext: baseAuth,
           container: makeContainer(makeFakeEm()) as never,
+          ...overrides,
         })
-        const options = createModelMock.mock.calls.at(-1)?.[0] as { baseURL?: string } | undefined
-        return options?.baseURL
       }
 
-      it('drops a stored http:// baseURL whose host is allowlisted host-only', async () => {
-        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'api.openai.com'
+      it.each([
+        ['a disallowed origin', 'approved.example.invalid', 'http://approved.example.invalid/v1'],
+        ['an empty allowlist', '', 'https://approved.example.invalid/v1'],
+      ])('refuses the selected per-agent saved URL with %s before calling a provider', async (_label, allowlist, baseUrl) => {
+        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = allowlist
+        getExactMock.mockResolvedValue({ agentId: 'customers.assistant', providerId: null, modelId: null, baseUrl })
 
-        expect(await runWithStoredBaseUrl('http://api.openai.com/v1')).toBeUndefined()
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Stored AI runtime baseURL is not allowed'),
-          { providerId: 'test-provider', moduleId: 'customers' },
-        )
+        await expect(runWithStoredBaseUrl(null, {
+          requestOverride: { modelId: 'requested-model', baseURL: '   ' },
+        }, {
+          defaultBaseUrl: 'https://fallback.example.invalid/v1',
+        })).rejects.toMatchObject({ code: 'baseurl_not_allowlisted' })
+        expect(createModelMock).not.toHaveBeenCalled()
+        expect(streamTextMock).not.toHaveBeenCalled()
       })
 
-      it('drops a stored baseURL once the operator empties the allowlist', async () => {
-        delete process.env.AI_RUNTIME_BASEURL_ALLOWLIST
+      it.each([
+        ['a disallowed origin', 'approved.example.invalid', 'http://approved.example.invalid/v1'],
+        ['an empty allowlist', '', 'https://approved.example.invalid/v1'],
+      ])('refuses the selected org/tenant default saved URL with %s when agent has no defaultBaseUrl', async (_label, allowlist, baseUrl) => {
+        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = allowlist
 
-        expect(await runWithStoredBaseUrl('https://api.openai.com/v1')).toBeUndefined()
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Stored AI runtime baseURL is not allowed'),
-          expect.objectContaining({ providerId: 'test-provider' }),
-        )
+        await expect(runWithStoredBaseUrl(baseUrl, {
+          requestOverride: { modelId: 'requested-model', baseURL: '   ' },
+        })).rejects.toMatchObject({ code: 'baseurl_not_allowlisted' })
+        expect(createModelMock).not.toHaveBeenCalled()
+        expect(streamTextMock).not.toHaveBeenCalled()
       })
 
-      it('keeps a stored https baseURL that still matches', async () => {
-        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'api.openai.com'
+      it('prefers agent defaultBaseUrl over org/tenant default saved URL', async () => {
+        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = ''
 
-        expect(await runWithStoredBaseUrl('https://api.openai.com/v1')).toBe('https://api.openai.com/v1')
-        expect(warnSpy).not.toHaveBeenCalledWith(
-          expect.stringContaining('Stored AI runtime baseURL is not allowed'),
-          expect.anything(),
-        )
+        await runWithStoredBaseUrl('https://retired.example.invalid/v1', {}, {
+          defaultBaseUrl: 'https://agent-pinned.example.invalid/v1',
+        })
+        expect(createModelMock).toHaveBeenCalledWith(expect.objectContaining({
+          baseURL: 'https://agent-pinned.example.invalid/v1',
+        }))
+      })
+
+      it('uses an allowed saved URL', async () => {
+        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'approved.example.invalid'
+
+        await runWithStoredBaseUrl('  https://approved.example.invalid/v1  ')
+        expect(createModelMock).toHaveBeenCalledWith(expect.objectContaining({
+          baseURL: 'https://approved.example.invalid/v1',
+        }))
+      })
+
+      it.each([null, '   '])('uses normal defaults for an unset saved URL (%s)', async (baseUrl) => {
+        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = ''
+
+        await runWithStoredBaseUrl(baseUrl)
+        expect(createModelMock).toHaveBeenCalledWith(expect.objectContaining({ baseURL: undefined }))
+      })
+
+      it('prefers the explicit request URL over the caller and saved URLs', async () => {
+        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'approved.example.invalid'
+
+        await runWithStoredBaseUrl('https://retired.example.invalid/v1', {
+          requestOverride: { baseURL: ' https://approved.example.invalid/v1 ' },
+          baseUrlOverride: 'https://caller.example.invalid/v1',
+        })
+        expect(createModelMock).toHaveBeenCalledWith(expect.objectContaining({
+          baseURL: 'https://approved.example.invalid/v1',
+        }))
+      })
+
+      it('keeps a programmatic caller URL independent of the saved URL allowlist', async () => {
+        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = ''
+
+        await runWithStoredBaseUrl('https://retired.example.invalid/v1', {
+          baseUrlOverride: ' https://caller.example.invalid/v1 ',
+        })
+        expect(createModelMock).toHaveBeenCalledWith(expect.objectContaining({
+          baseURL: 'https://caller.example.invalid/v1',
+        }))
+      })
+
+      it('keeps runtime-disabled agents on their pinned URL', async () => {
+        process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'approved.example.invalid'
+
+        await runWithStoredBaseUrl('https://retired.example.invalid/v1', {
+          requestOverride: { baseURL: 'https://approved.example.invalid/v1' },
+        }, {
+          allowRuntimeOverride: false,
+          defaultBaseUrl: 'https://pinned.example.invalid/v1',
+        })
+        expect(createModelMock).toHaveBeenCalledWith(expect.objectContaining({
+          baseURL: 'https://pinned.example.invalid/v1',
+        }))
       })
     })
   })
@@ -391,7 +602,26 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
   describe('runAiAgentObject', () => {
     const objectSchema = z.object({ result: z.string() })
 
-    it('calls getDefault exactly once per turn', async () => {
+    it('refuses a disallowed saved URL before generating structured output', async () => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = ''
+      getDefaultMock.mockResolvedValue({ baseUrl: 'https://retired.example.invalid/v1' })
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'catalog.extractor', moduleId: 'catalog', executionMode: 'object' }),
+      ])
+
+      await expect(runAiAgentObject({
+        agentId: 'catalog.extractor',
+        input: 'extract data',
+        authContext: baseAuth,
+        container: makeContainer(makeFakeEm()) as never,
+        output: { schemaName: 'ExtractionResult', schema: objectSchema },
+      })).rejects.toMatchObject({ code: 'baseurl_not_allowlisted' })
+      expect(createModelMock).not.toHaveBeenCalled()
+      expect(generateObjectMock).not.toHaveBeenCalled()
+    })
+
+    it('reads per-agent exact row and org/tenant default row separately per turn', async () => {
+      getExactMock.mockResolvedValue(null)
       getDefaultMock.mockResolvedValue(null)
       seedAgentRegistryForTests([
         makeAgent({ id: 'catalog.extractor', moduleId: 'catalog', executionMode: 'object' }),
@@ -407,11 +637,17 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
         output: { schemaName: 'ExtractionResult', schema: objectSchema },
       })
 
+      expect(getExactMock).toHaveBeenCalledTimes(1)
+      expect(getExactMock).toHaveBeenCalledWith({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        agentId: 'catalog.extractor',
+      })
       expect(getDefaultMock).toHaveBeenCalledTimes(1)
       expect(getDefaultMock).toHaveBeenCalledWith({
         tenantId: 'tenant-1',
         organizationId: 'org-1',
-        agentId: 'catalog.extractor',
+        agentId: null,
       })
     })
 
@@ -437,7 +673,7 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
       )
     })
 
-    it('falls open on repo failure in object mode', async () => {
+    it('refuses object when operator policy cannot be read', async () => {
       getDefaultMock.mockRejectedValue(new Error('Table not found'))
       seedAgentRegistryForTests([
         makeAgent({ id: 'catalog.extractor', moduleId: 'catalog', defaultModel: 'catalog-default', executionMode: 'object' }),
@@ -445,22 +681,14 @@ describe('Phase 4a — runtime model override hydration in agent-runtime', () =>
 
       const container = makeContainer(makeFakeEm())
 
-      const result = await runAiAgentObject({
+      await expect(runAiAgentObject({
         agentId: 'catalog.extractor',
         input: 'extract data',
         authContext: baseAuth,
         container: container as never,
         output: { schemaName: 'ExtractionResult', schema: objectSchema },
-      })
-
-      expect(result.mode).toBe('generate')
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Runtime model override lookup failed'),
-        expect.anything(),
-      )
-      expect(createModelMock).toHaveBeenCalledWith(
-        expect.objectContaining({ modelId: 'catalog-default' }),
-      )
+      })).rejects.toMatchObject({ code: 'tenant_allowlist_unavailable' })
+      expect(createModelMock).not.toHaveBeenCalled()
     })
   })
 })

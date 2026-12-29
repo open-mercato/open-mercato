@@ -29,7 +29,7 @@ type Mailbox = {
 }
 
 const test = base.extend<{ mailbox: Mailbox }>({
-  mailbox: async ({ page, request, baseURL }, use) => {
+  mailbox: async ({ page, request, baseURL }, provideFixture) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenScope(adminToken)
     const stamp = randomUUID()
@@ -106,7 +106,7 @@ const test = base.extend<{ mailbox: Mailbox }>({
       ])
       await acknowledgeGlobalNotices(page)
 
-      await use({
+      await provideFixture({
         fixtures, prose, linkTarget, recipientToken,
         convertedId: converted.id,
         rawId: raw.id,

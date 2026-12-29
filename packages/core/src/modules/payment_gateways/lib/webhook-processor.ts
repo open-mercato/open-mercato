@@ -1,9 +1,11 @@
+import { deliverPaymentStatusEvents } from './status-events'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getGatewayAdapter, type WebhookEvent } from '@open-mercato/shared/modules/payment_gateways/types'
 import { isTrustedWebhookDispatch } from '@open-mercato/shared/lib/queue/dispatchOrigin'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { IntegrationLogService } from '../../integrations/lib/log-service'
 import type { PaymentGatewayService } from './gateway-service'
+import { sanitizeWebhookProviderData } from './metadata-sanitizer'
 import { claimWebhookProcessing, releaseWebhookClaim } from './webhook-utils'
 
 const logger = createLogger('payment_gateways').child({ component: 'webhook-processor' })
@@ -85,6 +87,7 @@ export async function processPaymentGatewayWebhookJob(
   const scope = { organizationId: transaction.organizationId, tenantId: transaction.tenantId }
   const claimed = await claimWebhookProcessing(em, event.idempotencyKey, providerKey, scope, event.eventType)
   if (!claimed) {
+    await deliverPaymentStatusEvents(em, transaction)
     await writeTransactionLog(integrationLogService, providerKey, scope, transaction.id, 'info', 'Duplicate payment gateway webhook skipped', {
       eventType: event.eventType,
       idempotencyKey: event.idempotencyKey,
@@ -113,7 +116,7 @@ export async function processPaymentGatewayWebhookJob(
     await paymentGatewayService.syncTransactionStatus(transaction.id, {
       unifiedStatus,
       providerStatus: event.eventType,
-      providerData: event.data,
+      providerData: sanitizeWebhookProviderData(event.data),
       webhookEvent: {
         eventType: event.eventType,
         idempotencyKey: event.idempotencyKey,

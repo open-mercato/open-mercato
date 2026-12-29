@@ -20,7 +20,8 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { readRequestCost } from '@open-mercato/core/helpers/integration/requestBudget'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'audit_logs', 'directory'] }
@@ -214,7 +215,7 @@ test('uses the inferred legacy pipeline and rejects terminal and unrelated desti
   }
 })
 
-test('a deal editor without the reopen grant lacks the dedicated action', async ({ page, request, baseURL }) => {
+test('a deal editor without the reopen grant cannot reopen through either API', async ({ page, request, baseURL }) => {
   const token = await getAuthToken(request, 'admin')
   const { tenantId, organizationId } = getTokenContext(token)
   const marker = randomUUID()
@@ -251,7 +252,15 @@ test('a deal editor without the reopen grant lacks the dedicated action', async 
     expect((await reopen(request, credentials.token, dealId, null)).status()).toBe(403)
     expect((await apiRequest(request, 'PUT', dealsPath, {
       token: credentials.token, data: { id: dealId, status: 'open' },
+    })).status()).toBe(403)
+    expect((await readDeal(request, token, dealId)).status).toBe('lost')
+    expect((await apiRequest(request, 'PUT', dealsPath, {
+      token: credentials.token, data: { id: dealId, title: `${title} edited` },
     })).status()).toBe(200)
+    expect((await apiRequest(request, 'PUT', dealsPath, {
+      token, data: { id: dealId, status: 'open' },
+    })).status()).toBe(200)
+    expect((await readDeal(request, token, dealId)).status).toBe('open')
   } finally {
     await deleteUserIfExists(request, token, userId)
     await deleteRoleIfExists(request, token, roleId)
@@ -297,5 +306,90 @@ test('a reopen grant is limited to deals in the editor’s organization', async 
       })
     }
     await deleteOrganizationIfExists(request, token, foreignOrganizationId)
+  }
+})
+
+
+test('closure undo requires scoped reopen access, including wildcard grants', async ({ request }) => {
+  const token = await getAuthToken(request, 'superadmin')
+  const { tenantId, organizationId } = getTokenContext(token)
+  const marker = randomUUID()
+  const email = `closure-undo-${marker}@example.test`
+  const password = `Qa1!-${randomUUID()}`
+  let dealId: string | null = null
+  let roleId: string | null = null
+  let userId: string | null = null
+  const features = ['customers.deals.view', 'customers.deals.manage', 'audit_logs.undo_self']
+  try {
+    dealId = await createDealFixture(request, token, { title: `Closure undo ${marker}`, status: 'open' })
+    roleId = await createRoleFixture(request, token, { name: `closure-undo-${marker}`, tenantId })
+    await setRoleAclFeatures(request, token, { roleId, features, organizations: [organizationId] })
+    userId = await createUserFixture(request, token, { email, password, organizationId, roles: [roleId] })
+    const editorToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
+    const closure = await apiRequest(request, 'PUT', dealsPath, {
+      token: editorToken, data: { id: dealId, status: 'lost' },
+    })
+    expect(closure.status()).toBe(200)
+    const operation = expectOperation(closure, 'employee closure')
+    const closed = await readDeal(request, token, dealId)
+    expect((await undoByToken(request, editorToken, operation.undoToken)).status()).toBe(403)
+    const denied = await readDeal(request, token, dealId)
+    expect(denied.status).toBe('lost')
+    expect(denied.updatedAt).toBe(closed.updatedAt)
+    await setRoleAclFeatures(request, token, {
+      roleId, features: [...features, 'sales.*'], organizations: [organizationId],
+    })
+    const authorizedToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
+    await undoOk(request, authorizedToken, operation.undoToken, 'authorized closure undo')
+    expect((await readDeal(request, token, dealId)).status).toBe('open')
+  } finally {
+    await deleteEntityIfExists(request, token, dealsPath, dealId)
+    await deleteUserIfExists(request, token, userId)
+    await deleteRoleIfExists(request, token, roleId)
+  }
+})
+
+
+test('generic status updates and reopening publish scoped request costs', async ({ request }, testInfo) => {
+  const token = await getAuthToken(request, 'superadmin')
+  const { tenantId, organizationId } = getTokenContext(token)
+  const marker = randomUUID()
+  const email = `deal-cost-${marker}@example.test`
+  const password = `Qa1!-${randomUUID()}`
+  let dealId: string | null = null
+  let roleId: string | null = null
+  let userId: string | null = null
+
+  try {
+    dealId = await createDealFixture(request, token, { title: `Deal request cost ${marker}`, status: 'open' })
+    roleId = await createRoleFixture(request, token, { name: `deal-cost-${marker}`, tenantId })
+    await setRoleAclFeatures(request, token, {
+      roleId,
+      features: ['customers.deals.view', 'customers.deals.manage', 'sales.reopen'],
+      organizations: [organizationId],
+    })
+    userId = await createUserFixture(request, token, { email, password, organizationId, roles: [roleId] })
+    const editorToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
+    for (const [status, label] of [['lost', 'status-update'], ['open', 'reopen']]) {
+      const before = await readDeal(request, token, dealId)
+      const response = await apiRequest(request, 'PUT', dealsPath, {
+        token: editorToken,
+        data: { id: dealId, status },
+        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: before.updatedAt },
+        retryTransport: false,
+      })
+      expect(response.status(), `Generic deal ${label}`).toBe(200)
+      const cost = readRequestCost(response)
+      expect(cost, `Generic deal ${label} request-cost header`).not.toBeNull()
+      expect(cost?.statements).toBeGreaterThan(0)
+      await testInfo.attach(`deal-generic-${label}-request-cost`, {
+        body: JSON.stringify(cost), contentType: 'application/json',
+      })
+      expect((await readDeal(request, token, dealId)).status).toBe(status)
+    }
+  } finally {
+    await deleteEntityIfExists(request, token, dealsPath, dealId)
+    await deleteUserIfExists(request, token, userId)
+    await deleteRoleIfExists(request, token, roleId)
   }
 })

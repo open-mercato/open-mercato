@@ -22,10 +22,12 @@ import { expectOperation, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/
  * property this spec exists to pin: keying on parentage instead would silently
  * undo a deliberate user action.
  *
- * The legacy case matters for the same reason from the other direction: action
- * logs written before the cascade existed carry no `segmentsDeletedAt`, and their
- * undo must restore NO segment — those deletes never cascaded, so there is nothing
- * to put back. Absence is a defined case, not a trigger for a broader restore.
+ * The legacy case covers pre-cascade action logs that carry no
+ * `segmentsDeletedAt`: once `Migration20260826193000_staff_segment_orphan_backfill`
+ * stamped orphaned segments with the entry's `deleted_at`, undo falls back to the
+ * soft-deleted entry's own `deleted_at` so backfilled segments come back with the
+ * entry while segments deleted individually beforehand remain deleted. Before the
+ * backfill runs (segments still live), the fallback matches zero rows.
  *
  * Segments are asserted directly in the database, because the segments route
  * resolves its parent entry first and 404s while the entry is soft-deleted.
@@ -233,7 +235,7 @@ test.describe('TC-STAFF-042: time entry delete/undo round-trips exactly the casc
     }
   })
 
-  test('undo of a pre-cascade action log restores the entry and no segment', async ({ request }) => {
+  test('undo of a pre-cascade action log restores backfilled segments at entry.deleted_at and keeps earlier deletes deleted', async ({ request }) => {
     skipIfUndoTestsDisabled()
 
     let token: string | null = null
@@ -249,6 +251,8 @@ test.describe('TC-STAFF-042: time entry delete/undo round-trips exactly the casc
       entryId = fixture.entryId
       const { segmentA, segmentB } = fixture
 
+      const earlierDeletedAt = await softDeleteSegment(segmentB)
+
       const deleteRes = await apiRequest(
         request,
         'DELETE',
@@ -259,10 +263,11 @@ test.describe('TC-STAFF-042: time entry delete/undo round-trips exactly the casc
       const operation = expectOperation(deleteRes, 'staff.timesheets.time_entries.delete')
 
       const cascaded = await readSegments(entryId)
-      const cascadedA = cascaded.get(segmentA)?.deleted_at
-      const cascadedB = cascaded.get(segmentB)?.deleted_at
-      expect(cascadedA, 'segment A cascaded with the entry').not.toBeNull()
-      expect(cascadedB, 'segment B cascaded with the entry').not.toBeNull()
+      const entryDeletedAt = await readEntryDeletedAt(entryId)
+      expect(cascaded.get(segmentA)?.deleted_at, 'segment A carries the entry deleted_at (same shape as backfill)').toBe(
+        entryDeletedAt,
+      )
+      expect(cascaded.get(segmentB)?.deleted_at, 'segment B keeps its earlier delete timestamp').toBe(earlierDeletedAt)
 
       await stripRecordedInstantFromLog(operation.logId)
 
@@ -273,12 +278,58 @@ test.describe('TC-STAFF-042: time entry delete/undo round-trips exactly the casc
       const afterUndo = await readSegments(entryId)
       expect(
         afterUndo.get(segmentA)?.deleted_at,
-        'segment A is untouched — a legacy payload restores no segment',
-      ).toBe(cascadedA)
+        'segment A matching entry.deleted_at is restored with the entry',
+      ).toBeNull()
+      expect(afterUndo.get(segmentA)?.ended_at, 'backfilled open segment A is re-opened on restore').toBeNull()
       expect(
         afterUndo.get(segmentB)?.deleted_at,
-        'segment B is untouched — a legacy payload restores no segment',
-      ).toBe(cascadedB)
+        'segment B deleted earlier stays deleted',
+      ).toBe(earlierDeletedAt)
+    } finally {
+      await cleanup(request, token, entryId, projectId, customer)
+    }
+  })
+
+  test('undo of a pre-cascade action log without backfilled segments leaves live segments untouched', async ({ request }) => {
+    skipIfUndoTestsDisabled()
+
+    let token: string | null = null
+    let projectId: string | null = null
+    let customer: TestCustomerFixture | null = null
+    let entryId: string | null = null
+
+    try {
+      token = await getAuthToken(request, 'admin')
+      customer = await createTestCustomer(request, token)
+      const fixture = await setupEntryWithTwoSegments(request, token, 'TC-STAFF-042 legacy live', customer.id)
+      projectId = fixture.projectId
+      entryId = fixture.entryId
+      const { segmentA } = fixture
+
+      const deleteRes = await apiRequest(
+        request,
+        'DELETE',
+        `/api/staff/timesheets/time-entries?id=${encodeURIComponent(entryId)}`,
+        { token },
+      )
+      expect(deleteRes.ok(), `deleting the entry should succeed: ${deleteRes.status()}`).toBeTruthy()
+      const operation = expectOperation(deleteRes, 'staff.timesheets.time_entries.delete')
+
+      // Simulate an un-backfilled pre-cascade state where the segment stayed live.
+      await withClient(async (client) => {
+        await client.query(
+          'update staff_time_entry_segments set deleted_at = null, ended_at = null where id = $1',
+          [segmentA],
+        )
+      })
+      await stripRecordedInstantFromLog(operation.logId)
+
+      await undoOk(request, token, operation.undoToken, 'staff.timesheets.time_entries.delete (legacy un-backfilled)')
+
+      expect(await readEntryDeletedAt(entryId), 'the entry is restored').toBeNull()
+      const afterUndo = await readSegments(entryId)
+      expect(afterUndo.get(segmentA)?.deleted_at, 'the live segment remains live').toBeNull()
+      expect(afterUndo.get(segmentA)?.ended_at, 'the live open segment remains open').toBeNull()
     } finally {
       await cleanup(request, token, entryId, projectId, customer)
     }

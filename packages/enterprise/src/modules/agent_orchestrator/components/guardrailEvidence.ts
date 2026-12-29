@@ -74,3 +74,9 @@ export function heldIntegrityRuleIds(checks: ReadonlyArray<HoldingCheck>): strin
   }
   return ids
 }
+
+/** Readable fallback for a rule without a label: `quotes_match_source` → `Quotes match source`. */
+export function humanizeRuleId(id: string): string {
+  const text = id.split(/[_.-]+/).filter(Boolean).join(' ')
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : id
+}

@@ -58,7 +58,7 @@ describe('credential secret field form state', () => {
     })
   })
 
-  it('keeps storage_s3 ambient mode as an explicit access-key clear', () => {
+  it('normalizes storage_s3 save payloads to access_keys and preserves untouched secrets', () => {
     const storageFields: IntegrationCredentialField[] = [
       { key: 'authMode', label: 'Authentication mode', type: 'select' },
       { key: 'accessKeyId', label: 'Access key ID', type: 'text' },
@@ -76,15 +76,37 @@ describe('credential secret field form state', () => {
       },
       storageFields,
       { secretAccessKey: true, sessionToken: true },
-    )).toEqual({ credentials: { authMode: 'ambient' } })
+    )).toEqual({
+      credentials: { authMode: 'access_keys', accessKeyId: 'stored-access-key-id' },
+      unchangedSecretFields: ['secretAccessKey', 'sessionToken'],
+    })
+
+    expect(buildIntegrationCredentialSavePayload(
+      'storage_s3',
+      {
+        accessKeyId: 'new-access-key-id',
+        secretAccessKey: 'new-secret',
+        credentialsEnvPrefix: 'legacy',
+        pathPrefix: 'legacy/',
+      },
+      storageFields,
+      { secretAccessKey: false, sessionToken: false },
+    )).toEqual({
+      credentials: {
+        authMode: 'access_keys',
+        accessKeyId: 'new-access-key-id',
+        secretAccessKey: 'new-secret',
+      },
+    })
   })
 })
 
 describe('resolveS3AuthMode', () => {
-  it('keeps access keys selected when the stored credentials cannot be read', () => {
+  it('always returns access_keys for tenant S3 integrations', () => {
     expect(resolveS3AuthMode({}, true)).toBe('access_keys')
-    expect(resolveS3AuthMode({}, false)).toBe('ambient')
+    expect(resolveS3AuthMode({}, false)).toBe('access_keys')
     expect(resolveS3AuthMode({ accessKeyId: 'id' }, false)).toBe('access_keys')
-    expect(resolveS3AuthMode({ authMode: 'ambient' }, true)).toBe('ambient')
+    expect(resolveS3AuthMode({ authMode: 'ambient' }, true)).toBe('access_keys')
+    expect(resolveS3AuthMode({ authMode: 'ambient' }, false)).toBe('access_keys')
   })
 })

@@ -842,6 +842,93 @@ describe('Workflow Executor (Unit Tests)', () => {
       expect(result.status).toBe('FAILED')
       expect(result.errors).toContain('Activities failed: Email delivery error')
     })
+
+    test('a failed step keeps its message key on the instance, for the render boundary', async () => {
+      const transitionHandler = jest.requireMock('../transition-handler') as {
+        findValidTransitions: jest.Mock
+        executeTransition: jest.Mock
+      }
+      const instance = {
+        id: testInstanceId,
+        definitionId: testDefinitionId,
+        workflowId: 'simple-workflow',
+        version: 1,
+        status: 'RUNNING',
+        currentStepId: 'start',
+        context: {},
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        startedAt: new Date(),
+        retryCount: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as WorkflowInstance
+      mockEm.findOne.mockImplementation(async (_entity: unknown, where: unknown) => {
+        if ((where as Record<string, unknown>)?.id === testInstanceId) return instance
+        if ((where as Record<string, unknown>)?.id === testDefinitionId) return mockDefinition as WorkflowDefinition
+        return null
+      })
+      transitionHandler.findValidTransitions.mockResolvedValue([
+        {
+          isValid: true,
+          transition: { transitionId: 'start-to-end', fromStepId: 'start', toStepId: 'end', trigger: 'auto' },
+        },
+      ])
+      const details = { i18n: { key: 'workflows.some.key', params: { value: 'x' } } }
+      transitionHandler.executeTransition.mockResolvedValue({ success: false, error: 'English', details })
+
+      const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
+
+      expect(instance.errorMessage).toBe('English')
+      expect(instance.errorDetails).toEqual(details)
+      expect(result.errorDetails).toEqual(details)
+    })
+
+    test('a failure carrying both a message key and a typed code keeps both', async () => {
+      const transitionHandler = jest.requireMock('../transition-handler') as {
+        findValidTransitions: jest.Mock
+        executeTransition: jest.Mock
+      }
+      const instance = {
+        id: testInstanceId,
+        definitionId: testDefinitionId,
+        workflowId: 'simple-workflow',
+        version: 1,
+        status: 'RUNNING',
+        currentStepId: 'start',
+        context: {},
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        startedAt: new Date(),
+        retryCount: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as WorkflowInstance
+      mockEm.findOne.mockImplementation(async (_entity: unknown, where: unknown) => {
+        if ((where as Record<string, unknown>)?.id === testInstanceId) return instance
+        if ((where as Record<string, unknown>)?.id === testDefinitionId) return mockDefinition as WorkflowDefinition
+        return null
+      })
+      transitionHandler.findValidTransitions.mockResolvedValue([
+        {
+          isValid: true,
+          transition: { transitionId: 'start-to-end', fromStepId: 'start', toStepId: 'end', trigger: 'auto' },
+        },
+      ])
+      const details = { i18n: { key: 'workflows.some.key', params: { value: 'x' } } }
+      transitionHandler.executeTransition.mockResolvedValue({
+        success: false,
+        error: 'English',
+        details,
+        errorCode: 'invoke_agent_trigger_grant_required',
+      })
+
+      const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
+
+      const expected = { ...details, code: 'invoke_agent_trigger_grant_required' }
+      expect(instance.errorDetails).toEqual(expected)
+      expect(result.errorDetails).toEqual(expected)
+    })
   })
 
   // ============================================================================
@@ -1359,11 +1446,12 @@ describe('Workflow Executor (Unit Tests)', () => {
         expect(JSON.stringify(loggedEvents())).not.toContain('enc:v1:cipher')
       })
 
-      test('CANCELLED on a FORKED run closes a branch-scoped task and leaves the branch alone', async () => {
+      test('CANCELLED on a FORKED run closes a branch-scoped task and cancels the active branch', async () => {
         const instance = buildInstance('FORKED')
         const branchTask = buildTask({ branchInstanceId })
+        const branch = { id: branchInstanceId, branchKey: 'branch', forkStepId: 'fork', status: 'PAUSED' }
         mockEm.findOne.mockResolvedValue(instance)
-        mockEm.find.mockResolvedValue([branchTask] as never)
+        mockEm.find.mockResolvedValueOnce([branchTask] as never).mockResolvedValueOnce([branch] as never)
         storeTaskUpdates([branchTask])
 
         await workflowExecutor.completeWorkflow(mockEm, mockContainer, testInstanceId, 'CANCELLED')
@@ -1371,13 +1459,15 @@ describe('Workflow Executor (Unit Tests)', () => {
         expect(branchTask.status).toBe('CANCELLED')
         expect(branchTask.branchInstanceId).toBe(branchInstanceId)
         expect(instance.status).toBe('CANCELLED')
-        expect(mockEm.find).toHaveBeenCalledTimes(1)
+        expect(branch.status).toBe('CANCELLED')
+        expect(mockEm.find).toHaveBeenCalledTimes(2)
         expect(mockEm.find.mock.calls[0][1]).not.toHaveProperty('branchInstanceId')
         expect(loggedEvents().map((event) => event.eventType)).toEqual([
+          'PARALLEL_BRANCH_CANCELLED',
           'USER_TASK_CANCELLED',
           'WORKFLOW_CANCELLED',
         ])
-        expect(loggedEvents()[0]).toMatchObject({
+        expect(loggedEvents()[1]).toMatchObject({
           branchInstanceId,
           eventData: { taskId: branchTask.id, reason: 'workflow-cancelled' },
         })
@@ -1726,6 +1816,50 @@ describe('Workflow Executor (Unit Tests)', () => {
         workflowExecutor.resumeWorkflowAfterActivities(mockEm, mockContainer, testInstanceId)
       ).rejects.toThrow('Workflow instance not waiting for activities')
     })
+
+    test('locks by id without status predicate and refreshes before checking WAITING_FOR_ACTIVITIES (#8693)', async () => {
+      const runningInstance = {
+        ...makeWaitingInstance([{ activityId: 'notify', jobId: 'job-1' }]),
+        status: 'RUNNING',
+      } as unknown as WorkflowInstance
+      mockEm.findOne.mockResolvedValueOnce(runningInstance)
+
+      await expect(
+        workflowExecutor.resumeWorkflowAfterActivities(mockEm, mockContainer, testInstanceId)
+      ).rejects.toThrow('Workflow instance not waiting for activities')
+
+      expect(mockEm.findOne).toHaveBeenCalledWith(
+        WorkflowInstance,
+        { id: testInstanceId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+    })
+
+    test.each(['FAILED', 'COMPENSATED'] as const)(
+      'executeWorkflow returns early without running transitions when instance is already %s (#8693)',
+      async (terminalStatus) => {
+        const terminalInstance = {
+          ...makeWaitingInstance([]),
+          status: terminalStatus,
+          currentStepId: 'approval',
+        } as unknown as WorkflowInstance
+        mockEm.findOne.mockResolvedValueOnce(terminalInstance)
+        const transitionHandler = jest.requireMock('../transition-handler') as {
+          executeTransition: jest.Mock
+        }
+        transitionHandler.executeTransition.mockClear()
+
+        const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
+
+        expect(result).toMatchObject({ status: terminalStatus, currentStep: 'approval', events: [] })
+        expect(mockEm.findOne).toHaveBeenCalledWith(
+          WorkflowInstance,
+          { id: testInstanceId },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        )
+        expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
+      },
+    )
   })
 
   describe('getWorkflowInstance', () => {

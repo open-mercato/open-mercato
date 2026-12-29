@@ -2,7 +2,7 @@ import {
   ARTIFACT_REFS,
   AGENT_TRACE_ARTIFACT_NAMESPACE,
   AGENT_TRACE_CONTENT_NAMESPACE,
-  createArtifactOffloader,
+  createArtifactResultOffloader,
   deleteArtifact,
   getArtifact,
   putArtifact,
@@ -157,14 +157,15 @@ describe('artifactStore — getArtifact fail-open + offloader factory', () => {
     expect(await getArtifact(container, SCOPE, ARTIFACT_REFS.runOutput, 'k-1')).toBeNull()
   })
 
-  it('createArtifactOffloader binds container + scope to putArtifact', async () => {
+  it('createArtifactResultOffloader binds container + scope to putArtifactResult', async () => {
     const { proxy } = makeStorage()
     const container = makeContainer({ storageService: proxy, tenantEncryptionService: encryption })
-    const offload = createArtifactOffloader(container, SCOPE)
+    const offload = createArtifactResultOffloader(container, SCOPE)
 
-    const key = await offload(ARTIFACT_REFS.toolResponse, { a: 1 })
-    expect(key).toBe('k-1')
-    expect(await getArtifact(container, SCOPE, ARTIFACT_REFS.toolResponse, key!)).toEqual({ a: 1 })
+    const result = await offload(ARTIFACT_REFS.toolResponse, { a: 1 })
+    expect(result).toEqual({ status: 'stored', key: 'k-1' })
+    if (result.status !== 'stored') throw new Error('[internal] expected stored')
+    expect(await getArtifact(container, SCOPE, ARTIFACT_REFS.toolResponse, result.key)).toEqual({ a: 1 })
   })
 })
 

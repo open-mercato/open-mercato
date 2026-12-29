@@ -118,4 +118,18 @@ describe('POST /api/workflows/instances/[id]/signal — engine-owned signals (#1
     expect(response.status).toBe(400)
     expect((await response.json()).code).toBe('RESERVED_SIGNAL_TARGET')
   })
+
+  it('maps NO_BRANCH_AWAITING_SIGNAL to 409 with the refusal message', async () => {
+    mockSendSignal.mockRejectedValueOnce(
+      new SignalError('No parallel branch awaiting this signal', 'NO_BRANCH_AWAITING_SIGNAL', {
+        instanceId,
+        signalName: 'signal_a',
+      }),
+    )
+
+    const response = await callRoute({ signalName: 'signal_a' })
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'No parallel branch awaiting this signal' })
+  })
 })

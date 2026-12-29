@@ -125,6 +125,97 @@ describe('DateRangePicker primitive', () => {
     )
     expect(screen.getByRole('button', { name: 'Date filter' })).toBeInTheDocument()
   })
+
+  describe('today prop', () => {
+    const TODAY = new Date(2030, 1, 14, 17, 45)
+
+    it('opens on the month of the supplied today and highlights that day', async () => {
+      renderWithI18n(<DateRangePicker value={null} onChange={() => {}} today={TODAY} />)
+      await openPopover()
+      expect(screen.getByText('February 2030')).toBeInTheDocument()
+      expect(screen.getByText('March 2030')).toBeInTheDocument()
+      const todayCell = document.querySelector('[data-today="true"]')
+      expect(todayCell).not.toBeNull()
+      expect(todayCell?.textContent).toBe('14')
+    })
+
+    it('resolves default presets against the supplied today instead of the browser clock', async () => {
+      const onChange = jest.fn()
+      renderWithI18n(<DateRangePicker value={null} onChange={onChange} today={TODAY} />)
+      await openPopover()
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'today' }))
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+      })
+      expect(onChange).toHaveBeenCalledTimes(1)
+      const todayRange = onChange.mock.calls[0][0]
+      expect([todayRange.start.getFullYear(), todayRange.start.getMonth(), todayRange.start.getDate()]).toEqual([2030, 1, 14])
+      expect([todayRange.start.getHours(), todayRange.start.getMinutes(), todayRange.start.getSeconds()]).toEqual([0, 0, 0])
+      expect([todayRange.end.getFullYear(), todayRange.end.getMonth(), todayRange.end.getDate()]).toEqual([2030, 1, 14])
+      expect([todayRange.end.getHours(), todayRange.end.getMinutes(), todayRange.end.getSeconds()]).toEqual([23, 59, 59])
+
+      onChange.mockClear()
+      await openPopover()
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'last 7 days' }))
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+      })
+      expect(onChange).toHaveBeenCalledTimes(1)
+      const last7Range = onChange.mock.calls[0][0]
+      expect([last7Range.start.getFullYear(), last7Range.start.getMonth(), last7Range.start.getDate()]).toEqual([2030, 1, 8])
+      expect([last7Range.end.getFullYear(), last7Range.end.getMonth(), last7Range.end.getDate()]).toEqual([2030, 1, 14])
+    })
+
+    it('forwards the supplied instant to custom presets and passes undefined when omitted', async () => {
+      const customRange = jest.fn((ref?: Date) => {
+        const base = ref ?? new Date(2026, 0, 1)
+        return { start: base, end: base }
+      })
+      const presets = [{ id: 'custom', labelKey: 'custom', range: customRange }]
+      const onChange = jest.fn()
+      const { rerender } = renderWithI18n(
+        <DateRangePicker value={null} onChange={onChange} presets={presets} today={TODAY} withFooter={false} />,
+      )
+      await openPopover()
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'custom' }))
+      })
+      expect(customRange).toHaveBeenCalledWith(TODAY)
+      expect(onChange).toHaveBeenCalledWith({ start: TODAY, end: TODAY })
+
+      customRange.mockClear()
+      rerender(
+        <I18nProvider locale="en" dict={{}}>
+          <DateRangePicker value={null} onChange={onChange} presets={presets} withFooter={false} />
+        </I18nProvider>,
+      )
+      await openPopover()
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'custom' }))
+      })
+      expect(customRange).toHaveBeenCalledWith(undefined)
+    })
+
+    it('stages a Polish-formatted preset range and standalone month headers from today', async () => {
+      render(
+        <I18nProvider locale="pl" dict={{}}>
+          <DateRangePicker value={null} onChange={() => {}} today={new Date(2030, 0, 14, 12, 0)} />
+        </I18nProvider>,
+      )
+      await openPopover()
+      expect(screen.getByText('styczeń 2030')).toBeInTheDocument()
+      expect(screen.getByText('luty 2030')).toBeInTheDocument()
+      expect(document.querySelector('[data-today="true"]')?.textContent).toBe('14')
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'today' }))
+      })
+      expect(screen.getByText('Range: 14 sty 2030 – 14 sty 2030')).toBeInTheDocument()
+    })
+  })
 })
 
 describe('defaultDateRangePresets()', () => {
@@ -218,6 +309,6 @@ describe('DateRangePicker under a non-English app locale', () => {
     )
     expect(getTrigger()).toHaveTextContent('May 1, 2026 – May 9, 2026')
     await openPopover()
-    expect(firstGridDay().getDay()).toBe(0)
+    expect(firstGridDay().getDay()).toBe(1)
   })
 })

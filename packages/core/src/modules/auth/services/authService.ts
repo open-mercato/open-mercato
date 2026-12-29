@@ -1,3 +1,4 @@
+import { invalidateStaffAuth } from '../lib/staffAuthCache'
 import { EntityManager, type RequiredEntityData } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
@@ -174,8 +175,13 @@ export class AuthService {
   }
 
   async deleteSessionByToken(token: string) {
+    await this.deleteSessionByTokenWithResult(token)
+  }
+
+  async deleteSessionByTokenWithResult(token: string): Promise<boolean> {
     const hashedToken = hashAuthToken(token)
-    await this.em.nativeDelete(Session, { token: hashedToken })
+    const deleted = await this.em.nativeDelete(Session, { token: hashedToken })
+    return deleted > 0
   }
 
   async deleteSessionById(sessionId: string) {
@@ -191,6 +197,12 @@ export class AuthService {
 
   async deleteAllUserSessions(userId: string) {
     await this.em.nativeDelete(Session, { user: userId })
+    invalidateStaffAuth(userId)
+  }
+
+  /** @internal Operator maintenance command. The caller owns the transaction. */
+  async deleteSessionsInScope(tenantId: string | null, em: EntityManager): Promise<number> {
+    return em.nativeDelete(Session, tenantId === null ? {} : { user: { tenantId } })
   }
 
   async isSessionEligible(session: Session, _user: User): Promise<boolean> {
@@ -214,8 +226,14 @@ export class AuthService {
     return { user, roles, session: sess }
   }
 
-  async requestPasswordReset(email: string) {
-    const user = await this.findUserByEmail(email)
+  async requestPasswordReset(email: string, tenantId?: string) {
+    let user: User | null
+    if (tenantId) {
+      user = await this.findUserByEmailAndTenant(email, tenantId)
+    } else {
+      const users = await this.findUsersByEmail(email)
+      user = users.length === 1 ? users[0] : null
+    }
     if (!user) return null
     const requestedEmail = user.email
     return this.em.transactional(async (txEm) => {
@@ -223,8 +241,10 @@ export class AuthService {
       if (!currentUser || currentUser.email !== requestedEmail) return null
       const rawToken = generateAuthToken()
       const tokenHash = hashAuthToken(rawToken)
-      const expiresAt = new Date(Date.now() + 60 * 60 * 1000)
-      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: new Date() })
+      const now = new Date()
+      const expiresAt = new Date(now.getTime() + 60 * 60 * 1000)
+      await txEm.nativeUpdate(PasswordReset, { user: currentUser.id, usedAt: null }, { usedAt: now })
+      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: now })
       await txEm.persist(row).flush()
       return { user: currentUser, token: rawToken }
     })
@@ -266,6 +286,7 @@ export class AuthService {
         { usedAt: now },
       )
       if (affected === 0) return null
+      await txEm.nativeUpdate(PasswordReset, { user: userId, usedAt: null }, { usedAt: now })
       user.passwordHash = passwordHash
       await txEm.flush()
       await txEm.nativeDelete(Session, { user: userId })

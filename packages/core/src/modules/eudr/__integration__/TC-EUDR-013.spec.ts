@@ -136,7 +136,7 @@ test.describe('TC-EUDR-013: order prefill and statement duplication', () => {
       expect(mappingResponse.status(), 'mapping create should succeed').toBe(201)
       mappingId = expectId((await readJsonSafe<{ id?: string }>(mappingResponse))?.id, 'mapping id')
 
-      orderId = await createSalesOrderFixture(request, token)
+      orderId = await createSalesOrderFixture(request, token, 'EUR')
       const lineResponse = await apiRequest(request, 'POST', ORDER_LINES_PATH, {
         token,
         data: {

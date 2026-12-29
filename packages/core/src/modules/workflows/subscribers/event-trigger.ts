@@ -9,6 +9,7 @@
 import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { readStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 import { getDeclaredEvent } from '@open-mercato/shared/modules/events'
 
 const logger = createLogger('workflows').child({ component: 'event-trigger' })
@@ -41,6 +42,7 @@ export default async function handle(
   payload: unknown,
   ctx: {
     resolve: <T = unknown>(name: string) => T
+    container?: AwilixContainer
     eventName?: string
     tenantId?: string | null
     organizationId?: string | null
@@ -53,7 +55,7 @@ export default async function handle(
   }
 
   // Skip excluded events
-  if (isExcludedEvent(eventName)) {
+  if (isExcludedEvent(eventName) || readStaffSignInAttemptId(eventName, payload)) {
     return
   }
 
@@ -78,15 +80,15 @@ export default async function handle(
 
   try {
     em = ctx.resolve<EntityManager>('em')
-    // Create a minimal container wrapper using the resolve function
-    // This avoids the need to register 'container' as a self-reference in DI
-    container = {
+    // Prefer the real DI container forwarded by the event bus so downstream
+    // CommandBus admission sees exact registrations (including hasRegistration).
+    container = ctx.container ?? ({
       resolve: ctx.resolve,
       // Provide minimal AwilixContainer interface for type compatibility
       cradle: new Proxy({}, {
         get: (_target, prop: string) => ctx.resolve(prop),
       }),
-    } as unknown as AwilixContainer
+    } as unknown as AwilixContainer)
   } catch (error) {
     // DI not available - skip
     logger.warn('Cannot resolve dependencies for event', { event: eventName, err: error })

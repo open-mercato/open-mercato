@@ -140,15 +140,24 @@ export function useAdvancedFilterTree({
   onApply,
   debounceMs = 400,
 }: UseAdvancedFilterTreeArgs): UseAdvancedFilterTreeResult {
-  const [tree, setTree] = React.useState<AdvancedFilterTree>(initial)
+  const [tree, setTreeState] = React.useState<AdvancedFilterTree>(initial)
   const [appliedTree, setAppliedTree] = React.useState<AdvancedFilterTree>(initial)
   const [pendingErrors, setPendingErrors] = React.useState<ValidationError[]>([])
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
-  const didMountRef = React.useRef(false)
+  const treeRef = React.useRef<AdvancedFilterTree>(initial)
+  const editVersionRef = React.useRef(0)
+  const appliedVersionRef = React.useRef(0)
   const onApplyRef = React.useRef(onApply)
   const fieldsRef = React.useRef(fields)
   React.useEffect(() => { onApplyRef.current = onApply }, [onApply])
   React.useEffect(() => { fieldsRef.current = fields }, [fields])
+
+  const cancelPendingTimer = React.useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
 
   const tryApply = React.useCallback((candidate: AdvancedFilterTree): boolean => {
     const result = validateTreeForApply(candidate, fieldsRef.current)
@@ -162,44 +171,73 @@ export function useAdvancedFilterTree({
     return false
   }, [])
 
+  const setTree = React.useCallback((next: AdvancedFilterTree) => {
+    treeRef.current = next
+    editVersionRef.current += 1
+    setTreeState(next)
+  }, [])
+
   React.useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true
+    if (appliedVersionRef.current === editVersionRef.current) {
+      cancelPendingTimer()
       return
     }
-    if (timerRef.current) clearTimeout(timerRef.current)
-    const timer = setTimeout(() => { tryApply(tree) }, debounceMs)
+    cancelPendingTimer()
+    const scheduledVersion = editVersionRef.current
+    const timer = setTimeout(() => {
+      timerRef.current = null
+      if (appliedVersionRef.current === editVersionRef.current) return
+      if (editVersionRef.current !== scheduledVersion) return
+      if (tryApply(treeRef.current)) {
+        appliedVersionRef.current = scheduledVersion
+      }
+    }, debounceMs)
     timerRef.current = timer
-    return () => clearTimeout(timer)
-  }, [tree, debounceMs, tryApply])
+    return () => {
+      clearTimeout(timer)
+      if (timerRef.current === timer) timerRef.current = null
+    }
+  }, [tree, debounceMs, tryApply, cancelPendingTimer])
 
   const dispatch = React.useCallback((action: TreeAction) => {
-    setTree((prev) => treeReducer(prev, action))
+    setTreeState((prev) => {
+      const next = treeReducer(prev, action)
+      treeRef.current = next
+      editVersionRef.current += 1
+      return next
+    })
   }, [])
 
   const flush = React.useCallback(() => {
-    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null }
-    tryApply(tree)
-  }, [tree, tryApply])
+    cancelPendingTimer()
+    const currentVersion = editVersionRef.current
+    if (tryApply(treeRef.current)) {
+      appliedVersionRef.current = currentVersion
+    }
+  }, [cancelPendingTimer, tryApply])
 
   const clear = React.useCallback(() => {
-    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null }
-    setTree((prev) => {
-      const emptied: AdvancedFilterTree = { root: { ...prev.root, children: [] } }
-      setAppliedTree(emptied)
-      return emptied
-    })
+    cancelPendingTimer()
+    const emptied: AdvancedFilterTree = { root: { ...treeRef.current.root, children: [] } }
+    treeRef.current = emptied
+    editVersionRef.current += 1
+    appliedVersionRef.current = editVersionRef.current
+    setTreeState(emptied)
+    setAppliedTree(emptied)
     setPendingErrors([])
-    onApplyRef.current?.({ root: { id: '', type: 'group', combinator: 'and', children: [] } })
-  }, [])
+    onApplyRef.current?.(emptied)
+  }, [cancelPendingTimer])
 
   const replaceTree = React.useCallback((next: AdvancedFilterTree) => {
-    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null }
-    setTree(next)
+    cancelPendingTimer()
+    treeRef.current = next
+    editVersionRef.current += 1
+    appliedVersionRef.current = editVersionRef.current
+    setTreeState(next)
     setAppliedTree(next)
     setPendingErrors([])
     onApplyRef.current?.(next)
-  }, [])
+  }, [cancelPendingTimer])
 
   const hasActiveRules = tree.root.children.length > 0
 

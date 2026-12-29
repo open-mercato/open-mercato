@@ -1,0 +1,17 @@
+  ✓  1 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-018-membership-assignment-ui.spec.ts:34:3 › TC-CGRP-018: membership assignment from the customer detail page › a
+  ✓  2 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-033-credit-account-adjust.spec.ts:93:3 › TC-CGRP-033: credit account adjust › adjust, undo, redo, negative expos
+  ✓  3 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-035-credit-account-isolation-and-guards.spec.ts:50:3 › TC-CGRP-035: credit account isolation and guards › tenant
+  ✓  4 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-036-credit-account-provisioning-and-ledger.spec.ts:60:3 › TC-CGRP-036: credit account provisioning, update and led
+  ✘  5 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:87:3 › TC-CGRP-037: credit panel on customer pages › company: create, adjust with un
+  ✘  6 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:87:3 › TC-CGRP-037: credit panel on customer pages › company: create, adjust with un
+  ✓  7 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:236:3 › TC-CGRP-037: credit panel on customer pages › ledger release entry shows its
+  ✘  8 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:285:3 › TC-CGRP-037: credit panel on customer pages › person pages: a person with a 
+  ✘  9 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:285:3 › TC-CGRP-037: credit panel on customer pages › person pages: a person with a 
+  ✓  10 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-037-credit-panel-ui.spec.ts:333:3 › TC-CGRP-037: credit panel on customer pages › scoped operators: credit.view
+    .ai/qa/test-results/artifacts/packages-customer-groups-s-3b7b2-alidation-conflict-and-hold-integration/test-failed-1.png
+    .ai/qa/test-results/artifacts/packages-customer-groups-s-3b7b2-alidation-conflict-and-hold-integration-retry1/test-failed-1.png
+    .ai/qa/test-results/artifacts/packages-customer-groups-s-d5152-rson-without-one-can-create-integration/test-failed-1.png
+    .ai/qa/test-results/artifacts/packages-customer-groups-s-d5152-rson-without-one-can-create-integration-retry1/test-failed-1.png
+  2 failed
+  6 passed (12.1m)
+💥 Failed: Command failed: yarn run test:integration TC-CGRP-0(18|33|35|36|37) (exit 1).

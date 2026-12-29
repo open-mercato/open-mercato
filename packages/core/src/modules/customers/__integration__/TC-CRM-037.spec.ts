@@ -24,9 +24,22 @@ test.describe('TC-CRM-037: Company people and roles payload extensions', () => {
     let token: string | null = null
     let companyId: string | null = null
     let personId: string | null = null
+    let createdRoleId: string | null = null
+    let createdRoleTypeId: string | null = null
 
     try {
       token = await getAuthToken(request, 'admin')
+      const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/person-company-roles', { token })
+      expect(dictRes.ok(), `role types dictionary should load: ${dictRes.status()}`).toBeTruthy()
+      const dictBody = (await readJsonSafe<{ items?: Array<{ value?: string }> }>(dictRes)) ?? {}
+      if (!(dictBody.items ?? []).some((item) => item.value === 'account_manager')) {
+        const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+          token,
+          data: { value: 'account_manager', label: 'Account manager' },
+        })
+        expect(createDictRes.status(), await createDictRes.text()).toBe(201)
+        createdRoleTypeId = ((await readJsonSafe<{ id?: string }>(createDictRes))?.id) ?? null
+      }
       companyId = await createCompanyFixture(request, token, `QA Company People ${Date.now()}`)
 
       const createPersonResponse = await apiRequest(request, 'POST', '/api/customers/people', {
@@ -103,6 +116,7 @@ test.describe('TC-CRM-037: Company people and roles payload extensions', () => {
         },
       )
       expect(assignRoleResponse.ok(), `role create should succeed: ${assignRoleResponse.status()}`).toBeTruthy()
+      createdRoleId = ((await readJsonSafe<{ id?: string }>(assignRoleResponse))?.id) ?? null
 
       const rolesResponse = await apiRequest(
         request,
@@ -117,6 +131,12 @@ test.describe('TC-CRM-037: Company people and roles payload extensions', () => {
       expect(roles[0]).toHaveProperty('userPhone')
       expect(roles[0].userPhone ?? null).toBeNull()
     } finally {
+      if (token && companyId && createdRoleId) {
+        await apiRequest(request, 'DELETE', `/api/customers/companies/${encodeURIComponent(companyId)}/roles?roleId=${encodeURIComponent(createdRoleId)}`, { token }).catch(() => {})
+      }
+      if (token && createdRoleTypeId) {
+        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(createdRoleTypeId)}`, { token }).catch(() => {})
+      }
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
     }

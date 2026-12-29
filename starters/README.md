@@ -16,7 +16,7 @@ The starter is idempotent (`up` converges: prerequisites → corporate TLS trust
 
 | Mode | What runs where | Best for |
 |------|-----------------|----------|
-| **hybrid** (default) | App + MCP server natively via the supervised `yarn dev` runtime; OpenCode + postgres/redis/meilisearch in containers ([`docker/compose.infra.yml`](docker/compose.infra.yml)) | Day-to-day development: fast iteration, native debugging |
+| **hybrid** (default) | App + MCP server natively via the supervised `yarn dev` runtime; postgres/redis/meilisearch in containers ([`docker/compose.infra.yml`](docker/compose.infra.yml)) | Day-to-day development: fast iteration, native debugging |
 | **docker** (`up --mode docker`) | Everything in containers ([`docker/compose.fullapp.dev.yml`](docker/compose.fullapp.dev.yml)) | Machines where host Node workloads are not allowed |
 | [`../.devcontainer/`](../.devcontainer/) | VS Code devcontainer | Editor-managed containerized workspace |
 
@@ -24,5 +24,6 @@ The starter is idempotent (`up` converges: prerequisites → corporate TLS trust
 
 - [`docker/`](docker/) — the compose files (infra, fullapp, traefik overlays, preview). Always invoked with `--project-directory .` (repo root) so `.env` interpolation and relative bind mounts resolve there; the starter and the `yarn docker:*` / `yarn infra:*` scripts do this for you. See [`docker/README.md`](docker/README.md).
 - [`company/`](company/) — per-organization tailoring of the starter (CA bundles, mirrors, extra checks/steps) without forking it. See [`company/README.md`](company/README.md).
+- [`ci/`](ci/) — ready-to-copy CI workflow templates (including [`ci/agent-evals.yml`](ci/agent-evals.yml) for dual-track offline PR gate + nightly live Agent Orchestrator evals).
 
 The starter code itself lives in [`packages/starter/`](../packages/starter/) and is published to npm, so `npx @open-mercato/starter` works before you have anything else.

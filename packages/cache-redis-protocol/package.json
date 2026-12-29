@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/cache-redis-protocol",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Shared RESP (Redis protocol) cache strategy used by Open Mercato cache provider packages for Valkey, Redis, KeyDB and managed Redis-compatible services",
   "type": "module",

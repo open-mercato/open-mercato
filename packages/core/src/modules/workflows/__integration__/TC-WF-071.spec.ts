@@ -169,7 +169,7 @@ test.describe('TC-WF-071: async-activity wait resolves from its own jobs', () =>
               trigger: 'auto',
               activities: [
                 asyncActivity('notify', 'EMIT_EVENT', {
-                  eventName: 'approval.requested',
+                  eventName: 'workflows.example.approval_requested',
                   payload: {
                     reference: '{{context.reference}}',
                     tenantId: 'authored-tenant',

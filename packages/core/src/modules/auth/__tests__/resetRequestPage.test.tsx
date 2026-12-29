@@ -17,6 +17,10 @@ describe('ResetPage (staff password reset request)', () => {
     global.fetch = fetchMock as unknown as typeof fetch
   })
 
+  afterEach(() => {
+    window.history.replaceState(null, '', '/')
+  })
+
   afterAll(() => {
     global.fetch = originalFetch
   })
@@ -36,7 +40,8 @@ describe('ResetPage (staff password reset request)', () => {
     expect(submit?.hasAttribute('disabled')).toBe(true)
   })
 
-  it('enables the form after hydration and posts the email to the reset API', async () => {
+  it.each([null, '2b8a4f16-0d5e-4a2a-9f7c-1c0f0f2a7e11'])('posts the reset form after hydration (tenant=%s)', async (tenantId) => {
+    window.history.replaceState(null, '', tenantId ? `/reset?tenant=${tenantId}` : '/reset')
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) })
     const { container, findByText } = renderWithProviders(<ResetPage />)
     const form = container.querySelector('form') as HTMLFormElement
@@ -55,5 +60,6 @@ describe('ResetPage (staff password reset request)', () => {
     expect(url).toBe('/api/auth/reset')
     expect(init.method).toBe('POST')
     expect(init.body.get('email')).toBe('user@example.com')
+    expect(init.body.get('tenantId')).toBe(tenantId)
   })
 })

@@ -1,5 +1,7 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/workflows/extension-points'
 import { useRouter } from 'next/navigation'
@@ -17,7 +19,8 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
@@ -88,12 +91,18 @@ function buildDuplicateWorkflowId(sourceWorkflowId: string, attempt: number): st
 }
 
 export default function WorkflowDefinitionsListPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkflowDefinitionsListPage key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedWorkflowDefinitionsListPage({ scopeVersion }: { scopeVersion: number }) {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(20)
   const [total, setTotal] = React.useState(0)
   const { lastAccessiblePage, reachableTotal, totalPages } = getWorkflowListPageBounds(total, pageSize)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const queryClient = useQueryClient()
   const { payload } = useBackendChrome()
@@ -108,7 +117,7 @@ export default function WorkflowDefinitionsListPage() {
   }, [router])
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['workflow-definitions', 'list', filterValues, page],
+    queryKey: ['workflow-definitions', 'list', filterValues, page, scopeVersion],
     queryFn: async () => {
       const params = new URLSearchParams()
       const offset = (page - 1) * pageSize
@@ -348,8 +357,13 @@ export default function WorkflowDefinitionsListPage() {
       accessorKey: 'enabled',
       cell: ({ row }) => (
         <button
-          onClick={() => handleToggleEnabled(row.original.id, row.original.enabled, row.original.updatedAt)}
-          className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium cursor-pointer ${
+          type="button"
+            disabled={row.original.source === 'code'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (row.original.source !== 'code') void handleToggleEnabled(row.original.id, row.original.enabled, row.original.updatedAt)
+            }}
+          className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium cursor-pointer disabled:cursor-default ${
             row.original.enabled
               ? 'bg-status-success-bg text-status-success-text hover:bg-status-success-border'
               : 'bg-status-neutral-bg text-status-neutral-text hover:bg-status-neutral-border'
@@ -430,8 +444,7 @@ export default function WorkflowDefinitionsListPage() {
       header: t('workflows.fields.createdAt'),
       accessorKey: 'createdAt',
       cell: ({ row }) => {
-        const date = new Date(row.original.createdAt)
-        return <span className="text-sm text-muted-foreground">{date.toLocaleDateString()}</span>
+        return <span className="text-sm text-muted-foreground">{formatDisplayDate(row.original.createdAt, locale)}</span>
       },
     },
     {
@@ -491,6 +504,7 @@ export default function WorkflowDefinitionsListPage() {
     <Page>
       <PageBody>
         <DataTable
+        tourAnchor={{ anchor: 'workflows.definitions.row' }}
         title={t('workflows.list.title')}
         titleHeadingLevel={1}
           actions={(

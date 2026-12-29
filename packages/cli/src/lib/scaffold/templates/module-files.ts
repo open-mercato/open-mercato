@@ -85,3 +85,19 @@ export const metadata: ModuleInfo = {
 
 export { features } from './acl'
 `
+
+export const privacyTemplate = `import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = {
+  dataClasses: [],
+}
+
+export default privacy
+`
+
+export const dataExitTemplate = `import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+
+export const dataExit: DataExitModuleDeclaration = {}
+
+export default dataExit
+`

@@ -2,6 +2,7 @@ import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomerCompanyProfile, CustomerEntity } from '../../data/entities'
+import { companyTransactionFixture } from './companyTransactionFixture'
 import '../companies'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -53,11 +54,13 @@ function snapshot(parentCompanyId?: string | null) {
   }
 }
 
-function sourceLog(saved: ReturnType<typeof snapshot>) {
-  return { id: 'source-log', resourceId: companyId, ...scope, commandPayload: { undo: { before: saved, after: saved } } }
+function sourceLog(saved: ReturnType<typeof snapshot>, after = saved) {
+  return { id: 'source-log', resourceId: companyId, ...scope, commandPayload: { undo: { before: saved, after } } }
 }
 
 class CompanyStore {
+  private transaction = companyTransactionFixture()
+  getContext = this.transaction.getContext
   entity: Row | null = null
   profile: Row | null = null
   childCount = 0
@@ -74,11 +77,15 @@ class CompanyStore {
   fork = () => this
   isInTransaction = () => this.checkpoint !== undefined
   begin = jest.fn(async () => { this.checkpoint = structuredClone({ entity: this.entity, profile: this.profile }) })
-  commit = jest.fn(async () => { this.checkpoint = undefined })
+  commit = jest.fn(async () => {
+    this.checkpoint = undefined
+    await this.transaction.complete('commit')
+  })
   rollback = jest.fn(async () => {
     Object.assign(this, this.checkpoint)
     this.checkpoint = undefined
     this.drafts = []
+    await this.transaction.complete('rollback')
   })
   transactional = async (run: (em: CompanyStore) => Promise<unknown>) => {
     await this.begin()
@@ -153,7 +160,7 @@ function fixture(store = new CompanyStore()) {
     },
   }
   const ctx = {
-    container: { resolve: (key: string) => services[key] },
+    container: { hasRegistration: (key: string) => Object.hasOwn(services, key), resolve: (key: string) => services[key] },
     auth: { sub: 'actor', tenantId, orgId: organizationId },
     selectedOrganizationId: organizationId, organizationScope: null, organizationIds: null,
   } as unknown as CommandRuntimeContext
@@ -162,6 +169,34 @@ function fixture(store = new CompanyStore()) {
 
 afterEach(() => {
   jest.clearAllMocks()
+})
+
+describe('company snapshot profile reads', () => {
+  it('captures a populated company profile without a second profile query', async () => {
+    const store = new CompanyStore().seed(null)
+    store.entity!.companyProfile = store.profile
+    const { ctx } = fixture(store)
+
+    const after = await create.captureAfter!(createInput, { entityId: companyId, companyId: profileId }, ctx)
+
+    expect(after).toMatchObject({
+      entity: { id: companyId, tenantId, organizationId, displayName: 'Current name' },
+      profile: { id: profileId, legalName: 'Current legal name' },
+    })
+    expect(store.findOne.mock.calls.filter(([model]) => model === CustomerCompanyProfile)).toHaveLength(0)
+  })
+
+  it.each([
+    { tenantId: '55555555-5555-4555-8555-555555555555' },
+    { organizationId: '66666666-6666-4666-8666-666666666666' },
+  ])('refuses a populated profile outside its company scope: %j', async (foreignScope) => {
+    const store = new CompanyStore().seed(null)
+    store.entity!.companyProfile = { ...store.profile, ...foreignScope }
+    const { ctx } = fixture(store)
+
+    await expect(create.captureAfter!(createInput, { entityId: companyId, companyId: profileId }, ctx)).resolves.toBeNull()
+    expect(store.findOne.mock.calls.filter(([model]) => model === CustomerCompanyProfile)).toHaveLength(0)
+  })
 })
 
 describe('company parent writes', () => {
@@ -246,9 +281,9 @@ describe('company parent removal and replay', () => {
 
   it('rolls back the parent and company version if update undo fails after restoring the parent', async () => {
     const { store, ctx } = fixture(new CompanyStore().seed(parentB))
-    store.nativeDelete.mockRejectedValueOnce(new Error('Deal link cleanup failed'))
-    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA)) }))
-      .rejects.toThrow('Deal link cleanup failed')
+    store.flush.mockRejectedValueOnce(new Error('Parent flush failed'))
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA), snapshot(parentB)) }))
+      .rejects.toThrow('Parent flush failed')
     expect(store.profile?.parentCompanyId).toBe(parentB)
     expect(store.entity?.updatedAt).toEqual(new Date('2026-01-01'))
   })
@@ -281,15 +316,42 @@ describe('company parent removal and replay', () => {
 
   it('keeps the current parent when a legacy update snapshot has no parent', async () => {
     const { store, ctx } = fixture(new CompanyStore().seed(parentB))
-    await update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot()) })
+    const after = snapshot()
+    after.profile.legalName = 'Current legal name'
+    await update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(), after) })
     expect(store.locks).toBe(0)
     expect(store.profile).toMatchObject({ parentCompanyId: parentB, legalName: 'Saved legal name' })
   })
 
   it('rejects an update undo whose previous parent no longer exists without changing the company', async () => {
     const { store, ctx } = fixture(new CompanyStore().seed(parentB))
-    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(missingParent)) })).rejects.toMatchObject(restoreConflict)
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(missingParent), snapshot(parentB)) })).rejects.toMatchObject(restoreConflict)
     expect(store.profile).toMatchObject({ parentCompanyId: parentB, legalName: 'Current legal name' })
+  })
+
+  it('leaves a later parent change alone when the original edit kept the parent', async () => {
+    const { store, ctx } = fixture(new CompanyStore().seed(parentB))
+    await update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA)) })
+    expect(store.profile?.parentCompanyId).toBe(parentB)
+  })
+
+  it.each(['displayName', 'legalName', 'custom'])('refuses undo after another actor changes %s', async (field) => {
+    const { store, ctx } = fixture(new CompanyStore().seed(parentB))
+    const after = snapshot(parentB)
+    if (field === 'displayName') after.entity.displayName = 'Intermediate name'
+    if (field === 'legalName') after.profile.legalName = 'Intermediate legal name'
+    if (field === 'custom') after.custom = { region: 'Previous region' }
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentB), after) }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(store.entity?.displayName).toBe('Current name')
+    expect(store.profile?.legalName).toBe('Current legal name')
+  })
+
+  it('refuses to undo a parent change after another transfer', async () => {
+    const { store, ctx } = fixture(new CompanyStore().seed(null))
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA), snapshot(parentB)) }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(store.profile?.parentCompanyId).toBeNull()
   })
 
   it('restores the parent when undoing a delete', async () => {

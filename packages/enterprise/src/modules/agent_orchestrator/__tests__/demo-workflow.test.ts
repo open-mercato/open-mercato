@@ -92,7 +92,7 @@ describe('deals-health-check demo workflow definition', () => {
       '@open-mercato/core/modules/workflows/lib/activity-executor'
     )
     const proposalPayload = normalizeProposalEnvelope(
-      { actions: [{ type: 'set_stage', payload: { stage: 'Negotiation' } }], confidence: 0.92 },
+      { options: [{ actions: [{ type: 'set_stage', payload: { stage: 'Negotiation' } }], confidence: 0.92 }] },
       'deals.health_check',
     )
     const context = { deal: { id: 'deal-1' }, proposalPayload }

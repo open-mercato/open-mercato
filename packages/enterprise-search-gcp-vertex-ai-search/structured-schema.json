@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "dynamic": "false",
+  "properties": {
+    "record_id": { "type": "string", "retrievable": true },
+    "tenant_id": { "type": "string", "indexable": true, "retrievable": true },
+    "entity_id": { "type": "string", "indexable": true, "retrievable": true, "dynamicFacetable": true },
+    "organization_id": { "type": "string", "indexable": true, "retrievable": true },
+    "search_text": { "type": "string", "indexable": true, "searchable": true },
+    "presenter_json": { "type": "string", "retrievable": true },
+    "url": { "type": "string", "retrievable": true },
+    "links_json": { "type": "string", "retrievable": true },
+    "indexed_at": { "type": "datetime" }
+  }
+}

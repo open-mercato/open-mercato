@@ -1,6 +1,7 @@
 import type { AdvancedFilterTree, FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { compileTreeToWhere } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { buildDealsListHref, halfOpenCloseDateRangeRules, readDealsListUrlState } from '../dealsListHref'
+import { compileTreeToWhere, makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { serializeAdvancedFilter, serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
+import { buildDealsListHref, collectDealTypeFilterTokens, halfOpenCloseDateRangeRules, readDealsListUrlState } from '../dealsListHref'
 
 const OWNER_ID = '0c5e7a1e-4b8d-4a1c-9d2e-1f3a5b7c9d01'
 const PIPELINE_ID = '1d6f8b2f-5c9e-4b2d-8e3f-2a4b6c8d0e12'
@@ -107,5 +108,50 @@ describe('buildDealsListHref', () => {
     expect(readDealsListUrlState(new URLSearchParams('hasExpectedCloseAt=false')).hasExpectedCloseAt).toBe(false)
     expect(readDealsListUrlState(new URLSearchParams('hasExpectedCloseAt=true')).hasExpectedCloseAt).toBe(true)
     expect(readDealsListUrlState(null).filterTree.root.children).toEqual([])
+  })
+})
+
+describe('deal type filter hydration', () => {
+  const literal = '[ "renewal" ]'
+
+  it('keeps a JSON-looking scalar deal type token literal in tree and legacy URLs', () => {
+    const tree = serializeTree(makeMultiRuleTree([
+      { field: 'deal_type', operator: 'is', value: literal },
+      { field: 'deal_type', operator: 'is_not', value: '{}' },
+      { field: 'deal_type', operator: 'is_any_of', value: [literal, 'upsell'] },
+      { field: 'status', operator: 'is', value: '["open"]' },
+    ]))
+    expect(rulesOf(readDealsListUrlState(new URLSearchParams(tree)).filterTree)).toEqual([
+      { field: 'deal_type', operator: 'is', value: literal },
+      { field: 'deal_type', operator: 'is_not', value: '{}' },
+      { field: 'deal_type', operator: 'is_any_of', value: [literal, 'upsell'] },
+      { field: 'status', operator: 'is', value: ['open'] },
+    ])
+
+    const legacy = serializeAdvancedFilter({
+      logic: 'and',
+      conditions: [{ id: 'type', field: 'deal_type', operator: 'is', value: literal, join: 'and' }],
+    })
+    expect(rulesOf(readDealsListUrlState(new URLSearchParams(legacy)).filterTree)).toEqual([
+      { field: 'deal_type', operator: 'is', value: literal },
+    ])
+  })
+
+  it('round-trips the literal token through a second reload unchanged', () => {
+    const first = readDealsListUrlState(new URLSearchParams(serializeTree(makeMultiRuleTree([
+      { field: 'deal_type', operator: 'is', value: literal },
+    ])))).filterTree
+    const second = readDealsListUrlState(new URLSearchParams(serializeTree(first))).filterTree
+    expect(rulesOf(second)).toEqual([{ field: 'deal_type', operator: 'is', value: literal }])
+  })
+
+  it('collects every deal type token in a filter tree', () => {
+    const tree = makeMultiRuleTree([
+      { field: 'deal_type', operator: 'is_none_of', value: ['retired_a', 'retired_b'] },
+      { field: 'deal_type', operator: 'is', value: literal },
+      { field: 'deal_type', operator: 'is_empty', value: null },
+      { field: 'status', operator: 'is', value: 'open' },
+    ])
+    expect(collectDealTypeFilterTokens(tree)).toEqual(['retired_a', 'retired_b', literal])
   })
 })

@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -11,15 +16,18 @@ import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { defaultLocale, locales, type Locale } from '@open-mercato/shared/lib/i18n/config'
 import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
-import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { onboardingStartSchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
+import { screenOnboardingJurisdiction } from '@open-mercato/onboarding/modules/onboarding/lib/jurisdiction-screening'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
-import { sendExistingAccountNotice } from '@open-mercato/onboarding/modules/onboarding/lib/existing-account-notice'
-import VerificationEmail from '@open-mercato/onboarding/modules/onboarding/emails/VerificationEmail'
-import AdminNotificationEmail from '@open-mercato/onboarding/modules/onboarding/emails/AdminNotificationEmail'
+import { resolveOnboardingLegalEntity, resolveOnboardingTermsSnapshot } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
+import { renderOnboardingMarketingLabel } from '../../lib/marketing-label'
+import {
+  claimExistingAccountNoticeWindow,
+  releaseExistingAccountNoticeWindow,
+} from '@open-mercato/onboarding/modules/onboarding/lib/existing-account-notice'
+import { enqueueOnboardingSignupEmail } from '@open-mercato/onboarding/modules/onboarding/lib/signup-email-queue'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { formatPasswordRequirements, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -50,25 +58,22 @@ export async function POST(req: Request) {
   }
   let payload: unknown
   try {
-    payload = await req.json()
-  } catch {
+    payload = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid payload' }, { status: 400 })
   }
 
   const rawLocale =
-    payload && typeof payload === 'object' && 'locale' in payload && typeof (payload as any).locale === 'string'
-      ? (payload as any).locale as string
+    payload && typeof payload === 'object' && 'locale' in payload && typeof payload.locale === 'string'
+      ? payload.locale
       : null
-  const locale: Locale = rawLocale && locales.includes(rawLocale as Locale) && getSupportedLocales().includes(rawLocale as Locale)
+  const servedLocale: Locale = rawLocale && getSupportedLocales().includes(rawLocale as Locale)
     ? (rawLocale as Locale)
     : defaultLocale
+  const locale = locales.includes(servedLocale) ? servedLocale : defaultLocale
   const dict = await loadDictionary(locale)
   const translate = createFallbackTranslator(dict)
-  const passwordRequirements = formatPasswordRequirements(
-    getPasswordPolicy(),
-    translate,
-    'onboarding.password.requirements',
-  )
 
   const parsed = onboardingStartSchema.safeParse(payload)
   if (!parsed.success) {
@@ -76,31 +81,47 @@ export async function POST(req: Request) {
     for (const issue of parsed.error.issues) {
       const path = issue.path[0]
       if (!path) continue
+      const isInvalidText = issue.code === 'custom' || issue.code === 'too_big'
       switch (path) {
         case 'email':
-          fieldErrors.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+          if (!fieldErrors.email) {
+            fieldErrors.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+          }
           break
         case 'firstName':
-          fieldErrors.firstName = translate('onboarding.errors.firstNameRequired', 'First name is required.')
+          if (!fieldErrors.firstName) {
+            fieldErrors.firstName = isInvalidText
+              ? translate(
+                  'onboarding.errors.firstNameInvalid',
+                  'Enter a valid first name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.firstNameRequired', 'First name is required.')
+          }
           break
         case 'lastName':
-          fieldErrors.lastName = translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+          if (!fieldErrors.lastName) {
+            fieldErrors.lastName = isInvalidText
+              ? translate(
+                  'onboarding.errors.lastNameInvalid',
+                  'Enter a valid last name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+          }
           break
         case 'organizationName':
-          fieldErrors.organizationName = translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
-          break
-        case 'password':
-          fieldErrors.password = translate(
-            'onboarding.errors.passwordRequired',
-            'Password must meet the requirements: {requirements}.',
-            { requirements: passwordRequirements },
-          )
-          break
-        case 'confirmPassword':
-          fieldErrors.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
+          if (!fieldErrors.organizationName) {
+            fieldErrors.organizationName = isInvalidText
+              ? translate(
+                  'onboarding.errors.organizationNameInvalid',
+                  'Enter a valid organization name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+          }
           break
         case 'termsAccepted':
-          fieldErrors.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+          if (!fieldErrors.termsAccepted) {
+            fieldErrors.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+          }
           break
         default:
           break
@@ -111,6 +132,17 @@ export async function POST(req: Request) {
       error: translate('onboarding.form.genericError', 'Please check the form and try again.'),
       fieldErrors,
     }, { status: 400 })
+  }
+
+  const screening = await screenOnboardingJurisdiction({
+    email: parsed.data.email,
+    phase: 'signup',
+  })
+  if (!screening.allowed) {
+    return NextResponse.json(
+      { ok: false, error: screening.message },
+      { status: screening.status, headers: screening.headers },
+    )
   }
 
   // An unauthenticated caller must not be able to tell whether the submitted address
@@ -129,11 +161,23 @@ export async function POST(req: Request) {
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
 
+    let renderedMarketingLabel: string | undefined
+    if (parsed.data.marketingConsent) {
+      const legalEntity = await resolveOnboardingLegalEntity(container, req.headers)
+      const marketingTranslate = servedLocale === locale
+        ? translate
+        : createFallbackTranslator(await loadDictionary(servedLocale))
+      renderedMarketingLabel = renderOnboardingMarketingLabel(marketingTranslate, legalEntity).text
+      if (parsed.data.marketingLabelText !== undefined && parsed.data.marketingLabelText !== renderedMarketingLabel) {
+        const error = translate('onboarding.errors.marketingLabelMismatch', 'The marketing consent wording has changed. Reload the page and review it before submitting.')
+        return NextResponse.json({ ok: false, error, fieldErrors: { marketingConsent: error } }, { status: 400 })
+      }
+    }
+
     // Resolved before the account lookup so a misconfigured APP_URL fails the same way for
     // both branches instead of becoming a second way to probe for an existing account.
-    let baseUrl: string
     try {
-      baseUrl = getSecurityEmailBaseUrl(req)
+      getSecurityEmailBaseUrl(req)
     } catch (error) {
       const mapped = mapSecurityEmailUrlError(error, {
         scope: 'onboarding.start',
@@ -152,53 +196,59 @@ export async function POST(req: Request) {
         ],
       }))
       if (existingUser) {
-        // The notice goes to the account owner, not to the submitter, so it is rendered in the
-        // instance default locale rather than the one this request carried — the submitter must
-        // not get to choose which language lands in someone else's inbox.
-        const noticeTranslate = locale === defaultLocale
-          ? translate
-          : createFallbackTranslator(await loadDictionary(defaultLocale))
+        // Signup collects no password (the verified email owner sets it on the verify step),
+        // so neither branch performs password hashing and outbound mail is queued out of band (#5693, #13918).
         // Never create an onboarding request for an address that already has an account —
         // the submitter's name and organization must not reach the account owner's inbox.
-        // The neutral notice below is the only, out-of-band acknowledgement of the account.
+        // The neutral notice is queued out of band with userId + trusted scope only, and
+        // the worker always renders it in the instance default locale.
+        const noticeClaim = await claimExistingAccountNoticeWindow({
+          container,
+          em,
+          email: parsed.data.email,
+        })
+        if (noticeClaim.outcome === 'throttled') {
+          return acceptedResponse()
+        }
         try {
-          await sendExistingAccountNotice({
-            container,
-            email: parsed.data.email,
-            loginUrl: `${baseUrl}/login`,
-            subject: noticeTranslate('onboarding.existingAccountEmail.subject', 'About your Open Mercato account'),
-            copy: {
-              preview: noticeTranslate(
-                'onboarding.existingAccountEmail.preview',
-                'Someone tried to create an Open Mercato workspace with this email address.',
-              ),
-              heading: noticeTranslate('onboarding.existingAccountEmail.heading', 'You already have an account'),
-              greeting: noticeTranslate('onboarding.existingAccountEmail.greeting', 'Hello,'),
-              body: noticeTranslate(
-                'onboarding.existingAccountEmail.body',
-                'Someone just used this email address to start creating an Open Mercato workspace. This address already has an account, so we did not create a new one.',
-              ),
-              cta: noticeTranslate('onboarding.existingAccountEmail.cta', 'Sign in'),
-              ignore: noticeTranslate(
-                'onboarding.existingAccountEmail.ignore',
-                "If this was you, sign in or reset your password. If it wasn't, you can safely ignore this message — nothing about your account has changed.",
-              ),
-              footer: noticeTranslate('onboarding.existingAccountEmail.footer', 'Open Mercato · Onboarding service'),
-            },
+          await enqueueOnboardingSignupEmail({
+            kind: 'existing-account-notice',
+            userId: existingUser.id,
+            tenantId: existingUser.tenantId ?? null,
+            organizationId: existingUser.organizationId ?? null,
+            requestedAt: noticeClaim.claimedAt.toISOString(),
           })
         } catch (err) {
-          logger.error('Existing account notice email failed', { err })
+          if (noticeClaim.claimedInDb) {
+            await releaseExistingAccountNoticeWindow({
+              container,
+              em,
+              email: parsed.data.email,
+              claimedAt: noticeClaim.claimedAt,
+            })
+          }
+          logger.error('Existing account notice email enqueue failed', { err })
+          getTelemetryRuntime()?.reportError(err, {
+            module: 'onboarding',
+            code: 'onboarding.start_email_enqueue_failed',
+          })
           return emailSendFailedResponse()
         }
         return acceptedResponse()
       }
 
       const service = new OnboardingService(em)
-      let request, token
+      const termsSnapshot = await resolveOnboardingTermsSnapshot(container, {
+        headers: req.headers,
+        locale: servedLocale,
+      })
+      let request
       try {
-        const result = await service.createOrUpdateRequest(parsed.data)
+        const result = await service.createOrUpdateRequest(
+          { ...parsed.data, locale: parsed.data.marketingConsent ? servedLocale : parsed.data.locale },
+          { termsSnapshot, renderedMarketingLabel },
+        )
         request = result.request
-        token = result.token
       } catch (err) {
         if (err instanceof Error && err.message.startsWith('PENDING_REQUEST:')) {
           // The pending-request window is an anti-spam throttle, not a caller-visible state:
@@ -210,38 +260,21 @@ export async function POST(req: Request) {
         throw err
       }
 
-      const verifyUrl = `${baseUrl}/api/onboarding/onboarding/verify?token=${token}`
-
-      const firstName = request.firstName || parsed.data.firstName
-      const hasMarketingConsent = request.marketingConsent === true
-      const marketingConsentText = hasMarketingConsent
-        ? translate('onboarding.email.marketingConsentYes', 'Marketing consent: Yes')
-        : translate('onboarding.email.marketingConsentNo', 'Marketing consent: No')
-      const subject = translate('onboarding.email.subject', 'Confirm your email to finish onboarding')
-      const emailCopy = {
-        preview: translate('onboarding.email.preview', 'Confirm your email to activate your Open Mercato workspace'),
-        heading: translate('onboarding.email.heading', 'Welcome to Open Mercato'),
-        greeting: translate('onboarding.email.greeting', 'Hi {firstName},', { firstName }),
-        body: translate(
-          'onboarding.email.body',
-          'We just need to confirm your email address to finish setting up the organization {organizationName}.',
-          { organizationName: request.organizationName },
-        ),
-        cta: translate('onboarding.email.cta', 'Confirm email & activate workspace'),
-        expiry: translate(
-          'onboarding.email.expiry',
-          "The link will expire in 24 hours. If you didn't request this, you can safely ignore this message.",
-        ),
-        marketingConsent: marketingConsentText,
-        footer: translate('onboarding.email.footer', 'Open Mercato · Onboarding service'),
-      }
-      const emailReact = VerificationEmail({ verifyUrl, copy: emailCopy })
+      const requestedAt = (request.lastEmailSentAt ?? new Date()).toISOString()
       try {
-        await sendEmail({ to: request.email, subject, react: emailReact })
+        await enqueueOnboardingSignupEmail({
+          kind: 'verification',
+          requestId: request.id,
+          locale,
+          requestedAt,
+        })
       } catch (err) {
-        request.lastEmailSentAt = null
-        await em.flush()
-        logger.error('Verification email failed', { err })
+        await service.clearLastEmailSent(request)
+        logger.error('Verification email enqueue failed', { err })
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'onboarding',
+          code: 'onboarding.start_email_enqueue_failed',
+        })
         return emailSendFailedResponse()
       }
 
@@ -249,27 +282,19 @@ export async function POST(req: Request) {
       if (!adminEmail) {
         logger.warn('ADMIN_EMAIL is unset; skipping self-service onboarding notification')
       } else {
-        const adminSubject = translate('onboarding.email.adminSubject', 'New self-service onboarding request')
-        const adminCopy = {
-          preview: translate('onboarding.email.adminPreview', 'New onboarding request submitted'),
-          heading: translate('onboarding.email.adminHeading', 'New onboarding request'),
-          body: translate('onboarding.email.adminBody', '{firstName} {lastName} ({email}) submitted an onboarding request for {organizationName}.', {
-            firstName: request.firstName,
-            lastName: request.lastName,
-            email: request.email,
-            organizationName: request.organizationName,
-          }),
-          marketingConsent: marketingConsentText,
-          footer: translate('onboarding.email.adminFooter', 'You can review the tenant after verification is complete.'),
-        }
         try {
-          await sendEmail({
-            to: adminEmail,
-            subject: adminSubject,
-            react: AdminNotificationEmail({ copy: adminCopy }),
+          await enqueueOnboardingSignupEmail({
+            kind: 'admin-notification',
+            requestId: request.id,
+            locale,
+            requestedAt,
           })
         } catch (err) {
-          logger.error('Admin email failed', { err })
+          logger.error('Admin email enqueue failed', { err })
+          getTelemetryRuntime()?.reportError(err, {
+            module: 'onboarding',
+            code: 'onboarding.admin_email_enqueue_failed',
+          })
         }
       }
 
@@ -305,22 +330,25 @@ const onboardingErrorSchema = z.object({
 
 const onboardingPostDoc: OpenApiMethodDoc = {
   summary: 'Submit onboarding request',
-  description: 'Accepts a self-service onboarding form submission and triggers email verification. The response never reveals whether the submitted address already has an account: an address that does receives an out-of-band notice email instead of a verification link, and the caller sees the same accepted response either way. The guarantee covers the response status and body, not response latency — the new-address branch hashes a password and sends two emails where the existing-account branch sends one, so a caller that measures timing can still tell them apart. Deployments should also keep rate limiting enabled (and use the redis strategy when running more than one replica): the per-address window on the existing-account notice is backed by the rate limiter, so with rate limiting disabled the address owner receives one notice per accepted submission instead of one per ten minutes.',
+  description: 'Accepts a self-service onboarding form submission (without collecting a password — password selection happens after email verification) and queues outbound verification and admin notification emails. The response never reveals whether the submitted address already has an account: an address that does receives a queued out-of-band notice email instead of a verification link, and the caller sees the same accepted response either way (and the same 502 error if enqueueing fails). Outbound mail delivery is decoupled from the HTTP request via the `onboarding-signup-email` queue and neither branch runs password hashing, removing the SMTP latency and bcrypt cost timing channels (minor database write-path and lookup differences may remain, so this endpoint does not claim strict constant-time responses). The per-address ten-minute anti-spam window on the existing-account notice is persisted in Postgres (`onboarding_existing_account_notices`), so it is shared across replicas and enforced even when rate limiting is disabled; if the throttle store errors, the notice fails open to preserve HTTP response parity.',
   tags: [onboardingTag],
   requestBody: {
     contentType: 'application/json',
     schema: onboardingStartSchema,
-    description: 'Onboarding form payload with contact and organization information.',
+    description: 'Onboarding form payload with contact and organization information. When opting into marketing, optional marketingLabelText must match the server-rendered wording for the locale and controller.',
   },
   responses: [
     { status: 200, description: 'Onboarding request accepted. Returned for a new address, for an address that already has an account, and for a submission inside the pending-verification window.', schema: onboardingSuccessSchema },
   ],
   errors: [
     { status: 400, description: 'Validation failed', schema: onboardingErrorSchema },
+    { status: 403, description: 'Signup blocked by operator jurisdiction screening policy', schema: onboardingErrorSchema },
     { status: 404, description: 'Self-service onboarding disabled', schema: onboardingErrorSchema },
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many onboarding submissions from this IP', schema: rateLimitErrorSchema },
     { status: 500, description: 'Unexpected server error', schema: onboardingErrorSchema },
-    { status: 502, description: 'Outbound email could not be delivered', schema: onboardingErrorSchema },
+    { status: 502, description: 'Outbound email could not be queued for delivery', schema: onboardingErrorSchema },
+    { status: 503, description: 'Jurisdiction screening policy is misconfigured or unavailable', schema: onboardingErrorSchema },
   ],
 }
 

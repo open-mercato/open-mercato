@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AnalyticsExampleScope } from '@open-mercato/shared/modules/analytics'
 import { CustomerCompanyProfile, CustomerDeal, CustomerEntity } from '../data/entities'
+import { loadExampleOwnerIds } from '../lib/exampleOwners'
 
 type CompanyFixture = {
   name: string
@@ -23,9 +24,14 @@ type DealFixture = {
   expectedCloseAt: Date
   source: string
   createdAt: Date
+  ownerUserId?: string | null
+  closureOutcome?: 'won' | 'lost' | null
 }
 
 export const customerAnalyticsFixtures = {
+  loadOwnerIds(em: EntityManager, scope: AnalyticsExampleScope): Promise<string[]> {
+    return loadExampleOwnerIds(em, scope)
+  },
   createCompany(em: EntityManager, { tenantId, organizationId }: AnalyticsExampleScope, fixture: CompanyFixture) {
     const { name, displayName, email, lifecycleStage, createdAt, industry, sizeBucket, annualRevenue } = fixture
     const customer = em.create(CustomerEntity, {

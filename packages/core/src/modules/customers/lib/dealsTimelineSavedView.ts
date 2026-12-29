@@ -5,7 +5,7 @@ import {
   dealTimelineSavedViewSchema,
 } from '../data/validators'
 import type { DealTimelineBucket, DealTimelineGroupBy } from './dealsTimeline'
-import { isClosedDealStatus } from './dealStatus'
+import { isClosedDealStatus, type DealStatusVocabulary } from './dealStatus'
 
 export type DealTimelineSavedView = {
   status: string[]
@@ -60,11 +60,11 @@ function readField<T>(
   return fallback
 }
 
-export function normalizeTimelineStatusSelection(status: string[], excludeClosed: boolean): string[] {
-  return excludeClosed ? status.filter((value) => !isClosedDealStatus(value.toLowerCase())) : status
+export function normalizeTimelineStatusSelection(status: string[], excludeClosed: boolean, vocabulary?: DealStatusVocabulary): string[] {
+  return excludeClosed ? status.filter((value) => !isClosedDealStatus(value, vocabulary)) : status
 }
 
-export function parseDealTimelineSavedView(input: unknown): ParsedDealTimelineSavedView {
+export function parseDealTimelineSavedView(input: unknown, vocabulary?: DealStatusVocabulary): ParsedDealTimelineSavedView {
   const dropped: string[] = []
   const settings = readRecord(input)
   const filters = readRecord(settings?.filters)
@@ -80,7 +80,7 @@ export function parseDealTimelineSavedView(input: unknown): ParsedDealTimelineSa
   const excludeClosed = readField(timeline, 'excludeClosed', shape.excludeClosed.removeDefault(), DEFAULT_VIEW.excludeClosed, dropped)
   const status = readField(timeline, 'status', shape.status.removeDefault(), DEFAULT_VIEW.status, dropped)
   const view: DealTimelineSavedView = {
-    status: normalizeTimelineStatusSelection(status, excludeClosed),
+    status: normalizeTimelineStatusSelection(status, excludeClosed, vocabulary),
     pipelineId: readField(timeline, 'pipelineId', shape.pipelineId.removeDefault(), DEFAULT_VIEW.pipelineId, dropped),
     ownerUserId: readField(timeline, 'ownerUserId', shape.ownerUserId.removeDefault(), DEFAULT_VIEW.ownerUserId, dropped),
     personId: readField(timeline, 'personId', shape.personId.removeDefault(), DEFAULT_VIEW.personId, dropped),
@@ -93,13 +93,13 @@ export function parseDealTimelineSavedView(input: unknown): ParsedDealTimelineSa
   return { view, droppedFields: dropped }
 }
 
-export function buildDealTimelinePerspectiveSettings(view: DealTimelineSavedView): DealTimelinePerspectiveSettings {
+export function buildDealTimelinePerspectiveSettings(view: DealTimelineSavedView, vocabulary?: DealStatusVocabulary): DealTimelinePerspectiveSettings {
   const settings: DealTimelinePerspectiveSettings = {
     filters: {
       __namespaced: true,
       timeline: {
         v: DEAL_TIMELINE_SAVED_VIEW_VERSION,
-        status: normalizeTimelineStatusSelection(view.status, view.excludeClosed),
+        status: normalizeTimelineStatusSelection(view.status, view.excludeClosed, vocabulary),
         pipelineId: view.pipelineId,
         ownerUserId: view.ownerUserId,
         personId: view.personId,
@@ -116,8 +116,8 @@ export function buildDealTimelinePerspectiveSettings(view: DealTimelineSavedView
 
 export type DealTimelineSavedViewSaveCheck = { ok: true } | { ok: false; field: string }
 
-export function validateDealTimelineSavedViewForSave(view: DealTimelineSavedView): DealTimelineSavedViewSaveCheck {
-  const settings = buildDealTimelinePerspectiveSettings(view)
+export function validateDealTimelineSavedViewForSave(view: DealTimelineSavedView, vocabulary?: DealStatusVocabulary): DealTimelineSavedViewSaveCheck {
+  const settings = buildDealTimelinePerspectiveSettings(view, vocabulary)
   const parsed = dealTimelineSavedViewSchema.safeParse(settings.filters.timeline)
   if (!parsed.success) {
     const field = parsed.error.issues[0]?.path[0]

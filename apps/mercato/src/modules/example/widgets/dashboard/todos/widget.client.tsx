@@ -169,14 +169,14 @@ const TodoWidgetClient: React.FC<DashboardWidgetComponentProps<TodoSettings>> = 
       <div className="flex gap-2">
         <Input
           type="text"
-          className="flex-1"
+          className="min-w-0 flex-1"
           placeholder={t('example.widgets.todo.input.placeholder')}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={handleKeyDown}
           disabled={creating}
         />
-        <Button type="button" onClick={() => void handleCreate()} disabled={creating || !draft.trim()}>
+        <Button type="button" className="shrink-0" onClick={() => void handleCreate()} disabled={creating || !draft.trim()}>
           {creating ? t('example.widgets.todo.actions.adding') : t('example.widgets.todo.actions.add')}
         </Button>
       </div>

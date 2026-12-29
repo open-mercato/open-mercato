@@ -95,6 +95,15 @@ type QueuedJob<T> = {
 }
 ```
 
+`metadata` is written by the queue, not by producers. Keys starting with `_` are reserved for the framework:
+
+| Key | Meaning |
+| --- | --- |
+| `_trace` | W3C trace carrier, so the worker continues the enqueuing request's trace. |
+| `_tenant` | The tenant the job was enqueued for, as a lowercase UUID. Resolved at enqueue from the payload (`tenantId`, `scope.tenantId`, `options.tenantId`, or the event's `payload.tenantId` for `events` jobs), otherwise from the current tenant database context (Enterprise RLS installs only) or the tenant of the job that enqueued it. Omitted when no tenant can be attributed or the payload's tenant is `null` or ambiguous. |
+
+`_tenant` is for observability only (per-tenant job health and diagnostics). Metadata is never sealed, even with queue payload encryption on, and its bytes count toward an external driver's message size limit. External drivers omit `_tenant` when attribution would exceed that limit. The value is not verified, so never use it for authorization, tenant scoping or the worker's database context — those come from the payload and `metadata.tenantId`. Read it with `readJobTenant(job.metadata)` from `@open-mercato/queue/attribution`, and never use it as a metric label.
+
 ### JobContext
 
 ```typescript

@@ -1,3 +1,5 @@
+import { requireSudo, SudoRequiredError } from '../../lib/sudo-middleware'
+jest.mock('../../lib/sudo-middleware', () => ({ ...jest.requireActual('../../lib/sudo-middleware'), requireSudo: jest.fn() }))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -83,7 +85,7 @@ describe('security MFA commands', () => {
       } as never,
     )
 
-    expect(mfaService.removeMethod).toHaveBeenCalledWith('user-1', '5f9be724-3382-4e44-9039-54fb5b3a0d00')
+    expect(mfaService.removeMethod).toHaveBeenCalledWith({ type: 'user', id: 'user-1' }, '5f9be724-3382-4e44-9039-54fb5b3a0d00')
   })
 
   test('remove command maps MFA service errors to CrudHttpError', async () => {
@@ -239,5 +241,89 @@ describe('security MFA commands', () => {
       ok: true,
       recoveryCodes: ['AAAAA11111', 'BBBBB22222'],
     })
+  })
+  test('remove command targets the customer principal when the portal passes a customer auth context', async () => {
+    const handler = commandRegistry.get('security.mfa.method.remove')
+    const mfaService = { removeMethod: jest.fn().mockResolvedValue(undefined) }
+    const em = { findOne: jest.fn().mockResolvedValue(null) }
+    const ctx = {
+      auth: { sub: 'customer-1', tenantId: 'tenant-1', orgId: 'org-1', principalType: 'customer_user' },
+      container: {
+        resolve: (name: string) => {
+          if (name === 'mfaService') return mfaService
+          if (name === 'em') return em
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+    } as never
+
+    await handler!.prepare?.({ id: '5f9be724-3382-4e44-9039-54fb5b3a0d00' }, ctx)
+    await handler!.execute({ id: '5f9be724-3382-4e44-9039-54fb5b3a0d00' }, ctx)
+
+    expect(em.findOne).toHaveBeenCalledWith(UserMfaMethod, expect.objectContaining({
+      userId: 'customer-1',
+      principalType: 'customer_user',
+    }), undefined)
+    expect(mfaService.removeMethod).toHaveBeenCalledWith(
+      { type: 'customer_user', id: 'customer-1' },
+      '5f9be724-3382-4e44-9039-54fb5b3a0d00',
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+  })
+
+  test('regenerate command generates codes for the customer principal and never records a staff actor', async () => {
+    const handler = commandRegistry.get('security.mfa.recovery_codes.regenerate')
+    const mfaService = { generateRecoveryCodes: jest.fn().mockResolvedValue(['CCCCC33333']) }
+    const ctx = {
+      auth: { sub: 'customer-1', tenantId: 'tenant-1', orgId: 'org-1', principalType: 'customer_user' },
+      container: {
+        resolve: (name: string) => {
+          if (name === 'mfaService') return mfaService
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+    } as never
+
+    const result = await handler!.execute({}, ctx)
+    const log = await handler!.buildLog?.({ input: {}, result, ctx, snapshots: {} } as never)
+
+    expect(mfaService.generateRecoveryCodes).toHaveBeenCalledWith({ type: 'customer_user', id: 'customer-1' })
+    expect(log).toMatchObject({
+      actorUserId: null,
+      payload: { principalType: 'customer_user', customerUserId: 'customer-1' },
+    })
+  })
+})
+
+describe('MFA command replay step-up', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  test.each(['security.mfa.method.remove', 'security.mfa.recovery_codes.regenerate'])(
+    '%s cannot bypass step-up through staff command execution or redo',
+    async (commandId) => {
+      jest.mocked(requireSudo).mockRejectedValueOnce(new SudoRequiredError('security.mfa.self.manage'))
+      const resolve = jest.fn()
+      const handler = commandRegistry.get(commandId)
+      await expect(handler!.execute({ id: '5f9be724-3382-4e44-9039-54fb5b3a0d00' }, {
+        auth: { sub: 'user-1' },
+        request: new Request('https://example.test/api/audit-logs/actions/redo'),
+        container: { resolve },
+      } as never)).rejects.toMatchObject({ status: 403, body: { error: 'sudo_required' } })
+      expect(resolve).not.toHaveBeenCalled()
+    },
+  )
+
+  test('portal customer principal commands do not trigger backoffice sudo', async () => {
+    const mfaService = { removeMethod: jest.fn().mockResolvedValue(undefined) }
+    const handler = commandRegistry.get('security.mfa.method.remove')
+    await handler!.execute({ id: '5f9be724-3382-4e44-9039-54fb5b3a0d00' }, {
+      auth: { sub: 'customer-1', tenantId: 'tenant-1', orgId: 'org-1', principalType: 'customer_user' },
+      request: new Request('https://example.test/api/security/portal/mfa/methods/5f9be724-3382-4e44-9039-54fb5b3a0d00', { method: 'DELETE' }),
+      container: { resolve: () => mfaService },
+    } as never)
+    expect(requireSudo).not.toHaveBeenCalled()
+    expect(mfaService.removeMethod).toHaveBeenCalledTimes(1)
   })
 })

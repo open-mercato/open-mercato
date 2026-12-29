@@ -33,7 +33,7 @@ const editorFeatures = [...viewerFeatures, 'staff.timesheets.settings.manage']
 type SettingsUsers = { password: string; createUser: (label: string, features: string[]) => Promise<string> }
 
 const test = base.extend<{ settingsUsers: SettingsUsers }>({
-  settingsUsers: async ({ request }, use) => {
+  settingsUsers: async ({ request }, provideFixture) => {
     const superadmin = await getAuthToken(request, 'superadmin')
     const suffix = randomUUID()
     const password = `QA-${suffix}!aA1`
@@ -57,12 +57,12 @@ const test = base.extend<{ settingsUsers: SettingsUsers }>({
       const createUser = async (label: string, features: string[]) => {
         const roleId = await createRoleFixture(request, superadmin, { name: `qa-tt036-${label}-${suffix}`, tenantId: createdTenantId })
         roleIds.push(roleId)
-        await setRoleAclFeatures(request, superadmin, { roleId, organizations: [createdOrgId], features })
+        await setRoleAclFeatures(request, superadmin, { roleId, organizations: null, features })
         const email = `qa-tt036-${label}-${suffix}@example.com`
         userIds.push(await createUserFixture(request, superadmin, { email, password, organizationId: createdOrgId, roles: [roleId] }))
         return email
       }
-      await use({ password, createUser })
+      await provideFixture({ password, createUser })
     } finally {
       try {
         if (tenantId) {

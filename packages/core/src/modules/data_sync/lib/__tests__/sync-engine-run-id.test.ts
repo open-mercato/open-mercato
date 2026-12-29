@@ -153,6 +153,7 @@ describe('data sync engine forwards run context to adapters', () => {
 
     expect(streamImport).toHaveBeenCalledWith(expect.objectContaining({
       entityType: 'customers.person',
+      requestedBy: 'user-1',
       runId: 'run-import-1',
       // A run with no persisted parameters still hands the adapter an object,
       // matching the documented StreamImportInput.parameters contract.
@@ -722,6 +723,7 @@ describe('data sync engine fences cursor commits against a concurrent delivery',
     expect(mockEmitDataSyncEvent).toHaveBeenCalledWith(
       'data_sync.run.started',
       expect.objectContaining({ resumed: true }),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 })

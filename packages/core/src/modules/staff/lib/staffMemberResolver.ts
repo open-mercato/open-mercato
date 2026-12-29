@@ -1,11 +1,23 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { StaffTeamMember } from '../data/entities'
+import { resolveTimesheetStaffUserId } from './time-tracking/principal'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_PATTERN.test(value)
+}
+
+export async function findCurrentTimesheetStaffMember(
+  em: EntityManager,
+  auth: AuthContext,
+  scope: { tenantId: string; organizationId: string },
+): Promise<StaffTeamMember | null> {
+  const userId = resolveTimesheetStaffUserId(auth)
+  if (!userId) return null
+  return findOneWithDecryption(em, StaffTeamMember, { userId, ...scope, deletedAt: null }, {}, scope)
 }
 
 /**

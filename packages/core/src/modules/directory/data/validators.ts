@@ -11,6 +11,14 @@ export const tenantUpdateSchema = z.object({
   isActive: z.boolean().optional(),
 })
 
+export const INTERNAL_ATTACHMENT_LOGO_URL_PATTERN =
+  /^\/api\/attachments\/(?:image|file)\/[A-Za-z0-9%_.~/?=&-]+$/
+
+export function isInternalAttachmentLogoUrl(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false
+  return INTERNAL_ATTACHMENT_LOGO_URL_PATTERN.test(value.trim())
+}
+
 const slugField = z.string().trim().toLowerCase().regex(/^[a-z0-9\-_]+$/).max(150).optional().nullable()
 const logoUrlField = z
   .union([
@@ -18,7 +26,7 @@ const logoUrlField = z
       (value) => value.startsWith('https://') || value.startsWith('http://'),
       { message: 'Logo URL must use http or https.' },
     ),
-    z.string().trim().regex(/^\/api\/attachments\/(?:image|file)\/[A-Za-z0-9%_.~/?=&-]+$/).max(2048),
+    z.string().trim().regex(INTERNAL_ATTACHMENT_LOGO_URL_PATTERN).max(2048),
   ])
   .optional()
   .nullable()

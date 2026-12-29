@@ -4,6 +4,8 @@ export type ComplianceItem = {
   enrolled: boolean
   methodCount: number
   compliant: boolean
+  enforced?: boolean
+  deadline?: string | null
   lastLoginAt?: string
 }
 
@@ -20,4 +22,6 @@ export type UserStatus = {
   }>
   recoveryCodesRemaining: number
   compliant: boolean
+  enforced?: boolean
+  deadline?: string | null
 }

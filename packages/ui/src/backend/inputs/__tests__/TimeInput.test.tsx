@@ -95,6 +95,72 @@ describe('TimeInput', () => {
     expect(onChange).toHaveBeenCalledWith('10:59')
   })
 
+  it.each([
+    { label: 'Hour', raw: '25', expected: '23:00', normalized: '23', minuteStep: 1 },
+    { label: 'Minute', raw: '75', expected: '10:59', normalized: '59', minuteStep: 1 },
+    { label: 'Minute', raw: '75', expected: '10:30', normalized: '30', minuteStep: 30 },
+    { label: 'Minute', raw: '75', expected: '10:15', normalized: '15', minuteStep: 5 },
+    { label: 'Minute', raw: '75', expected: '10:15', normalized: '15', minuteStep: 15 },
+    { label: 'Minute', raw: '99', expected: '10:45', normalized: '45', minuteStep: 15 },
+    { label: 'Minute', raw: '99', expected: '10:30', normalized: '30', minuteStep: 30 },
+    { label: 'Minute', raw: '99', expected: '10:00', normalized: '00', minuteStep: 60 },
+    { label: 'Minute', raw: '99', expected: '10:59', normalized: '59', minuteStep: 0 },
+  ])('immediately normalizes $label $raw with step $minuteStep while keeping the draft until blur', ({ label, raw, expected, normalized, minuteStep }) => {
+    const onChange = jest.fn()
+    function ControlledTime() {
+      const [value, setValue] = React.useState('10:00')
+      return <TimeInput value={value} onChange={(next) => { onChange(next); setValue(next) }} minuteStep={minuteStep} hourLabel="Hour" minuteLabel="Minute" />
+    }
+    const { getByLabelText } = render(<ControlledTime />)
+    const input = getByLabelText(label) as HTMLInputElement
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: raw } })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenLastCalledWith(expected)
+    expect(input.value).toBe(raw)
+    fireEvent.blur(input)
+    expect(input.value).toBe(normalized)
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores an empty draft on blur and allows correcting a clamped draft', () => {
+    const onChange = jest.fn()
+    function ControlledTime() {
+      const [value, setValue] = React.useState('10:00')
+      return <TimeInput value={value} onChange={(next) => { onChange(next); setValue(next) }} hourLabel="Hour" minuteLabel="Minute" />
+    }
+    const { getByLabelText } = render(<ControlledTime />)
+    const hour = getByLabelText('Hour') as HTMLInputElement
+    fireEvent.change(hour, { target: { value: '25' } })
+    expect(onChange).toHaveBeenLastCalledWith('23:00')
+    fireEvent.change(hour, { target: { value: '2' } })
+    expect(onChange).toHaveBeenLastCalledWith('02:00')
+    expect(hour.value).toBe('2')
+    fireEvent.blur(hour)
+    expect(onChange).toHaveBeenCalledTimes(2)
+    fireEvent.change(hour, { target: { value: '' } })
+    expect(hour.value).toBe('')
+    expect(onChange).toHaveBeenCalledTimes(2)
+    fireEvent.blur(hour)
+    expect(onChange).toHaveBeenLastCalledWith('02:00')
+    expect(onChange).toHaveBeenCalledTimes(2)
+    expect(hour.value).toBe('02')
+  })
+
+  it.each(['Hour', 'Minute'])('clearing %s and blurring does not emit a write', (label) => {
+    const onChange = jest.fn()
+    const { getByLabelText } = render(
+      <TimeInput value="18:47" onChange={onChange} hourLabel="Hour" minuteLabel="Minute" />
+    )
+    const input = getByLabelText(label) as HTMLInputElement
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '' } })
+    expect(input.value).toBe('')
+    fireEvent.blur(input)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(input.value).toBe(label === 'Hour' ? '18' : '47')
+  })
+
   it('does not call onChange on non-numeric hour input (NaN guard)', () => {
     const onChange = jest.fn()
     const { getByLabelText } = render(

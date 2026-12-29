@@ -134,7 +134,7 @@ test.describe('TC-TRANS-009: Translation Command Undo', () => {
         await login(page, 'admin')
         await page.goto('/backend/config/translations')
         await selectTranslationRecord(page, ENTITY_TYPE, productId, productTitle)
-        const input = page.getByRole('textbox', { name: `Title — Translation (${locale.toUpperCase()})`, exact: true })
+        const input = page.getByRole('textbox', { name: `Title translation (${locale.toUpperCase()})`, exact: true })
         await expect(input).toHaveValue(savedTitle)
         const save = page.getByTestId('translations-save')
         await expect(save).toBeDisabled()

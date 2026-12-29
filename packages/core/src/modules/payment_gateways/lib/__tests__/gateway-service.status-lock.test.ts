@@ -11,6 +11,11 @@ import { createPaymentGatewayService } from '../gateway-service'
 
 const mockReportError = jest.fn()
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
@@ -33,7 +38,9 @@ type TransactionRow = {
   unifiedStatus: UnifiedPaymentStatus
   gatewayStatus: string | null
   amount: string
+  currencyCode: string
   capturedAmount: string
+  refundedAmount: string
   gatewayMetadata: Record<string, unknown>
   gatewayRefundId: string | null
   webhookLog: unknown[] | null
@@ -65,7 +72,9 @@ function makeRow(status: UnifiedPaymentStatus, capturedAmount = '0.0000'): Trans
     unifiedStatus: status,
     gatewayStatus: null,
     amount: '100.0000',
+    currencyCode: 'USD',
     capturedAmount,
+    refundedAmount: '0',
     gatewayMetadata: {},
     gatewayRefundId: null,
     webhookLog: null,
@@ -188,6 +197,24 @@ describe('payment gateway service — status writers evaluate the locked committ
   })
 
   describe('status poll', () => {
+    it.each(['partially_captured', 'authorized'] as const)('retains the %s status when the provider cancels with funds captured or reserved', async (unifiedStatus) => {
+      const committed = makeRow(unifiedStatus, '40.0000')
+      const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
+      harness.adapter.getStatus.mockResolvedValue({ status: 'cancelled' })
+
+      await expect(harness.service.getPaymentStatus('txn_1', scope)).resolves.toEqual({
+        status: unifiedStatus,
+      })
+
+      expect(committed).toMatchObject({ unifiedStatus, capturedAmount: '40.0000' })
+      expect(harness.callerEm.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        { id: 'txn_1', organizationId: 'org_1', tenantId: 'tenant_1' },
+        { lastPolledAt: expect.any(Date) },
+      )
+      expect(emit).not.toHaveBeenCalled()
+    })
+
     it('re-reads under a pessimistic lock in a fork and does not regress a newer committed status', async () => {
       const committed = makeRow('partially_refunded', '100.0000')
       const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
@@ -226,6 +253,19 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(emit).not.toHaveBeenCalled()
     })
 
+    it('records a completed refund of the captured amount on the locked row', async () => {
+      const committed = makeRow('partially_refunded', '40.0000')
+      committed.refundedAmount = '10'
+      const harness = buildHarness({ committed, callerCopy: { ...committed } })
+      harness.adapter.getStatus.mockResolvedValue({ status: 'refunded' })
+
+      await harness.service.getPaymentStatus('txn_1', scope)
+
+      expect(committed).toMatchObject({ unifiedStatus: 'refunded', capturedAmount: '40.0000', refundedAmount: '40' })
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.refunded')
+    })
+
     it('applies a transition once, reports the locked previous status and re-hydrates the caller copy', async () => {
       const committed = makeRow('authorized')
       const callerCopy = makeRow('pending')
@@ -240,7 +280,7 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(committed.unifiedStatus).toBe('captured')
       expect(committed.capturedAmount).toBe('100')
       expect(committed.gatewayMetadata).toEqual({ statusResult: { pollMarker: true } })
-      expect(harness.txFlush).toHaveBeenCalledTimes(1)
+      expect(harness.txFlush).toHaveBeenCalledTimes(2)
       expect(harness.callerEm.nativeUpdate).not.toHaveBeenCalled()
       expect(findCallsWith((options, targetEm) => options?.refresh === true && targetEm === (harness.callerEm as unknown))).toHaveLength(1)
       expect(callerCopy.unifiedStatus).toBe('captured')
@@ -299,6 +339,97 @@ describe('payment gateway service — status writers evaluate the locked committ
   })
 
   describe('webhook sync', () => {
+    it.each([
+      ['0.0000', '100'],
+      ['40.0000', '40'],
+    ])('keeps a partial capture refundable after a cancellation with %s recorded', async (capturedAmount, refundedAmount) => {
+      const committed = makeRow('partially_captured', capturedAmount)
+      const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
+
+      await harness.service.syncTransactionStatus('txn_1', {
+        unifiedStatus: 'cancelled',
+        providerStatus: 'payment.cancelled',
+        webhookEvent: { eventType: 'payment.cancelled', idempotencyKey: 'evt_cancel', processed: true },
+      }, scope)
+
+      expect(committed).toMatchObject({
+        unifiedStatus: 'partially_captured',
+        capturedAmount,
+        gatewayStatus: 'payment.cancelled',
+      })
+      expect(committed.webhookLog).toHaveLength(1)
+      expect(emit).not.toHaveBeenCalled()
+
+      await harness.service.syncTransactionStatus('txn_1', { unifiedStatus: 'refunded' }, scope)
+
+      expect(committed).toMatchObject({ unifiedStatus: 'refunded', capturedAmount, refundedAmount })
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.refunded')
+    })
+
+    it('recovers a committed notification across a failed dispatch and a partial delivery', async () => {
+      const committed = makeRow('pending')
+      const deliver = async () => {
+        const { service } = buildHarness({ committed, callerCopy: { ...committed } })
+        return service.syncTransactionStatus(committed.id, {
+          unifiedStatus: 'captured',
+          webhookEvent: { eventType: 'captured', idempotencyKey: 'retry-event', processed: true },
+        }, scope)
+      }
+      const firstConsumer = new Set<string>()
+      const secondConsumer = new Set<string>()
+      let attempts = 0
+      emit.mockImplementation(async (_event, payload) => {
+        const { deliveryId } = payload as { deliveryId: string }
+        expect(committed.unifiedStatus).toBe('captured')
+        expect(committed.gatewayMetadata.pendingStatusEvents).toEqual([
+          expect.objectContaining({ deliveryId, previousStatus: 'pending', status: 'captured' }),
+        ])
+        if (++attempts === 1) throw new Error('bus offline')
+        firstConsumer.add(deliveryId)
+        if (attempts === 2) throw new Error('interrupted after first consumer')
+        secondConsumer.add(deliveryId)
+      })
+      try {
+        await expect(deliver()).rejects.toThrow('bus offline')
+        await expect(deliver()).rejects.toThrow('interrupted after first consumer')
+        await deliver()
+        await deliver()
+        expect(attempts).toBe(3)
+        expect(firstConsumer.size).toBe(1)
+        expect(secondConsumer).toEqual(firstConsumer)
+        expect(committed.capturedAmount).toBe('100')
+        expect(committed.gatewayMetadata.pendingStatusEvents).toBeUndefined()
+      } finally {
+        emit.mockImplementation(async () => {})
+      }
+    })
+
+    it('replays only the unacknowledged refund when its implied capture was delivered', async () => {
+      const committed = makeRow('pending')
+      const { service } = buildHarness({ committed, callerCopy: makeRow('pending') })
+      emit.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('dispatch failed'))
+      const deliver = () => service.syncTransactionStatus(committed.id, { unifiedStatus: 'refunded' }, scope)
+      await expect(deliver()).rejects.toThrow('dispatch failed')
+      expect(committed.unifiedStatus).toBe('refunded')
+      await deliver()
+      expect(emit.mock.calls.map(([event]) => event)).toEqual([
+        'payment_gateways.payment.captured', 'payment_gateways.payment.refunded', 'payment_gateways.payment.refunded',
+      ])
+      expect(emit.mock.calls[2][1]).toEqual(emit.mock.calls[1][1])
+    })
+
+    it('still cancels an authorization with no captured or reserved funds', async () => {
+      const committed = makeRow('authorized')
+      const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
+
+      await harness.service.syncTransactionStatus('txn_1', { unifiedStatus: 'cancelled' }, scope)
+
+      expect(committed.unifiedStatus).toBe('cancelled')
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.cancelled')
+    })
+
     it('evaluates the transition against the locked row instead of the caller copy', async () => {
       const committed = makeRow('captured', '100.0000')
       const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
@@ -306,13 +437,13 @@ describe('payment gateway service — status writers evaluate the locked committ
       await harness.service.syncTransactionStatus('txn_1', {
         unifiedStatus: 'captured',
         providerStatus: 'succeeded',
-        providerData: { webhookMarker: true },
+        providerData: { eventId: 'evt_1' },
         webhookEvent: { eventType: 'payment.captured', idempotencyKey: 'evt_1', processed: true },
       }, scope)
 
       expect(emit).not.toHaveBeenCalled()
       expect(committed.unifiedStatus).toBe('captured')
-      expect(committed.gatewayMetadata).toEqual({ webhookMarker: true })
+      expect(committed.gatewayMetadata).toEqual({ eventId: 'evt_1' })
       expect(committed.webhookLog).toHaveLength(1)
       expect(harness.txFlush).toHaveBeenCalledTimes(1)
       expect(harness.integrationLogService.write).toHaveBeenCalledWith(
@@ -345,6 +476,75 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(emit.mock.calls[0][1]).toMatchObject({ previousStatus: 'failed' })
     })
 
+    it.each(['failed', 'cancelled', 'expired'] as const)('records a provider-confirmed capture after a %s payment', async (status) => {
+      const committed = makeRow(status)
+      const harness = buildHarness({ committed, callerCopy: makeRow(status) })
+      const update = {
+        unifiedStatus: 'captured' as const,
+        webhookEvent: { eventType: 'payment.captured', idempotencyKey: 'evt_late', processed: true },
+      }
+
+      await harness.service.syncTransactionStatus('txn_1', update, scope)
+      await harness.service.syncTransactionStatus('txn_1', update, scope)
+
+      expect(committed.unifiedStatus).toBe('captured')
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.captured')
+    })
+
+    it('never persists buyer PII or client_secret in syncTransactionStatus and scrubs legacy PII while preserving clientSession', async () => {
+      const committed = makeRow('pending')
+      committed.gatewayMetadata = {
+        paymentIntentId: 'pi_1',
+        clientSession: { type: 'embedded', rendererKey: 'stripe', payload: { clientSecret: 'pi_1_secret' } },
+        billing_details: { email: 'legacy@example.com' },
+        client_secret: 'pi_1_secret_legacy',
+      }
+      const harness = buildHarness({ committed, callerCopy: makeRow('pending') })
+
+      await harness.service.syncTransactionStatus('txn_1', {
+        unifiedStatus: 'captured',
+        providerStatus: 'payment_intent.succeeded',
+        providerData: {
+          id: 'pi_1',
+          object: 'payment_intent',
+          status: 'succeeded',
+          amount: 10000,
+          client_secret: 'pi_1_secret_webhook',
+          billing_details: { name: 'Buyer', email: 'buyer@example.com', phone: '+15550100' },
+          receipt_email: 'buyer@example.com',
+        },
+        webhookEvent: { eventType: 'payment_intent.succeeded', idempotencyKey: 'evt_safe', processed: true },
+      }, scope)
+
+      expect(committed.gatewayMetadata).toEqual({
+        paymentIntentId: 'pi_1',
+        clientSession: { type: 'embedded', rendererKey: 'stripe', payload: { clientSecret: 'pi_1_secret' } },
+        id: 'pi_1',
+        object: 'payment_intent',
+        status: 'succeeded',
+        amount: 10000,
+      })
+      expect(committed.gatewayMetadata).not.toHaveProperty('billing_details')
+      expect(committed.gatewayMetadata).not.toHaveProperty('receipt_email')
+      expect(committed.gatewayMetadata).not.toHaveProperty('client_secret')
+    })
+
+    it.each(['failed', 'cancelled', 'expired'] as const)('requires a processed webhook to record a refund from %s', async (status) => {
+      const committed = makeRow(status)
+      const harness = buildHarness({ committed, callerCopy: makeRow(status) })
+      const update = { unifiedStatus: 'refunded' as const }
+
+      await harness.service.syncTransactionStatus('txn_1', update, scope)
+      await harness.service.syncTransactionStatus('txn_1', {
+        ...update,
+        webhookEvent: { eventType: 'payment.refunded', idempotencyKey: 'evt_unprocessed', processed: false },
+      }, scope)
+
+      expect(committed.unifiedStatus).toBe(status)
+      expect(emit).not.toHaveBeenCalled()
+    })
+
     it.each([
       ['failed', 'error', 'payment_gateways.webhook_capture_not_applied'],
       ['cancelled', 'error', 'payment_gateways.webhook_capture_not_applied'],
@@ -374,6 +574,51 @@ describe('payment gateway service — status writers evaluate the locked committ
   })
 
   describe('manual completion', () => {
+    it.each(['before', 'after'])('settles a final partial capture when the webhook arrives %s the response', async (order) => {
+      const committed = makeRow('authorized')
+      const { adapter, service } = buildHarness({ committed, callerCopy: makeRow('authorized') })
+      const deliver = () => service.syncTransactionStatus(committed.id, {
+        unifiedStatus: 'captured',
+        providerData: { currency: 'usd', amountReceived: '60' },
+        webhookEvent: { eventType: 'succeeded', idempotencyKey: 'settled', processed: true },
+      }, scope)
+      adapter.capture.mockImplementation(async () => {
+        expect(committed.capturedAmount).toBe('60')
+        if (order === 'before') await deliver()
+        return {
+          status: 'captured', capturedAmount: 60, capturedAmountExact: '60',
+          providerData: { finalCapture: true, currencyCode: 'usd' },
+        }
+      })
+      const operation = () => service.capturePayment(committed.id, '60', scope, 'manual-60')
+      await operation()
+      if (order === 'after') await deliver()
+      await deliver()
+      adapter.getStatus.mockResolvedValue({
+        status: 'captured', amount: 100, amountReceived: 60, amountReceivedExact: '60', currencyCode: 'USD',
+      })
+      await service.getPaymentStatus(committed.id, scope)
+      await expect(operation()).resolves.toMatchObject({ status: 'captured', capturedAmountExact: '60' })
+      await expect(service.capturePayment(committed.id, '40', scope, 'manual-40')).rejects.toMatchObject({ status: 409 })
+      expect(committed).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '60' })
+      expect(adapter.capture).toHaveBeenCalledTimes(1)
+      expect(emit).toHaveBeenCalledTimes(1)
+    })
+
+    it('preserves the provider-confirmed total across a contradictory poll and reports the discrepancy', async () => {
+      const committed = makeRow('authorized')
+      const { adapter, service, integrationLogService } = buildHarness({ committed, callerCopy: makeRow('authorized') })
+      adapter.getStatus.mockResolvedValueOnce({ status: 'captured', amountReceivedExact: '60', currencyCode: 'USD' })
+        .mockResolvedValueOnce({ status: 'captured', amountReceivedExact: '100', currencyCode: 'USD' })
+      await service.getPaymentStatus(committed.id, scope)
+      await service.getPaymentStatus(committed.id, scope)
+      expect(committed.capturedAmount).toBe('60')
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(integrationLogService.write).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'payment_gateways.settlement_mismatch' }), scope,
+      )
+    })
+
     it('completes without a second captured event when a concurrent poll already captured the payment', async () => {
       const committed = makeRow('authorized')
       const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
@@ -390,33 +635,53 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(committed.capturedAmount).toBe('100')
       expect(findCallsWith((options) => (
         options?.lockMode === LockMode.PESSIMISTIC_WRITE && options?.refresh === true
-      ))).toHaveLength(1)
+      ))).toHaveLength(2)
     })
 
-    it('does not fail or announce anything when a concurrent writer moved the payment to an incompatible status', async () => {
+    it.each([
+      { status: 'captured' as const, currencyCode: 'USD' },
+      { status: 'partially_captured' as const, currencyCode: 'usd' },
+    ])('records the obligation and identical first/replay references for $status with $currencyCode', async (fixture) => {
       const committed = makeRow('authorized')
+      committed.currencyCode = fixture.currencyCode
       const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
       harness.adapter.capture.mockImplementation(async () => {
         committed.unifiedStatus = 'cancelled'
-        return { status: 'captured', capturedAmount: 100, providerData: { captureMarker: true } }
+        return { status: fixture.status, capturedAmount: 100, providerData: { captureMarker: true } }
       })
 
       const result = await harness.service.capturePayment('txn_1', undefined, scope, 'capture-after-cancel')
 
-      expect(result.status).toBe('captured')
+      expect(result.status).toBe(fixture.status)
+      expect(result.reconciliation).toEqual({ id: 'operation_1', requiredAtCompletion: true })
+      expect(await harness.service.capturePayment('txn_1', undefined, scope, 'capture-after-cancel')).toEqual(result)
       expect(emit).not.toHaveBeenCalled()
       expect(committed.unifiedStatus).toBe('cancelled')
       expect(committed.gatewayMetadata).toEqual({ captureResult: { captureMarker: true } })
       expect(committed.capturedAmount).toBe('100')
       expect(harness.adapter.capture).toHaveBeenCalledTimes(1)
       expect(Array.from(harness.operations.values())).toEqual([
-        expect.objectContaining({ operationId: 'capture-after-cancel', status: 'succeeded' }),
+        expect.objectContaining({ operationId: 'capture-after-cancel', status: 'succeeded', result: expect.objectContaining({
+          __settledTransactionStatus: 'cancelled',
+          __reconciliationRequired: true,
+          __paymentReconciliation: expect.objectContaining({ status: 'required', resolution: null }),
+        }) }),
       ])
+      expect(harness.integrationLogService.write).toHaveBeenCalledTimes(1)
       expect(harness.integrationLogService.write).toHaveBeenCalledWith(
         expect.objectContaining({
+          integrationId: `gateway_${PROVIDER_KEY}`,
+          scopeEntityType: 'payment_transaction',
+          scopeEntityId: 'txn_1',
           level: 'warn',
-          message: 'Payment status changed concurrently; provider result not applied',
-          payload: { action: 'capture', currentStatus: 'cancelled', resultStatus: 'captured' },
+          code: 'payment_gateways.manual_result_not_applied',
+          message: 'Provider payment operation completed. Reconciliation required.',
+          payload: {
+            operationId: 'capture-after-cancel',
+            action: 'capture',
+            currentStatus: 'cancelled',
+            resultStatus: fixture.status,
+          },
         }),
         scope,
       )
@@ -441,6 +706,33 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(harness.adapter.capture).toHaveBeenCalledTimes(1)
       expect(committed.unifiedStatus).toBe('cancelled')
       expect(emit).not.toHaveBeenCalled()
+      expect(harness.integrationLogService.write).toHaveBeenCalledTimes(1)
+      expect(mockReportError).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps an already advanced compatible refund out of reconciliation', async () => {
+      const committed = makeRow('captured', '100')
+      const harness = buildHarness({ committed, callerCopy: makeRow('captured', '100') })
+      harness.adapter.refund.mockImplementation(async () => {
+        committed.unifiedStatus = 'refunded'
+        return { status: 'partially_refunded', refundId: 'ref_1', refundedAmount: 25 }
+      })
+
+      const first = await harness.service.refundPayment('txn_1', 25, undefined, scope, 'partial-refund')
+      await expect(harness.service.refundPayment('txn_1', 25, undefined, scope, 'partial-refund')).resolves.toEqual(first)
+
+      expect(committed).toMatchObject({ unifiedStatus: 'refunded', gatewayRefundId: 'ref_1' })
+      expect(harness.adapter.refund).toHaveBeenCalledTimes(1)
+      expect(emit).not.toHaveBeenCalled()
+      expect(mockReportError).not.toHaveBeenCalled()
+      expect(Array.from(harness.operations.values())).toEqual([
+        expect.objectContaining({ result: { ...first, __settledTransactionStatus: 'refunded' } }),
+      ])
+      expect(harness.integrationLogService.write).toHaveBeenCalledTimes(1)
+      expect(harness.integrationLogService.write).toHaveBeenCalledWith(
+        expect.objectContaining({ level: 'info', message: 'Payment refunded' }),
+        scope,
+      )
     })
 
     it('still refuses to replay a capture once the payment moved on after it completed', async () => {
@@ -449,8 +741,20 @@ describe('payment gateway service — status writers evaluate the locked committ
       const harness = buildHarness({ committed, callerCopy })
       harness.adapter.capture.mockResolvedValue({ status: 'captured', capturedAmount: 100 })
 
-      await harness.service.capturePayment('txn_1', undefined, scope, 'capture-replay-moved-on')
+      const first = await harness.service.capturePayment('txn_1', undefined, scope, 'capture-replay-moved-on')
+      const replay = await harness.service.capturePayment('txn_1', undefined, scope, 'capture-replay-moved-on')
+      expect(replay).toEqual(first)
       expect(committed.unifiedStatus).toBe('captured')
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.captured')
+      expect(harness.integrationLogService.write).toHaveBeenCalledTimes(1)
+      expect(harness.integrationLogService.write).toHaveBeenCalledWith(
+        expect.objectContaining({ level: 'info', message: 'Payment captured' }),
+        scope,
+      )
+      expect(Array.from(harness.operations.values())).toEqual([
+        expect.objectContaining({ status: 'succeeded', result: first }),
+      ])
       committed.unifiedStatus = 'refunded'
       callerCopy.unifiedStatus = 'refunded'
 
@@ -477,10 +781,15 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(mockReportError).toHaveBeenCalledTimes(1)
       expect(committed.unifiedStatus).toBe('cancelled')
       expect(Array.from(harness.operations.values())).toEqual([
-        expect.objectContaining({ operationId: 'capture-telemetry-down', status: 'succeeded' }),
+        expect.objectContaining({
+          operationId: 'capture-telemetry-down',
+          status: 'succeeded',
+          result: expect.objectContaining({ __reconciliationRequired: true }),
+        }),
       ])
-      expect(harness.integrationLogService.write).toHaveBeenLastCalledWith(
-        expect.objectContaining({ message: 'Payment captured' }),
+      expect(harness.integrationLogService.write).toHaveBeenCalledTimes(1)
+      expect(harness.integrationLogService.write).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'payment_gateways.manual_result_not_applied' }),
         scope,
       )
     })

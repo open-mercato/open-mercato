@@ -478,16 +478,17 @@ describe('CrudForm asynchronous injection display transforms', () => {
     )
     const titleInput = rendered.container.querySelector('[data-crud-field-id="title"] input') as HTMLInputElement
     const noteInput = rendered.container.querySelector('[data-crud-field-id="note"] input') as HTMLInputElement
-    const markerInput = rendered.container.querySelector('[data-crud-field-id="marker"] input') as HTMLInputElement
-
     fireEvent.change(titleInput, { target: { value: 'old-active' } })
     await waitFor(() => expect(resolveOldChange).not.toBeNull())
     fireEvent.change(noteInput, { target: { value: 'old-queued' } })
 
     rendered.rerender(renderForm({ id: 'record-2', title: 'Second', note: '', marker: 'new marker' }))
+    const markerInput = rendered.container.querySelector('[data-crud-field-id="marker"] input') as HTMLInputElement
+
     await waitFor(() => expect(markerInput).toHaveValue('new marker'))
 
-    fireEvent.change(noteInput, { target: { value: 'fresh' } })
+    const freshNote = rendered.container.querySelector('[data-crud-field-id="note"] input') as HTMLInputElement
+    fireEvent.change(freshNote, { target: { value: 'fresh' } })
     await waitFor(() => expect(freshChangePayloads).toHaveLength(1))
     await waitFor(() => expect(markerInput).toHaveValue('fresh marker'))
 

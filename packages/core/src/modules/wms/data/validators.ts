@@ -1,9 +1,27 @@
 import { z } from 'zod'
+import { countDecimalPlaces, decimalStringSchema, parseDecimal, roundDecimal } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
+// Keep the published parsers usable independently of the persistence layer.
 const numericQuantity = z.coerce.number().finite()
 const positiveQuantity = numericQuantity.gt(0)
 const nonNegativeQuantity = numericQuantity.min(0)
+
+function parseQuantityInput(value: unknown, forStorage: boolean) {
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined
+  const decimal = parseDecimal(typeof value === 'string' ? value.trim() : value)
+  if (!decimal || decimal.abs().gte(1e12)) return undefined
+  const rounded = roundDecimal(decimal, 4)
+  if (rounded.abs().gte(1e12) || (rounded.eq(0) && !decimal.eq(0))) return undefined
+  const amount = forStorage ? rounded : decimal
+  const quantity = Number(amount.toFixed())
+  return amount.eq(quantity) ? quantity : undefined
+}
+const quantityInput = z.preprocess((value) => parseQuantityInput(value, false), z.number().finite())
+const exactQuantity = quantityInput.refine((value) => countDecimalPlaces(value) <= 4)
+export const inventoryImportQuantitySchema = quantityInput.refine((value) => value >= 0)
+export const inventoryQuantitySchema = exactQuantity.refine((value) => value >= 0)
+const serialNumber = z.string().trim().max(120).transform((value) => value || undefined).optional()
 
 const scopedSchema = z.object({
   organizationId: uuid(),
@@ -13,7 +31,7 @@ const scopedSchema = z.object({
 const warehouseLocationTypeSchema = z.enum(['zone', 'aisle', 'rack', 'bin', 'slot', 'dock', 'staging'])
 const inventoryStrategySchema = z.enum(['fifo', 'lifo', 'fefo'])
 const inventoryLotStatusSchema = z.enum(['available', 'hold', 'quarantine', 'expired'])
-const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual'])
+const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual', 'checkout'])
 const inventoryReservationStatusSchema = z.enum(['active', 'released', 'fulfilled'])
 const inventoryMovementTypeSchema = z.enum([
   'receipt',
@@ -208,8 +226,9 @@ export const inventoryBalanceListQuerySchema = z.object({
   locationId: uuid().optional(),
   catalogVariantId: uuid().optional(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   lowStock: inventoryLowStockFilterSchema.optional(),
+  hideEmpty: z.string().optional(),
   search: z.string().optional(),
 }).passthrough()
 
@@ -238,13 +257,14 @@ export const inventoryReservationListQuerySchema = z.object({
   search: z.string().optional(),
 }).passthrough()
 
+/** @deprecated For writes use inventoryReceiveWriteSchema. earliest-removal=0.14.0 */
 export const inventoryReceiveSchema = scopedSchema.extend({
   warehouseId: uuid(),
   locationId: uuid(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
   lotNumber: z.string().trim().max(120).optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   quantity: positiveQuantity,
   referenceType: inventoryMovementReferenceTypeSchema,
   referenceId: uuid(),
@@ -256,23 +276,38 @@ export const inventoryReceiveSchema = scopedSchema.extend({
   metadata: metadataSchema,
 })
 
+/** @deprecated For writes use inventoryReservationCreateWriteSchema. earliest-removal=0.14.0 */
 export const inventoryReservationCreateSchema = scopedSchema.extend({
   warehouseId: uuid(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   quantity: positiveQuantity,
   sourceType: inventoryReservationSourceTypeSchema,
   sourceId: uuid(),
+  priorReservationCount: z.coerce.number().int().min(0).optional(),
+  requiredQuantity: positiveQuantity.optional(),
   expiresAt: z.coerce.date().optional(),
   strategy: inventoryStrategySchema.optional(),
   metadata: metadataSchema,
 })
 
+/** @deprecated For writes use inventoryReservationReleaseWriteSchema. earliest-removal=0.14.0 */
 export const inventoryReservationReleaseSchema = scopedSchema.extend({
   reservationId: uuid(),
   reason: z.string().trim().min(1).max(120),
   reasonCode: z.string().trim().max(80).optional(),
+  /**
+   * Partial release: trims this quantity off the reservation in place instead of releasing
+   * it in full. Omit (or pass the full reservation quantity) to release it entirely, as before.
+   */
+  quantity: positiveQuantity.optional(),
+  /**
+   * Re-checks allocation state under the same pessimistic lock the release takes on the
+   * reservation row, and rejects instead of releasing stock a picker has already allocated
+   * since the caller last read the reservation.
+   */
+  rejectIfAllocated: z.boolean().optional(),
   metadata: metadataSchema,
 })
 
@@ -281,12 +316,13 @@ export const inventoryReservationAllocateSchema = scopedSchema.extend({
   metadata: metadataSchema,
 })
 
+/** @deprecated For writes use inventoryAdjustWriteSchema. earliest-removal=0.14.0 */
 export const inventoryAdjustSchema = scopedSchema.extend({
   warehouseId: uuid(),
   locationId: uuid(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   delta: numericQuantity.refine((value) => value !== 0, {
     message: 'Inventory delta must be non-zero.',
   }),
@@ -299,13 +335,14 @@ export const inventoryAdjustSchema = scopedSchema.extend({
   metadata: metadataSchema,
 })
 
+/** @deprecated For writes use inventoryMoveWriteSchema with requireDistinctLocations. earliest-removal=0.14.0 */
 export const inventoryMoveSchema = scopedSchema.extend({
   warehouseId: uuid(),
   fromLocationId: uuid(),
   toLocationId: uuid(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   quantity: positiveQuantity,
   type: inventoryMovementTypeSchema.optional(),
   reason: z.string().trim().min(1).max(500),
@@ -315,15 +352,18 @@ export const inventoryMoveSchema = scopedSchema.extend({
   performedBy: uuid(),
   performedAt: z.coerce.date().optional(),
   metadata: metadataSchema,
+  requireDistinctLocations: z.boolean().optional(),
 })
 
+/** @deprecated For writes use inventoryCycleCountWriteSchema. earliest-removal=0.14.0 */
 export const inventoryCycleCountSchema = scopedSchema.extend({
   warehouseId: uuid(),
   locationId: uuid(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   countedQuantity: nonNegativeQuantity,
+  expectedOnHand: decimalStringSchema.optional(),
   autoAdjust: z.boolean().default(true),
   reason: z.string().trim().min(1).max(500),
   referenceId: uuid(),
@@ -332,13 +372,49 @@ export const inventoryCycleCountSchema = scopedSchema.extend({
   metadata: metadataSchema,
 })
 
+// A legacy decimal must be rounded once, before the stock checks, movement
+// identity and both balance updates. Never round a nonzero count to zero.
+const storedQuantity = z.preprocess((value) => parseQuantityInput(value, true), z.number().finite())
+export const positiveStockWriteQuantity = storedQuantity.refine((value) => value > 0)
+const nonNegativeStockWriteQuantity = storedQuantity.refine((value) => value >= 0)
+
+export const inventoryReceiveWriteSchema = inventoryReceiveSchema.extend({ quantity: positiveStockWriteQuantity })
+export const inventoryReservationCreateWriteSchema = inventoryReservationCreateSchema.extend({
+  quantity: positiveStockWriteQuantity,
+  requiredQuantity: positiveStockWriteQuantity.optional(),
+})
+export const inventoryReservationReleaseWriteSchema = inventoryReservationReleaseSchema.extend({
+  quantity: positiveStockWriteQuantity.optional(),
+})
+export const inventoryAdjustWriteSchema = inventoryAdjustSchema.extend({
+  delta: storedQuantity.refine((value) => value !== 0),
+})
+export const inventoryCycleCountWriteSchema = inventoryCycleCountSchema.extend({
+  countedQuantity: nonNegativeStockWriteQuantity,
+})
+export const inventoryMoveWriteSchema = inventoryMoveSchema.extend({
+  quantity: positiveStockWriteQuantity,
+}).refine((value) => !value.requireDistinctLocations || value.fromLocationId.toLowerCase() !== value.toLocationId.toLowerCase(), {
+  path: ['toLocationId'],
+})
+
+export const inventoryMoveExactSchema = inventoryMoveSchema.extend({
+  quantity: exactQuantity.refine((value) => value > 0),
+}).refine((value) => value.fromLocationId.toLowerCase() !== value.toLocationId.toLowerCase(), {
+  path: ['toLocationId'],
+})
+export const inventoryAdjustExactSchema = inventoryAdjustSchema.extend({
+  delta: exactQuantity.refine((value) => value !== 0),
+})
+export const inventoryCycleCountExactSchema = inventoryCycleCountSchema.extend({ countedQuantity: inventoryQuantitySchema })
+
 export const inventoryMovementCreateSchema = scopedSchema.extend({
   warehouseId: uuid(),
   locationFromId: uuid().optional(),
   locationToId: uuid().optional(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   quantity: positiveQuantity,
   type: inventoryMovementTypeSchema,
   referenceType: inventoryMovementReferenceTypeSchema,
@@ -436,7 +512,7 @@ export const asnReceiveLineSchema = scopedSchema
      * delta alone — QC-fail still advances audit receivedQty.
      */
     targetReceivedQty: positiveQuantity.optional(),
-    /** Optional client-stable attempt id; extra stabilizer alongside absolute target. */
+    /** Client-stable ID for one batch. Use a new ID for each new batch. */
     idempotencyKey: uuid().optional(),
     targetStagingLocationId: uuid().optional(),
     lotId: uuid().optional(),
@@ -586,7 +662,7 @@ export const scanReceiveSchema = scopedSchema
      * prior+delta in scan resolve — that doubles stock/audit qty on retry.
      */
     targetReceivedQty: positiveQuantity.optional(),
-    /** Optional client-stable attempt id; extra stabilizer alongside absolute target. */
+    /** Client-stable ID for one batch. Use a new ID for each new batch. */
     idempotencyKey: uuid().optional(),
     qcStatus: z.enum(['passed', 'failed']),
     rejectionReason: z.string().trim().max(500).optional(),
@@ -668,7 +744,12 @@ export const inventoryImportApplyRowSchema = z.object({
   quantity: nonNegativeQuantity,
   delta: numericQuantity,
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
+})
+
+export const inventoryImportWriteRowSchema = inventoryImportApplyRowSchema.extend({
+  quantity: inventoryImportQuantitySchema,
+  delta: quantityInput,
 })
 
 export const inventoryImportApplySchema = scopedSchema.extend({
@@ -716,6 +797,7 @@ export const operationalDashboardResponseSchema = z.object({
   monthlyTrends: z.array(
     z.object({
       month: z.string(),
+      monthStart: z.string().optional(),
       receive: z.number(),
       allocate: z.number(),
     }),

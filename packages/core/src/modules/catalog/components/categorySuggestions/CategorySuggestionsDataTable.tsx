@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { extensionPoints } from '../../extension-points'
 import type { BulkAction } from '@open-mercato/ui/backend/DataTable'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import type { FilterValues } from '@open-mercato/ui/backend/FilterBar'
@@ -425,6 +426,7 @@ export default function CategorySuggestionsDataTable() {
       titleHeadingLevel={1}
       columns={columns}
       data={rows}
+      perspective={{ tableId: extensionPoints.hosts.categorySuggestionsTable.tableId }}
       bulkActions={bulkActions}
       emptyState={(
         <ListEmptyState

@@ -58,6 +58,9 @@ function matchesConfigQuery(config: ConfigRecord, query: Record<string, unknown>
     if (field === '$or') {
       return (value as Record<string, unknown>[]).some((part) => matchesConfigQuery(config, part))
     }
+    if (value && typeof value === 'object' && '$in' in value && Array.isArray((value as { $in?: unknown[] }).$in)) {
+      return (value as { $in: unknown[] }).$in.includes(config[field as keyof ConfigRecord])
+    }
     return value === undefined || config[field as keyof ConfigRecord] === value
   })
 }
@@ -226,12 +229,14 @@ describe('SudoChallengeService', () => {
     delete process.env.AUTH_JWT_SECRET
     delete process.env.AUTH_SECRET
     delete process.env.JWT_SECRET
-    mockedFindOneWithDecryption.mockResolvedValue({
-      id: 'user-1',
-      tenantId: 'tenant-1',
-      organizationId: 'org-1',
-      deletedAt: null,
-    } as never)
+    mockedFindOneWithDecryption.mockImplementation(async (em, entity, where, options) => (
+      entity === SudoChallengeConfig ? em.findOne(entity, where, options) : {
+        id: 'user-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        deletedAt: null,
+      } as never
+    ))
     registerSecuritySudoTargetEntries([
       {
         moduleId: 'security',

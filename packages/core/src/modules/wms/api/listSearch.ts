@@ -1,11 +1,13 @@
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { SortDir } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('wms')
 
 const SEARCH_PAGE_SIZE = 100
+const SEARCH_MAX_PAGES = 50
 
 async function queryMatchingIds(
   ctx: CrudCtx,
@@ -17,17 +19,36 @@ async function queryMatchingIds(
   if (!tenantId) return []
   try {
     const queryEngine = ctx.container.resolve('queryEngine') as QueryEngine
-    const result = await queryEngine.query<{ id?: string | null }>(entityId, {
+    const ids = new Set<string>()
+    for (let page = 1; page <= SEARCH_MAX_PAGES; page += 1) {
+      const result = await queryEngine.query<{ id?: string | null }>(entityId, {
+        tenantId,
+        organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
+        organizationIds: ctx.organizationIds ?? undefined,
+        filters,
+        fields: ['id'],
+        sort: [{ field: 'id', dir: SortDir.Asc }],
+        page: { page, pageSize: SEARCH_PAGE_SIZE },
+      })
+      const items = result.items ?? []
+      for (const row of items) {
+        if (typeof row?.id === 'string' && row.id) ids.add(row.id)
+      }
+      if (items.length < SEARCH_PAGE_SIZE) return Array.from(ids)
+    }
+    const overflow = await queryEngine.query<{ id?: string | null }>(entityId, {
       tenantId,
       organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
       organizationIds: ctx.organizationIds ?? undefined,
       filters,
       fields: ['id'],
-      page: { page: 1, pageSize: SEARCH_PAGE_SIZE },
+      sort: [{ field: 'id', dir: SortDir.Asc }],
+      page: { page: SEARCH_PAGE_SIZE * SEARCH_MAX_PAGES + 1, pageSize: 1 },
     })
-    return (result.items ?? [])
-      .map((row) => (typeof row?.id === 'string' ? row.id : null))
-      .filter((id): id is string => Boolean(id))
+    if ((overflow.items ?? []).length > 0) {
+      logger.warn('lookup truncated', { source, entityId, maxIds: SEARCH_PAGE_SIZE * SEARCH_MAX_PAGES })
+    }
+    return Array.from(ids)
   } catch (err) {
     logger.warn('lookup failed', { source, entityId, err })
     return []

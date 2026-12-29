@@ -4,7 +4,7 @@ import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
 type CurrencyListResponse = {
-  items?: Array<{ code?: unknown; decimalPlaces?: unknown }>
+  items?: Array<{ code?: unknown; decimalPlaces?: unknown; tenantId?: unknown; organizationId?: unknown }>
 }
 
 function normalizeCurrencyCode(code: string | null | undefined): string | null {
@@ -17,7 +17,7 @@ function normalizeCurrencyCode(code: string | null | undefined): string | null {
  * `null` when the module is absent, the caller cannot read currencies, or the
  * code is not configured.
  */
-export async function loadCurrencyDecimalPlaces(code: string | null | undefined): Promise<number | null> {
+export async function loadCurrencyDecimalPlaces(code: string | null | undefined, scope?: { tenantId: string; organizationId: string }): Promise<number | null> {
   const normalized = normalizeCurrencyCode(code)
   if (!normalized) return null
   try {
@@ -27,7 +27,9 @@ export async function loadCurrencyDecimalPlaces(code: string | null | undefined)
     )
     if (!call.ok) return null
     const items = call.result?.items
-    const decimalPlaces = (Array.isArray(items) ? items : []).find((item) => item.code === normalized)?.decimalPlaces
+    const row = (Array.isArray(items) ? items : []).find((item) => item.code === normalized)
+    if (scope && (row?.tenantId !== scope.tenantId || row.organizationId !== scope.organizationId)) return null
+    const decimalPlaces = row?.decimalPlaces
     return typeof decimalPlaces === 'number' && Number.isInteger(decimalPlaces) && decimalPlaces >= 0
       ? decimalPlaces
       : null

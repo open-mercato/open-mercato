@@ -11,6 +11,7 @@ import type { ModuleInjectionWidgetEntry } from '@open-mercato/shared/modules/re
 import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 import type { SalesDocumentExtensionContext } from '../../../../../components/documents/SalesDocumentExtensionSpot'
 
+let mockScopeVersion = 0
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 const mockRetry = jest.fn<Promise<boolean>, []>().mockResolvedValue(true)
 const mockSearchParams = new URLSearchParams()
@@ -27,7 +28,11 @@ const mockDocument = {
   contactEmail: 'recipient@example.test',
 }
 const mockReadApiResult = jest.fn()
-const mockRunMutation = jest.fn(async ({ operation }: { operation: () => Promise<unknown> }) => operation())
+const mockRunMutation = jest.fn(async ({ operation, onSuccess }: { operation: () => Promise<unknown>; onSuccess?: () => Promise<void> | void }) => {
+  const result = await operation()
+  await onSuccess?.()
+  return result
+})
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => mockSearchParams,
@@ -36,10 +41,11 @@ jest.mock('next/navigation', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockTranslate,
+  useOptionalT: () => mockTranslate,
   useLocale: () => 'en',
 }))
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeVersion: () => 0,
+  useOrganizationScopeVersion: () => mockScopeVersion,
 }))
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   useBackendChrome: () => ({ payload: mockChromePayload, isReady: true }),
@@ -48,6 +54,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn().mockResolvedValue({ ok: true, result: { items: [], granted: [] } }),
   apiCallOrThrow: jest.fn().mockResolvedValue({ result: {} }),
   readApiResultOrThrow: (...args: unknown[]) => mockReadApiResult(...args),
+  readScopedApiRequestHeaders: () => ({}),
   withScopedApiRequestHeaders: jest.fn(),
 }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -122,6 +129,7 @@ jest.mock('@open-mercato/core/modules/sales/components/documents/DocumentTotals'
 import SalesDocumentDetailPage from '../page'
 
 beforeEach(() => {
+  mockScopeVersion = 0
   jest.clearAllMocks()
   mockChromePayload.grantedFeatures = ['sales.quotes.manage']
   mockReadApiResult.mockImplementation(async (url: string) => (
@@ -187,6 +195,18 @@ describe.each(['order', 'quote'] as const)('sales %s detail page extension mount
       }),
       data: mockDocument,
     })
+  })
+
+  it('rechecks access before rendering the current document in a different organization', async () => {
+    const page = () => <SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind={kind} />
+    const view = render(page())
+    await view.findByTestId('document-header')
+    mockReadApiResult.mockResolvedValue({ items: [] })
+    mockScopeVersion++
+    view.rerender(page())
+    expect(view.queryByTestId('document-header')).toBeNull()
+    await view.findByTestId('not-found')
+    expect(view.queryByTestId('document-details')).toBeNull()
   })
 
   it('does not mount extension widgets for a missing document', async () => {

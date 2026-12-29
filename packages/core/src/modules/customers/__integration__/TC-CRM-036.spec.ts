@@ -19,7 +19,7 @@ async function createInteraction(
 // TODO(crm-activity-redesign): Re-author against the new ActivitiesCard +
 // ActivityHistorySection layout introduced in PR #1791. The previous flow exercised the
 // `InlineActivityComposer` (its "Add activity" header, Description textarea, and inline
-// "Save activity" button), which has been replaced by the `ActivitiesAddNewMenu` →
+// "Log call now" button), which has been replaced by the `ActivitiesAddNewMenu` →
 // `ScheduleActivityDialog` path. Filter chip behaviour and counts are now exercised by the
 // `ActivityTimelineFilters` and `ActivityHistorySection` Jest suites in
 // `packages/core/src/modules/customers/components/detail/__tests__/`.
@@ -83,7 +83,7 @@ test.describe.skip('TC-CRM-036: Company activity log tab history and planned sta
       )
       const inlineText = `QA inline activity ${Date.now()}`
       await page.getByRole('textbox', { name: 'Description' }).fill(inlineText)
-      await page.getByRole('button', { name: /save activity/i }).click()
+      await page.getByRole('button', { name: /Log call now/i }).click()
       const composerResponse = await composerRequestPromise
       expect(composerResponse.ok()).toBeTruthy()
       const composerPayload = await composerResponse.json().catch(() => null as { id?: string } | null)

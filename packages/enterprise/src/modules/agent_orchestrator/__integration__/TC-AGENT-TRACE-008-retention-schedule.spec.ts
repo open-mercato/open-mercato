@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -38,11 +38,6 @@ const repoRoot = path.resolve(currentDir, '..', '..', '..', '..', '..', '..')
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'dist', 'bin.js')
 const appDir = path.join(repoRoot, 'apps', 'mercato')
 const AGENT_ORCHESTRATOR_TRACE_CONTENT_RETENTION_QUEUE = 'agent-orchestrator-trace-content-retention'
-
-function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
 
 type ScheduleRow = {
   id: string

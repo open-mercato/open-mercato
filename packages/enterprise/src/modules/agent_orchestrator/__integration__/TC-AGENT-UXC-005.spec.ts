@@ -17,7 +17,7 @@ import { deleteAgentProcessesForOrganization, insertAgentProcessFixture } from '
  * TC-AGENT-UXC-005: Processes search narrows the server-paginated list.
  * Source: spec .ai/specs/enterprise/agent-orchestrator/2026-07-12-ux-consistency-pass.md
  * (Area 6: debounced search box over the route's existing `q` →
- * `subject_label $ilike`; facet counts share the filter).
+ * `subject_label` / `idempotency_key` / `subject_id` `$ilike`; facet counts share the filter).
  *
  * Seeds three processes with distinct subject labels; typing a label fragment
  * must narrow the table to the two matching rows AND the All-facet count badge
@@ -89,7 +89,7 @@ test.describe('TC-AGENT-UXC-005: processes search over q', () => {
       await expect(page.getByText(otherLabel)).toBeVisible({ timeout: 15_000 })
       await expect(page.getByText(matchLabelA)).toBeVisible()
 
-      const searchBox = page.getByPlaceholder(/subject reference/i)
+      const searchBox = page.getByPlaceholder(/idempotency key/i)
       await expect(searchBox).toBeVisible()
       await searchBox.fill('UXC005-MATCH')
 

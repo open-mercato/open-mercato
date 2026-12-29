@@ -33,6 +33,7 @@ const EXTERNAL_ROUTES: Record<string, string> = {
   'backend/instances': 'core workflows — a run instance. NOT /backend/workflows/instances: the module prefix is not in the route, and assuming it was is exactly the dead link this guard first caught.',
   'backend/instances/[id]': 'core workflows — one run instance',
   'backend/audit-logs': 'core audit_logs — the action log page; `?logId=` opens one entry (buildAuditEntryHref, identity spec §D)',
+  'backend/config/ai-assistant/agents': 'ai_assistant — per-agent model settings, linked from the agent model and price (AI_ASSISTANT_AGENT_SETTINGS_HREF)',
   'backend/integrations/[id]': 'core integrations — the integration detail page, where an organization configures the agent_orchestrator_otel_export tenant destination (OTEL_EXPORT_INTEGRATION_HREF)',
 }
 

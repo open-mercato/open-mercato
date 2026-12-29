@@ -12,7 +12,7 @@ The integrations expose provider capabilities and configuration; they do not cer
 | --- | --- | --- |
 | Provider selection | Brevo and Mailjet | Both publish European hosting information, DPA material, mature transactional APIs, attachment and Reply-To support, and non-sending account endpoints suitable for health checks. Their contracts and subprocessors can still involve international processing. |
 | Scope grouping | One spec and implementation PR, two independent packages | Maintainer exception: the user explicitly requested at least two connectors in one PR. Each package has an independent acceptance gate, release surface, and rollback path; neither provider may depend on the other. |
-| HTTP integration | Provider-local `fetch` clients with shared timeout utilities; no new SDK dependencies | Both APIs are small, stable HTTP surfaces. This avoids adding production dependencies while keeping provider code isolated. |
+| SDK integration | Official npm clients scoped to each connector | Keep authentication and request serialization inside the maintained SDK while retaining Hub validation and error mapping. |
 | Delivery status | Return `sent` when the provider accepts the request | The existing synchronous system-email contract reports provider acceptance, not eventual delivery. Webhook delivery receipts remain out of scope. |
 | Data-residency wording | “EU database hosting/GDPR-oriented,” never “EU-only” or “makes Open Mercato GDPR-compliant” | Compliance and international-transfer posture depend on operator contracts, subprocessors, and processing choices beyond connector code. |
 | Existing defaults | Resend remains the default when `SYSTEM_EMAIL_PROVIDER` is unset | Changing the default would break existing deployments. |
@@ -34,7 +34,7 @@ Each package owns:
 
 - integration metadata and encrypted credential schema;
 - an outbound-only email `ChannelAdapter`;
-- a provider-local HTTP client;
+- a provider-local SDK wrapper;
 - a non-sending account health check;
 - `SYSTEM_EMAIL_PROVIDER` env resolution and tenant preset seeding;
 - a provider-local, rerunnable `configure-from-env` CLI for existing tenants;
@@ -57,7 +57,19 @@ existing callers
 
 Both packages implement the existing `ChannelAdapter` contract and register through `adapter-registry-singleton`. `communication_channels` continues to select a tenant-wide channel by `SYSTEM_EMAIL_CHANNEL_ID`, otherwise by `SYSTEM_EMAIL_PROVIDER`, otherwise `resend`.
 
-Provider HTTP calls use `fetchWithTimeout`/`withTimeout` from shared infrastructure. Responses are narrowed with Zod or explicit runtime guards; errors expose a stable provider-prefixed internal code without returning secrets or full provider payloads.
+### Official npm clients
+
+Add each SDK as a production dependency of its own server-side workspace only, subject to dependency approval at implementation. Pin tested versions in the lockfile. No SDK types cross the Hub boundary. Construct clients from the resolved credentials per scope. Never share a mutable authenticated client across tenants.
+
+| Package | Client and send | Non-sending health check |
+| --- | --- | --- |
+| [@getbrevo/brevo 6.5.0](https://www.npmjs.com/package/@getbrevo/brevo/v/6.5.0) | `new BrevoClient({ apiKey, maxRetries: 0, timeoutInSeconds })` then `client.transactionalEmails.sendTransacEmail(payload)` | `client.account.getAccount()` |
+| [node-mailjet 6.0.11](https://www.npmjs.com/package/node-mailjet/v/6.0.11) | `Mailjet.apiConnect(apiKey, secretKey)` then `client.post('send', { version: 'v3.1' }).request(payload)` | `client.get('myprofile', { version: 'v3' }).request()` |
+
+Use the shared timeout budget in SDK-native units (Brevo seconds, Mailjet milliseconds). Disable automatic send retries and leave retry policy to the delivery worker. Narrow Brevo results and Mailjet response.body with Zod or runtime guards. Map SDK exceptions to stable provider-prefixed codes. Never serialize raw exceptions, request configuration, authorization headers or profile data. SDKs may parse health responses internally.
+
+On 2026-12-21 an isolated npm installation and offline smoke test verified both clients and all four method paths. Test real SDK serialization against mocked HTTP transports before release, including timeouts, exactly one request per attempt, sanitized failures and isolated credentials across two tenants. Live delivery remains unverified.
+
 
 The packages declare `baseEmailCapabilities` with file sharing and conversation history disabled, matching Resend and SES system-email adapters. Inbound normalization and webhook verification remain explicit outbound-only stubs.
 
@@ -121,6 +133,10 @@ Provider APIs used:
 | Brevo | `POST https://api.brevo.com/v3/smtp/email` | `GET https://api.brevo.com/v3/account` |
 | Mailjet | `POST https://api.mailjet.com/v3.1/send` | `GET https://api.mailjet.com/v3/REST/myprofile` |
 
+### Operator configuration
+
+Register connectors in modules.ts alongside channel_resend. The Integrations panel manages scoped credentials. Set SYSTEM_EMAIL_PROVIDER on the app and workers and restart them. For tenant sends remove or repoint any SYSTEM_EMAIL_CHANNEL_ID pin because it takes precedence over provider selection. Pre-tenant sends require environment credentials. Verify both routes after switching. Inbox Ops direct Resend calls are outside these connectors and covered by the [Enterprise migration](enterprise/2026-12-21-enterprise-scaleway-tem.md).
+
 Canonical env presets:
 
 | Variable | Required when selected | Purpose |
@@ -160,7 +176,7 @@ All user-facing metadata follows the existing provider-package pattern. No claim
 - HTTP timeout/network failure: return `BREVO_SEND_FAILED` or `MAILJET_SEND_FAILED` with a sanitized message; health checks return `request_failed`.
 - Provider non-2xx response: parse only documented/safe error text, cap its length, and do not echo request headers or bodies.
 - Brevo accepts but omits `messageId`: use a provider-prefixed local fallback id, matching current adapter behavior.
-- Mailjet returns HTTP 200 with message-level `Status: error`: treat the send as failed and surface the first documented Mailjet error message.
+- Mailjet returns HTTP 200 with message-level `Status: error`: treat the send as failed and map the first documented error to an allowlisted reason.
 - Mailjet returns multiple recipient results: use the first successful message id while preserving the existing one-call/multi-recipient semantics.
 - Mailjet receives more than 50 recipients: fail before the network call; callers must split the logical notification explicitly.
 - Mailjet estimated total email size exceeds 15 MB, including body, headers, base64 attachment expansion, and fixed transport headroom: fail before the network call rather than relying on a provider rejection.
@@ -181,7 +197,7 @@ Automated coverage ships with the provider packages:
 - generated registry checks prove both modules and their CLI commands are discoverable;
 - existing `sendEmail()` and Communications Hub suites remain green, proving Resend and SES compatibility.
 
-Executable integration coverage under `packages/channel-brevo/src/modules/channel_brevo/__integration__/` authenticates as an administrator, verifies both providers through the real integrations list/detail APIs, and renders both `/backend/integrations/<provider>` pages. Existing self-contained integration coverage for the shared integrations form verifies secret masking; provider health tests invoke the non-sending endpoint with mocked HTTP and assert the response body is not read; preset, registry, adapter, and Communications Hub `sendSystemEmail` tests cover configuration-to-send routing without live credentials. No provider-specific React component is introduced.
+Executable integration coverage under `packages/channel-brevo/src/modules/channel_brevo/__integration__/` authenticates as an administrator, verifies both providers through the real integrations list/detail APIs, and renders both `/backend/integrations/<provider>` pages. Existing self-contained integration coverage for the shared integrations form verifies secret masking; provider health tests invoke the non-sending endpoint with mocked HTTP and assert profile data never reaches logs, storage or returned details; preset, registry, adapter, and Communications Hub `sendSystemEmail` tests cover configuration-to-send routing without live credentials. No provider-specific React component is introduced.
 
 Distribution verification covers every static surface: all three Dockerfile workspace-manifest copy stages, `.github/workflows/package-previews.yml`, app and create-app workspace manifests/module lists, env examples, and generated CLI/module registries.
 
@@ -190,7 +206,7 @@ Distribution verification covers every static surface: all three Dockerfile work
 | Risk | Severity | Mitigation | Residual risk |
 | --- | --- | --- | --- |
 | Marketing copy is mistaken for legal certification | High | Use factual European database-hosting/DPA wording, cite the source and access date, and state operator responsibility and international-processing caveats. | Medium: provider terms can change after release. |
-| Secrets leak through Basic Auth or provider errors | High | Build auth headers locally, never log them, sanitize/cap error bodies, and test failures. | Low. |
+| Secrets leak through Basic Auth or provider errors | High | Delegate authentication to each SDK, never log request configuration, sanitize/cap error bodies, and test failures. | Low. |
 | Provider API response drift breaks parsing | Medium | Runtime-narrow responses and fail with stable provider-prefixed errors. | Low. |
 | Mailjet message-level failure is mistaken for HTTP success | Medium | Inspect each message status and errors even on 2xx responses. | Low. |
 | Existing deployments switch provider unexpectedly | High | Keep `resend` default and seed only the explicitly selected provider. | Low. |
@@ -214,7 +230,7 @@ Rollback removes the two packages and their app/template module entries after op
 - Generic SMTP connector: broadly compatible but cannot itself establish provider data location, DPA, or transfer posture; it also loses provider-specific health/error behavior.
 - Scaleway TEM first: strong European posture and Paris-only service, but current `v1alpha1` REST stability and 2 MB API message limit make it a better follow-up.
 - Add provider switches inside `shared`: rejected because it reintroduces the coupling removed by PR #4471.
-- Official SDK dependencies: rejected for these two narrow REST surfaces to avoid production dependency growth and simplify credential/error control.
+- Handwritten REST clients were considered. The selected npm clients centralize authentication and serialization. Review dependency updates independently for each connector.
 
 ## Phasing
 
@@ -232,9 +248,9 @@ Wire both packages into the three Docker build stages, package previews, monorep
 
 ## Implementation Plan
 
-1. Add `packages/channel-brevo` by mirroring the Resend provider package structure, with provider-specific credentials, HTTP client, adapter, health check, preset, metadata, ACL, DI/setup, capabilities, build config, and tests.
+1. Add `packages/channel-brevo` by mirroring the Resend provider package structure, with provider-specific credentials, Brevo SDK wrapper, adapter, health check, preset, metadata, ACL, DI/setup, capabilities, build config, and tests.
 2. Prove Brevo request/response and failure mapping with mocked HTTP tests, including Reply-To and base64 attachments.
-3. Add `packages/channel-mailjet` with the same package boundaries and provider-specific Basic Auth, Send API v3.1 response narrowing, health check, env preset, and tests.
+3. Add `packages/channel-mailjet` with the same package boundaries and node-mailjet SDK authentication, Send API v3.1 response narrowing, health check, env preset, and tests.
 4. Prove Mailjet HTTP-level and message-level failure handling, its 50-recipient and 15 MB total-message limits (including body and base64 expansion), MIME fallback, multiple recipients, Reply-To, and attachment mapping.
 5. Add provider-local `configure-from-env` commands, localized ACL metadata, and executable discovery/detail-page integration coverage.
 6. Add both workspace dependencies and module entries to all three Dockerfile package-manifest stages, package previews, the monorepo app, and the create-app template using the repository's template-sync workflow; update public email-provider documentation and env examples with the canonical `OM_INTEGRATION_*` variables.
@@ -266,3 +282,4 @@ Accessed 2026-10-09:
 - 2026-10-09: Initial specification for Brevo and Mailjet system transactional-email connectors, researched from current provider documentation and scoped to the existing Communications Hub architecture.
 - 2026-10-09: Added the maintainer-requested two-provider scope exception, independent acceptance gates, distribution and executable-test surfaces, Mailjet limits, non-PII health semantics, CLI/i18n requirements, and source citations after architectural review.
 - 2026-10-09: Corrected Mailjet preflight semantics to enforce its documented 15 MB total-message limit, including bodies and base64 expansion rather than decoded attachments alone.
+- 2026-12-21 — Adopt official Brevo and Mailjet npm clients and document server-side selection and credential scope.

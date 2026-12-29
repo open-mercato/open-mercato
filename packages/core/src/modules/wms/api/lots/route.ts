@@ -75,6 +75,7 @@ const crud = makeCrudRoute({
       const filters: Record<string, unknown> = {}
       if (query.catalogVariantId) filters.catalog_variant_id = { $eq: query.catalogVariantId }
       if (query.status) filters.status = { $eq: query.status }
+      else if (query.expiryWindow) filters.status = { $eq: 'available' }
       if (query.expiryWindow) {
         Object.assign(filters, buildExpiryWindowDateFilter(query.expiryWindow as ExpiryWindow))
       }
@@ -83,8 +84,7 @@ const crud = makeCrudRoute({
           $in: query.ids.split(',').map((value) => value.trim()).filter((value) => value.length > 0),
         }
       }
-      const requiresAvailableStock =
-        Boolean(query.warehouseId) || query.expiryWindow === 'pastDue'
+      const requiresAvailableStock = Boolean(query.warehouseId) || Boolean(query.expiryWindow)
       if (requiresAvailableStock) {
         const organizationId = ctx.selectedOrganizationId
         const tenantId = ctx.auth?.tenantId

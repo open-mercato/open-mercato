@@ -43,6 +43,20 @@ export default function ProductsPage() {
 }
 ```
 
+#### Dynamic document metadata
+
+A public frontend page module can export a Next.js-style `generateMetadata` to set the document title, description, or Open Graph tags from its data. The frontend catch-all calls it with `{ params, searchParams }` (the same `params` object the page component receives, and `searchParams` as a promise) plus the parent metadata, and merges the result over the route's static `title`/`titleKey`.
+
+```typescript
+// packages/my-module/src/modules/my_module/frontend/products/[id]/page.tsx
+export async function generateMetadata({ params }: { params: { id: string } }) {
+  const product = await loadPublicProduct(params.id)
+  return { title: product.name, description: product.summary }
+}
+```
+
+`generateMetadata` is **not** called for protected pages (`requireAuth`, `requireCustomerAuth`, `requireRoles`, `requireFeatures`, or `requireCustomerFeatures`): Next.js resolves metadata separately from the page render, where the auth gate runs, so a protected page keeps its static title and never leaks record data to unauthenticated visitors. Backend pages keep using their static page metadata title.
+
 ### Backend Pages
 
 Backend pages are located in `src/modules/<module>/backend/<path>.tsx` and are automatically mapped to `/backend/<path>`.

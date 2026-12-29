@@ -1,13 +1,22 @@
 /** @jest-environment node */
+import { after } from 'next/server'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const mockRequestPasswordReset = jest.fn()
+const mockFindUsersByEmail = jest.fn()
+const mockFindUserByEmailAndTenant = jest.fn()
 const mockLoggerError = jest.fn()
 const mockReportError = jest.fn()
 const mockSendStaffCredentialEmail = jest.fn()
 
-jest.mock('@open-mercato/telemetry', () => ({
-  reportError: (...args: unknown[]) => mockReportError(...args),
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -23,7 +32,11 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (name: string) => (name === 'authService' ? { requestPasswordReset: mockRequestPasswordReset } : null),
+    resolve: (name: string) => (name === 'authService' ? {
+      requestPasswordReset: mockRequestPasswordReset,
+      findUsersByEmail: mockFindUsersByEmail,
+      findUserByEmailAndTenant: mockFindUserByEmailAndTenant,
+    } : null),
   })),
 }))
 
@@ -39,6 +52,10 @@ jest.mock('@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail', () => 
 
 jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
   checkAuthRateLimit: jest.fn(async () => ({ error: null })),
+}))
+
+jest.mock('@open-mercato/core/modules/auth/lib/resetEmailBudget', () => ({
+  consumeStaffResetEmailBudget: jest.fn(async () => true),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/events', () => ({
@@ -67,46 +84,37 @@ describe('POST /api/auth/reset — no tenant encryption key (D45)', () => {
     process.env = originalEnv
   })
 
-  test('answers the generic 500 with no code when the account lookup has no key', async () => {
-    const cause = new EncryptionUnavailableError({ retryAfterSeconds: 30 })
-    mockRequestPasswordReset.mockRejectedValue(cause)
+  test.each([
+    { email: 'existing@example.com', error: new EncryptionUnavailableError({ retryAfterSeconds: 30 }), code: 'auth.encryption_unavailable' },
+    { email: 'existing@example.com', error: new Error('provider details including sensitive information'), code: 'auth.reset_failed' },
+    { email: 'unknown@example.com', error: null, code: null },
+  ])('keeps the generic response and reports deferred failures with safe diagnostics ($code)', async ({ email, error, code }) => {
+    if (error) {
+      mockFindUsersByEmail.mockResolvedValueOnce([{ id: 'user-1', email }])
+      mockRequestPasswordReset.mockRejectedValueOnce(error)
+    } else {
+      mockFindUsersByEmail.mockResolvedValueOnce([])
+    }
 
-    const response = await POST(resetRequest('existing@example.com'))
-
-    expect(response.status).toBe(500)
-    expect(response.headers.get('Retry-After')).toBeNull()
-    const body = await response.json()
-    expect(body).toEqual({ ok: false, error: 'An error occurred. Please try again.' })
-    expect(body).not.toHaveProperty('code')
-    expect(JSON.stringify(body)).not.toMatch(/ENCRYPTION_UNAVAILABLE/)
-    expect(mockSendStaffCredentialEmail).not.toHaveBeenCalled()
-  })
-
-  test('logs the cause and reports it with the encryption code', async () => {
-    const cause = new EncryptionUnavailableError({ retryAfterSeconds: 30 })
-    mockRequestPasswordReset.mockRejectedValue(cause)
-
-    await POST(resetRequest('existing@example.com'))
-
-    expect(mockLoggerError).toHaveBeenCalledWith('Unhandled auth route error', expect.objectContaining({ scope: 'auth.reset', err: cause }))
-    expect(mockReportError).toHaveBeenCalledWith(cause, expect.objectContaining({ module: 'auth', code: 'auth.encryption_unavailable' }))
-  })
-
-  test('an unknown account still gets the normal 200 (D43)', async () => {
-    mockRequestPasswordReset.mockResolvedValue(null)
-
-    const response = await POST(resetRequest('unknown@example.com'))
+    const response = await POST(resetRequest(email))
 
     expect(response.status).toBe(200)
+    expect(response.headers.get('Retry-After')).toBeNull()
     expect(await response.json()).toEqual({ ok: true })
-    expect(mockReportError).not.toHaveBeenCalled()
-  })
+    expect(mockRequestPasswordReset).not.toHaveBeenCalled()
 
-  test('any other failure keeps propagating', async () => {
-    const cause = new Error('connect ECONNREFUSED')
-    mockRequestPasswordReset.mockRejectedValue(cause)
+    const callback = jest.mocked(after).mock.calls[0]?.[0]
+    if (typeof callback !== 'function') throw new Error('Expected a reset callback')
+    await callback()
 
-    await expect(POST(resetRequest('existing@example.com'))).rejects.toBe(cause)
-    expect(mockReportError).not.toHaveBeenCalled()
+    if (error) expect(mockRequestPasswordReset).toHaveBeenCalledWith(email, undefined)
+    else expect(mockRequestPasswordReset).not.toHaveBeenCalled()
+    expect(mockSendStaffCredentialEmail).not.toHaveBeenCalled()
+    if (code) {
+      expect(mockLoggerError).toHaveBeenCalledWith('Password reset background work failed', { code })
+      expect(mockReportError).toHaveBeenCalledWith(new Error('Password reset background work failed'), { module: 'auth', code })
+    } else {
+      expect(mockReportError).not.toHaveBeenCalled()
+    }
   })
 })

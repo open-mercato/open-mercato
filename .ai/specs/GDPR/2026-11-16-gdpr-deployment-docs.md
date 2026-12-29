@@ -8,7 +8,7 @@
 ## TLDR
 
 - Ten pages under `apps/docs/docs/deployment/gdpr/` tell an operator what a deployment sends where, how to configure it safely, and how to handle requests, retention, restores, breaches, records of processing, impact assessments and tenant exit.
-- Every step that needs the Enterprise `privacy` module ([Enterprise spec](../enterprise/GDPR/2026-11-16-privacy-dsr-engine.md)) is labelled **Enterprise**. The **OSS** path is a manual procedure, which Art. 12 allows.
+- Every step that needs Enterprise Data Exit or the separate [Enterprise retention and purge capability](../enterprise/GDPR/2026-11-16-privacy-dsr-engine.md) is labelled **Enterprise**. The **OSS** path documents the controller’s manual procedure.
 - One docs test fails when a workspace package is neither in the sub-processor table nor on a no-outbound list.
 - A short pointer in `packages/create-app/README.md`. No application code.
 
@@ -41,15 +41,15 @@ Ten `.mdx` pages, in a "GDPR" category under "Deployment". Required content per 
   - tenant and organization isolation, roles, field encryption, action and access logs;
   - edit and delete screens, list exports, switchable providers;
   - tenant-owned `/privacy` and `/terms` (`.ai/specs/2026-08-18-tenant-legal-documents-and-consent-versioning.md`);
-  - Enterprise adds subject export, erasure, tenant-set retention and tenant purge.
+  - Installed Enterprise Data Exit provides tenant return and carries the subject export and erasure workflow. The separate Enterprise retention and purge spec carries tenant-set retention and tenant purge.
 - **What stays with the controller:** the privacy notice, lawful basis, retention periods, provider contracts (DPAs), records of processing, DPIAs, request handling, breach notification and backups.
 - **Known limits:**
   - No per-record technical restriction; Art. 18 is a procedure.
   - No automatic Art. 19 notification of recipients.
   - A restore brings erased data back until the erasures are re-applied.
   - Log, queue and other operational copies expire only by their retention windows.
-  - **The compliance target is an Enterprise deployment, with any core modules it enables.** The Enterprise `privacy` module runs the GDPR flows, and every core module ships the handler those flows call. An OSS-only deployment is not a compliance target: it has no request-running tooling, no action-log age bound, no durable sign-in log and no tenant legal documents or consent ledger.
-  - Modules you add yourself (app modules) or install from official modules take part once they ship a `privacy.ts`. Until then each run lists them under `notCovered`; erase their data by hand.
+  - **The program targets Enterprise deployments.** Its installed, enabled `data_exit` module runs subject requests through the owning module drivers. The commercial package gates the packaged workflow. OSS-only operators use their controller-owned procedures and ordinary module operations.
+  - Each enabled app or official module declares its data through `privacy.ts`. Data Exit shows coverage gaps under `notCovered` and blocks destructive apply when coverage is unknown. Resolve the gap with the module owner and record any controller-led actions separately.
   - Free-text mentions of a person in other people's records are not found automatically. Neither are copies held by external providers.
   - AI chat transcripts that quote a person's records are not found by that person's erasure. They end by the tenant's conversation retention period (Enterprise setting); unset keeps them.
 - **Cookie inventory.** All cookies are first-party, and strictly necessary or a preference the user set. No consent banner is needed ([ePrivacy Art. 5(3)](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:02002L0058-20091219), [WP194](https://ec.europa.eu/justice/article-29/documentation/opinion-recommendation/files/2012/wp194_en.pdf)). List purpose and lifetime for each:
@@ -118,13 +118,13 @@ Sources: [GDPR Art. 25, 32](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [EDP
 
 ### 4. `data-subject-requests`
 Sources: [GDPR Art. 12, 15–21](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [EDPB 01/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-012022-on-data-subject-rights-right-of-access_en), [CNIL sheet 13](https://www.cnil.fr/en/sheet-ndeg13-prepare-exercise-peoples-rights), [WP242](https://ec.europa.eu/newsroom/article29/items/611233), [C-487/21](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:62021CJ0487), [WP216](https://ec.europa.eu/justice/article-29/documentation/opinion-recommendation/files/2014/wp216_en.pdf).
-- **Intake.** Any channel counts, email included. A self-service portal is not required (EDPB 01/2022 §136; CNIL sheet 13). Portal users ask the tenant, and staff run the request. Free of charge (Art. 12(5)).
+- **Intake.** Any channel counts, email included. Staff can receive and process requests regardless of the intake channel (EDPB 01/2022 §136 and CNIL sheet 13). When the separate Enterprise portal intake is available, users can also submit requests from their account. Authorized staff review and run approved operations. Free of charge (Art. 12(5)).
 - **Identity.** Ask for more information only on reasonable doubt (Art. 12(6)). Prefer a reply from the account's known email address.
 - **Deadline.** One month. It may be extended by two months if the person is told within the first month, with reasons (Art. 12(3)).
-- **Find the person.** OSS: search plus the per-module table on `records-of-processing`. Enterprise: an export run with `--subject kind:id`, `--email` or `--phone`, which also lists related subjects to run separately.
+- **Find the person.** OSS: search plus the per-module table on `records-of-processing`. Enterprise once subject export ships: resolve verified identifiers in the [Data Exit subject workspace](../enterprise/GDPR/2026-11-25-data-exit-gdpr-subject-export.md), review matched and related records, and explicitly select the targets.
 - **Access and portability.**
   - **OSS:** list exports filtered to the person (CSV/JSON/XML/Markdown, `exportScope=full`), record pages and attachment downloads.
-  - **Enterprise:** `mercato privacy export … --out <dir>` or `/backend/privacy` produces `subject.json` plus files.
+  - **Enterprise once subject export ships:** use Settings → Data & compliance → GDPR subject export (`/backend/config/data-exit/subject`). Preview the selected subjects, queue the export and download the archive containing `subject.json` and the files. The [subject export spec](../enterprise/GDPR/2026-11-25-data-exit-gdpr-subject-export.md#-api-contracts) owns the `/api/data_exit` routes.
   - Art. 20 covers only data the person provided, under consent or contract (WP242). The copy must be faithful and intelligible (C-487/21).
   - **Cover letter.** Include the Art. 15(1)(a)–(h) and 15(2) information: purposes, categories, recipients, retention, rights, complaint, source, automated decisions, transfer safeguards. Take it from the records of processing and the privacy notice. Enterprise pre-fills categories and set retention.
   - Mention data still held in backups (EDPB 01/2022 §110).
@@ -134,10 +134,10 @@ Sources: [GDPR Art. 12, 15–21](https://eur-lex.europa.eu/eli/reg/2016/679/oj),
   - Then do the Art. 19 step.
 - **Erasure.**
   - Choose delete or anonymize. Anonymization must be irreversible; masking or hashing is not erasure (WP216).
-  - **Enterprise:**
-    1. Run `mercato privacy erase …` as a dry run and review the report.
-    2. Rerun with `--apply --out report.json`. The report is the register entry.
-    3. Read `retained` for what Art. 17(3) keeps: `legal_retention`, `open_case` (retry later) or `other_party`. Read `notCovered` for tables the run did not touch.
+  - **Enterprise once subject erasure ships:**
+    1. In the Data Exit subject workspace or with `mercato data_exit subject-erase`, resolve and verify the subject, select anonymize or strict hard delete, and review the preview.
+    2. Confirm and submit using the preview token. Complete any configured approval, then check the final status and download the restricted outcome report. Follow the [erasure CLI and API contract](../enterprise/GDPR/2026-12-08-data-exit-gdpr-subject-erasure.md#-api-contracts) for flags and route details.
+    3. Review blockers, retained fields, `notCovered` and any pending cleanup before responding. Follow the restore-register procedure below.
   - **OSS:** delete module by module, following the per-module table.
   - **Both editions:**
     - Search free text (notes, comments, message bodies, documents) for the person's name and address, and edit it by hand.
@@ -159,7 +159,7 @@ Sources: [GDPR Art. 12, 15–21](https://eur-lex.europa.eu/eli/reg/2016/679/oj),
   - Find them in the `sub-processors` rows in use, plus `integration_logs`, `webhook_deliveries` and provider dashboards.
   - Notify each one unless that is impossible or disproportionate, and record that assessment.
   - Name the recipients to the person if asked.
-- **DSR log.** Per request: received, identity check, deadline, actions, outcome, answered, Art. 19 notices. Keep identifiers only. Enterprise: each run writes an action-log entry, shown in the page's request log. OSS: a register the controller keeps.
+- **DSR log.** Per request: received, identity check, deadline, actions, outcome, answered, Art. 19 notices. Keep identifiers only. Keep a controller-owned intake register. Enterprise Data Exit records execution outcomes in the workbench. Link each outcome to its intake record and retain only the evidence needed for that request.
 
 ### 5. `retention`
 Sources: [GDPR Art. 5(1)(e), Recital 39](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [CNIL sheet 14](https://www.cnil.fr/en/sheet-ndeg14-define-data-retention-period), [CNIL retention periods](https://www.cnil.fr/fr/passer-laction/les-durees-de-conservation-des-donnees), [VAT Directive](https://eur-lex.europa.eu/eli/dir/2006/112/oj) Art. 247.
@@ -176,13 +176,13 @@ Sources: [GDPR Art. 5(1)(e), Recital 39](https://eur-lex.europa.eu/eli/reg/2016/
     - action log: kept until an Enterprise retention setting bounds it;
     - AI chat conversations: kept until the Enterprise setting `ai_assistant.retention.conversationDays` bounds them (90 days is a reasonable start); soft-deleted ones 30 d.
   - **Copies an erasure does not remove**, listed with their windows so the person can be told: every operational table above (at most 30 d unless stated), read notifications naming the person (90 d), moderation flags (365 d), AI chat transcripts (the tenant's period).
-- **Business records.** The controller chooses. Enterprise: per-class settings on `/backend/privacy`; unset means keep. OSS: manual deletion through the periodic review.
+- **Business records.** The controller chooses. Once Enterprise Privacy retention ships, use per-class settings on `/backend/privacy`, then preview or apply through `mercato privacy retention` or the matching `/api/privacy/retention` routes. Unset means keep. The installation superadmin can register the schedule using `--register-schedule` or the schedule API. OSS: manual deletion through the periodic review.
 - **Periodic review of inactive people** (Recital 39). Each period:
   1. Staff users by `last_login_at`: deactivate, then delete leavers.
   2. Portal users by `last_login_at`.
   3. CRM people with no open deal, order or claim and no interaction within the period.
   4. Delete or anonymize, keeping legally retained commercial records, and record the review.
-     - **Enterprise:** put the reviewed list in a file, one `kind:id` per line, run `mercato privacy erase --tenant <id> --subjects-file <file>` as a dry run, then again with `--apply --out report.json`. The batch report is the register entry for every person in it.
+     - **Enterprise:** put the reviewed list in a file, one `kind:id` per line, preview with `mercato data_exit subject-erase --tenant <id> --subjects-file <file> --mode <mode>` once batch erasure ships. Confirm the preview, apply under the configured approval policy, and put the outcome of each subject in the external register.
      - **OSS:** the people list's bulk delete removes people without deals; the rest one by one, following the per-module table.
 - **Legal retention.** Member States set invoice storage periods under VAT Directive Art. 247; other national periods vary. Record them in the records of processing.
 
@@ -190,13 +190,13 @@ Sources: [GDPR Art. 5(1)(e), Recital 39](https://eur-lex.europa.eu/eli/reg/2016/
 Sources: [GDPR Art. 17, 32(1)(c)](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [EDPB CEF 2025 erasure report](https://www.edpb.europa.eu/system/files/documents/2026-02/edpb_cef-report_2025_right-to-erasure_en.pdf) Issue 6, [EDPB 01/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-012022-on-data-subject-rights-right-of-access_en) §110.
 - **Backups:** encrypted, access-restricted, with a stated maximum retention. That maximum bounds how long erased data survives; put it in the records of processing.
 - **Erasure register:**
-  - Enterprise: the erase runs' `--out` reports and page downloads, stored outside the database with restricted access. Each holds the run date and the request: subject `kind:id`, plus the email or phone of a lookup-only subject, which a re-run needs.
-  - OSS: the DSR log entries of manual erasures.
-  - **Register retention.** A report holds the subject's id and the addresses used to find them. Keep it until every backup taken before that erasure has expired, then delete it.
+  - Keep a restricted, encrypted register outside the application database. Record the execution date, authorized tenant/organization scope, mode, verified subject references, and the run ID or manual outcome. Keep verified identifier-only replay input separately in that protected register when stable subject references are insufficient.
+  - Enterprise reports link to the register entry. Report downloads omit raw lookup input. Use the manual register for OSS removals.
+  - Retain replay input while a backup that predates the operation may still be restored, then remove it.
 - **After any restore or point-in-time recovery, before reopening:**
-  1. Re-run every erasure recorded after the backup's timestamp. Enterprise runs are idempotent; in OSS, repeat the manual deletions.
-  2. Run `mercato search reindex`.
-  3. Admit users.
+  1. In the isolated restore, replay every recorded erasure or anonymization after the backup timestamp under its original scope. Use the Data Exit workflow when available and repeat manual removals otherwise.
+  2. Verify completed cleanup and check that erased data is absent from search and other configured copies. Rebuild indexes as needed.
+  3. Reopen access after verification.
 
 ### 7. `breach-response`
 Sources: [GDPR Art. 33–34](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [EDPB 9/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-92022-on-personal-data-breach-notification-under-gdpr_en) §37, [EDPB 01/2021](https://www.edpb.europa.eu/documents/guideline/guidelines-012021-on-examples-regarding-personal-data-breach-notification_en).
@@ -250,11 +250,11 @@ Sources: [GDPR Art. 28(3)(g)](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [E
 - **Export.**
   - **A database dump is not a return.** Field encryption is on by default, so encrypted columns are ciphertext without the deployment's keys.
   - OSS: list exports per module (`exportScope=full`). Attachment files: copy the storage paths with segment `tenant_<id>` from the storage root or S3 bucket.
-  - Enterprise: `mercato privacy export-tenant --tenant <id> --out <dir>` writes decrypted rows per table, the files and a manifest of what was left out (hashes, tokens, credentials). Subject exports where per-person files are needed.
+  - Enterprise: use [Data Exit Kit](../enterprise/2026-11-25-data-exit-kit.md) once the GDPR return profile ships, with `mercato data_exit export --tenant <id> --mode plain --profile gdpr_return --out <dir>` for authorized decrypted return. Review the archive index and manifest, including omissions, files and external sources. Use subject export for per-person files when it is available.
   - Review the manifest, resolve incomplete export sources through their module or provider procedure, and record any deliberate exclusions with the controller. If the controller chose return, verify receipt through an encrypted channel before applying purge.
 - **Delete.**
   - Soft-delete the tenant. `directory/commands/tenants.ts:203-209` only sets `deleted_at`.
-  - Enterprise: `mercato privacy purge-tenant --tenant <id>` dry run, then `--apply --out`. It removes files, search entries and rows.
+  - Enterprise once the separately specified [tenant purge](../enterprise/GDPR/2026-11-16-privacy-dsr-engine.md#tenant-purge) ships: an installation superadmin with access to every organization dry runs `mercato privacy purge-tenant --tenant <id>` or the matching `/api/privacy/tenants/purge/preview`. After reviewing the scope and counts, apply with the issued token and typed confirmation using `--apply --plan-hash <token> --confirm <phrase> --out <report>` or the apply API. Verify the final file, search and row results.
   - OSS: no purge command. Use the operator's own database procedure, or Enterprise.
 - **Written confirmation** to the controller: date, scope, what external providers still hold, and when the last backup holding the tenant expires.
 
@@ -281,7 +281,7 @@ None.
 
 ## API Contracts
 
-None. The pages cite env vars and the Enterprise commands `mercato privacy export|erase|purge-tenant`, owned by other specs. A rename there updates the page in the same change.
+None. The pages link to the existing or planned `/api/data_exit` routes, Data Exit CLI and separate retention/purge commands from their owning specs. Update the operator example with the change that ships each command.
 
 ## Risks & Impact Review
 
@@ -301,10 +301,10 @@ None. The pages cite env vars and the Enterprise commands `mercato privacy expor
 3. Add the create-app README paragraph.
 
 ### Stage 2 — ships with the features described, manual procedure first
-1. `data-subject-requests` with the OSS manual procedures, restriction, objection and Art. 19. Enterprise steps arrive in the change that ships the `privacy` module; the do-not-contact step arrives with the 10-22 flag.
+1. `data-subject-requests` with the OSS manual procedures, restriction, objection and Art. 19. Publish Enterprise subject export and erasure steps with their Data Exit releases; the do-not-contact step arrives with the 10-22 flag.
 2. `retention`: existing windows now. New rows arrive in the change that ships each pruner phase.
-3. `backups-and-restore`: OSS register and re-apply now. Enterprise `--out` reports arrive with the module.
-4. `tenant-offboarding`: OSS export and manual deletion now. `export-tenant` and `purge-tenant` arrive with the module.
+3. `backups-and-restore`: OSS register and re-apply now. Publish how to link Enterprise run evidence when subject erasure ships.
+4. `tenant-offboarding`: Document shipped Data Exit tenant exports and manual deletion now. Add the separate Enterprise `purge-tenant` procedure when it ships.
 5. `data-subject-requests` consent-withdrawal and portal sign-in email steps arrive with the features they describe (WP9 withdrawal surface, WP12).
 
 ## Integration Coverage
@@ -327,6 +327,8 @@ No application API or UI path is added. Coverage is at the docs level:
 | Spec links only to the final GDPR set | Compliant | Other specs are named by path |
 
 ## Changelog
+
+- 2026-12-09 — Aligned operator examples with Enterprise Data Exit, phased unshipped actions, and documented the protected external replay register.
 
 - 2026-11-20 — Rewritten to minimal GDPR scope.
 - 2026-11-20 — Post-minimization review: consent withdrawal (Art. 7(3)), portal sign-in email correction, the Recital 67 limit on the restriction procedure, AI conversation retention, copies an erasure does not remove, batch erasure for the periodic review, erasure-register retention, decrypted tenant export.

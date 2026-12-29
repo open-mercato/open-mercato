@@ -29,8 +29,8 @@ import {
  * process env to the app server it spawns, so run it locally with
  * `OM_MCP_MUTATION_MODE=deny yarn test:integration:ephemeral`; CI does not set
  * this mode (see `.ai/qa/gated-integration-tests.md`). Under the default
- * (`direct`) the spec is skipped; the deny gate is also covered by the unit
- * suites `api/tools/execute/__tests__/route.test.ts` and
+ * production ephemeral mode (`approval`) the spec is skipped; the deny gate is
+ * also covered by the unit suites `api/tools/execute/__tests__/route.test.ts` and
  * `lib/__tests__/tool-executor.approval.test.ts`.
  */
 

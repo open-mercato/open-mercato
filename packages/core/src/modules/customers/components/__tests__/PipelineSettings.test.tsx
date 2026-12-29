@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import { QueryClient } from '@tanstack/react-query'
 import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
@@ -65,7 +66,12 @@ describe('PipelineSettings', () => {
   })
 
   it('routes a pipeline create through the guarded mutation runner', async () => {
-    renderWithProviders(<PipelineSettings />)
+    const queryClient = new QueryClient()
+    const active = ['customers', 'pipelines', 'scope:0']
+    const stages = ['customers', 'pipeline-stages', 'scope:0', 'all']
+    const otherScope = ['customers', 'pipelines', 'scope:1']
+    for (const key of [active, stages, otherScope]) queryClient.setQueryData(key, [])
+    renderWithProviders(<PipelineSettings />, { queryClient })
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add pipeline' }))
 
@@ -76,6 +82,9 @@ describe('PipelineSettings', () => {
 
     await waitFor(() => {
       expect(runMutationMock).toHaveBeenCalledTimes(1)
+      expect(queryClient.getQueryState(active)?.isInvalidated).toBe(true)
+      expect(queryClient.getQueryState(stages)?.isInvalidated).toBe(true)
+      expect(queryClient.getQueryState(otherScope)?.isInvalidated).toBe(false)
     })
     expect(runMutationMock).toHaveBeenCalledWith(
       expect.objectContaining({

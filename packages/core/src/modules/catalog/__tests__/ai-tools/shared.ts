@@ -10,6 +10,7 @@ export type FakeCtx = {
   organizationId: string | null
   allowedOrganizationIds?: string[]
   userId: string | null
+  principalApiKeyId?: string | null
   container: { resolve: jest.Mock }
   userFeatures: string[]
   isSuperAdmin: boolean
@@ -36,11 +37,28 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
     query: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   }
   const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
+  const defaultFeatures = [
+    'catalog.products.view',
+    'catalog.categories.view',
+    'catalog.settings.manage',
+  ]
+  const userFeatures = overrides.userFeatures ?? defaultFeatures
+  const isSuperAdmin = overrides.isSuperAdmin ?? false
+  const organizations = overrides.allowedOrganizationIds ?? null
+  const rbacService = {
+    loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin, organizations, features: userFeatures }),
+    loadOrganizationAcls: jest.fn(async (_userId: string, _tenantId: string, orgIds: readonly string[] | null) => {
+      const targets = orgIds ?? ['org-1']
+      return new Map(targets.map((orgId) => [orgId, { isSuperAdmin, organizations, features: userFeatures }]))
+    }),
+    getEffectiveFeatures: jest.fn().mockResolvedValue(userFeatures),
+  }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
       if (name === 'attachmentService') return attachmentService
       if (name === 'queryEngine') return queryEngine
+      if (name === 'rbacService') return rbacService
       throw new Error(`unexpected resolve: ${name}`)
     }),
   }
@@ -49,12 +67,8 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
     organizationId: 'org-1',
     userId: 'user-1',
     container: container as any,
-    userFeatures: [
-      'catalog.products.view',
-      'catalog.categories.view',
-      'catalog.settings.manage',
-    ],
-    isSuperAdmin: false,
+    userFeatures,
+    isSuperAdmin,
     em,
     attachmentService,
     queryEngine,
@@ -63,11 +77,11 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
 }
 
 export async function resolveFixtureAiToolScope(
-  ctx: Pick<FakeCtx, 'tenantId' | 'organizationId' | 'allowedOrganizationIds' | 'userId'>,
+  ctx: Pick<FakeCtx, 'tenantId' | 'organizationId' | 'allowedOrganizationIds' | 'userId' | 'principalApiKeyId'>,
 ): Promise<AiToolScope> {
   if (!ctx.tenantId) throw new Error('Tenant context is required for catalog AI tools')
   const tenantId = ctx.tenantId
-  const organizationIds = ctx.userId
+  const organizationIds = ctx.principalApiKeyId || ctx.userId
     ? ctx.allowedOrganizationIds ?? (ctx.organizationId ? [ctx.organizationId] : undefined)
     : []
   return {

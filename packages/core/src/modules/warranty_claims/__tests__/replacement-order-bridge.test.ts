@@ -700,7 +700,7 @@ describe('warranty_claims.claim.create_replacement_order', () => {
       product_id: null,
       product_variant_id: VARIANT_ID,
       name: null,
-      currency_code: 'CHF',
+      currency_code: 'EUR',
     })
 
     await createReplacementOrderCommand.execute(executeInput(), makeCtx())
@@ -720,7 +720,7 @@ describe('warranty_claims.claim.create_replacement_order', () => {
       'shippingAddressId',
       'channelId',
     ]) expect(input).not.toHaveProperty(key)
-    expect(lines[0]).toMatchObject({ productVariantId: VARIANT_ID, currencyCode: 'CHF' })
+    expect(lines[0]).toMatchObject({ productVariantId: VARIANT_ID, currencyCode: 'EUR' })
     expect(lines[0]).not.toHaveProperty('productId')
     expect(lines[0]).not.toHaveProperty('name')
   })
@@ -741,6 +741,26 @@ describe('warranty_claims.claim.create_replacement_order', () => {
     expect(claim.advanceReplacement).toBe(expected)
   })
 
+  it('compensates a stale disposition and requires a newly eligible line on retry', async () => {
+    const claim = seedClaim()
+    const line = seedLine()
+    seedSourceLine()
+    commandBusExecuteMock.mockImplementationOnce(async () => {
+      line.disposition = 'credit'
+      return { result: { orderId: CREATED_ORDER_ID } }
+    })
+    await expect(createReplacementOrderCommand.execute(executeInput(), makeCtx())).rejects.toMatchObject({ status: 409 })
+    expect(claim.replacementOrderId).toBeNull()
+    expect(commandBusExecuteMock.mock.calls.map(([id]) => id)).toEqual(['sales.orders.create', 'sales.orders.delete'])
+    commandBusExecuteMock.mockClear()
+    await expect(createReplacementOrderCommand.execute(executeInput(), makeCtx())).rejects.toMatchObject({ status: 400 })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    line.disposition = 'replace'
+    await createReplacementOrderCommand.execute(executeInput(), makeCtx())
+    await expect(createReplacementOrderCommand.execute(executeInput(), makeCtx())).rejects.toMatchObject({ status: 400 })
+    expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
+  })
+
   it('compensates a lost stamp race and returns the already-linked error', async () => {
     const claim = seedClaim()
     seedLine()
@@ -754,7 +774,7 @@ describe('warranty_claims.claim.create_replacement_order', () => {
     })
 
     await expect(createReplacementOrderCommand.execute(executeInput(), makeCtx()))
-      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.replacementAlreadyLinked' } })
+      .rejects.toMatchObject({ status: 409, body: { error: 'warranty_claims.errors.replacementAlreadyLinked' } })
     const deleteCall = commandBusExecuteMock.mock.calls.find(([commandId]) => commandId === 'sales.orders.delete')
     expect(deleteCall?.[1].input).toEqual({ id: CREATED_ORDER_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
     expect(deleteCall?.[1].ctx.request).toBeUndefined()

@@ -36,9 +36,9 @@ export function uniqueMarker(prefix: string): string {
 }
 
 /** Removes jobs these specs enqueued, whatever tenant they claimed. */
-export async function cleanupTestJobs(queue: Queue<Record<string, unknown>>, tenantIds: string[]): Promise<void> {
+export async function cleanupTestJobs(queue: Queue<Record<string, unknown>>, tenantIds: string[], jobTypes?: string[]): Promise<void> {
   for (const tenantId of tenantIds) {
-    await queue.removeQueuedJobsByScope?.({ tenantId }).catch(() => undefined)
+    await queue.removeQueuedJobsByScope?.({ tenantId, jobTypes }).catch(() => undefined)
   }
   await queue.close().catch(() => undefined)
 }
@@ -54,7 +54,7 @@ export type InspectorUserFixture = {
  * A tenant-scoped (non-superadmin) user holding `configs.queues_status.inspect_payloads`.
  * The role ACL is written by the superadmin because an admin cannot grant a feature it lacks.
  */
-export async function createInspectorUser(request: APIRequestContext, label: string): Promise<InspectorUserFixture> {
+export async function createInspectorUser(request: APIRequestContext, label: string, extraFeatures: string[] = []): Promise<InspectorUserFixture> {
   const superadminToken = await getAuthToken(request, 'superadmin')
   const adminToken = await getAuthToken(request, 'admin')
   const { tenantId, organizationId } = getTokenContext(adminToken)
@@ -67,7 +67,7 @@ export async function createInspectorUser(request: APIRequestContext, label: str
     roleId = await createRoleFixture(request, superadminToken, { name: `qs-inspector-${stamp}`, tenantId })
     await setRoleAclFeatures(request, superadminToken, {
       roleId,
-      features: ['configs.queues_status.view', 'configs.queues_status.inspect_payloads'],
+      features: ['configs.queues_status.view', 'configs.queues_status.inspect_payloads', ...extraFeatures],
     })
     userId = await createUserFixture(request, superadminToken, { email, password, organizationId, roles: [roleId] })
   } catch (error) {

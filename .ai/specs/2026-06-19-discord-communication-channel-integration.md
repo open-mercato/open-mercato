@@ -264,7 +264,7 @@ those conversations, notifications, and (optionally) an AI assistant inside Open
 | `editMessage` / `deleteMessage` | `PATCH/DELETE /channels/{id}/messages/{mid}` |
 | `resolveContact` | maps Discord user id + username/global_name to a `ContactHint` (no email/phone; sets `displayName`, `externalProfileUrl`, best-effort CRM match by handle) |
 | `fetchHistory` | optional backfill via `GET /channels/{id}/messages?before=` (cursor = message id); used by the explicit import-history endpoint, not for live delivery |
-| `validateCredentials` | live `GET /users/@me` with the bot token to confirm token + intents at connect time |
+| `validateCredentials` | authenticated `GET /oauth2/applications/@me`; require the returned application ID and verification key to match the supplied credentials |
 | OAuth methods (`buildOAuthAuthorizeUrl`, `exchangeOAuthCode`, `refreshCredentials`) | **omitted** — bot token is static; no per-user OAuth |
 | Push methods (`registerPush`, `applyPushNotification`) | **omitted** — the gateway worker is the live source, not Gmail-style Pub/Sub push |
 
@@ -384,7 +384,7 @@ call — run in a worker.
 | Stage | Where | What it does |
 |-------|-------|--------------|
 | Screen | `lib/interactions-handler.ts` → `screenInteractionRequest` | Rejects on the request alone (missing / malformed signature header, stale timestamp) before any database work. |
-| Verify + pin | `handleDiscordInteraction` | Ed25519 fan-out over the `application_id`-narrowed candidates; the match pins tenant and organization. |
+| Verify + pin | `handleDiscordInteraction` | Ed25519 fan-out over the `application_id`-narrowed candidates; exactly one verifying channel pins tenant and organization. Multiple verifying channels return 401 without acknowledgement or dispatch, regardless of row order. |
 | Answer | `api/interactions/route.ts` | PING → PONG. Dispatchable type → deferred ack **plus** the `dispatch` payload. Autocomplete → empty choice list (Discord rejects a deferred ack there). Anything else, or a payload with no follow-up token / channel / invoking user → an ephemeral "not handled" reply, never a promise the provider cannot keep. |
 | Hand off | route → `lib/interactions-queue.ts` | Enqueues on `channel_discord_interactions` **before** returning the ack; a queue that cannot accept the job downgrades the response to a visible error. |
 | Dispatch | `workers/discord-interactions.ts` | Synthesizes a Discord message object from the interaction, enqueues it on the hub's existing `communication-channels-inbound` queue, then replaces the placeholder over Discord's interaction-webhook endpoints. |
@@ -472,7 +472,7 @@ In **Profile → My communication channels → Connect channel → Connect Disco
 with the credential fields (`botToken`, `applicationId`, `publicKey`, `guildId`, `defaultChannelId`).
 The dialog is an embedded `CrudForm` that shows the same per-field hints as the integration
 credentials form and validates required fields and the public-key format client-side.
-`validateCredentials` calls `GET /users/@me` to confirm the token before persisting. The
+`validateCredentials` calls authenticated `GET /oauth2/applications/@me` to verify the token owns the supplied application ID and public key before persisting. The
 **Integrations → Discord** credentials form stores a separate, organization-wide credential that
 creates no channel; it backs the health probe, `register-slash-commands`, and any channel without
 its own credential (user guide § Integrations → Discord vs. Connect Discord).
@@ -606,6 +606,12 @@ The handler:
      before proceeding and reject custom `actionData`. The digest binds the stored content;
      the server-only write boundary supplies authenticity. The tenant bot's mutable email is
      not an authorization credential. Separate filings receive separate nonces.
+   - **Repeat delivery.** The subscriber skips inbound messages with a persisted auto-reply
+     or bot proposal, including soft-deleted outcomes. If deliveries overlap during drafting,
+     their compose transactions contend on a bounded advisory lock scoped to the tenant,
+     organization, and inbound message. Each transaction checks for an earlier outcome before
+     committing. A losing transaction rolls back before compose emits any events. Model work
+     runs outside the transaction. Explicit proposal filings keep independent origin keys.
 
 The two proposal commands are dispatchable because `channel_discord/message-types.ts` declares them
 as `defaultActions` of its message type: the messages module builds its allowlist of dispatchable
@@ -653,7 +659,7 @@ up in teardown, no reliance on seeded/demo data). Discord REST + Gateway are stu
 | TC-CHANNEL-DISCORD-001 | Connect channel via `POST /channels/connect/credentials` | `validateCredentials` (`GET /users/@me` stub) accepts a good token, rejects a bad one with field errors. |
 | TC-CHANNEL-DISCORD-002 | Outbound `test-send` | `convertOutbound` + `sendMessage` posts to `defaultChannelId`; `ExternalMessage` + `MessageChannelLink` persisted; `message.sent` emitted. |
 | TC-CHANNEL-DISCORD-003 | Inbound message via gateway worker | A stubbed `MESSAGE_CREATE` → `ingest_inbound` → `message.received`; dedup on replay; bot's own messages ignored. |
-| TC-CHANNEL-DISCORD-004 | Inbound reaction | Stubbed `MESSAGE_REACTION_ADD/REMOVE` → reaction processor; reaction visible on platform message. |
+| TC-CHANNEL-DISCORD-004 | Reaction routes | Add and remove a reaction on a scoped message whose seeded chat channel, link, and thread mapping all use the Discord provider. |
 | TC-CHANNEL-DISCORD-005 | Interactions endpoint security | `PING` with valid Ed25519 → `{ type: 1 }`; tampered signature → 401, no tenant-scoped work; non-interaction body → `eventType: 'other'` ack; a fully-formed slash command signed by an unknown key → 401, never a deferred ack. |
 | TC-CHANNEL-DISCORD-006 | Contact resolution | Unknown Discord sender creates an external contact; a stored-handle match links to an existing CRM person. |
 | TC-CHANNEL-DISCORD-007 | Health check | `channelDiscordHealthCheck` returns healthy for a valid token stub, unhealthy on `401`. |
@@ -721,6 +727,16 @@ and 007's guard cases need no fixture and run unconditionally.
 | **Scale (many guilds)** | Low | Single shard first release; document Discord sharding as the scale-out path. |
 
 ---
+
+## Migration & Backward Compatibility — credential ownership and routing (#9018)
+
+Connect-time validation uses Discord's authenticated [Get Current Bot Application Information](https://github.com/discord/discord-api-docs/blob/main/developers/topics/oauth2.mdx#get-current-bot-application-information) endpoint, through the existing timeout/retry transport. The returned application ID and 32-byte hexadecimal verification key must match the entered credentials; hexadecimal letter case is ignored. Missing, malformed or unavailable application metadata fails closed. No credential field, configuration structure, startup procedure, database schema, dependency, route URL, HTTP method or existing exported signature changes.
+
+`DiscordRestClient.getCurrentApplication` is an additive **optional** method, so existing implementations remain structurally compatible. A custom REST override must implement the authenticated lookup to validate credentials successfully; a missing method must never fall back to token-only validation. Existing `getCurrentUser` callers (including health/gateway checks) remain unchanged. The service behavior and ambiguous-interaction HTTP behavior intentionally narrow stable contracts. Retaining token-only validation or first-match routing through a bridge would preserve the vulnerability. Core-team maintainer `@pkarw` approved the Emergency Security Exception for steps 1–3 of `BACKWARD_COMPATIBILITY.md` on 2026-12-16. See the [emergency compatibility record](../../upgrade-notes/security-exceptions/2026-11-13-discord-credential-ownership.md).
+
+The interactions endpoint already specifies fail-closed verification against exactly one candidate. It now enforces that invariant for existing stored records too: multiple signature-valid channels receive `401 { error: 'ambiguous_signature' }`, with no selected tenant, no PONG/deferred acknowledgement and no queued work. Operators must audit affected connections and remove or deactivate duplicate active channels for the same application before routing resumes. A single valid channel retains the existing PING, command, component and modal responses. Reconnect mismatched credentials using the token, application ID and public key from the same Discord application. Existing unique valid connections need no migration; existing suspicious tuples are not silently rewritten or repaired.
+
+Regression evidence lives in `lib/__tests__/adapter.test.ts` (the real authenticated REST transport with fake HTTP responses, mismatch/malformed/unavailable denial and valid acceptance), `lib/__tests__/interactions-handler.test.ts` (cross-tenant and same-tenant user ambiguity in both orders) and `api/interactions/__tests__/route.test.ts` (real request/signature/loader/handler/queue boundary with mocked persistence and queue; ambiguous PING/command/component/modal rejection and authorized dispatch). These boundary tests are deterministic and require no live Discord credentials; they do not claim to exercise a running database or Discord service.
 
 ## Backward compatibility
 
@@ -1199,6 +1215,17 @@ rule 3), and no variant should be considered done without it.
 ---
 
 ## Changelog
+
+### 2026-12-14 — Deduplicate overlapping AI auto-reply deliveries (#8279)
+
+- Check for a winning outcome inside the compose transaction so overlapping deliveries
+  persist one reply or proposal per scoped inbound message.
+
+### 2026-11-13 — Bind credential validation and reject ambiguous interaction ownership (#9018)
+
+- Validate bot-token ownership of the application ID and verification key using authenticated application metadata; fail closed when ownership cannot be verified.
+- Enforce exactly one signature-valid channel before acknowledging or dispatching, including legacy duplicate records across tenants or users.
+- Add localized field errors and deterministic transport/HTTP boundary regressions covering rejected and authorized interactions. No schema, startup, configuration format, architecture or dependency change.
 
 ### 2026-10-29 — Bound public signed interaction bodies (#7241)
 

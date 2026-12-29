@@ -76,6 +76,12 @@ export function TagsInput({
   const suppressBlurCommitRef = React.useRef(false)
   const suppressSuggestionsOnFocusRef = React.useRef(Boolean(autoFocus && suppressInitialSuggestionsOnFocus && !disabled))
   const valueRef = React.useRef(value)
+  // Labels of the options this component has seen. Loaded suggestions are
+  // replaced on every query, so a picked option must keep its label here to
+  // survive the next load that no longer includes it. The cache is only
+  // consulted for the currently picked values — it never puts stale options
+  // back into the suggestion list.
+  const seenOptionsRef = React.useRef<Map<string, TagsInputOption>>(new Map())
 
   React.useEffect(() => {
     valueRef.current = value
@@ -103,7 +109,11 @@ export function TagsInput({
     selectedOptionList.forEach(register)
     value.forEach((val) => {
       if (map.has(val)) return
-      map.set(val, {
+      // The seen-options cache is only consulted to keep the label of a value
+      // that is currently picked, so options dropped by the latest async load
+      // disappear from the suggestions unless they are selected.
+      const cached = seenOptionsRef.current.get(val)
+      map.set(val, cached ?? {
         value: val,
         label: resolveLabel?.(val) ?? val,
         description: resolveDescription?.(val) ?? null,
@@ -127,6 +137,10 @@ export function TagsInput({
   }, [availableOptions, input])
 
   React.useEffect(() => {
+    staticOptions.forEach((option) => seenOptionsRef.current.set(option.value, option))
+  }, [staticOptions])
+
+  React.useEffect(() => {
     if (!loadSuggestions || !touched || disabled) return
     const query = input.trim()
     let cancelled = false
@@ -135,7 +149,10 @@ export function TagsInput({
       try {
         const items = await loadSuggestions(query)
         if (!cancelled) {
-          setAsyncOptions(normalizeOptions(items))
+          const options = normalizeOptions(items)
+          // Overwrite so a renamed option keeps its current label.
+          options.forEach((option) => seenOptionsRef.current.set(option.value, option))
+          setAsyncOptions(options)
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -236,9 +253,10 @@ export function TagsInput({
               disabled={disabled}
               onRemove={() => removeTag(tag)}
               removeAriaLabel={t('ui.inputs.tagsInput.removeTag', 'Remove {label}', { label })}
+              className="h-auto min-h-6 max-w-full py-0.5"
             >
-              <span className="flex flex-col items-start leading-tight">
-                <span className="whitespace-nowrap">{label}</span>
+              <span className="flex min-w-0 flex-col items-start leading-tight">
+                <span className="wrap-anywhere">{label}</span>
                 {description ? (
                   <span className="text-overline text-muted-foreground">{description}</span>
                 ) : null}

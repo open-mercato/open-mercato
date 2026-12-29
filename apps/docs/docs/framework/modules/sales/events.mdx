@@ -26,7 +26,7 @@ export default async function handler(payload, ctx) {
 |---|---|
 | `sales.order.created` | A new order was created |
 | `sales.order.updated` | An order was updated |
-| `sales.order.deleted` | An order was deleted |
+| `sales.order.deleted` | An order was deleted, or the undo of the create or quote conversion that made it removed it |
 | `sales.quote.created` | A new quote was created |
 | `sales.quote.updated` | A quote was updated |
 | `sales.quote.deleted` | A quote was deleted |

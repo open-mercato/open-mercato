@@ -83,7 +83,8 @@ export async function createEphemeralDatabaseGuard(databaseUrl: string, database
     throw new Error('[internal] Disposable database identity does not match its allocation.')
   }
   const { Client } = await import('pg')
-  const client = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 5000 })
+  const { getPgSessionConfig } = await import('@open-mercato/shared/lib/db/session')
+  const client = new Client({ connectionString: databaseUrl, ...getPgSessionConfig(), connectionTimeoutMillis: 5000 })
   const ownershipMarker = `open-mercato-ephemeral:${randomUUID()}`
   try {
     await client.connect()

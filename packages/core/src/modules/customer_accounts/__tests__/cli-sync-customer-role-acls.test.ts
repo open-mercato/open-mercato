@@ -23,7 +23,7 @@ const testModules: Module[] = [
 registerModules(testModules)
 registerCliModules(testModules)
 
-type RoleStub = { id: string; name: string; slug: string; tenantId: string; deletedAt: Date | null }
+type RoleStub = { id: string; name: string; slug: string; tenantId: string; deletedAt: Date | null; organizationId?: string; isSystem?: boolean }
 type RoleAclStub = { id: string; role: RoleStub; tenantId: string; featuresJson: string[] }
 
 let tenantsList: Array<{ id: string }> = []
@@ -54,8 +54,13 @@ const findOne = jest.fn(async (Entity: { name?: string }, where: Record<string, 
   return null
 })
 
-const find = jest.fn(async (Entity: { name?: string }) => {
+const find = jest.fn(async (Entity: { name?: string }, where?: { tenantId: string; isSystem: boolean; slug: { $like: string } }) => {
   if (Entity?.name === 'Tenant') return tenantsList
+  if (Entity?.name === 'CustomerRole' && where) {
+    return (rolesByTenant[where.tenantId] ?? []).filter((role) =>
+      role.isSystem === where.isSystem && role.deletedAt === null && role.slug.startsWith(where.slug.$like.slice(0, -1)),
+    )
+  }
   return []
 })
 
@@ -142,6 +147,27 @@ describe('customer_accounts CLI sync-customer-role-acls', () => {
     expect(logSpy).toHaveBeenCalledWith(
       '   • Buyer (buyer) gained: portal.tasks.view, portal.tasks.complete, portal.partners.view',
     )
+  })
+
+  it('adds module features to organization defaults and preserves their grants', async () => {
+    seedTenant('t-1', [
+      { slug: 'buyer', name: 'Buyer', features: ['operator.first'] },
+      { slug: 'buyer:org-2', name: 'Buyer', features: ['operator.second'] },
+      { slug: 'buyer:org-3', name: 'Unrelated', features: [] },
+    ])
+    seedTenant('t-2', [{ slug: 'buyer:org-4', name: 'Buyer', features: [] }])
+    Object.assign(rolesByTenant['t-1'][1], { isSystem: true, organizationId: 'org-2' })
+    Object.assign(rolesByTenant['t-1'][2], { isSystem: false, organizationId: 'org-3' })
+    Object.assign(rolesByTenant['t-2'][0], { isSystem: true, organizationId: 'org-4' })
+
+    await command().run(['--tenant', 't-1'])
+
+    expect(aclFor('t-1', 'buyer')?.featuresJson).toContain('operator.first')
+    expect(aclFor('t-1', 'buyer:org-2')?.featuresJson).toEqual([
+      'operator.second', 'portal.tasks.view', 'portal.tasks.complete', 'portal.partners.view',
+    ])
+    expect(aclFor('t-1', 'buyer:org-3')?.featuresJson).toEqual([])
+    expect(aclFor('t-2', 'buyer:org-4')?.featuresJson).toEqual([])
   })
 
   it('writes nothing when the role already holds every declared feature', async () => {

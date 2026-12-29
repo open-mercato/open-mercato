@@ -44,6 +44,9 @@ function matchesDateFilter(value: Date, filter: unknown): boolean {
     const candidates = (filter as { $in: Date[] }).$in
     return Array.isArray(candidates) && candidates.some((candidate) => candidate.getTime() === value.getTime())
   }
+  if (filter && typeof filter === 'object' && '$gte' in filter && '$lt' in filter) {
+    return filter.$gte instanceof Date && filter.$lt instanceof Date && value >= filter.$gte && value < filter.$lt
+  }
   return filter instanceof Date && value.getTime() === filter.getTime()
 }
 
@@ -78,6 +81,8 @@ export function createMockEntityManager(config: MockEntityManagerConfig = {}) {
           if (!matchesFilter(r.tenantId, filter.tenantId)) return false
           if (!matchesFilter(r.fromCurrencyCode, filter.fromCurrencyCode)) return false
           if (!matchesFilter(r.toCurrencyCode, filter.toCurrencyCode)) return false
+          if (filter.$or && !filter.$or.some((branch: { date: unknown; source?: unknown }) =>
+            matchesDateFilter(r.date, branch.date) && matchesFilter(r.source, branch.source))) return false
           if (!matchesDateFilter(r.date, filter.date)) return false
           if (!matchesFilter(r.source, filter.source)) return false
           if (!matchesFilter(r.type, filter.type)) return false
@@ -117,6 +122,10 @@ export function createMockEntityManager(config: MockEntityManagerConfig = {}) {
     flush: jest.fn(async () => {
       flushed.push(true)
     }),
+
+    isInTransaction: jest.fn(() => true),
+
+    execute: jest.fn(async () => []),
     
     transactional: jest.fn(async (callback: (em: any) => Promise<any>) => {
       if (config.shouldFailTransaction) {

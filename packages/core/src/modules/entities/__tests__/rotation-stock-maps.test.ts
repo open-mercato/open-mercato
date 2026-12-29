@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { MetadataStorage } from '@mikro-orm/core'
-import { isStaleSalesRotationField, rotationMapExclusion } from '../lib/rotation-stock-maps'
+import { isStaleSalesRotationField, resolveAccessLogOrganizationAggregate, rotationMapExclusion } from '../lib/rotation-stock-maps'
 import { defaultEncryptionMaps as salesEncryptionMaps } from '../../sales/encryption'
 import {
   SalesChannel,
@@ -11,6 +11,27 @@ import {
 } from '../../sales/data/entities'
 
 describe('rotation-stock-maps', () => {
+  it('only adds compatible stock columns proven by live organization maps within the same tenant', () => {
+    const auditRule = { tenantId: 'tenant', organizationId: 'organization', column: 'resource_id', hashColumn: null }
+    expect(resolveAccessLogOrganizationAggregate([
+      auditRule,
+      { ...auditRule, tenantId: 'another-tenant', column: 'fields_json' },
+      { ...auditRule, organizationId: 'second-organization', column: 'context_json' },
+      { ...auditRule, organizationId: 'third-organization', column: 'context_json', hashColumn: 'context_hash' },
+      { ...auditRule, column: 'fields_json' },
+      { ...auditRule, organizationId: null, column: 'fields_json' },
+      { ...auditRule, column: 'actor_user_id' },
+    ])).toEqual(new Map([['tenant', ['resource_id']], ['another-tenant', ['fields_json']]]))
+    expect(resolveAccessLogOrganizationAggregate([
+      auditRule,
+      { ...auditRule, tenantId: null, organizationId: null, hashColumn: 'resource_hash' },
+    ])).toEqual(new Map())
+    expect(resolveAccessLogOrganizationAggregate([
+      auditRule,
+      { ...auditRule, organizationId: null, column: 'actor_user_id', hashColumn: 'resource_id' },
+    ])).toEqual(new Map())
+  })
+
   describe('isStaleSalesRotationField', () => {
     it('flags legacy stale fields on sales:sales_order without hashField', () => {
       expect(isStaleSalesRotationField('sales:sales_order', { field: 'catalog_snapshot' })).toBe(true)

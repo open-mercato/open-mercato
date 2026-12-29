@@ -4,6 +4,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CheckoutLinkTemplate } from '../../../../data/entities'
 import { CHECKOUT_ENTITY_IDS } from '../../../../lib/constants'
 import { resolveCheckoutPublicCustomFields } from '../../../../lib/customFields'
+import { resolveTenantLegalEntityName } from '../../../../lib/optionalLegalServices'
 import { requireCheckoutScope, resolveLoadedCheckoutCustomFields } from '../../../../lib/utils'
 import { serializeTemplateRecord } from '../../../../commands/templates'
 import { handleCheckoutRouteError, requireAdminContext } from '../../../helpers'
@@ -16,7 +17,7 @@ export const metadata = {
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> | { id: string } }) {
   try {
-    const { auth, em } = await requireAdminContext(req)
+    const { auth, container, em } = await requireAdminContext(req)
     const scope = requireCheckoutScope({ auth })
     const resolvedParams = await params
     const template = await findOneWithDecryption(em, CheckoutLinkTemplate, {
@@ -45,11 +46,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       customValues: normalizedCustomValues,
       displayCustomFieldsOnPage: template.displayCustomFieldsOnPage,
     })
+    const legalEntity = await resolveTenantLegalEntityName(container, scope.tenantId)
     return NextResponse.json({
       ...serializeTemplateRecord(template),
       slug: `preview-${template.id.slice(0, 8)}`,
       customFields: normalizedCustomValues,
       publicCustomFields,
+      legalEntity,
       available: false,
       remainingUses: null,
       requiresPassword: false,

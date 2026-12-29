@@ -232,10 +232,11 @@ describe('customers todos adapter route', () => {
       { customValues: { due_at: null }, scalarUpdates: { scheduledAt: null } },
       { customValues: { dueAt: null }, scalarUpdates: { scheduledAt: null } },
     ])('maps only supplied metadata in $customValues', async ({ customValues, scalarUpdates }) => {
-      await updateTodo({ customFields: customValues })
+      const injectedFields = { reminderOffset: null }
+      await updateTodo({ customFields: customValues, injectedFields })
 
       expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.interactions.update', {
-        input: { id: TODO_ID, customValues, ...scalarUpdates },
+        input: { id: TODO_ID, injectedFields, customValues, ...scalarUpdates },
         ctx: mockContext.commandContext,
       })
     })
@@ -328,6 +329,7 @@ describe('customers todos adapter route', () => {
         body: JSON.stringify({
           entityId: ENTITY_ID,
           title: 'Create adapter task with due date',
+          injectedFields: { reminderOffset: 0 },
           todoCustom: {
             due_at: '2026-04-10T15:00:00.000Z',
             description: 'legacy due date check',
@@ -347,6 +349,7 @@ describe('customers todos adapter route', () => {
             priority: 3,
           }),
           body: 'legacy due date check',
+          injectedFields: { reminderOffset: 0 },
           scheduledAt: '2026-04-10T15:00:00.000Z',
           priority: 3,
         }),

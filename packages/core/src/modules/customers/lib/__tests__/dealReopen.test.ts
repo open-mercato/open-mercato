@@ -1,6 +1,12 @@
 import { isDealClosedForReopen } from '../dealReopen'
 
 describe('isDealClosedForReopen', () => {
+  it('uses a tenant-configured terminal alias for reopen eligibility', () => {
+    const vocabulary = { won: ['signed'], lost: ['declined'], closed: ['archived'] }
+    expect(isDealClosedForReopen({ status: 'signed', closureOutcome: null }, vocabulary)).toBe(true)
+    expect(isDealClosedForReopen({ status: 'open', closureOutcome: null }, vocabulary)).toBe(false)
+  })
+
   it.each(['win', ' Won ', 'lost', 'loose', 'Closed'])('accepts terminal status %s', (status) => {
     expect(isDealClosedForReopen({ status, closureOutcome: null })).toBe(true)
   })

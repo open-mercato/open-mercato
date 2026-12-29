@@ -87,13 +87,27 @@ async function prepareCreateCommandInput(
     ? input.tenantId
     : auth.tenantId
   const targetTenantId = await enforceTenantSelection(ctx, requestedTenant)
+  if (!targetTenantId) {
+    const message = translate('api_keys.errors.tenantMustMatchCreator')
+    throw json({ error: message, fieldErrors: { tenantId: message } }, { status: 400 })
+  }
   const em = ctx.container.resolve('em') as EntityManager
+  const normalizedTargetTenantId = targetTenantId.toLowerCase()
+  const creator = await findOneWithDecryption(
+    em,
+    User,
+    { id: auth.sub, tenantId: normalizedTargetTenantId, deletedAt: null },
+    { fields: ['tenantId', 'organizationId'] },
+    { tenantId: normalizedTargetTenantId, organizationId: null },
+  )
+  if (!creator || creator.tenantId?.toLowerCase() !== normalizedTargetTenantId) {
+    const message = translate('api_keys.errors.tenantMustMatchCreator')
+    throw json({ error: message, fieldErrors: { tenantId: message } }, { status: 400 })
+  }
   const roleTokens = input.roles.filter((value) => value.trim().length > 0)
   const roleEntities: Role[] = []
   for (const token of roleTokens) {
     const value = token.trim()
-    const effectiveTenantId = targetTenantId ?? auth.tenantId
-    const normalizedEffectiveTenantId = effectiveTenantId.toLowerCase()
     let role: Role | null = null
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
       role = await em.findOne(Role, { id: value, deletedAt: null })
@@ -102,18 +116,18 @@ async function prepareCreateCommandInput(
       const candidates = await em.find(Role, {
         name: value,
         deletedAt: null,
-        $or: [{ tenantId: effectiveTenantId }, { tenantId: null }],
+        $or: [{ tenantId: normalizedTargetTenantId }, { tenantId: null }],
       } as FilterQuery<Role>, { limit: 5 })
       role = candidates.find((candidate) => (
         candidate.tenantId !== null
-        && String(candidate.tenantId).toLowerCase() === normalizedEffectiveTenantId
+        && String(candidate.tenantId).toLowerCase() === normalizedTargetTenantId
       )) ?? candidates.find((candidate) => candidate.tenantId === null) ?? null
     }
     if (!role) {
       throw json({ error: translate('api_keys.errors.roleNotFound', `Role ${value} not found`, { identifier: value }) }, { status: 400 })
     }
     const roleTenantId = role.tenantId ? String(role.tenantId).toLowerCase() : null
-    if (roleTenantId && roleTenantId !== normalizedEffectiveTenantId) {
+    if (roleTenantId && roleTenantId !== normalizedTargetTenantId) {
       throw json({ error: translate('api_keys.errors.roleWrongTenant', `Role ${role.name} belongs to another tenant`, { role: role.name ?? value }) }, { status: 400 })
     }
     roleEntities.push(role)
@@ -122,7 +136,7 @@ async function prepareCreateCommandInput(
     em,
     rbacService: ctx.container.resolve('rbacService') as RbacService,
     actorUserId: auth.sub,
-    tenantId: targetTenantId,
+    tenantId: normalizedTargetTenantId,
     organizationId: auth.orgId ?? null,
     roles: roleEntities,
   })
@@ -139,24 +153,15 @@ async function prepareCreateCommandInput(
   })) {
     throw json({ error: translate('api_keys.errors.organizationOutOfScope', 'Organization out of scope') }, { status: 403 })
   }
-  if (organizationId) {
-    const creator = await findOneWithDecryption(
-      em,
-      User,
-      { id: auth.sub, tenantId: targetTenantId, deletedAt: null },
-      { fields: ['organizationId'] },
-      { tenantId: targetTenantId, organizationId: null },
-    )
-    if (creator?.organizationId?.toLowerCase() !== organizationId.toLowerCase()) {
-      const message = translate('api_keys.errors.organizationMustMatchCreator')
-      throw json({ error: message, fieldErrors: { organizationId: message } }, { status: 400 })
-    }
+  if (organizationId && creator.organizationId?.toLowerCase() !== organizationId.toLowerCase()) {
+    const message = translate('api_keys.errors.organizationMustMatchCreator')
+    throw json({ error: message, fieldErrors: { organizationId: message } }, { status: 400 })
   }
 
   return {
     name: input.name,
     description: input.description ?? null,
-    tenantId: targetTenantId,
+    tenantId: normalizedTargetTenantId,
     organizationId,
     roleIds: roleEntities.map((role) => String(role.id)),
     expiresAt: input.expiresAt ?? null,

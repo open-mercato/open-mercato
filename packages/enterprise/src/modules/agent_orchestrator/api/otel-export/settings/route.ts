@@ -4,7 +4,9 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OTEL_EXPORT_CONTENT_MODES, OTEL_EXPORT_DESTINATIONS, otelExportSettingsSchema } from '../../../data/validators'
 import {
@@ -24,7 +26,7 @@ import {
   OTEL_EXPORT_CONTENT_WRITE_FEATURES,
   OTEL_EXPORT_WRITE_FEATURES,
   UPDATE_OTEL_EXPORT_SETTINGS_COMMAND_ID,
-  hasOtelExportFeatures,
+  hasOtelExportTenantWideFeatures,
   resolveOtelExportContentError,
   resolveOtelExportDestinationSettingError,
   type UpdateOtelExportSettingsCommandInput,
@@ -40,8 +42,11 @@ import { agentOrchestratorTag } from '../../openapi'
  * configured, never the endpoint URL, the headers or the template itself.
  * The caller organization's export integration is reduced to whether it is
  * configured and enabled.
- * Writing needs `agents.manage` (plus `trace.view_content` to ask for content
- * export) and goes through an undoable command whose `updatedAt` is the
+ * `canWrite` tells the page whether to offer the form and `canWriteContent`
+ * whether it may offer content export. Writing needs
+ * `agents.manage` (plus `trace.view_content` to ask for content export) in every
+ * organization of the tenant, because the export carries every organization's
+ * traces; an admin limited to some organizations gets 403. It goes through an undoable command whose `updatedAt` is the
  * optimistic-lock version of the tenant's config row.
  */
 
@@ -64,9 +69,13 @@ function deploymentView() {
   }
 }
 
-async function readHealth(container: AwilixContainer, tenantId: string | null): Promise<OtelExportHealth> {
-  if (!tenantId) return { ...EMPTY_OTEL_EXPORT_HEALTH }
-  return readOtelExportHealth(container, tenantId)
+async function readHealth(
+  container: AwilixContainer,
+  tenantId: string | null,
+  organizationId: string | null,
+): Promise<OtelExportHealth> {
+  if (!tenantId || !organizationId) return { ...EMPTY_OTEL_EXPORT_HEALTH }
+  return readOtelExportHealth(container, { tenantId, organizationId })
 }
 
 async function readIntegration(
@@ -83,11 +92,24 @@ export async function GET(req: Request) {
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
   const tenantId = auth.tenantId ?? null
   const { settings, source, updatedAt } = await readOtelExportSettings(container, tenantId)
-  const health = await readHealth(container, tenantId)
-  const integration = await readIntegration(container, tenantId, auth.orgId ?? null)
-  return NextResponse.json({ settings, source, updatedAt, deployment: deploymentView(), health, integration })
+  const health = await readHealth(container, tenantId, organizationId)
+  const integration = await readIntegration(container, tenantId, organizationId)
+  const canWrite = await hasOtelExportTenantWideFeatures(container, auth, tenantId, OTEL_EXPORT_WRITE_FEATURES)
+  const canWriteContent =
+    canWrite && (await hasOtelExportTenantWideFeatures(container, auth, tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES))
+  return NextResponse.json({
+    settings,
+    source,
+    updatedAt,
+    deployment: deploymentView(),
+    health,
+    integration,
+    canWrite,
+    canWriteContent,
+  })
 }
 
 export async function PUT(req: Request) {
@@ -101,8 +123,8 @@ export async function PUT(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
-  if (!(await hasOtelExportFeatures(container, auth, scope, OTEL_EXPORT_WRITE_FEATURES))) {
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!(await hasOtelExportTenantWideFeatures(container, auth, auth.tenantId, OTEL_EXPORT_WRITE_FEATURES))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -122,7 +144,7 @@ export async function PUT(req: Request) {
   }
 
   if (parsed.data.content === 'full') {
-    if (!(await hasOtelExportFeatures(container, auth, scope, OTEL_EXPORT_CONTENT_WRITE_FEATURES))) {
+    if (!(await hasOtelExportTenantWideFeatures(container, auth, auth.tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES))) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const contentError = resolveOtelExportContentError(parsed.data, resolveOtelExportDeployment())
@@ -135,10 +157,10 @@ export async function PUT(req: Request) {
   const commandBus = container.resolve('commandBus') as CommandBus
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth,
+    auth: { ...auth, orgId: organizationId },
     organizationScope: null,
-    selectedOrganizationId: auth.orgId ?? null,
-    organizationIds: auth.orgId ? [auth.orgId] : null,
+    selectedOrganizationId: organizationId,
+    organizationIds: organizationId ? [organizationId] : null,
     request: req,
   }
 
@@ -150,11 +172,15 @@ export async function PUT(req: Request) {
       input: { tenantId: auth.tenantId, settings: parsed.data },
       ctx: commandCtx,
     })
-    const health = await readHealth(container, auth.tenantId)
-    const integration = await readIntegration(container, auth.tenantId, auth.orgId ?? null)
+    const health = await readHealth(container, auth.tenantId, organizationId)
+    const integration = await readIntegration(container, auth.tenantId, organizationId)
     return NextResponse.json({ ...result, deployment: deploymentView(), health, integration })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
     throw err
   }
 }
@@ -190,6 +216,8 @@ const settingsResponseSchema = z.object({
     configured: z.boolean(),
     enabled: z.boolean(),
   }),
+  canWrite: z.boolean().optional(),
+  canWriteContent: z.boolean().optional(),
 })
 
 const conflictSchema = z.object({
@@ -216,14 +244,14 @@ export const openApi: OpenApiRouteDoc = {
     PUT: {
       summary: 'Save the tenant OTel export settings',
       description:
-        'Writes the tenant-scoped settings through the undoable agent_orchestrator.otelExportSettings.update command. Send the x-om-ext-optimistic-lock-expected-updated-at header with the updatedAt from GET to reject a stale save with 409. Requires agent_orchestrator.agents.manage; content "full" also requires agent_orchestrator.trace.view_content and is refused with 422 content_export_not_allowed while the deployment denies content export (OM_AGENT_OTEL_EXPORT_CONTENT is not allow); destination "integration" is refused with 422 tenant_endpoints_not_allowed while the deployment denies tenant endpoints (OM_AGENT_OTEL_EXPORT_TENANT_ENDPOINTS is not allow).',
+        'Writes the tenant-scoped settings through the undoable agent_orchestrator.otelExportSettings.update command. Send the x-om-ext-optimistic-lock-expected-updated-at header with the updatedAt from GET to reject a stale save with 409. Requires agent_orchestrator.agents.manage in every organization of the tenant (or super admin); content "full" also requires agent_orchestrator.trace.view_content tenant-wide and is refused with 422 content_export_not_allowed while the deployment denies content export (OM_AGENT_OTEL_EXPORT_CONTENT is not allow); destination "integration" is refused with 422 tenant_endpoints_not_allowed while the deployment denies tenant endpoints (OM_AGENT_OTEL_EXPORT_TENANT_ENDPOINTS is not allow).',
       responses: [{ status: 200, description: 'Saved settings', schema: settingsResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid settings or missing tenant', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         {
           status: 403,
-          description: 'Missing agent_orchestrator.agents.manage (or agent_orchestrator.trace.view_content for content export)',
+          description: 'Missing agent_orchestrator.agents.manage (or agent_orchestrator.trace.view_content for content export) in some organization of the tenant',
           schema: errorSchema,
         },
         { status: 409, description: 'The settings changed since they were read', schema: conflictSchema },

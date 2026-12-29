@@ -186,7 +186,8 @@ describe('file agent definition hash', () => {
       label: 'File agent',
       description: 'File agent.',
       instructions: 'inform',
-      runtime: 'opencode',
+      runtime: 'native',
+      definitionSource: 'file',
       sourceFiles: sourceFiles.map((file) => ({ ...file, tokens: 1 })),
     }
     const resolved = resolveAgentDefinitionHash(entry)
@@ -237,7 +238,7 @@ describe('run agent version stamping', () => {
     const input = harness.captured()
     expect(input?.agentVersion).toBe(toShortAgentVersion(definitionHash))
     expect(input?.agentVersion).toMatch(SHORT_VERSION_PATTERN)
-    expect(input).not.toHaveProperty('definitionHash')
+    expect(input?.definitionHash).toBe(definitionHash)
   })
 
   it('keeps an explicit agent version', async () => {

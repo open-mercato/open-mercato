@@ -19,7 +19,7 @@
  * Fixtures per test: one person with a primary e-mail and one quote, created through
  * the API and removed in `finally`.
  */
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type ConsoleMessage, type Locator, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
@@ -176,6 +176,28 @@ test.describe('TC-SALES-8460: CC recipients on quote send', () => {
       await expect(dialog.getByText(copyHint, { exact: true })).toBeVisible()
       await expect(dialog).toHaveAccessibleDescription(`Email will be sent to: ${primaryEmail} ${copyHint}`)
 
+      const ccErrors: string[] = []
+      const capturePageError = (error: Error) => ccErrors.push(error.message)
+      const captureConsoleError = (message: ConsoleMessage) => {
+        if (message.type() === 'error') ccErrors.push(message.text())
+      }
+      page.on('pageerror', capturePageError)
+      page.on('console', captureConsoleError)
+      try {
+        await ccField.pressSequentially('a-10845@example.test;b-10845@example.test;typed-10845@example.test', { delay: 0 })
+        await expect(dialog.getByRole('button', { name: 'Remove a-10845@example.test', exact: true })).toBeVisible()
+        await expect(dialog.getByRole('button', { name: 'Remove b-10845@example.test', exact: true })).toBeVisible()
+        await expect(dialog.locator('[data-slot="tag"]')).toHaveCount(2)
+        await expect(ccField).toHaveValue('typed-10845@example.test')
+        await expect(ccField).toBeFocused()
+        expect(ccErrors, 'rapid CC typing must not cause React update-depth or console errors').toEqual([])
+      } finally {
+        page.off('pageerror', capturePageError)
+        page.off('console', captureConsoleError)
+      }
+      await dialog.getByRole('button', { name: 'Remove a-10845@example.test', exact: true }).click()
+      await dialog.getByRole('button', { name: 'Remove b-10845@example.test', exact: true }).click()
+
       await ccField.fill('not-an-email')
       await expect(ccField).toHaveValue('not-an-email')
       await ccField.press('Enter')
@@ -226,10 +248,22 @@ test.describe('TC-SALES-8460: CC recipients on quote send', () => {
       const lastRemoveButton = reopened.getByRole('button', { name: 'Remove extra-6@example.test', exact: true })
       await expect(reopenedCcField).toBeDisabled()
       await expect(lastRemoveButton).toBeFocused()
+      await expect(reopenedCcField).toHaveAttribute('placeholder', 'Limit reached (10)')
       await expect(reopened.getByText('You can send copies to up to 10 addresses', { exact: true })).toBeVisible()
       await page.keyboard.press('Enter')
       await expect(lastRemoveButton).toHaveCount(0)
       await expect(reopenedCcField).toBeFocused()
+      await expect(reopenedCcField).toHaveAttribute('placeholder', 'Add an e-mail and press Enter')
+
+      await reopenedCcField.fill('extra-6@example.test, extra-7@example.test, extra-8@example.test,')
+      await expect(reopenedCcField).toBeDisabled()
+      await expect(reopenedCcField).toHaveValue('extra-7@example.test, extra-8@example.test')
+      await expect(reopened.getByRole('alert')).toHaveText('You can send copies to up to 10 addresses')
+      await expect(reopened.getByText('You can send copies to up to 10 addresses', { exact: true })).toHaveCount(1)
+      await reopened.getByRole('button', { name: 'Remove extra-6@example.test', exact: true }).click()
+      await expect(reopenedCcField).toBeEnabled()
+      await expect(reopenedCcField).toHaveValue('extra-7@example.test, extra-8@example.test')
+      await expect(reopened.getByRole('alert')).toHaveCount(0)
     } finally {
       await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)

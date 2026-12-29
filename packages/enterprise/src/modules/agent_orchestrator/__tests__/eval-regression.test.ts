@@ -3,11 +3,17 @@ import {
   caseAssertionVerdicts,
   classifyCaseChange,
   diffSuiteRuns,
+  selectRepresentativeAgentRunId,
   type CaseLabel,
   type ComparisonSide,
   type SuiteRunSummary,
 } from '../lib/eval/regression/compareSuiteRuns'
-import { computeEvalTrend, datasetKeyOf, type EvalTrendRunInput } from '../lib/eval/regression/buildEvalTrend'
+import {
+  computeEvalTrend,
+  datasetKeyOf,
+  summarizeEvalTrendVersions,
+  type EvalTrendRunInput,
+} from '../lib/eval/regression/buildEvalTrend'
 import type { AssertionInfo } from '../lib/eval/report/suiteAggregation'
 
 let sequence = 0
@@ -179,6 +185,60 @@ describe('diffSuiteRuns', () => {
     const unpinned = { ...head, summary: { ...head.summary, manifestHash: null } }
     expect(diffSuiteRuns(base, unpinned, assertions, labels).sameDataset).toBeNull()
   })
+
+  it('links multi-trial regressed cases to the first failing trial instead of an earlier passing trial', () => {
+    const baseTrial = caseRun({ evalCaseId: 'c-regress', status: 'passed', trialIndex: 0, agentRunId: 'run-base-0' })
+    const headPass = caseRun({ evalCaseId: 'c-regress', status: 'passed', trialIndex: 0, agentRunId: 'run-head-pass' })
+    const headFail = caseRun({ evalCaseId: 'c-regress', status: 'failed', trialIndex: 1, agentRunId: 'run-head-fail' })
+    const multiBase: ComparisonSide = {
+      suite: { caseRuns: [baseTrial], results: [result(baseTrial, 'schema', true)] },
+      summary: summary('multi-base', 1, 'sha256:aaa', ['v1']),
+    }
+    const multiHead: ComparisonSide = {
+      suite: {
+        caseRuns: [headPass, headFail],
+        results: [result(headPass, 'schema', true), result(headFail, 'schema', false)],
+      },
+      summary: summary('multi-head', 0.5, 'sha256:aaa', ['v2']),
+    }
+    const multiComparison = diffSuiteRuns(multiBase, multiHead, assertions, labels)
+    expect(multiComparison.cases[0]).toMatchObject({
+      caseId: 'c-regress',
+      change: 'regressed',
+      headStatus: 'failed',
+      headTrials: 2,
+      baseAgentRunId: 'run-base-0',
+      headAgentRunId: 'run-head-fail',
+    })
+  })
+})
+
+describe('selectRepresentativeAgentRunId', () => {
+  it('prefers the first failing trial when aggregated status is failed', () => {
+    const t0 = caseRun({ evalCaseId: 'c1', status: 'passed', trialIndex: 0, agentRunId: 'run-0' })
+    const t1 = caseRun({ evalCaseId: 'c1', status: 'error', trialIndex: 1, agentRunId: 'run-1' })
+    const t2 = caseRun({ evalCaseId: 'c1', status: 'failed', trialIndex: 2, agentRunId: 'run-2' })
+    expect(selectRepresentativeAgentRunId([t0, t1, t2], 'failed')).toBe('run-2')
+  })
+
+  it('prefers the first erroring trial when aggregated status is error', () => {
+    const t0 = caseRun({ evalCaseId: 'c1', status: 'skipped', trialIndex: 0, agentRunId: 'run-0' })
+    const t1 = caseRun({ evalCaseId: 'c1', status: 'error', trialIndex: 1, agentRunId: 'run-1' })
+    expect(selectRepresentativeAgentRunId([t0, t1], 'error')).toBe('run-1')
+  })
+
+  it('falls back to the first trial with an agentRunId when failing trials lack one', () => {
+    const t0 = caseRun({ evalCaseId: 'c1', status: 'passed', trialIndex: 0, agentRunId: 'run-0' })
+    const t1 = caseRun({ evalCaseId: 'c1', status: 'failed', trialIndex: 1, agentRunId: null })
+    expect(selectRepresentativeAgentRunId([t0, t1], 'failed')).toBe('run-0')
+  })
+
+  it('returns the first trial agentRunId for passed cases and null when none exist', () => {
+    const t0 = caseRun({ evalCaseId: 'c1', status: 'passed', trialIndex: 0, agentRunId: 'run-0' })
+    const t1 = caseRun({ evalCaseId: 'c1', status: 'passed', trialIndex: 1, agentRunId: 'run-1' })
+    expect(selectRepresentativeAgentRunId([t0, t1], 'passed')).toBe('run-0')
+    expect(selectRepresentativeAgentRunId([], 'absent')).toBeNull()
+  })
 })
 
 describe('computeEvalTrend', () => {
@@ -263,5 +323,29 @@ describe('computeEvalTrend', () => {
     expect(datasetKeyOf({ manifestHash: 'sha256:x', evalSetVersion: 'label' })).toBe('sha256:x')
     expect(datasetKeyOf({ manifestHash: null, evalSetVersion: 'label' })).toBe('label')
     expect(datasetKeyOf({ manifestHash: null, evalSetVersion: null })).toBeNull()
+  })
+
+  it('recomputes version summaries for a single filtered dataset matching computeEvalTrend', () => {
+    const datasetAPoints = trend.points.filter((point) => point.datasetKey === 'sha256:aaa')
+    const datasetBPoints = trend.points.filter((point) => point.datasetKey === 'sha256:bbb')
+
+    expect(summarizeEvalTrendVersions(datasetAPoints)).toEqual(
+      computeEvalTrend('agent.one', [
+        run('r1', 1, 1, 'sha256:aaa', ['v1']),
+        run('r2', 2, 0.75, 'sha256:aaa', ['v1']),
+        run('r4', 4, 0.5, 'sha256:aaa', ['v2']),
+      ]).versions,
+    )
+    expect(summarizeEvalTrendVersions(datasetBPoints)).toEqual([
+      expect.objectContaining({
+        agentVersion: 'v2',
+        runCount: 1,
+        latestSuiteRunId: 'r3',
+        latestPassScore: 0.25,
+        meanPassScore: 0.25,
+        previousVersion: null,
+        passScoreDelta: null,
+      }),
+    ])
   })
 })

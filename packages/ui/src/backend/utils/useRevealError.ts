@@ -17,11 +17,36 @@ function isStartVisible(target: HTMLElement): boolean {
 }
 
 function scrollToStart(target: HTMLElement) {
+  const dialog = target.closest('[data-dialog-content]')
+  const container = target.closest<HTMLElement>('[data-error-scroll-container]')
+  if (container && dialog?.contains(container)) {
+    const containerTop = container.getBoundingClientRect().top + container.clientTop
+    const scrollMargin = Number.parseFloat(window.getComputedStyle(target).scrollMarginTop) || 0
+    container.scrollTo({
+      top: container.scrollTop + target.getBoundingClientRect().top - containerTop - scrollMargin,
+      behavior: 'instant',
+    })
+    return
+  }
   target.scrollIntoView?.({ behavior: 'instant', block: 'start', inline: 'nearest' })
 }
 
 function revealIfDisplaced(target: HTMLElement | null) {
   if (target?.isConnected && document.activeElement === target && !isStartVisible(target)) scrollToStart(target)
+}
+
+const errorTargets = new WeakMap<object, React.RefObject<HTMLElement | null>>()
+
+export function withErrorFocusTarget<T extends Error>(error: T, target: React.RefObject<HTMLElement | null>): T {
+  errorTargets.set(error, target)
+  return error
+}
+
+export function createErrorRevealAttempt(cause?: unknown): object {
+  const attempt = {}
+  const target = cause instanceof Error ? errorTargets.get(cause) : undefined
+  if (target) errorTargets.set(attempt, target)
+  return attempt
 }
 
 export function useRevealError(
@@ -30,6 +55,7 @@ export function useRevealError(
   layoutPending = false,
   layoutKey?: string,
 ) {
+  const preferredTarget = rejection && typeof rejection === 'object' ? errorTargets.get(rejection) : undefined
   const pendingRef = React.useRef<object | number | null>(null)
   const layoutPendingRef = React.useRef(layoutPending)
   layoutPendingRef.current = layoutPending
@@ -49,7 +75,7 @@ export function useRevealError(
     if (layoutPendingRef.current) pendingRef.current = rejection
     let target: HTMLElement | null = null
     const frame = window.requestAnimationFrame(() => {
-      target = targetRef.current
+      target = preferredTarget?.current ?? targetRef.current
       if (!target?.isConnected) return
       target.addEventListener('blur', cancelPending)
       target.focus({ preventScroll: true })
@@ -67,14 +93,14 @@ export function useRevealError(
       target?.removeEventListener('blur', cancelPending)
       cancelPending()
     }
-  }, [cancelPending, rejection, targetRef])
+  }, [cancelPending, preferredTarget, rejection, targetRef])
 
   React.useEffect(() => {
     if (layoutPending || pendingRef.current === null || pendingRef.current !== rejection) return
     const frame = window.requestAnimationFrame(() => {
-      if (pendingRef.current === rejection) revealIfDisplaced(targetRef.current)
+      if (pendingRef.current === rejection) revealIfDisplaced(preferredTarget?.current ?? targetRef.current)
       pendingRef.current = null
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [layoutPending, rejection, targetRef])
+  }, [layoutPending, preferredTarget, rejection, targetRef])
 }

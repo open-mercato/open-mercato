@@ -18,8 +18,11 @@ export const setup: ModuleSetupConfig = {
       'configs.cache.view',
       'configs.cache.manage',
       'configs.manage',
+      'configs.date_locale.view',
+      'configs.date_locale.manage',
       'configs.queues_status.view',
     ],
+    employee: ['configs.date_locale.view'],
   },
 }
 

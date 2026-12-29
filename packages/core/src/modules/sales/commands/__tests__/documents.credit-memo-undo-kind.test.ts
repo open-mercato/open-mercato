@@ -1,15 +1,16 @@
 /** @jest-environment node */
 
 /**
- * Undo logs written before credit memo lines carried `kind`/`serviceId` (and
- * invoice lines carried `serviceId`) still restore: the re-created lines fall
- * back to a product line without a service instead of writing NULL into the
- * NOT NULL `kind` column.
+ * Delete undo preserves retained billing lines when older snapshots omit
+ * the line kind or service ID.
  */
 
+import { LockMode } from '@mikro-orm/core'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { SalesCreditMemo, SalesInvoice } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -46,8 +47,9 @@ function buildCtx() {
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
   }
   em.fork = jest.fn(() => em)
+  em.transactional = jest.fn(async (run: (tx: typeof em) => Promise<unknown>) => run(em))
   const container = createContainer({ injectionMode: InjectionMode.PROXY })
-  container.register({ em: asValue(em) })
+  container.register({ em: asValue(em), dataEngine: asValue({ markOrmEntityChange: jest.fn() }) })
   const ctx: CommandRuntimeContext = {
     container,
     auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID } as CommandRuntimeContext['auth'],
@@ -55,7 +57,7 @@ function buildCtx() {
     selectedOrganizationId: ORG_ID,
     organizationIds: [ORG_ID],
   }
-  return { ctx, created }
+  return { ctx, created, em }
 }
 
 const legacyLine = {
@@ -106,10 +108,10 @@ describe('credit memo and invoice delete undo with legacy line snapshots', () =>
     await import('../documents')
   })
 
-  it('restores credit memo lines without kind as product lines without a service', async () => {
+  it('preserves retained credit memo lines when the snapshot has no line kind', async () => {
     const handler = commandRegistry.get('sales.credit_memos.delete')
     expect(handler?.undo).toBeTruthy()
-    const { ctx, created } = buildCtx()
+    const { ctx, created, em } = buildCtx()
     const before = {
       creditMemo: {
         ...documentTotals,
@@ -121,21 +123,32 @@ describe('credit memo and invoice delete undo with legacy line snapshots', () =>
       lines: [legacyLine],
     }
 
+    const retainedLine = { ...legacyLine, kind: 'product', serviceId: null }
+    const retained = { ...before.creditMemo, deletedAt: new Date(), lines: [retainedLine] }
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(retained)
+
     await handler!.undo!({
       input: { id: before.creditMemo.id, organizationId: ORG_ID, tenantId: TENANT_ID },
       ctx,
       logEntry: { commandPayload: { undo: { before } } },
     })
 
-    const lines = created.filter((entry) => entry.entity === 'SalesCreditMemoLine').map((entry) => entry.data)
-    expect(lines).toHaveLength(1)
-    expect(lines[0]).toMatchObject({ id: legacyLine.id, kind: 'product', serviceId: null })
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      SalesCreditMemo,
+      { id: before.creditMemo.id, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: { $ne: null } },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(retained.deletedAt).toBeNull()
+    expect(retained.lines).toEqual([retainedLine])
+    expect(created).toHaveLength(0)
   })
 
-  it('restores invoice lines without serviceId with a null service reference', async () => {
+  it('restores the retained invoice when its snapshot omits line service IDs', async () => {
     const handler = commandRegistry.get('sales.invoices.delete')
     expect(handler?.undo).toBeTruthy()
-    const { ctx, created } = buildCtx()
+    const { ctx, created, em } = buildCtx()
     const before = {
       invoice: {
         ...documentTotals,
@@ -149,14 +162,24 @@ describe('credit memo and invoice delete undo with legacy line snapshots', () =>
       lines: [{ ...legacyLine, kind: 'product' }],
     }
 
+    const retained = { ...before.invoice, deletedAt: new Date(), lines: [{ ...before.lines[0], serviceId: null }] }
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(retained)
+
     await handler!.undo!({
       input: { id: before.invoice.id, organizationId: ORG_ID, tenantId: TENANT_ID },
       ctx,
       logEntry: { commandPayload: { undo: { before } } },
     })
 
-    const lines = created.filter((entry) => entry.entity === 'SalesInvoiceLine').map((entry) => entry.data)
-    expect(lines).toHaveLength(1)
-    expect(lines[0]).toMatchObject({ id: legacyLine.id, kind: 'product', serviceId: null })
+    expect(findOneWithDecryption).toHaveBeenCalledWith(em, SalesInvoice, {
+      id: before.invoice.id,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      deletedAt: { $ne: null },
+    }, {}, { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(retained.deletedAt).toBeNull()
+    expect(retained.lines).toEqual([{ ...legacyLine, kind: 'product', serviceId: null }])
+    expect(created).toHaveLength(0)
+    expect(em.flush).toHaveBeenCalled()
   })
 })

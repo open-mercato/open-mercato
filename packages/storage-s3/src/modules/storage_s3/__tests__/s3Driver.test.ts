@@ -55,6 +55,231 @@ beforeEach(() => {
 
 describe('S3StorageDriver', () => {
   describe('constructor — credential resolution', () => {
+    it.each([
+      {},
+      { authMode: 'ambient' },
+      { authMode: 'ambient', accessKeyId: 'tenant-key', secretAccessKey: 'tenant-secret' },
+      { authMode: 'iam_role' },
+      { authMode: 'access_keys' },
+      { accessKeyId: '', secretAccessKey: '' },
+      { accessKeyId: '   ', secretAccessKey: 'tenant-secret' },
+      { accessKeyId: 'tenant-key', secretAccessKey: '   ' },
+      { credentialsEnvPrefix: 'AWS' },
+      { credentialsEnvPrefix: 'AWS', accessKeyId: 'tenant-key', secretAccessKey: 'tenant-secret' },
+    ])('rejects unsafe tenant_integration credentials before constructing an AWS client: %j', (credentials) => {
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        ...credentials,
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        credentialSource: 'tenant_integration',
+      })).toThrow(/explicit access keys/)
+      expect(S3Client).not.toHaveBeenCalled()
+    })
+
+    it('accepts explicit keys when credentialSource is tenant_integration', () => {
+      new S3StorageDriver({
+        ...BASE_CONFIG,
+        authMode: 'access_keys',
+        accessKeyId: 'TENANT_AKID',
+        secretAccessKey: 'TENANT_SECRET',
+        sessionToken: 'TENANT_TOKEN',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        credentialSource: 'tenant_integration',
+      })
+      const [[arg]] = (S3Client as jest.Mock).mock.calls
+      expect(arg.credentials).toEqual({
+        accessKeyId: 'TENANT_AKID',
+        secretAccessKey: 'TENANT_SECRET',
+        sessionToken: 'TENANT_TOKEN',
+      })
+    })
+
+    it('refuses ambient auth, unallowlisted credentialsEnvPrefix, and default AWS chain for scoped drivers without operator authorization', () => {
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        authMode: 'ambient',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+      })).toThrow(/Ambient AWS credentials are not allowed/)
+
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        credentialsEnvPrefix: 'OM_BACKUP_S3',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        env: {
+          OM_BACKUP_S3_ACCESS_KEY_ID: 'OP_AKID',
+          OM_BACKUP_S3_SECRET_ACCESS_KEY: 'OP_SECRET',
+        },
+      })).toThrow(/credentialsEnvPrefix requires superadmin/)
+
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+      })).toThrow(/cannot use the default AWS credential chain/)
+
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        authMode: 'access_keys',
+      })).toThrow(/requires explicit accessKeyId and secretAccessKey/)
+
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        credentialsEnvPrefix: 'MISSING_PREFIX',
+        env: {},
+      })).toThrow(/requires configured access key environment variables/)
+
+      // Allowlisted prefix with unallowlisted bucket is also refused
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        credentialsEnvPrefix: 'OPPFX',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        env: {
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPPFX',
+          OPPFX_ACCESS_KEY_ID: 'OP_AKID',
+          OPPFX_SECRET_ACCESS_KEY: 'OP_SECRET',
+        },
+      })).toThrow(/bucket is not allowed with operator credentials/)
+
+      // Allowlisted prefix with blank bucket or attacker endpoint is also refused
+      expect(() => new S3StorageDriver({
+        bucket: '   ',
+        region: 'eu-central-1',
+        credentialsEnvPrefix: 'OPPFX',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        env: {
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPPFX',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'test-bucket',
+          OPPFX_ACCESS_KEY_ID: 'OP_AKID',
+          OPPFX_SECRET_ACCESS_KEY: 'OP_SECRET',
+        },
+      })).toThrow(/bucket is not allowed with operator credentials/)
+
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        credentialsEnvPrefix: 'OPPFX',
+        endpoint: 'https://attacker.example.com',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        env: {
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPPFX',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'test-bucket',
+          OPPFX_ACCESS_KEY_ID: 'OP_AKID',
+          OPPFX_SECRET_ACCESS_KEY: 'OP_SECRET',
+        },
+      })).toThrow(/endpoint override is not allowed with operator credentials/)
+
+      // Query/fragment/userinfo variants of operator default endpoint are also rejected
+      for (const smuggledEndpoint of [
+        'https://s3-operator.example.com/?x=1',
+        'https://s3-operator.example.com/#frag',
+        'https://user:pass@s3-operator.example.com',
+      ]) {
+        expect(() => new S3StorageDriver({
+          ...BASE_CONFIG,
+          credentialsEnvPrefix: 'OPPFX',
+          endpoint: smuggledEndpoint,
+          operatorDefaultEndpoint: 'https://s3-operator.example.com',
+          organizationId: 'org-1',
+          tenantId: 'tenant-1',
+          env: {
+            OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPPFX',
+            OM_STORAGE_S3_ALLOWED_BUCKETS: 'test-bucket',
+            OPPFX_ACCESS_KEY_ID: 'OP_AKID',
+            OPPFX_SECRET_ACCESS_KEY: 'OP_SECRET',
+          },
+        })).toThrow(/endpoint override is not allowed with operator credentials/)
+      }
+
+      // Partial or whitespace accessKeyId / secretAccessKey fail closed instead of falling back to default AWS chain
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        accessKeyId: 'AKID_ONLY',
+      })).toThrow(/both non-blank accessKeyId and secretAccessKey/)
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        secretAccessKey: 'SECRET_ONLY',
+      })).toThrow(/both non-blank accessKeyId and secretAccessKey/)
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        accessKeyId: '   ',
+        secretAccessKey: 'SECRET',
+      })).toThrow(/both non-blank accessKeyId and secretAccessKey/)
+
+      // Prototype-inherited internal policy fields cannot authorize operator credentials
+      const protoPollutedConfig = Object.setPrototypeOf(
+        {
+          ...BASE_CONFIG,
+          organizationId: 'org-1',
+          tenantId: 'tenant-1',
+        },
+        {
+          credentialSource: 'operator',
+          operatorDefaultBucket: BASE_CONFIG.bucket,
+          env: {
+            OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+            OM_STORAGE_S3_ALLOWED_BUCKETS: BASE_CONFIG.bucket,
+          },
+        },
+      )
+      expect(() => new S3StorageDriver(protoPollutedConfig)).toThrow(/default AWS credential chain/)
+
+      expect(S3Client).not.toHaveBeenCalled()
+    })
+
+    it('allows operator-authorized or explicitly allowlisted scoped drivers with ambient auth and credentialsEnvPrefix', () => {
+      new S3StorageDriver({
+        ...BASE_CONFIG,
+        authMode: 'ambient',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        credentialSource: 'operator',
+      })
+      expect((S3Client as jest.Mock).mock.calls.at(-1)?.[0]?.credentials).toBeUndefined()
+
+      new S3StorageDriver({
+        ...BASE_CONFIG,
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        credentialSource: 'operator',
+      })
+      expect((S3Client as jest.Mock).mock.calls.at(-1)?.[0]?.credentials).toBeUndefined()
+
+      new S3StorageDriver({
+        ...BASE_CONFIG,
+        credentialsEnvPrefix: 'OPPFX',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        env: {
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPPFX',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'test-bucket',
+          OPPFX_ACCESS_KEY_ID: 'OP_AKID',
+          OPPFX_SECRET_ACCESS_KEY: 'OP_SECRET',
+        },
+      })
+      expect((S3Client as jest.Mock).mock.calls.at(-1)?.[0]?.credentials).toEqual({
+        accessKeyId: 'OP_AKID',
+        secretAccessKey: 'OP_SECRET',
+      })
+
+      new S3StorageDriver({
+        ...BASE_CONFIG,
+        authMode: 'ambient',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        env: {
+          OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'test-bucket',
+        },
+      })
+      expect((S3Client as jest.Mock).mock.calls.at(-1)?.[0]?.credentials).toBeUndefined()
+    })
+
     it('uses direct accessKeyId/secretAccessKey when provided', () => {
       new S3StorageDriver({ ...BASE_CONFIG, accessKeyId: 'AKID', secretAccessKey: 'SECRET' })
       const [[arg]] = (S3Client as jest.Mock).mock.calls
@@ -209,6 +434,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       await expect(
@@ -227,6 +453,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       const result = await driver.read('', 'docs/org_shared/tenant_shared/shared.txt')
@@ -254,6 +481,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       await expect(
@@ -270,6 +498,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       await expect(
@@ -302,6 +531,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       await expect(
@@ -317,6 +547,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       await driver.delete('', 'docs/org_shared/tenant_shared/shared.txt')
@@ -405,6 +636,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       await expect(
@@ -419,6 +651,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       await driver.getSignedUrl('docs/org_shared/tenant_shared/shared.pdf', 'download')
@@ -431,6 +664,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       await expect(
@@ -438,6 +672,26 @@ describe('S3StorageDriver', () => {
       ).rejects.toThrow('[internal] S3 key is not scoped to the active tenant')
 
       expect(mockGetSignedUrl).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('getPathPrefix()', () => {
+    it('returns an empty string by default and normalizes configured pathPrefix consistently with prepareStoragePath', () => {
+      expect(new S3StorageDriver(BASE_CONFIG).getPathPrefix()).toBe('')
+      expect(new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: 'backups/' }).getPathPrefix()).toBe('backups/')
+      expect(new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: 'backups' }).getPathPrefix()).toBe('backups/')
+      expect(new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: '/backups/' }).getPathPrefix()).toBe('backups/')
+
+      const driver = new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: '/backups' })
+      expect(driver.prepareStoragePath({
+        partitionCode: 'uploads',
+        orgId: ' org-1 ',
+        tenantId: ' tenant-1 ',
+        fileName: 'report.txt',
+      })).toMatch(/^backups\/uploads\/org_org-1\/tenant_tenant-1\//)
+
+      expect(() => new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: '../escape' })).toThrow('[internal] Invalid S3 pathPrefix')
+      expect(() => new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: 'bad\n' })).toThrow('[internal] Invalid S3 pathPrefix')
     })
   })
 
@@ -480,6 +734,7 @@ describe('S3StorageDriver', () => {
         ...BASE_CONFIG,
         organizationId: 'org-owned',
         tenantId: 'tenant-owned',
+        credentialSource: 'operator',
       })
 
       const result = await driver.listObjects('', 50)

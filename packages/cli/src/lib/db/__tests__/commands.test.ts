@@ -206,79 +206,80 @@ describe('resolveGeneratedMigrationPath', () => {
 
 describe('db commands', () => {
   describe('dbGreenfield', () => {
-    it('should require --yes flag', async () => {
-      // Mock console.error and process.exit
-      const mockConsoleError = jest.spyOn(console, 'error').mockImplementation()
-      const mockExit = jest.spyOn(process, 'exit').mockImplementation(() => {
-        throw new Error('process.exit called')
-      })
+    const databaseUrl = 'postgres://fixture:password@localhost/configured?host=127.0.0.1&port=6543'
+    const schema = 'project"schema'
+    const table = 'sales"orders'
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('current_database()')) return { rows: [{ database: 'connected', schema }] }
+      if (sql.includes('FROM pg_tables')) return { rows: [{ tablename: table }] }
+      return { rows: [] }
+    })
+    const end = jest.fn().mockResolvedValue(undefined)
+    const Client = jest.fn(() => ({ connect: jest.fn().mockResolvedValue(undefined), query, end }))
+    let env: NodeJS.ProcessEnv
+    let exitCode: typeof process.exitCode
+    let directory: string
+    let checksum: string
+    const loadEnabledModules = jest.fn(() => [{ id: 'example', from: '@app' }])
+    const resolver = {
+      loadEnabledModules,
+      getOutputDir: () => directory,
+      getRootDir: () => directory,
+      getModulePaths: () => ({ appBase: path.join(directory, 'missing-app'), pkgBase: '' }),
+      getModuleImportBase: () => ({ appBase: '@/modules', pkgBase: '' }),
+    } as unknown as PackageResolver
 
-      const mockResolver = {
-        loadEnabledModules: () => [],
-        getOutputDir: () => '/tmp/test',
-        getRootDir: () => '/tmp',
-        getModulePaths: () => ({ appBase: '', pkgBase: '' }),
-      } as any
-
-      await expect(dbGreenfield(mockResolver, { yes: false })).rejects.toThrow('process.exit called')
-
-      expect(mockConsoleError).toHaveBeenCalledWith(
-        'This command will DELETE all data. Use --yes to confirm.'
-      )
-
-      mockConsoleError.mockRestore()
-      mockExit.mockRestore()
+    beforeEach(() => {
+      env = { ...process.env }
+      exitCode = process.exitCode
+      process.exitCode = undefined
+      process.env.DATABASE_URL = databaseUrl
+      process.env.LC_ALL = 'en'
+      process.env.OM_ENCRYPTION_BACKFILL_CHECK = 'off'
+      directory = fs.mkdtempSync(path.join(os.tmpdir(), 'greenfield-reset-'))
+      checksum = path.join(directory, 'generated.checksum')
+      fs.writeFileSync(checksum, 'fixture')
+      jest.clearAllMocks()
+      jest.doMock('pg', () => ({ Client }))
+      jest.spyOn(console, 'log').mockImplementation(() => undefined)
+      jest.spyOn(console, 'error').mockImplementation(() => undefined)
     })
 
-    it('quotes discovered table names as single PostgreSQL identifiers', async () => {
-      const dangerousTableName = 'orders"; SELECT pg_sleep(10); --'
-      const migrationQuery = jest.fn().mockResolvedValue({ rows: [] })
-      const discoveredTableQuery = jest.fn().mockImplementation(async (sql: string) => {
-        if (sql.includes('FROM pg_tables')) {
-          return { rows: [{ tablename: dangerousTableName }] }
-        }
-        return { rows: [] }
-      })
+    afterEach(() => {
+      jest.restoreAllMocks()
+      jest.dontMock('pg')
+      process.env = env
+      process.exitCode = exitCode
+      fs.rmSync(directory, { recursive: true, force: true })
+    })
 
-      const Client = jest
-        .fn()
-        .mockImplementationOnce(() => ({
-          connect: jest.fn().mockResolvedValue(undefined),
-          query: migrationQuery,
-          end: jest.fn().mockResolvedValue(undefined),
-        }))
-        .mockImplementationOnce(() => ({
-          connect: jest.fn().mockResolvedValue(undefined),
-          query: discoveredTableQuery,
-          end: jest.fn().mockResolvedValue(undefined),
-        }))
-      jest.doMock('pg', () => ({ Client }))
+    it('shows the connected target before refusing without --yes, leaving files and tables intact', async () => {
+      await dbGreenfield(resolver, { yes: false })
 
-      const originalDatabaseUrl = process.env.DATABASE_URL
-      process.env.DATABASE_URL = 'postgres://postgres:secret@127.0.0.1:5432/open_mercato'
-      const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
-      const resolver = {
-        loadEnabledModules: () => [],
-        getOutputDir: () => '/definitely/missing/generated',
-        getRootDir: () => '/definitely/missing',
-        getModulePaths: () => ({ appBase: '', pkgBase: '' }),
-      } as any
+      expect(console.log).toHaveBeenCalledWith('Database reset target: "127.0.0.1:6543/connected", schema: "project\\"schema", tables: 1.')
+      expect(console.error).toHaveBeenCalledWith('Greenfield deletes data and migration files. Pass --yes (-y) to confirm.')
+      expect(process.exitCode).toBe(1)
+      expect(loadEnabledModules).not.toHaveBeenCalled()
+      expect(query.mock.calls.every(([sql]) => sql.startsWith('SELECT'))).toBe(true)
+      expect(fs.existsSync(checksum)).toBe(true)
+      expect(end).toHaveBeenCalledTimes(1)
+    })
 
-      try {
-        await dbGreenfield(resolver, { yes: true })
-      } finally {
-        if (originalDatabaseUrl === undefined) {
-          delete process.env.DATABASE_URL
-        } else {
-          process.env.DATABASE_URL = originalDatabaseUrl
-        }
-        consoleLogSpy.mockRestore()
-        jest.dontMock('pg')
-      }
+    it('prints the target before cleaning files and dropping schema-qualified tables with --yes', async () => {
+      await dbGreenfield(resolver, { yes: true })
 
-      expect(discoveredTableQuery).toHaveBeenCalledWith(
-        'DROP TABLE IF EXISTS "orders""; SELECT pg_sleep(10); --" CASCADE',
-      )
+      const logs = jest.mocked(console.log)
+      const preview = logs.mock.calls.findIndex(([message]) => String(message).startsWith('Database reset target'))
+      const drop = query.mock.calls.findIndex(([sql]) => sql.startsWith('DROP TABLE'))
+      expect(preview).toBeGreaterThanOrEqual(0)
+      expect(drop).toBeGreaterThanOrEqual(0)
+      expect(logs.mock.invocationCallOrder[preview]).toBeLessThan(query.mock.invocationCallOrder[drop])
+      expect(logs.mock.invocationCallOrder[preview]).toBeLessThan(loadEnabledModules.mock.invocationCallOrder[0])
+      expect(query).toHaveBeenCalledWith('DROP TABLE IF EXISTS "project""schema"."sales""orders" CASCADE')
+      expect(query).toHaveBeenCalledWith('COMMIT')
+      expect(Client).toHaveBeenCalledTimes(1)
+      expect(fs.existsSync(checksum)).toBe(false)
+      expect(end).toHaveBeenCalledTimes(1)
     })
   })
 

@@ -4,6 +4,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { createCustomEntity, expectUuid, saveFieldDefinitions, uniqueEntityId } from './helpers/entitiesApi'
 
 export const integrationMeta = { optionalModules: ['catalog', 'customer_accounts', 'staff'] }
@@ -82,6 +83,7 @@ test('TC-ENTITIES-9106: metadata access cannot read system secrets; permitted re
 })
 
 test('TC-ENTITIES-9106: product and portal user relation labels display and search by name', async ({ request }) => {
+  const presenceTtlMs = parseNumberWithDefault(process.env.OM_SEARCH_TOKEN_PRESENCE_CACHE_MS, 30_000, { integer: true, min: 0 })
   const token = await getAuthToken(request, 'admin')
   const [products, portalUsers] = await Promise.all([
     apiRequest(request, 'GET', '/api/catalog/products?pageSize=1', { token }),
@@ -110,9 +112,19 @@ test('TC-ENTITIES-9106: product and portal user relation labels display and sear
       const lookups: Record<string, string>[] = [{ ids: id }, { ids: id, labelField: selector }, { q: label }]
       for (const lookup of lookups) {
         const params = new URLSearchParams({ entityId, ...lookup })
-        const response = await apiRequest(request, 'GET', `/api/entities/relations/options?${params}`, { token })
-        expect(response.status(), `${entityId} ${params}`).toBe(200)
-        expect(await response.json()).toEqual({ items: [{ value: id, label }] })
+        const readOptions = async () => {
+          const response = await apiRequest(request, 'GET', `/api/entities/relations/options?${params}`, { token })
+          expect(response.status(), params.toString()).toBe(200)
+          return readJsonSafe<{ items: { value: string; label: string }[] }>(response)
+        }
+        let result = await readOptions()
+        if (entityId === 'customer_accounts:customer_user' && lookup.q && result?.items?.length === 0) {
+          await expect.poll(async () => {
+            result = await readOptions()
+            return result?.items?.length
+          }, { message: `Waiting for portal user search indexing: ${params}`, timeout: presenceTtlMs + 10_000 }).not.toBe(0)
+        }
+        expect(result, params.toString()).toEqual({ items: [{ value: id, label }] })
       }
     }
   } finally {

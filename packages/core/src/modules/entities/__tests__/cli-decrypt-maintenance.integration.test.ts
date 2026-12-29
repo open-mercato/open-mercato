@@ -162,6 +162,22 @@ describePostgres('offline encryption maintenance in PostgreSQL', () => {
     ])
   })
 
+  test('check mode samples the selected organization and preserves rows and policies', async () => {
+    const selected = await insert('one', 'org-a')
+    const other = await insert('two', 'org-b')
+    const logSpy = jest.spyOn(console, 'log').mockImplementation()
+    try {
+      await run(['--organizationId', 'org-a', '--check', '--deactivate-maps'])
+
+      expect(logSpy).toHaveBeenCalledWith('estimated encrypted candidates (sampled): 1')
+      const rows = await pool.query(`SELECT id, resource_id FROM access_logs ORDER BY id`)
+      expect(rows.rows).toEqual([{ id: 'one', resource_id: selected }, { id: 'two', resource_id: other }])
+      expect((await pool.query(`SELECT is_active FROM encryption_maps`)).rows[0].is_active).toBe(true)
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
   test('dry-run preserves ciphertext and active policies', async () => {
     const ciphertext = await insert('one', 'org-a')
     await run(['--dry-run', '--deactivate-maps'])

@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
@@ -37,7 +38,8 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -47,7 +49,6 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
     return NextResponse.json({ error: 'Invalid mapping id' }, { status: 400 })
   }
 
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const scope = { organizationId, tenantId: auth.tenantId }
 
@@ -86,7 +87,8 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -100,7 +102,6 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
   const parsedBody = updateMappingSchema.safeParse(payload)
   if (!parsedBody.success) return invalidPayloadResponse(parsedBody.error)
 
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const scope = { organizationId, tenantId: auth.tenantId }
 
@@ -163,7 +164,8 @@ export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -173,7 +175,6 @@ export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string
     return NextResponse.json({ error: 'Invalid mapping id' }, { status: 400 })
   }
 
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const scope = { organizationId, tenantId: auth.tenantId }
 

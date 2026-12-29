@@ -9,6 +9,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 export type FilterBarProps = {
   searchValue?: string
   onSearchChange?: (v: string) => void
+  /** Notify the host of a user edit before the debounced search runs. */
+  onSearchEdit?: () => void
   searchPlaceholder?: string
   searchAlign?: 'left' | 'right'
   filters?: FilterDef[]
@@ -38,6 +40,7 @@ export type FilterBarProps = {
 export function FilterBar({
   searchValue,
   onSearchChange,
+  onSearchEdit,
   searchPlaceholder,
   searchAlign = 'left',
   filters = [],
@@ -56,13 +59,19 @@ export function FilterBar({
   const resolvedSearchPlaceholder = searchPlaceholder ?? t('ui.filterBar.searchPlaceholder', 'Search')
   const [open, setOpen] = React.useState(false)
   const [searchDraft, setSearchDraft] = React.useState(searchValue ?? '')
-  const lastAppliedSearchRef = React.useRef(searchValue ?? '')
+  const searchInputRef = React.useRef<HTMLInputElement>(null)
+  const lastAppliedSearchRef = React.useRef<string | null>(null)
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const next = searchValue ?? ''
+    if (lastAppliedSearchRef.current === next) return
+    // The server-rendered input can already contain edits when React attaches.
+    // Adopt them once, then let later URL or saved-view changes replace the draft.
+    const draft = lastAppliedSearchRef.current === null ? searchInputRef.current?.value ?? next : next
     lastAppliedSearchRef.current = next
-    setSearchDraft((prev) => (prev === next ? prev : next))
-  }, [searchValue])
+    if (draft !== next) onSearchEdit?.()
+    setSearchDraft(draft)
+  }, [searchValue, onSearchEdit])
 
   React.useEffect(() => {
     if (!onSearchChange) return
@@ -79,6 +88,7 @@ export function FilterBar({
   const activeCount = React.useMemo(() => {
     const isActive = (v: any) => {
       if (v == null) return false
+      if (typeof v === 'boolean') return true
       if (typeof v === 'string') return v.trim() !== ''
       if (Array.isArray(v)) return v.length > 0
       if (typeof v === 'object') return Object.values(v).some((x) => x != null && x !== '')
@@ -92,8 +102,12 @@ export function FilterBar({
     <div className={`flex items-center gap-2 ${searchAlign === 'right' ? 'sm:ml-auto' : ''}`}>
       <div className="w-full sm:w-72 lg:w-80">
         <SearchInput
+          ref={searchInputRef}
           value={searchDraft}
-          onChange={setSearchDraft}
+          onChange={(value) => {
+            onSearchEdit?.()
+            setSearchDraft(value)
+          }}
           placeholder={resolvedSearchPlaceholder}
           suppressHydrationWarning
         />
@@ -106,7 +120,7 @@ export function FilterBar({
   const controls = (
     <div className={`flex min-w-0 max-w-full flex-wrap items-center gap-2 ${searchAlign === 'left' && searchBlock ? 'sm:ml-auto' : ''}`}>
       {filters.length > 0 && (
-        <Button variant="outline" onClick={() => setOpen(true)}>
+        <Button type="button" variant="outline" onClick={() => setOpen(true)}>
           <ListFilter aria-hidden="true" className="size-4 opacity-80" />
           {activeCount
             ? t('ui.filterBar.filtersWithCount', 'Filters {count}', { count: activeCount })
@@ -159,7 +173,7 @@ export function FilterBar({
             }
             if (Array.isArray(v)) {
               return v.map((item) => (
-                <Button key={`${f.id}:${item}`} size="sm" variant="outline" className="max-w-[calc(100vw-4rem)] truncate" onClick={() => removeValue(item)}>
+                <Button key={`${f.id}:${item}`} type="button" size="sm" variant="outline" className="max-w-[calc(100vw-4rem)] truncate" onClick={() => removeValue(item)}>
                   {f.label}: {toLabel(item)} ×
                 </Button>
               ))
@@ -167,7 +181,7 @@ export function FilterBar({
             const label = toLabel(v)
             if (!label) return null
             return (
-              <Button key={f.id} size="sm" variant="outline" className="max-w-[calc(100vw-4rem)] truncate" onClick={() => removeValue()}>
+              <Button key={f.id} type="button" size="sm" variant="outline" className="max-w-[calc(100vw-4rem)] truncate" onClick={() => removeValue()}>
                 {f.label}: {label} ×
               </Button>
             )

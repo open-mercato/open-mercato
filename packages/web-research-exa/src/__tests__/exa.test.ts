@@ -123,6 +123,16 @@ describe('exa adapter', () => {
     expect(outcome).toMatchObject({ status: 'error', retriable: false })
   })
 
+  it('reports a truncated response explicitly instead of unrecognized shape', async () => {
+    const http = createStubHttpClient(() => ({ body: '{"results":[', truncated: true }))
+    const outcome = await createExaAdapter({ apiKey: 'k' }).search(
+      { query: 'q', limit: 5 },
+      createTestContext({ http }),
+    )
+    expect(outcome).toMatchObject({ status: 'error', retriable: false })
+    if (outcome.status === 'error') expect(outcome.reason).toMatch(/truncated/i)
+  })
+
   it('answers a health check without spending a search', async () => {
     // This runs for every installed adapter whenever the settings page is opened,
     // and Exa bills per call.
@@ -147,3 +157,12 @@ describeAdapterContract(
   },
   { describe, it, expect: expect as never },
 )
+
+describe('exa settings defaults', () => {
+  it('declares the default each unset boolean and enum option resolves to', () => {
+    const declared = describeOptionsSchema(exaAdapterModule as never)
+      .filter((field) => field.kind === 'boolean' || field.kind === 'enum')
+      .map((field) => [field.name, field.default])
+    expect(declared).toEqual([['searchType', 'auto'], ['includeContent', false]])
+  })
+})

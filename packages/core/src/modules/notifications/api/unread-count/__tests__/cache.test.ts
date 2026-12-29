@@ -94,7 +94,7 @@ describe('GET /api/notifications/unread-count caching', () => {
     expect(cache.set).toHaveBeenCalledTimes(1)
     const [key, value, opts] = cache.set.mock.calls[0]
     expect(key).toBe(
-      `notifications:unread-count:u=${userId}:org=${orgId}:scope=${scopeFingerprint([orgId])}`,
+      `notifications:unread-count:v2:u=${userId}:org=${orgId}:scope=${scopeFingerprint([orgId])}`,
     )
     expect(value).toBe(7)
     expect(opts.ttl).toBe(10_000)
@@ -154,7 +154,7 @@ describe('GET /api/notifications/unread-count caching', () => {
 
     expect(firstKey).not.toBe(secondKey)
     expect(secondKey).toBe(
-      `notifications:unread-count:u=${userId}:org=${orgId}:scope=${scopeFingerprint([orgId, childOrgId])}`,
+      `notifications:unread-count:v2:u=${userId}:org=${orgId}:scope=${scopeFingerprint([orgId, childOrgId])}`,
     )
   })
 
@@ -209,7 +209,7 @@ describe('GET /api/notifications/unread-count caching', () => {
 
     expect(res.status).toBe(200)
     const [key, , opts] = cache.set.mock.calls[0]
-    expect(key).toBe(`notifications:unread-count:u=${userId}:org=no-access`)
+    expect(key).toBe(`notifications:unread-count:v2:u=${userId}:org=no-access`)
     expect(opts.tags).toEqual([
       `crud:notifications.notification:tenant:${tenantId}:org:null:collection`,
     ])

@@ -10,7 +10,7 @@ const enforcementIcon = React.createElement(
 
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['security.admin.manage'],
+  requireAnyFeatures: ['security.admin.manage', 'security.portal_mfa.manage'],
   pageTitle: 'MFA enforcement',
   pageTitleKey: 'security.admin.enforcement.title',
   pageGroup: 'Security',

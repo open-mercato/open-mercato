@@ -55,6 +55,16 @@ function codePointToString(codePoint: number): string {
   return String.fromCodePoint(codePoint)
 }
 
+const MAX_REFERENCE_SPAN = 32
+
+function findReferenceEnd(input: string, start: number): number {
+  const limit = Math.min(input.length, start + MAX_REFERENCE_SPAN + 1)
+  for (let index = start + 1; index < limit; index += 1) {
+    if (input.charCodeAt(index) === 0x3b) return index
+  }
+  return -1
+}
+
 /**
  * Decodes HTML character references in a single forward pass. Unterminated or
  * unknown references are emitted verbatim, matching how browsers treat them.
@@ -70,8 +80,8 @@ export function decodeEntities(input: string): string {
       break
     }
     output += input.slice(position, start)
-    const end = input.indexOf(';', start + 1)
-    if (end === -1 || end - start > 32) {
+    const end = findReferenceEnd(input, start)
+    if (end === -1) {
       output += '&'
       position = start + 1
       continue

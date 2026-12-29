@@ -538,7 +538,7 @@ not as a confirmed absence.
   this isn't a document we number ourselves), `invoiceDate`, `dueDate`,
   `currencyId` (FK-id, `uuid`, like `JournalEntry.currencyId` in GL),
   `exchangeRate` (nullable `numeric(18,8)` — **Update (2026-09-17):**
-  resolved via `currencies.ExchangeRateService.getRate()` for the booking day (the last published `NBP_A` day before `invoiceDate`, Multi-Currency Design decisions 9f/9g), mirroring `fixed_assets.FixedAsset.exchangeRate`;
+  resolved via `currencies.ExchangeRateService.getRate()` for the booking day (`provider: 'nbp_average'`, `rateType: 'average'`, the last published day before `invoiceDate`; Multi-Currency Design decisions 9c/9f/9g), mirroring `fixed_assets.FixedAsset.exchangeRate`;
   the creating command rejects rather than silently defaulting if no
   rate is resolvable when `currencyId` differs from the tenant's base
   currency — see the Multi-Currency spec,
@@ -2075,3 +2075,7 @@ changes what `postVendorInvoice` sends downstream.
   before reading `status`/`postedJournalEntryId`, propagates the same
   `EntityManager` into the ledger command, and commits status, id and entry
   together; concurrent-post coverage is mandatory.
+
+### 2026-11-30 — booking-day rate from the merged `nbp_average` provider
+
+- The invoice `exchangeRate` is read with `provider: 'nbp_average'` and `rateType: 'average'` (PR 9411, merged 2026-11-27) instead of the superseded `NBP_A` source; the date rule is unchanged (Multi-Currency Design decisions 9c, 9f, 9g). A currency quoted only in NBP Table B follows the Multi-Currency hold until its cutoff is confirmed.

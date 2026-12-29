@@ -1,0 +1,8 @@
+/* 10 Paczka płatności */
+.s10-transfers th.w-in, .s10-transfers td.w-in { width: 14.5rem; }
+.s10-transfers td { padding-top: 0.625rem; padding-bottom: 0.625rem; }
+.s10-transfers td:first-child { padding-left: 0.75rem; }
+.s10-transfers td.w-in { padding-right: 0.75rem; }
+.s10-transfers .fin-table-foot { padding-top: 0.5rem; }
+.s10-footnote { display: flex; align-items: center; gap: 1rem; margin-top: -0.5rem; font-size: 0.875rem; }
+.s10-footnote i { font-style: normal; color: var(--border); }

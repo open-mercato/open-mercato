@@ -252,4 +252,59 @@ describe('sync_excel target options helpers', () => {
     expect(normalizeMatchToken('favorite-color')).toBe('favorite color')
     expect(normalizeMatchToken('favoriteColor')).toBe('favorite color')
   })
+
+  it('tracks duplicate custom-field headers by column index without claiming both', () => {
+    const nextSuggestedMapping = buildPeopleSuggestedMapping(
+      ['Record Id', 'Favorite Color', 'Favorite Color'],
+      {
+        entityType: 'customers.person',
+        matchStrategy: 'externalId',
+        matchField: 'person.externalId',
+        fields: [
+          {
+            externalField: 'Record Id',
+            externalColumnIndex: 0,
+            localField: 'person.externalId',
+            mappingKind: 'external_id',
+          },
+        ],
+        unmappedColumns: ['Favorite Color', 'Favorite Color'],
+      },
+      [
+        {
+          entityId: 'customers:customer_person_profile',
+          key: 'favorite_color',
+          kind: 'text',
+          label: 'Favorite Color',
+        },
+      ],
+    )
+
+    expect(nextSuggestedMapping.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ externalField: 'Record Id', externalColumnIndex: 0, localField: 'person.externalId' }),
+      expect.objectContaining({ externalField: 'Favorite Color', externalColumnIndex: 1, localField: 'cf:favorite_color' }),
+    ]))
+    expect(nextSuggestedMapping.unmappedColumns).toEqual(['Favorite Color'])
+    expect(nextSuggestedMapping.unmappedColumnIndices).toEqual([2])
+  })
+
+  it('leaves ambiguous legacy fields untouched without assigning duplicate supplemental headers', () => {
+    const nextSuggestedMapping = buildPeopleSuggestedMapping(
+      ['City', 'City'],
+      {
+        entityType: 'customers.person',
+        matchStrategy: 'custom',
+        fields: [
+          { externalField: 'City', localField: 'address.city', mappingKind: 'core' },
+        ],
+        unmappedColumns: [],
+      },
+      [],
+    )
+
+    expect(nextSuggestedMapping.fields).toEqual([
+      { externalField: 'City', localField: 'address.city', mappingKind: 'core' },
+    ])
+    expect(nextSuggestedMapping.unmappedColumnIndices).toEqual([0, 1])
+  })
 })

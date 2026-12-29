@@ -281,6 +281,20 @@ describe('cache provider contract', () => {
       )
     })
 
+    it('defaults the namespace from REDIS_KEY_PREFIX when unset', async () => {
+      const resolved = await resolveCacheProvider([registration()], {
+        env: { CACHE_PROVIDER: 'acme/fixture', REDIS_KEY_PREFIX: '{om-prod}:eu' },
+      })
+      expect(resolved?.namespace).toBe('om-prod.eu')
+    })
+
+    it('keeps an explicit CACHE_PROVIDER_NAMESPACE over REDIS_KEY_PREFIX', async () => {
+      const resolved = await resolveCacheProvider([registration()], {
+        env: { ...baseEnv, REDIS_KEY_PREFIX: 'om-stg' },
+      })
+      expect(resolved?.namespace).toBe('deploy-1')
+    })
+
     it.each(['has space', 'a'.repeat(65), 'tenant:1', 'ns/1'])('rejects invalid namespace %p', async (namespace) => {
       const error = await expectProviderError(
         resolveCacheProvider([registration()], { env: { ...baseEnv, CACHE_PROVIDER_NAMESPACE: namespace } }),

@@ -106,9 +106,9 @@ export function EventSelect({
   const eventsByModule = useMemo(() => {
     const grouped: Record<string, EventDefinition[]> = {}
     for (const event of filteredEvents) {
-      const module = event.module || 'other'
-      if (!grouped[module]) grouped[module] = []
-      grouped[module].push(event)
+      const moduleName = event.module || 'other'
+      if (!grouped[moduleName]) grouped[moduleName] = []
+      grouped[moduleName].push(event)
     }
     // Sort modules alphabetically
     return Object.fromEntries(
@@ -189,9 +189,9 @@ export function useAvailableEvents(options?: {
   const eventsByModule = useMemo(() => {
     const grouped: Record<string, EventDefinition[]> = {}
     for (const event of filteredEvents) {
-      const module = event.module || 'other'
-      if (!grouped[module]) grouped[module] = []
-      grouped[module].push(event)
+      const moduleName = event.module || 'other'
+      if (!grouped[moduleName]) grouped[moduleName] = []
+      grouped[moduleName].push(event)
     }
     return Object.fromEntries(
       Object.entries(grouped).sort(([a], [b]) => a.localeCompare(b))

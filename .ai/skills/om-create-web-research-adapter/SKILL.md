@@ -79,6 +79,18 @@ a nested `z.object`, a union, a tuple, a record — is **silently dropped from t
 operator gets no field and no error. Keep options flat; flatten `retry.attempts` to `retryAttempts`
 rather than nesting it.
 
+**Declare the default of every `boolean` and `enum` option**, so the form can show what an unset
+option resolves to. Annotate the schema with `.meta({ default })` and use the same constant for the
+runtime fallback, because callers of `createAdapter` skip parsing:
+
+```ts
+const DEFAULT_INCLUDE_CONTENT = false
+
+includeContent: z.boolean().optional().meta({ default: DEFAULT_INCLUDE_CONTENT }),
+// in create<Vendor>Adapter
+const includeContent = options.includeContent ?? DEFAULT_INCLUDE_CONTENT
+```
+
 **Credential fields are masked by name, not by type.** `apiKey`, `api_key`, `accessToken`,
 `secret`, `password`, `credential` and their plurals are recognised and replaced with a placeholder
 before the settings API answers the browser. A key named `bearer`, `pat`, `licence` or `authCode`

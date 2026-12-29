@@ -3,9 +3,10 @@
  * context payload artifacts). Keys are enumerated from the database — `llm`
  * span attributes and context bundle `payloadRef` — never by listing storage,
  * scoped to one tenant/organization. Each row family is walked in
- * `(created_at, id)` order from a persisted per-scope cursor up to the retention
- * cutoff (kept in module config until the next AO re-squash adds a table), so a missed run, a lowered `retentionDays` or a backlog larger than one
- * run's cap is caught up by later runs. The cursor advances past a row once
+ * `(created_at, id)` order from a per-scope cursor persisted in
+ * `agent_trace_content_retention_cursors` up to the retention cutoff, so a
+ * missed run, a lowered `retentionDays` or a backlog larger than one run's cap
+ * is caught up by later runs. The cursor advances past a row once
  * every expired key it references has been attempted; only a key that has not
  * expired yet holds it back for the next run. Spans and bundles are
  * append-only and are left untouched (the artifact route answers 410 by key
@@ -18,13 +19,17 @@
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { z } from 'zod'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { AgentContextBundle, AgentSpan } from '../../data/entities'
+import {
+  AgentContextBundle,
+  AgentSpan,
+  AgentTraceContentRetentionCursor,
+  type AgentTraceContentRetentionSource,
+} from '../../data/entities'
 import { deleteArtifact, type ArtifactScope } from './artifactStore'
-import { TRACE_CAPTURE_CONFIG_MODULE, readTraceCapturePolicy } from './capturePolicy'
+import { readTraceCapturePolicy } from './capturePolicy'
 import { isTraceContentKeyExpired, parseStorageKeyEpochMs } from './contentArtifactAccess'
 import { OM_LLM_ATTRIBUTES } from './genAiAttributes'
 
@@ -32,18 +37,11 @@ const logger = createLogger('agent_orchestrator').child({ component: 'trace-cont
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-/**
- * @deprecated The sweep no longer scans a fixed window before the cutoff; it
- * resumes from a persisted cursor. Kept for import compatibility only.
- */
-export const TRACE_CONTENT_RETENTION_WINDOW_DAYS = 7
 export const TRACE_CONTENT_RETENTION_BATCH_SIZE = 200
 export const TRACE_CONTENT_RETENTION_MAX_BATCHES = 50
 
-export const TRACE_CONTENT_RETENTION_CURSOR_CONFIG_PREFIX = 'trace_content_retention_cursor'
-
 /** The row family a trace content retention cursor walks. */
-export type TraceContentRetentionSource = 'llm_span' | 'context_bundle'
+export type TraceContentRetentionSource = AgentTraceContentRetentionSource
 
 export type TraceContentRetentionCursorPosition = { createdAt: Date; rowId: string }
 
@@ -105,67 +103,44 @@ function createdAtRange(cutoff: Date, after: TraceContentRetentionCursorPosition
   }
 }
 
-const storedCursorSchema = z.object({
-  createdAt: z.string().min(1).max(64).refine((value) => !Number.isNaN(Date.parse(value))),
-  rowId: z.string().min(1).max(64),
-})
-
-type ModuleConfigServiceLike = {
-  getRecord(
-    moduleId: string,
-    name: string,
-    scope?: { tenantId?: string | null },
-  ): Promise<{ value: unknown; source?: string } | null>
-  setValue(
-    moduleId: string,
-    name: string,
-    value: unknown,
-    scope?: { tenantId?: string | null; organizationId?: string | null },
-  ): Promise<unknown>
-}
-
-export function traceContentRetentionCursorConfigName(
-  organizationId: string,
-  source: TraceContentRetentionSource,
-): string {
-  return `${TRACE_CONTENT_RETENTION_CURSOR_CONFIG_PREFIX}:${organizationId}:${source}`
-}
-
 /**
- * Cursors are tenant-scoped module config rows, one per organization and row
- * family (stand-in for a table until the next AO re-squash). An instance-level
- * row is never read as a cursor, and a value that does not parse reads as no
- * cursor, so the sweep falls back to walking from the beginning. A missing
- * config service throws: without a cursor the sweep cannot make progress.
+ * Cursors live in `agent_trace_content_retention_cursors`, one row per
+ * tenant, organization and row family. A write is a single
+ * `INSERT … ON CONFLICT DO UPDATE`, so concurrent sweeps never lose a row; a
+ * row without a position reads as no cursor and the sweep walks from the
+ * beginning.
  */
-export function createModuleConfigTraceContentRetentionCursorStore(
-  container: AwilixContainer,
-): TraceContentRetentionCursorStore {
-  const resolveService = (): ModuleConfigServiceLike => {
-    const service = container.resolve('moduleConfigService') as ModuleConfigServiceLike | undefined
-    if (!service || typeof service.getRecord !== 'function' || typeof service.setValue !== 'function') {
-      throw new Error('[internal] moduleConfigService unavailable for trace content retention cursors')
-    }
-    return service
-  }
+export function createTraceContentRetentionCursorStore(em: EntityManager): TraceContentRetentionCursorStore {
   return {
     async read(scope, source) {
-      const record = await resolveService().getRecord(
-        TRACE_CAPTURE_CONFIG_MODULE,
-        traceContentRetentionCursorConfigName(scope.organizationId, source),
-        { tenantId: scope.tenantId },
+      const row = await findOneWithDecryption(
+        em,
+        AgentTraceContentRetentionCursor,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId, source },
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
       )
-      if (!record || record.source === 'instance') return null
-      const parsed = storedCursorSchema.safeParse(record.value)
-      if (!parsed.success) return null
-      return { createdAt: new Date(parsed.data.createdAt), rowId: parsed.data.rowId }
+      if (!row?.cursorCreatedAt || !row.cursorRowId) return null
+      return { createdAt: row.cursorCreatedAt, rowId: row.cursorRowId }
     },
     async write(scope, source, position) {
-      await resolveService().setValue(
-        TRACE_CAPTURE_CONFIG_MODULE,
-        traceContentRetentionCursorConfigName(scope.organizationId, source),
-        { createdAt: position.createdAt.toISOString(), rowId: position.rowId },
-        { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      const now = new Date()
+      await em.upsert(
+        AgentTraceContentRetentionCursor,
+        {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          source,
+          cursorCreatedAt: position.createdAt,
+          cursorRowId: position.rowId,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          onConflictFields: ['tenantId', 'organizationId', 'source'],
+          onConflictAction: 'merge',
+          onConflictMergeFields: ['cursorCreatedAt', 'cursorRowId', 'updatedAt'],
+        },
       )
     },
   }
@@ -184,7 +159,7 @@ export async function purgeExpiredTraceContent(
   const now = options.now ?? new Date()
   const batchSize = options.batchSize ?? TRACE_CONTENT_RETENTION_BATCH_SIZE
   const maxBatches = options.maxBatches ?? TRACE_CONTENT_RETENTION_MAX_BATCHES
-  const cursorStore = options.cursorStore ?? createModuleConfigTraceContentRetentionCursorStore(container)
+  const cursorStore = options.cursorStore ?? createTraceContentRetentionCursorStore(em)
   const { policy } = await readTraceCapturePolicy(container, scope.tenantId)
   const retentionDays = policy.retentionDays
   const cutoff = new Date(now.getTime() - retentionDays * DAY_MS)

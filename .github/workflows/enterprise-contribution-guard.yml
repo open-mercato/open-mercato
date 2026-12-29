@@ -9,6 +9,13 @@ name: Enterprise Contribution Guard
 # next run pass on its own. Checks both the PR opener (commit author emails
 # are spoofable) and every commit author — an allowlisted author opening the
 # PR does not clear commits someone else pushes to the same branch afterward.
+#
+# The same check also enforces the core modules rule: only the same allowlist
+# (the core team) may ADD files under packages/core/src/modules/; everyone else
+# is told to ship a new npm package under packages/ instead. Edits to existing
+# core files and new tests/migrations/snapshots/locale files are not blocked.
+# Each rule writes its own clearly labelled job summary section and
+# annotations. No PR comment is posted, so the token stays read-only.
 permissions:
   contents: read
   pull-requests: read
@@ -35,7 +42,7 @@ jobs:
       # ref — never the PR head — so a PR can't ship its own copy of this
       # file to neutralize the check.
       - name: Check out the guard script
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: scripts/ci/enterprise-contribution-guard.ts
@@ -44,11 +51,11 @@ jobs:
           fetch-depth: 1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.19.0
 
-      - name: Block external changes to packages/enterprise
+      - name: Block external changes to packages/enterprise and new core modules files
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |

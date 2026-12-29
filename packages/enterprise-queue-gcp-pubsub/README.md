@@ -52,4 +52,4 @@ OM_QUEUE_PUBSUB_LIVE_TESTS=1 OM_ENABLE_ENTERPRISE_MODULES=true \
   yarn workspace @open-mercato/enterprise-queue-gcp-pubsub test:live
 ```
 
-**Hosted status**  Pending authorized sandbox resources and evidence.
+**Hosted status**  Passed hosted GCP qualification (Stage 1, Stage 2 8-hour MIG soak, and clean-`main` `test:live` re-verification on 2026-12-10; see [EVIDENCE.md](EVIDENCE.md)).

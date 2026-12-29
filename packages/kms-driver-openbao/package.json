@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/kms-driver-openbao",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Opt-in OpenBao Transit + KV v2 KMS driver for Open Mercato tenant data encryption",
   "license": "MIT",
   "type": "module",

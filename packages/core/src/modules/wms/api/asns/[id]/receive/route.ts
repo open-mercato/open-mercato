@@ -34,7 +34,9 @@ export async function POST(request: Request, routeContext: { params: { id: strin
     request: scopedRequest,
     routePath: `wms/asns/${parsedParams.id}/receive`,
     inputSchema: asnReceiveLineSchema,
+    stampAuthenticatedActor: true,
     commandId: 'wms.asns.receive-line',
+    requiredFeatureSets: [['wms.receive_inventory']],
     describeResource: (input) => ({
       resourceKind: 'wms.asn',
       resourceId: input.asnId,
@@ -43,12 +45,16 @@ export async function POST(request: Request, routeContext: { params: { id: strin
       movementIds: string[]
       putawayTaskIds: string[]
       receivedQty?: number
+      appliedQty?: number
+      attemptReplayed?: boolean
       asnUpdatedAt?: string
     }) => ({
       ok: true,
       movementIds: result.movementIds,
       putawayTaskIds: result.putawayTaskIds,
       receivedQty: result.receivedQty,
+      appliedQty: result.appliedQty,
+      attemptReplayed: result.attemptReplayed,
       asnUpdatedAt: result.asnUpdatedAt,
     }),
   })
@@ -59,6 +65,8 @@ const successSchema = z.object({
   movementIds: z.array(z.string().uuid()),
   putawayTaskIds: z.array(z.string().uuid()),
   receivedQty: z.number().optional(),
+  appliedQty: z.number().nonnegative().optional(),
+  attemptReplayed: z.boolean().optional(),
   asnUpdatedAt: z.string().datetime().optional(),
 })
 const errorSchema = z.object({ error: z.string() })
@@ -70,7 +78,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Receive ASN line',
       description:
-        'Receives a line against an ASN with QC outcome. QC pass writes receipt stock at staging/dock; QC fail records audit without balance increase. Both require absolute targetReceivedQty for retry-safe attempts (optional idempotencyKey is an extra stabilizer).',
+        'Receives a line against an ASN with QC outcome. Both outcomes require absolute targetReceivedQty. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
       requestBody: { contentType: 'application/json', schema: asnReceiveLineSchema },
       responses: [{ status: 200, description: 'ASN line received', schema: successSchema }],
       errors: [

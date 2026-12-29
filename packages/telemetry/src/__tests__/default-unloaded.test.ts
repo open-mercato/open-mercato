@@ -8,6 +8,7 @@ const repoRoot = path.resolve(__dirname, '../../../..')
 const runtimeHosts = [
   'apps/mercato/src/instrumentation.ts',
   'apps/mercato/src/app/api/[...slug]/route.ts',
+  'packages/core/src/api/dispatcher.ts',
   'packages/create-app/template/src/instrumentation.ts',
   'packages/create-app/template/src/app/api/[...slug]/route.ts',
   'packages/cli/src/bin.ts',

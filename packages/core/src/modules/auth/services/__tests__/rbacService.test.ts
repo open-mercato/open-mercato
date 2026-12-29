@@ -1,5 +1,7 @@
+import { asValue, createContainer } from 'awilix'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { User, UserRole, RoleAcl, UserAcl, Role } from '@open-mercato/core/modules/auth/data/entities'
+import { resolveProgressListViewer } from '@open-mercato/core/modules/progress/api/jobPermissions'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { createMemoryStrategy } from '@open-mercato/cache'
@@ -10,7 +12,17 @@ import {
   applyAclFeatureOverrides,
   resetModuleContractOverridesForTests,
 } from '@open-mercato/shared/modules/overrides'
-import { buildOrgScopeUserCacheTag, buildOrgScopeTenantCacheTag } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  buildOrgScopeUserCacheTag,
+  buildOrgScopeTenantCacheTag,
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  isReadReplicaEligible,
+  registerReadReplicaRouter,
+  withReadReplica,
+} from '@open-mercato/shared/lib/db/read-routing'
 
 // Minimal mock of MikroORM EntityManager surface used by RbacService
 type MockEm = {
@@ -410,10 +422,139 @@ describe('RbacService', () => {
 
     it('keeps unbound machine-key role grants independent of the creator ACL', async () => {
       key.sessionUserId = null
+      key.actingUserId = null
       key.createdBy = baseUser.id
       await expect(service.userHasAllFeatures('api_key:delegated-key', ['customers.people.manage'], {
         tenantId: 'tenant-1', organizationId: 'org-2',
       })).resolves.toBe(true)
+    })
+
+    describe('actingUserId-bound one-time keys (#13909)', () => {
+      beforeEach(() => {
+        key.sessionUserId = null
+        key.sessionTokenHash = null
+        key.actingUserId = baseUser.id
+        ownerFeatures = ['workflows.*']
+        ownerOrganizations = ['org-1']
+        em.find.mockImplementation(async (entity: unknown) => entity === UserRole
+          ? ownerRoleIds.map((roleId) => ({ role: { id: roleId } }))
+          : entity === RoleAcl ? [{
+            featuresJson: ['auth.*', 'workflows.*', 'customers.*'],
+            organizationsJson: null,
+            isSuperAdmin: false,
+          }] : [])
+      })
+
+      it('caps features and organizations by the acting user personal ACL on cold and warm caches', async () => {
+        key.organizationId = 'org-1'
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          await expect(service.userHasAllFeatures('api_key:delegated-key', ['auth.users.list'], {
+            tenantId: 'tenant-1', organizationId: 'org-1',
+          })).resolves.toBe(false)
+          await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+            tenantId: 'tenant-1', organizationId: 'org-1',
+          })).resolves.toBe(true)
+          await expect(service.loadAclWithEntityManager(em as never, 'api_key:delegated-key', {
+            tenantId: 'tenant-1', organizationId: 'org-1',
+          })).resolves.toEqual({
+            isSuperAdmin: false,
+            features: ['workflows.*'],
+            organizations: ['org-1'],
+          })
+        }
+
+        // Disallowed organization is denied even for an allowed feature
+        key.organizationId = 'org-2'
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+          tenantId: 'tenant-1', organizationId: 'org-2',
+        })).resolves.toBe(false)
+        await expect(service.loadAcl('api_key:delegated-key', {
+          tenantId: 'tenant-1', organizationId: 'org-2',
+        })).resolves.toEqual({
+          isSuperAdmin: false,
+          features: [],
+          organizations: [],
+        })
+
+        // Feature-organization projection and access filter also apply the acting user ceiling
+        key.organizationId = null
+        const candidates = [{ id: 'org-1' }, { id: 'org-2' }]
+        const allowedAccess = await service.resolveFeatureOrganizationAccess(
+          'api_key:delegated-key',
+          ['workflows.definitions.view'],
+          { tenantId: 'tenant-1' },
+        )
+        expect(allowedAccess.unrestricted).toBe(false)
+        expect(allowedAccess.filterOrganizationIds(candidates)).toEqual(['org-1'])
+
+        const deniedAccess = await service.resolveFeatureOrganizationAccess(
+          'api_key:delegated-key',
+          ['auth.users.list'],
+          { tenantId: 'tenant-1' },
+        )
+        expect(deniedAccess.filterOrganizationIds(candidates)).toEqual([])
+      })
+
+      it('leaves users without a personal UserAcl with their full role grants unchanged', async () => {
+        key.organizationId = 'org-1'
+        em.findOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+          if (entity === ApiKey) return key
+          if (entity === User) return ownerExists && where.tenantId !== 'tenant-foreign' ? baseUser : null
+          if (entity === Organization) return { id: where.id, ancestorIds: [] }
+          if (entity === UserAcl) return null
+          return null
+        })
+
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['auth.users.list'], {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toBe(true)
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toBe(true)
+      })
+
+      it('reflects tightened acting-user UserAcl immediately without serving stale API-key cache', async () => {
+        key.organizationId = 'org-1'
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toBe(true)
+
+        ownerFeatures = []
+        ownerOrganizations = []
+        await service.invalidateUserCache(baseUser.id!)
+
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toBe(false)
+      })
+
+      it.each([
+        { label: 'blank actingUserId', patch: { actingUserId: '   ' } },
+        { label: 'conflicting sessionUserId and actingUserId', patch: { sessionUserId: 'other-user', actingUserId: baseUser.id } },
+      ])('fails closed on $label', async ({ patch }) => {
+        Object.assign(key, patch)
+        await expect(service.loadAcl('api_key:delegated-key', {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+        const access = await service.resolveFeatureOrganizationAccess(
+          'api_key:delegated-key',
+          ['workflows.definitions.view'],
+          { tenantId: 'tenant-1' },
+        )
+        expect(access.filterOrganizationIds([{ id: 'org-1' }])).toEqual([])
+      })
+
+      it('fails closed when the acting user is deleted or in a foreign tenant', async () => {
+        ownerExists = false
+        await expect(service.loadAcl('api_key:delegated-key', {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+
+        ownerExists = true
+        await expect(service.loadAclWithEntityManager(em as never, 'api_key:delegated-key', {
+          tenantId: 'tenant-foreign', organizationId: 'org-1',
+        })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+      })
     })
   })
 
@@ -1509,6 +1650,42 @@ describe('RbacService', () => {
       expect(access.filterOrganizationIds(organizations)).toEqual(['org-1'])
     })
 
+    it('keeps tenant-level progress jobs owner-only with unrestricted view and scoped management', async () => {
+      const viewRole = { id: 'role-progress-view' }
+      const manageRole = { id: 'role-progress-manage' }
+      em.findOne.mockImplementation(async (entity: unknown) => entity === User ? baseUser : null)
+      em.find.mockImplementation(async (entity: unknown) => {
+        if (entity === UserRole) return [{ role: viewRole }, { role: manageRole }]
+        if (entity === RoleAcl) return [
+          { role: viewRole, featuresJson: ['progress.view'], organizationsJson: null },
+          { role: manageRole, featuresJson: ['progress.manage'], organizationsJson: ['org-1'] },
+        ]
+        if (entity === Organization) return organizations
+        return []
+      })
+      const container = createContainer().register({ em: asValue(em), rbacService: asValue(service) })
+      const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: null, roles: [] }
+      const access = jest.spyOn(service, 'resolveFeatureOrganizationAccess')
+
+      await expect(service.resolveFeatureOrganizationAccess(auth.sub, ['progress.view'], {
+        tenantId: auth.tenantId,
+      })).resolves.toMatchObject({ unrestricted: true })
+      await expect(resolveProgressListViewer(container, auth, auth.tenantId, null)).resolves.toEqual({
+        userId: 'user-1',
+        managedOrganizationIds: ['org-1'],
+        canManageWithoutOrganization: false,
+      })
+
+      access.mockClear()
+      await expect(resolveProgressListViewer(container, auth, auth.tenantId, ['org-1', 'org-2'])).resolves.toEqual({
+        userId: 'user-1',
+        managedOrganizationIds: ['org-1'],
+        canManageWithoutOrganization: false,
+      })
+      expect(access).toHaveBeenCalledTimes(1)
+      expect(access).toHaveBeenCalledWith(auth.sub, ['progress.manage'], { tenantId: auth.tenantId })
+    })
+
     it('preserves unrestricted access when every required feature is globally granted', async () => {
       const role: Partial<Role> = { id: 'role-global' }
       em.findOne.mockImplementation(async (entity: any, where: any) => {
@@ -1780,7 +1957,7 @@ describe('RbacService', () => {
       })
 
       it('ignores a malformed cached grant snapshot', async () => {
-        await cache.set(`rbac:feature-organizations:${baseUser.id}:tenant-1`, { kind: 'roles', roleGrants: 'invalid' })
+        await cache.set(`rbac:feature-organizations:scoped-admin-v2:${baseUser.id}:tenant-1`, { kind: 'roles', roleGrants: 'invalid' })
 
         const access = await service.resolveFeatureOrganizationAccess(
           baseUser.id!,
@@ -1789,6 +1966,66 @@ describe('RbacService', () => {
         )
 
         expect(access.filterOrganizationIds(organizations)).toEqual(['org-1'])
+      })
+
+      it('reuses the shared cache across fresh request-scoped RbacService instances with zero DB queries (#13872)', async () => {
+        const first = await service.resolveFeatureOrganizationAccess(
+          baseUser.id!,
+          ['eudr.risk.view'],
+          { tenantId: 'tenant-1' },
+        )
+        expect(first.filterOrganizationIds(organizations)).toEqual(['org-1'])
+
+        const freshService = new RbacService(em as unknown as EntityManager, cache)
+        const findCallsBefore = em.find.mock.calls.length
+        const findOneCallsBefore = em.findOne.mock.calls.length
+
+        const second = await freshService.resolveFeatureOrganizationAccess(
+          baseUser.id!,
+          ['eudr.risk.view'],
+          { tenantId: 'tenant-1' },
+        )
+
+        expect(em.find.mock.calls.length).toBe(findCallsBefore)
+        expect(em.findOne.mock.calls.length).toBe(findOneCallsBefore)
+        expect(second.filterOrganizationIds(organizations)).toEqual(['org-1'])
+      })
+
+      it('evicts cached cross-tenant global super-admin grants when the home tenant cache is invalidated (#13872)', async () => {
+        let superAdminActive = true
+        const superRole: Partial<Role> = { id: 'role-global-super' }
+        em.findOne.mockImplementation(async (entity: unknown, where: { id?: string } | undefined) => {
+          if (entity === User && where?.id === baseUser.id) return baseUser
+          return null
+        })
+        em.find.mockImplementation(async (entity: unknown) => {
+          if (entity === UserRole) return [{ role: superRole }]
+          if (entity === RoleAcl) {
+            return superAdminActive
+              ? [{ role: superRole, isSuperAdmin: true, featuresJson: ['*'], organizationsJson: null }]
+              : []
+          }
+          return []
+        })
+
+        const before = await service.resolveFeatureOrganizationAccess(
+          baseUser.id!,
+          ['eudr.risk.view'],
+          { tenantId: 'tenant-foreign' },
+        )
+        expect(before.unrestricted).toBe(true)
+
+        superAdminActive = false
+        await service.invalidateTenantCache(baseUser.tenantId!)
+
+        const freshService = new RbacService(em as unknown as EntityManager, cache)
+        const after = await freshService.resolveFeatureOrganizationAccess(
+          baseUser.id!,
+          ['eudr.risk.view'],
+          { tenantId: 'tenant-foreign' },
+        )
+        expect(after.unrestricted).toBe(false)
+        expect(after.filterOrganizationIds(organizations)).toEqual([])
       })
     })
   })
@@ -2649,6 +2886,86 @@ describe('RbacService', () => {
 
       await expect(service.loadAcl('user-1', { tenantId: 'tenant-home', organizationId: 'org-1' }))
         .resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+    })
+  })
+
+  describe('read-replica routing safety', () => {
+    afterEach(() => {
+      registerReadReplicaRouter(undefined)
+    })
+
+    it('pins DB-backed RBAC and organization-scope authorization lookups to the primary inside a read-replica scope', async () => {
+      registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
+      const observedDbEligibility: Array<{ op: string; eligible: boolean }> = []
+      const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const tenantId = 'tenant-1'
+      const user = { id: 'user-1', tenantId, organizationId: orgId }
+      const role = { id: 'role-1', tenantId, deletedAt: null }
+
+      em.findOne.mockImplementation(async (entity: unknown) => {
+        observedDbEligibility.push({ op: 'findOne', eligible: isReadReplicaEligible() })
+        if (entity === User) return user
+        return null
+      })
+      em.find.mockImplementation(async (entity: unknown) => {
+        observedDbEligibility.push({ op: 'find', eligible: isReadReplicaEligible() })
+        if (entity === User) return [user]
+        if (entity === UserRole) return [{ user, role, deletedAt: null }]
+        if (entity === RoleAcl) {
+          return [{ role, tenantId, isSuperAdmin: false, featuresJson: ['customers.people.view'], organizationsJson: [orgId], deletedAt: null }]
+        }
+        if (entity === Organization) return [{ id: orgId, ancestorIds: [], descendantIds: [] }]
+        return []
+      })
+
+      const uncachedService = new RbacService(em as any, undefined, organizationHierarchyService)
+      const container = createContainer()
+      container.register({
+        em: asValue(em),
+        rbacService: asValue(uncachedService),
+      })
+
+      await withReadReplica(async () => {
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.loadAcl('user-1', { tenantId, organizationId: orgId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.loadAclWithEntityManager(em as any, 'user-1', { tenantId, organizationId: orgId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.tenantHasFeature(tenantId, 'customers.people.view', { organizationId: orgId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.filterUsersByOrganizationAccess(['user-1'], { tenantId, organizationId: orgId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.loadOrganizationAcls('user-1', tenantId, [orgId])
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.resolveFeatureOrganizationAccess('user-1', ['customers.people.view'], { tenantId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await resolveOrganizationScopeForRequest({
+          container,
+          auth: { sub: 'user-1', tenantId, orgId, roles: [] } as any,
+          selectedId: orgId,
+        })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await resolveFeatureScopedOrganizationIds({
+          em: em as any,
+          rbac: uncachedService,
+          subject: 'user-1',
+          tenantId,
+          organizationIds: [orgId],
+          requiredFeatures: ['customers.people.view'],
+        })
+        expect(isReadReplicaEligible()).toBe(true)
+      }, { source: 'api', module: 'auth' })
+
+      expect(observedDbEligibility.length).toBeGreaterThan(0)
+      expect(observedDbEligibility.every((entry) => entry.eligible === false)).toBe(true)
     })
   })
 

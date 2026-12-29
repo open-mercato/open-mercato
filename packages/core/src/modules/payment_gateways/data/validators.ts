@@ -1,13 +1,26 @@
 import { z } from 'zod'
-import { decimalToNumber, isDecimalInput, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { moneyInputSchema, moneySnapshotSchema } from '@open-mercato/shared/lib/money'
+import { decimalToNumber, decimalToString, isDecimalInput, toDecimal } from '@open-mercato/shared/lib/decimal'
 
 /**
  * A positive amount sent as a JSON number or as a decimal string. The parsed value stays a
  * `number` (float copy); routes keep the exact digits through `withExactAmounts`.
  */
 const positiveAmountSchema = z
-  .union([z.number(), z.string()])
-  .refine((value) => isDecimalInput(value) && toDecimal(value).gt(0) && decimalToNumber(value) > 0, { message: 'payment_gateways.errors.amountMustBePositive' })
+  .union([z.number(), z.string()], { error: 'payment_gateways.errors.amountInvalid' })
+  .superRefine((value, ctx) => {
+    if (!isDecimalInput(value)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountInvalid' })
+      return
+    }
+    if (!toDecimal(value).gt(0)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountMustBePositive' })
+      return
+    }
+    if (!(decimalToNumber(value) > 0)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountInvalid' })
+    }
+  })
   .transform((value) => decimalToNumber(value))
 
 const unifiedPaymentStatusSchema = z.enum([
@@ -85,3 +98,53 @@ export const listTransactionsQuerySchema = z.object({
 })
 
 export type ListTransactionsQuery = z.infer<typeof listTransactionsQuerySchema>
+
+const positiveMoneyAmountSchema = z
+  .string({ error: 'payment_gateways.errors.amountInvalid' })
+  .superRefine((value, ctx) => {
+    if (!isDecimalInput(value)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountInvalid' })
+      return
+    }
+    if (!toDecimal(value).gt(0)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountMustBePositive' })
+    }
+  })
+  .transform((value) => decimalToString(value))
+
+const positiveMoneyInputSchema = moneyInputSchema.extend({
+  amount: positiveMoneyAmountSchema,
+})
+
+export const reconciliationResolutionSchema = z.object({
+  refundReference: z.string().trim().min(1).max(200),
+  refund: positiveMoneyInputSchema,
+  confirmedAt: z.string().datetime(),
+  confirmed: z.literal(true),
+})
+
+export const reconciliationStateSchema = z.object({
+  version: z.literal(1),
+  status: z.enum(['required', 'resolved']),
+  detectedAt: z.string().datetime(),
+  observedStatus: z.enum(['cancelled', 'failed', 'expired']),
+  resolution: reconciliationResolutionSchema.extend({
+    refund: moneySnapshotSchema,
+    actorUserId: z.string().min(1),
+    recordedAt: z.string().datetime(),
+  }).nullable(),
+})
+
+export const reconciliationRecordSchema = reconciliationStateSchema.extend({
+  capture: positiveMoneyInputSchema,
+})
+
+export const listReconciliationsSchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  status: z.enum(['required', 'resolved']).default('required'),
+})
+
+export type ReconciliationResolution = z.infer<typeof reconciliationResolutionSchema>
+export type ReconciliationState = z.infer<typeof reconciliationStateSchema>
+export type ReconciliationRecord = z.infer<typeof reconciliationRecordSchema>

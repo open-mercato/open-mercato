@@ -7,6 +7,7 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OmnibusApplicabilityReason, OmnibusBlock } from '../lib/omnibusTypes'
@@ -76,8 +77,7 @@ function formatAmount(amount: string | null, currencyCode: string, locale: strin
 
 function formatDate(value: string | null, locale: string): string | null {
   if (!value) return null
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(date)
+  return formatDisplayDate(value, locale) ?? value
 }
 
 export function PriceEditorOmnibusRow({
@@ -186,7 +186,7 @@ export function PriceEditorOmnibusRow({
   }
 
   const isProgressive = reason === 'progressive_reduction_frozen'
-  const previous = isProgressive
+  const campaignPrice = isProgressive
     ? formatAmount(pickAxisAmount(block, block.previousPriceNet, block.previousPriceGross), block.currencyCode, locale)
     : null
   const coverageStart = reason === 'insufficient_history' ? formatDate(block.coverageStartAt, locale) : null
@@ -197,14 +197,16 @@ export function PriceEditorOmnibusRow({
         <span className="text-muted-foreground">
           {isProgressive
             ? t('catalog.omnibus.priceEditor.progressiveRef', 'Reference price (frozen for the progressive reduction)')
-            : t('catalog.omnibus.priceEditor.lowestInDays', 'Lowest price in the last {{days}} days', { days: block.lookbackDays })}
+            : reason === 'perishable_last_price'
+              ? t('catalog.omnibus.settings.perishableRule.lastPrice', 'Price before the reduction')
+              : t('catalog.omnibus.priceEditor.lowestInDays', 'Lowest price in the last {{days}} days', { days: block.lookbackDays })}
         </span>
         <span className="font-medium" data-testid="catalog-price-omnibus-reference">{lowest}</span>
         {reasonBadge}
       </div>
-      {previous ? (
+      {campaignPrice ? (
         <p className="text-muted-foreground">
-          {t('catalog.omnibus.priceEditor.previousPrice', 'Price before the reduction: {{price}}', { price: previous })}
+          {t('catalog.omnibus.priceEditor.currentCampaignPrice', 'Current campaign price: {{price}}', { price: campaignPrice })}
         </p>
       ) : null}
       {reason === 'insufficient_history' ? (

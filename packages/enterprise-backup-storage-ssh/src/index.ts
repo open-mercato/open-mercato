@@ -264,16 +264,13 @@ async function resolveExistingRemotePathSafe(
   return assertRemotePathContained(realRoot, resolved)
 }
 
-export function createSshDriverFromSessionFactory(
-  settings: SshBackupStorageSettings,
-  openSession: SftpSessionFactory,
-): BackupStorageDriverInstance {
+function resolveSshDescriptor(settings: SshBackupStorageSettings) {
   const normalizedRemoteDir = normalizeRemoteDir(settings.remoteDir)
   const port = settings.port ?? 22
   const timeoutMs = settings.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS
   const fingerprint = computeSshFingerprint(settings)
 
-  const descriptor: BackupStorageTargetDescriptor = {
+  return {
     providerId: SSH_PROVIDER_ID,
     kind: 'ssh',
     mode: 'remote',
@@ -291,7 +288,16 @@ export function createSshDriverFromSessionFactory(
       prefix: normalizedRemoteDir,
       directoryName: posixPath.basename(normalizedRemoteDir) || normalizedRemoteDir,
     },
-  }
+  } satisfies BackupStorageTargetDescriptor
+}
+
+export function createSshDriverFromSessionFactory(
+  settings: SshBackupStorageSettings,
+  openSession: SftpSessionFactory,
+): BackupStorageDriverInstance {
+  const descriptor = resolveSshDescriptor(settings)
+  const normalizedRemoteDir = descriptor.destination.prefix
+  const { timeoutMs } = descriptor
 
   async function withSession<T>(signal: AbortSignal | undefined, fn: (sftp: SftpSessionLike, realRoot: string) => Promise<T>): Promise<T> {
     signal?.throwIfAborted()
@@ -724,6 +730,7 @@ export const sshBackupStorageDriver = defineBackupStorageDriver<SshBackupStorage
   mode: 'remote',
   edition: 'enterprise',
   settingsSchema: sshSettingsSchema,
+  resolveStaticDescriptor: resolveSshDescriptor,
   async create(settings): Promise<BackupStorageDriverInstance> {
     requireEnterpriseBackupStorageEnabled()
     await assertPrivateCustodyFile(settings.privateKeyFile, 'OM_BACKUP_SSH_PRIVATE_KEY_FILE')

@@ -1,14 +1,16 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
 import { redactWebhookCustomHeaders, type WebhookCustomHeadersUpdate } from '../lib/custom-headers'
+import { WEBHOOK_REDACTED_URL } from '../lib/destination-redaction'
 
 export type WebhookRequestScope = {
   container: Awaited<ReturnType<typeof createRequestContainer>>
@@ -26,9 +28,12 @@ export function json(payload: unknown, init: ResponseInit = { status: 200 }): Re
   })
 }
 
-export async function resolveWebhookRequestScope(request: Request): Promise<WebhookRequestScope | Response> {
+export async function resolveWebhookRequestScope(
+  request: Request,
+  resolvedAuth?: AuthContext | null,
+): Promise<WebhookRequestScope | Response> {
   const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(request)
+  const auth = resolvedAuth !== undefined ? resolvedAuth : await getAuthFromRequest(request)
   const { translate } = await resolveTranslations()
 
   if (!auth) {
@@ -37,8 +42,9 @@ export async function resolveWebhookRequestScope(request: Request): Promise<Webh
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
-  const allowedOrganizationIds = Array.isArray(scope?.allowedIds) ? scope.allowedIds : null
+  resolveSingleOrganizationIdOrDeny(scope, null)
+  const organizationId = scope?.selectedId ?? null
+  const allowedOrganizationIds = scope?.filterIds ?? scope?.allowedIds ?? null
 
   if (!tenantId) {
     return json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
@@ -57,34 +63,61 @@ export async function resolveWebhookRequestScope(request: Request): Promise<Webh
 export async function canRevealWebhookCredentialHeaders(
   container: WebhookRequestScope['container'],
   auth: AuthContext | undefined,
-  webhook: Pick<WebhookEntity, 'tenantId' | 'organizationId'>,
+  record: Pick<WebhookEntity, 'tenantId' | 'organizationId'>,
 ): Promise<boolean> {
   if (!auth?.sub) return false
   const rbacService = container.resolve('rbacService') as RbacService
   return rbacService.userHasAllFeatures(auth.sub, ['webhooks.secrets'], {
-    tenantId: webhook.tenantId,
-    organizationId: webhook.organizationId,
+    tenantId: record.tenantId,
+    organizationId: record.organizationId,
   })
+}
+
+export function cacheWebhookSecretAccess(
+  container: WebhookRequestScope['container'],
+  auth: AuthContext | undefined,
+) {
+  const accessByScope = new Map<string, Promise<boolean>>()
+  return (record: Pick<WebhookEntity, 'tenantId' | 'organizationId'>) => {
+    const key = JSON.stringify([record.tenantId, record.organizationId])
+    const cached = accessByScope.get(key)
+    if (cached) return cached
+    const access = canRevealWebhookCredentialHeaders(container, auth, record)
+    accessByScope.set(key, access)
+    return access
+  }
 }
 
 export async function findScopedWebhook(
   em: EntityManager,
   scope: Pick<WebhookRequestScope, 'tenantId' | 'organizationId' | 'allowedOrganizationIds'>,
   webhookId: string,
+  options?: { lockMode?: LockMode },
 ): Promise<WebhookEntity | null> {
+  if (!isGuidShape(webhookId)) return null
+  if (Array.isArray(scope.allowedOrganizationIds) && scope.allowedOrganizationIds.length === 0) {
+    return null
+  }
+
+  const organizationWhere = Array.isArray(scope.allowedOrganizationIds)
+    ? { organizationId: { $in: scope.allowedOrganizationIds } }
+    : scope.organizationId
+      ? { organizationId: scope.organizationId }
+      : {}
+
   const webhook = await findOneWithDecryption(
     em,
     WebhookEntity,
-    { id: webhookId, tenantId: scope.tenantId, deletedAt: null },
-    {},
-    { tenantId: scope.tenantId, organizationId: scope.organizationId ?? '' },
+    { id: webhookId, tenantId: scope.tenantId, deletedAt: null, ...organizationWhere },
+    options?.lockMode ? { lockMode: options.lockMode } : {},
+    { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
   )
 
   if (!webhook) return null
-  if (scope.allowedOrganizationIds && scope.allowedOrganizationIds.length > 0 && !scope.allowedOrganizationIds.includes(webhook.organizationId)) {
+  if (Array.isArray(scope.allowedOrganizationIds) && !scope.allowedOrganizationIds.includes(webhook.organizationId)) {
     return null
   }
-  if (!scope.allowedOrganizationIds && scope.organizationId && webhook.organizationId !== scope.organizationId) {
+  if (!Array.isArray(scope.allowedOrganizationIds) && scope.organizationId && webhook.organizationId !== scope.organizationId) {
     return null
   }
 
@@ -96,13 +129,30 @@ export async function findScopedDelivery(
   scope: Pick<WebhookRequestScope, 'tenantId' | 'organizationId' | 'allowedOrganizationIds'>,
   deliveryId: string,
 ): Promise<WebhookDeliveryEntity | null> {
-  const delivery = await em.findOne(WebhookDeliveryEntity, { id: deliveryId, tenantId: scope.tenantId })
-  if (!delivery) return null
-
-  if (scope.allowedOrganizationIds && scope.allowedOrganizationIds.length > 0 && !scope.allowedOrganizationIds.includes(delivery.organizationId)) {
+  if (!isGuidShape(deliveryId)) return null
+  if (Array.isArray(scope.allowedOrganizationIds) && scope.allowedOrganizationIds.length === 0) {
     return null
   }
-  if (!scope.allowedOrganizationIds && scope.organizationId && delivery.organizationId !== scope.organizationId) {
+
+  const organizationWhere = Array.isArray(scope.allowedOrganizationIds)
+    ? { organizationId: { $in: scope.allowedOrganizationIds } }
+    : scope.organizationId
+      ? { organizationId: scope.organizationId }
+      : {}
+
+  const delivery = await findOneWithDecryption(
+    em,
+    WebhookDeliveryEntity,
+    { id: deliveryId, tenantId: scope.tenantId, ...organizationWhere },
+    {},
+    { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+  )
+  if (!delivery) return null
+
+  if (Array.isArray(scope.allowedOrganizationIds) && !scope.allowedOrganizationIds.includes(delivery.organizationId)) {
+    return null
+  }
+  if (!Array.isArray(scope.allowedOrganizationIds) && scope.organizationId && delivery.organizationId !== scope.organizationId) {
     return null
   }
 
@@ -127,12 +177,12 @@ export async function translateWebhookCustomHeadersRejection(
   )
 }
 
-export function serializeWebhookListItem(item: WebhookEntity) {
+export function serializeWebhookListItem(item: WebhookEntity, revealSecrets = false) {
   return {
     id: item.id,
     name: item.name,
     description: item.description ?? null,
-    url: item.url,
+    url: revealSecrets ? item.url : WEBHOOK_REDACTED_URL,
     subscribedEvents: item.subscribedEvents,
     httpMethod: item.httpMethod,
     isActive: item.isActive,
@@ -151,11 +201,11 @@ export function serializeWebhookDetail(
   options: { revealCredentialHeaders?: boolean } = {},
 ) {
   return {
-    ...serializeWebhookListItem(item),
+    ...serializeWebhookListItem(item, options.revealCredentialHeaders),
     customHeaders: options.revealCredentialHeaders
       ? item.customHeaders ?? null
       : redactWebhookCustomHeaders(item.customHeaders),
-    strategyConfig: item.strategyConfig ?? null,
+    strategyConfig: options.revealCredentialHeaders ? item.strategyConfig ?? null : null,
     timeoutMs: item.timeoutMs,
     rateLimitPerMinute: item.rateLimitPerMinute,
     autoDisableThreshold: item.autoDisableThreshold,
@@ -167,7 +217,7 @@ export function serializeWebhookDetail(
 
 export function serializeDeliveryListItem(
   item: WebhookDeliveryEntity,
-  options: { webhookName?: string | null } = {},
+  options: { webhookName?: string | null; revealSecrets?: boolean } = {},
 ) {
   return {
     id: item.id,
@@ -177,10 +227,10 @@ export function serializeDeliveryListItem(
     messageId: item.messageId,
     status: item.status,
     responseStatus: item.responseStatus ?? null,
-    errorMessage: item.errorMessage ?? null,
+    errorMessage: options.revealSecrets ? item.errorMessage ?? null : null,
     attemptNumber: item.attemptNumber,
     maxAttempts: item.maxAttempts,
-    targetUrl: item.targetUrl,
+    targetUrl: options.revealSecrets ? item.targetUrl : WEBHOOK_REDACTED_URL,
     durationMs: item.durationMs ?? null,
     enqueuedAt: item.enqueuedAt.toISOString(),
     lastAttemptAt: item.lastAttemptAt?.toISOString() ?? null,
@@ -189,12 +239,12 @@ export function serializeDeliveryListItem(
   }
 }
 
-export function serializeDeliveryDetail(item: WebhookDeliveryEntity) {
+export function serializeDeliveryDetail(item: WebhookDeliveryEntity, revealSecrets = false) {
   return {
-    ...serializeDeliveryListItem(item),
+    ...serializeDeliveryListItem(item, { revealSecrets }),
     payload: item.payload,
-    responseBody: item.responseBody ?? null,
-    responseHeaders: item.responseHeaders ?? null,
+    responseBody: revealSecrets ? item.responseBody ?? null : null,
+    responseHeaders: revealSecrets ? item.responseHeaders ?? null : null,
     nextRetryAt: item.nextRetryAt?.toISOString() ?? null,
     updatedAt: item.updatedAt.toISOString(),
   }

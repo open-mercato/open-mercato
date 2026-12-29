@@ -7,10 +7,12 @@ import { DictionaryEntrySelect, type DictionarySelectLabels } from '@open-mercat
 import {
   createUnavailabilityReasonEntry,
   loadUnavailabilityReasonEntries,
+  localizeUnavailabilityReasonLabel,
   type UnavailabilityReasonEntry,
 } from '@open-mercato/core/modules/planner/components/unavailabilityReasons'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 
 type TeamMemberResponse = {
@@ -50,15 +52,13 @@ export type LeaveRequestFormProps = {
   extraActions?: React.ReactNode
 }
 
-const DEFAULT_TIMEZONE = 'UTC'
-
 import { toDateInputValue } from '@open-mercato/shared/lib/date/format'
 
 export function buildLeaveRequestPayload(
   values: LeaveRequestFormValues,
   options: { id?: string } = {},
 ): Record<string, unknown> {
-  const timezone = values.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? DEFAULT_TIMEZONE
+  const timezone = values.timezone ?? resolveDisplayTimeZone()
   return {
     ...(options.id ? { id: options.id } : {}),
     memberId: values.memberId ?? null,
@@ -91,6 +91,7 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
   const [memberOptions, setMemberOptions] = React.useState<LookupSelectItem[]>([])
   const [reasonEntriesById, setReasonEntriesById] = React.useState<Record<string, UnavailabilityReasonEntry>>({})
   const [canManageReasons, setCanManageReasons] = React.useState(false)
+  const [canViewReasons, setCanViewReasons] = React.useState(false)
   const resolvedMemberLabel = memberLabel ?? initialValues.memberLabel ?? null
   const normalizedInitialValues = React.useMemo<LeaveRequestFormValues>(() => ({
     ...initialValues,
@@ -135,11 +136,11 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
     setReasonEntriesById(map)
     return entries.map((entry) => ({
       value: entry.id,
-      label: entry.label ?? entry.value,
+      label: localizeUnavailabilityReasonLabel(t, entry.value, entry.label),
       color: entry.color,
       icon: entry.icon,
     }))
-  }, [])
+  }, [t])
 
   const createReasonOption = React.useCallback(
     async (input: { value: string; label?: string; color?: string | null; icon?: string | null }) => {
@@ -148,12 +149,12 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
       setReasonEntriesById((prev) => ({ ...prev, [entry.id]: entry }))
       return {
         value: entry.id,
-        label: entry.label ?? entry.value,
+        label: localizeUnavailabilityReasonLabel(t, entry.value, entry.label),
         color: entry.color,
         icon: entry.icon,
       }
     },
-    [],
+    [t],
   )
 
   const fetchMemberOptions = React.useCallback(async (query?: string): Promise<LookupSelectItem[]> => {
@@ -189,14 +190,18 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
         const call = await apiCall<FeatureCheckResponse>('/api/auth/feature-check', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ features: ['dictionaries.manage'] }),
+          body: JSON.stringify({ features: ['dictionaries.view', 'dictionaries.manage'] }),
         })
         const granted = Array.isArray(call.result?.granted) ? call.result?.granted ?? [] : []
         if (!cancelled) {
           setCanManageReasons(granted.includes('dictionaries.manage'))
+          setCanViewReasons(granted.includes('dictionaries.view'))
         }
       } catch {
-        if (!cancelled) setCanManageReasons(false)
+        if (!cancelled) {
+          setCanManageReasons(false)
+          setCanViewReasons(false)
+        }
       }
     }
     void loadPermissions()
@@ -270,7 +275,7 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
         id: 'unavailabilityReasonEntryId',
         label: labels.reason,
         type: 'custom',
-        component: ({ value, setValue, setFormValue }) => (
+        component: ({ value, setValue, setFormValue }) => canViewReasons ? (
           <DictionaryEntrySelect
             value={typeof value === 'string' ? value : undefined}
             onChange={(next) => {
@@ -289,6 +294,12 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
             allowInlineCreate={canManageReasons}
             showManage={canManageReasons}
           />
+        ) : (
+          <span className="text-sm text-muted-foreground">
+            {initialValues.unavailabilityReasonValue
+              ? localizeUnavailabilityReasonLabel(t, initialValues.unavailabilityReasonValue)
+              : '-'}
+          </span>
         ),
       },
       {
@@ -311,6 +322,8 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
     resolvedMemberLabel,
     t,
     canManageReasons,
+    canViewReasons,
+    initialValues.unavailabilityReasonValue,
   ])
 
   return (

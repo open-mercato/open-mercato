@@ -11,6 +11,9 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 
 type SharedByEntry = {
   userId: string
@@ -28,8 +31,7 @@ type ShareState = {
 type PersonEmailShareControlProps = {
   personId: string
   /**
-   * Bumped by the host whenever it re-reads the thread list, so this control
-   * re-reads with it.
+   * Changes when the host sees a new set of linked messages.
    *
    * Required because `canShare` only turns true once the caller owns a private
    * email interaction with this Person, and that row is written by a queue
@@ -38,7 +40,9 @@ type PersonEmailShareControlProps = {
    * refresh (#6455). The host's post-send burst poll covers that window; this
    * control follows it rather than running a second timer of its own.
    */
-  reloadToken?: number
+  reloadToken?: number | string
+  /** Optional override for whether the viewer holds `customers.email.share_conversation`. */
+  canShareConversation?: boolean
   /** Called after a successful flip so the thread list can refetch. */
   onChanged?: () => void
 }
@@ -62,9 +66,17 @@ const EMPTY_STATE: ShareState = {
 export function PersonEmailShareControl({
   personId,
   reloadToken,
+  canShareConversation: canShareConversationProp,
   onChanged,
 }: PersonEmailShareControlProps) {
   const t = useT()
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const readOnly = useDetailReadOnly()
+  const hasShareGrant = !readOnly && (
+    canShareConversationProp !== undefined
+      ? canShareConversationProp
+      : isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'customers.email.share_conversation'))
+  )
   const [state, setState] = React.useState<ShareState>(EMPTY_STATE)
   const [busy, setBusy] = React.useState(false)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -79,7 +91,9 @@ export function PersonEmailShareControl({
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
 
+  const loadSequence = React.useRef(0)
   const load = React.useCallback(async () => {
+    const request = ++loadSequence.current
     try {
       const response = await apiCall<ShareState>(
         `/api/customers/people/${encodeURIComponent(personId)}/email-share`,
@@ -90,6 +104,7 @@ export function PersonEmailShareControl({
           headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' },
         },
       )
+      if (request !== loadSequence.current) return
       if (!response.ok || !response.result) {
         setState(EMPTY_STATE)
         return
@@ -102,6 +117,7 @@ export function PersonEmailShareControl({
         sharedBy: Array.isArray(result.sharedBy) ? result.sharedBy : [],
       })
     } catch {
+      if (request !== loadSequence.current) return
       // The control is additive — hide it rather than break the Emails tab.
       setState(EMPTY_STATE)
     }
@@ -162,7 +178,7 @@ export function PersonEmailShareControl({
 
   const onToggle = React.useCallback(
     async (nextShared: boolean) => {
-      if (busy) return
+      if (busy || !hasShareGrant) return
       // Only the privacy-widening direction needs a confirmation; un-sharing is
       // the safe direction and should stay one click.
       if (nextShared) {
@@ -177,6 +193,7 @@ export function PersonEmailShareControl({
         if (!confirmed) return
       }
 
+      loadSequence.current += 1
       setBusy(true)
       try {
         const result = await applyShared(nextShared)
@@ -201,7 +218,7 @@ export function PersonEmailShareControl({
         setBusy(false)
       }
     },
-    [busy, confirm, applyShared, load, onChanged, t],
+    [busy, confirm, applyShared, hasShareGrant, load, onChanged, t],
   )
 
   const sharedByLabel = React.useMemo(() => {
@@ -217,14 +234,16 @@ export function PersonEmailShareControl({
     })
   }, [state.sharedBy, t])
 
-  if (!state.canShare && !sharedByLabel) return null
+  const canShowOwnerSwitch = state.canShare && hasShareGrant
+
+  if (!canShowOwnerSwitch && !sharedByLabel) return null
 
   return (
     <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/40 px-3 py-2">
       <div className="flex items-center gap-2">
         <Users className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
         <div className="flex flex-col">
-          {state.canShare ? (
+          {canShowOwnerSwitch ? (
             <span className="text-sm font-medium">
               {t(
                 'customers.email.conversationShare.label',
@@ -237,7 +256,7 @@ export function PersonEmailShareControl({
               {sharedByLabel}
             </Badge>
           ) : null}
-          {state.canShare ? (
+          {canShowOwnerSwitch ? (
             <span className="text-xs text-muted-foreground">
               {state.sharedByMe
                 ? t(
@@ -252,7 +271,7 @@ export function PersonEmailShareControl({
           ) : null}
         </div>
       </div>
-      {state.canShare ? (
+      {canShowOwnerSwitch ? (
         <Switch
           checked={state.sharedByMe}
           disabled={busy}

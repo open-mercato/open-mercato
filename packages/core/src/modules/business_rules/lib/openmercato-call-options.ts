@@ -1,5 +1,8 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   getApiRouteManifests,
   type ApiRouteManifestEntry,
@@ -9,9 +12,10 @@ import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ApiKey } from '../../api_keys/data/entities'
+import { isSessionBoundApiKey } from '../../api_keys/services/sessionKeyRoles'
 import { Role } from '../../auth/data/entities'
 import { Organization } from '../../directory/data/entities'
-import { assertActorCanGrantRoles } from '../../auth/lib/grantChecks'
+import { assertActorCanGrantRoles, createCurrentGrantChecks } from '../../auth/lib/grantChecks'
 import type { RbacService } from '../../auth/services/rbacService'
 import {
   OPENMERCATO_CALL_METHODS,
@@ -42,6 +46,8 @@ export type OpenMercatoCallValidationOptions = {
   grantCeilingOnly?: boolean
 }
 
+const logger = createLogger('business_rules').child({ component: 'openmercato-call-options' })
+
 const RESERVED_API_KEY_NAME_PREFIXES = ['__onetime__', '__business_rule_', '__workflow_', '__session_']
 
 const fallbackTranslator: OpenMercatoCallTranslator = (_key, fallback, params) => {
@@ -65,16 +71,21 @@ function hasPathSegment(path: string, segment: string): boolean {
   return path.split('/').some((part) => part === segment)
 }
 
-function shouldExposeEndpoint(path: string, method: string, operation: Record<string, any>): boolean {
-  if (!isOpenMercatoCallMethod(method.toUpperCase())) return false
+function isExcludedOpenMercatoEndpoint(endpoint: string): boolean {
+  const path = endpoint.trim().replace(/\/+$/, '')
+  return path === '/api/auth'
+    || path.startsWith('/api/auth/')
+    || path === '/api/business_rules/execute'
+}
+
+function isDiscoverableEndpointPath(path: string): boolean {
   if (!path.startsWith('/api/')) return false
   if (path.includes('{')) return false
   if (path.includes('[')) return false
   if (path.startsWith('/api/docs')) return false
   if (hasPathSegment(path, 'options')) return false
   if (path === '/api/business_rules/openmercato-call-options') return false
-  if (operation.deprecated === true) return false
-  return true
+  return !isExcludedOpenMercatoEndpoint(path)
 }
 
 export function dedupeOpenMercatoEndpointOptions(
@@ -114,20 +125,22 @@ export function collectOpenMercatoEndpointOptionsFromDocument(doc: { paths?: Rec
   const options: OpenMercatoEndpointOption[] = []
 
   for (const [path, methods] of Object.entries(doc.paths ?? {})) {
+    if (!isDiscoverableEndpointPath(path)) continue
     for (const [rawMethod, operation] of Object.entries(methods ?? {})) {
       const method = rawMethod.toUpperCase()
+      if (!isOpenMercatoCallMethod(method)) continue
       if (!operation || typeof operation !== 'object') continue
-      if (!shouldExposeEndpoint(path, method, operation as Record<string, any>)) continue
+      const methodDoc = operation as Partial<OpenApiMethodDoc>
+      if (methodDoc.deprecated === true) continue
 
-      const typedMethod = method as OpenMercatoCallMethod
-      const summary = typeof (operation as any).summary === 'string' ? (operation as any).summary : null
-      const operationId = typeof (operation as any).operationId === 'string' ? (operation as any).operationId : null
+      const summary = typeof methodDoc.summary === 'string' ? methodDoc.summary : null
+      const operationId = typeof methodDoc.operationId === 'string' ? methodDoc.operationId : null
 
       options.push({
-        id: `${typedMethod} ${path}`,
+        id: `${method} ${path}`,
         path,
-        method: typedMethod,
-        label: summary ? `${typedMethod} ${path} - ${summary}` : `${typedMethod} ${path}`,
+        method,
+        label: summary ? `${method} ${path} - ${summary}` : `${method} ${path}`,
         summary,
         operationId,
       })
@@ -152,8 +165,9 @@ function getRouteMethodDoc(routeDoc: OpenApiRouteDoc | undefined, method: OpenMe
 
 async function collectOpenMercatoEndpointOptionsFromApiRouteManifests(
   routes: ApiRouteManifestEntry[],
+  options: { failClosedOnLoadError?: boolean } = {},
 ): Promise<OpenMercatoEndpointOption[]> {
-  const options: OpenMercatoEndpointOption[] = []
+  const endpointOptions: OpenMercatoEndpointOption[] = []
 
   for (const route of routes) {
     const path = normalizeManifestPath(route.path)
@@ -161,28 +175,35 @@ async function collectOpenMercatoEndpointOptionsFromApiRouteManifests(
       .map((method) => method.toUpperCase())
       .filter(isOpenMercatoCallMethod)
     if (candidateMethods.length === 0) continue
-    if (!path.startsWith('/api/')) continue
-    if (path.includes('[')) continue
-    if (path.startsWith('/api/docs')) continue
-    if (hasPathSegment(path, 'options')) continue
-    if (path === '/api/business_rules/openmercato-call-options') continue
+    if (!isDiscoverableEndpointPath(path)) continue
 
     let routeDoc: OpenApiRouteDoc | undefined
     try {
       const routeModule = await route.load()
       routeDoc = routeModule.openApi as OpenApiRouteDoc | undefined
-    } catch {
+    } catch (error) {
+      if (options.failClosedOnLoadError) {
+        logger.error('Failed to load API route manifest entry for CALL_OPEN_MERCATO check', {
+          path,
+          moduleId: route.moduleId,
+          err: error,
+        })
+        reportTelemetryError(error, {
+          module: 'business_rules',
+          code: 'business_rules.openmercato_route_load_failed',
+        })
+        continue
+      }
       routeDoc = undefined
     }
 
     for (const typedMethod of candidateMethods) {
       const methodDoc = getRouteMethodDoc(routeDoc, typedMethod)
-      const operation = methodDoc ?? {}
-      if (!shouldExposeEndpoint(path, typedMethod, operation as Record<string, any>)) continue
+      if (methodDoc?.deprecated === true) continue
 
       const summary = typeof methodDoc?.summary === 'string' ? methodDoc.summary : null
       const operationId = typeof methodDoc?.operationId === 'string' ? methodDoc.operationId : null
-      options.push({
+      endpointOptions.push({
         id: `${typedMethod} ${path}`,
         path,
         method: typedMethod,
@@ -193,7 +214,7 @@ async function collectOpenMercatoEndpointOptionsFromApiRouteManifests(
     }
   }
 
-  return sortEndpointOptions(options)
+  return sortEndpointOptions(endpointOptions)
 }
 
 export async function getCurrentOpenMercatoEndpointOptions(): Promise<OpenMercatoEndpointOption[]> {
@@ -207,7 +228,46 @@ export async function getCurrentOpenMercatoEndpointOptions(): Promise<OpenMercat
 
   const apiRoutes = getApiRouteManifests()
   if (apiRoutes.length === 0) return []
-  return collectOpenMercatoEndpointOptionsFromApiRouteManifests(apiRoutes)
+  return collectOpenMercatoEndpointOptionsFromApiRouteManifests(apiRoutes, {
+    failClosedOnLoadError: true,
+  })
+}
+
+/**
+ * Resolves a single CALL_OPEN_MERCATO endpoint option without eagerly loading
+ * every API route module in the manifest. Preserves the same discoverability,
+ * exclusion (#11105), and deprecated-method checks as `getCurrentOpenMercatoEndpointOptions`.
+ */
+export async function findCurrentOpenMercatoEndpointOption(
+  endpoint: string,
+  method: string,
+): Promise<OpenMercatoEndpointOption | null> {
+  const normalizedMethod = method.trim().toUpperCase()
+  if (!isDiscoverableEndpointPath(endpoint) || !isOpenMercatoCallMethod(normalizedMethod)) {
+    return null
+  }
+
+  try {
+    const moduleOptions = collectOpenMercatoEndpointOptions(getModules())
+    if (moduleOptions.length > 0) {
+      return findOpenMercatoEndpointOption(endpoint, normalizedMethod, moduleOptions)
+    }
+  } catch {
+    // The runtime app route registry is the source of truth when modules were not
+    // registered in this package instance.
+  }
+
+  const apiRoutes = getApiRouteManifests()
+  if (apiRoutes.length === 0) return null
+  const matchingRoutes = apiRoutes.filter((route) => (
+    normalizeManifestPath(route.path) === endpoint
+    && route.methods.some((routeMethod) => routeMethod.toUpperCase() === normalizedMethod)
+  ))
+  if (matchingRoutes.length === 0) return null
+  const options = await collectOpenMercatoEndpointOptionsFromApiRouteManifests(matchingRoutes, {
+    failClosedOnLoadError: true,
+  })
+  return findOpenMercatoEndpointOption(endpoint, normalizedMethod, options)
 }
 
 export function findOpenMercatoEndpointOption(
@@ -216,16 +276,16 @@ export function findOpenMercatoEndpointOption(
   options: OpenMercatoEndpointOption[],
 ): OpenMercatoEndpointOption | null {
   const normalizedMethod = method.trim().toUpperCase()
-  if (!endpoint.startsWith('/api/')) return null
+  if (!endpoint.startsWith('/api/') || isExcludedOpenMercatoEndpoint(endpoint)) return null
   if (!isOpenMercatoCallMethod(normalizedMethod)) return null
   return options.find((option) => option.path === endpoint && option.method === normalizedMethod) ?? null
 }
 
 export function isSelectableOpenMercatoApiKeyProfile(key: Pick<
   ApiKey,
-  'name' | 'sessionToken' | 'sessionUserId' | 'sessionSecretEncrypted' | 'opencodeSessionId'
->): boolean {
-  if (key.sessionToken || key.sessionUserId || key.sessionSecretEncrypted || key.opencodeSessionId) return false
+  'name' | 'sessionToken' | 'sessionUserId' | 'sessionSecretEncrypted'
+> & Partial<Pick<ApiKey, 'sessionTokenHash'>>): boolean {
+  if (isSessionBoundApiKey(key as ApiKey)) return false
   const name = typeof key.name === 'string' ? key.name : ''
   return !RESERVED_API_KEY_NAME_PREFIXES.some((prefix) => name.startsWith(prefix))
 }
@@ -242,22 +302,41 @@ export async function canActorUseOpenMercatoApiKeyProfile(input: {
   tenantId: string
   organizationId?: string | null
   apiKey: Pick<ApiKey, 'rolesJson'>
+  assertRoles?: (roles: Role[]) => Promise<void>
+  preloadedRolesById?: Map<string, Role>
 }): Promise<boolean> {
   if (!input.actorId) return false
   const roleIds = Array.from(new Set(readApiKeyRoleIds(input.apiKey)))
   if (roleIds.length === 0) return false
-  const roles = (await input.em.find(Role, { id: { $in: roleIds }, deletedAt: null })) as Role[]
+  let roles: Role[]
+  if (input.preloadedRolesById) {
+    roles = roleIds
+      .map((id) => input.preloadedRolesById!.get(id))
+      .filter((role): role is Role => Boolean(role))
+  } else {
+    roles = (await findWithDecryption(
+      input.em,
+      Role,
+      { id: { $in: roleIds }, deletedAt: null },
+      undefined,
+      { tenantId: input.tenantId, organizationId: input.organizationId ?? null },
+    )) as Role[]
+  }
   if (roles.length !== roleIds.length) return false
   try {
-    await assertActorCanGrantRoles({
-      em: input.em,
-      rbacService: input.rbacService,
-      actorUserId: input.actorId,
-      tenantId: input.tenantId,
-      organizationId: input.organizationId ?? null,
-      roles,
-      requireBoundRbac: true,
-    })
+    if (input.assertRoles) {
+      await input.assertRoles(roles)
+    } else {
+      await assertActorCanGrantRoles({
+        em: input.em,
+        rbacService: input.rbacService,
+        actorUserId: input.actorId,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId ?? null,
+        roles,
+        requireBoundRbac: true,
+      })
+    }
     return true
   } catch (error) {
     if (isCrudHttpError(error) && error.status === 403) return false
@@ -278,11 +357,46 @@ export async function listOpenMercatoApiKeyOptions(
     filters.organizationId = scope.organizationId
   }
 
-  const keys = (await em.find(ApiKey, filters, { orderBy: { name: 'asc' } })) as ApiKey[]
+  const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null }
+  const keys = (await findWithDecryption(
+    em,
+    ApiKey,
+    filters,
+    { orderBy: { name: 'asc' } },
+    decryptScope,
+  )) as ApiKey[]
   const now = Date.now()
   const selectableKeys = keys.filter((key) => (
     (!key.expiresAt || key.expiresAt.getTime() > now) && isSelectableOpenMercatoApiKeyProfile(key)
   ))
+
+  const allCandidateRoleIds = new Set<string>()
+  for (const key of selectableKeys) {
+    for (const roleId of readApiKeyRoleIds(key)) {
+      allCandidateRoleIds.add(roleId)
+    }
+  }
+  const preloadedRoles = allCandidateRoleIds.size > 0
+    ? (await findWithDecryption(
+        em,
+        Role,
+        { id: { $in: Array.from(allCandidateRoleIds) }, deletedAt: null },
+        undefined,
+        decryptScope,
+      )) as Role[]
+    : []
+  const preloadedRolesById = new Map(preloadedRoles.map((role) => [String(role.id), role]))
+
+  const sharedGrantChecks = grant && grant.actorId && typeof createCurrentGrantChecks === 'function'
+    ? createCurrentGrantChecks({
+      em,
+      rbacService: grant.rbacService,
+      actorUserId: grant.actorId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+      requireBoundRbac: true,
+    })
+    : null
   const grantableRoleIds = new Map<string, boolean>()
   const canGrantRole = async (roleId: string): Promise<boolean> => {
     if (!grant) return true
@@ -295,6 +409,8 @@ export async function listOpenMercatoApiKeyOptions(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId ?? null,
       apiKey: { rolesJson: [roleId] },
+      assertRoles: sharedGrantChecks?.assertRoles,
+      preloadedRolesById,
     })
     grantableRoleIds.set(roleId, grantable)
     return grantable
@@ -313,21 +429,22 @@ export async function listOpenMercatoApiKeyOptions(
     if (grantable) activeKeys.push(key)
   }
 
-  const roleIds = new Set<string>()
   const organizationIds = new Set<string>()
   for (const key of activeKeys) {
     if (key.organizationId) organizationIds.add(String(key.organizationId))
-    if (Array.isArray(key.rolesJson)) {
-      for (const roleId of key.rolesJson) roleIds.add(String(roleId))
-    }
   }
 
-  const [roles, organizations] = await Promise.all([
-    roleIds.size > 0 ? em.find(Role, { id: { $in: Array.from(roleIds) }, deletedAt: null }) : [],
-    organizationIds.size > 0 ? em.find(Organization, { id: { $in: Array.from(organizationIds) } }) : [],
-  ])
-  const roleMap = new Map((roles as Role[]).map((role) => [String(role.id), role.name ?? null]))
-  const orgMap = new Map((organizations as Organization[]).map((org) => [String(org.id), org.name ?? null]))
+  const organizations = organizationIds.size > 0
+    ? (await findWithDecryption(
+        em,
+        Organization,
+        { id: { $in: Array.from(organizationIds) } },
+        undefined,
+        decryptScope,
+      )) as Organization[]
+    : []
+  const roleMap = new Map(preloadedRoles.map((role) => [String(role.id), role.name ?? null]))
+  const orgMap = new Map(organizations.map((org) => [String(org.id), org.name ?? null]))
 
   return activeKeys.map((key) => ({
     id: key.id,
@@ -360,7 +477,13 @@ export async function resolveOpenMercatoApiKeyProfile(
     filters.organizationId = scope.organizationId
   }
 
-  const key = await em.findOne(ApiKey, filters)
+  const key = await findOneWithDecryption(
+    em,
+    ApiKey,
+    filters,
+    undefined,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+  )
   if (!key) return null
   if (key.expiresAt && key.expiresAt.getTime() <= Date.now()) return null
   if (!isSelectableOpenMercatoApiKeyProfile(key)) return null
@@ -378,10 +501,86 @@ export async function validateOpenMercatoCallActions(
 
   const translate = options.t ?? fallbackTranslator
   const errors: string[] = []
-  let availableEndpointOptions = endpointOptions
+  const endpointAvailabilityCache = new Map<string, boolean>()
+  const apiKeyCache = new Map<string, ApiKey | null>()
+  const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null }
+
+  // Batch-load referenced API keys when em.find is available and multiple unique keys are present
+  const candidateKeyIds = Array.from(new Set(
+    actions
+      .filter((action): action is { type?: string; config?: Record<string, unknown> } => (
+        Boolean(action && typeof action === 'object' && (action as { type?: string }).type === 'CALL_OPEN_MERCATO')
+      ))
+      .map((action) => typeof action.config?.apiKeyId === 'string' ? action.config.apiKeyId : '')
+      .filter((id) => UUID_RE.test(id)),
+  ))
+
+  if (candidateKeyIds.length > 1 && typeof (em as Partial<EntityManager>).find === 'function') {
+    const keyFilters: FilterQuery<ApiKey> = {
+      id: { $in: candidateKeyIds },
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    }
+    if (scope.organizationId) {
+      keyFilters.organizationId = scope.organizationId
+    }
+    const loadedKeys = (await findWithDecryption(em, ApiKey, keyFilters, undefined, decryptScope)) as ApiKey[]
+    const now = Date.now()
+    for (const id of candidateKeyIds) apiKeyCache.set(id, null)
+    for (const key of loadedKeys) {
+      if (key.expiresAt && key.expiresAt.getTime() <= now) continue
+      if (!isSelectableOpenMercatoApiKeyProfile(key)) continue
+      apiKeyCache.set(String(key.id), key)
+    }
+  }
+
+  const resolveKey = async (apiKeyId: string): Promise<ApiKey | null> => {
+    if (!apiKeyId || !UUID_RE.test(apiKeyId)) return null
+    if (apiKeyCache.has(apiKeyId)) return apiKeyCache.get(apiKeyId) ?? null
+    const loaded = await resolveOpenMercatoApiKeyProfile(em, apiKeyId, scope)
+    apiKeyCache.set(apiKeyId, loaded)
+    return loaded
+  }
+
+  // Pre-resolve shared grant checks and batch-load referenced roles when possible
+  const sharedGrantChecks = options.grant && options.grant.actorId && typeof createCurrentGrantChecks === 'function'
+    ? createCurrentGrantChecks({
+      em,
+      rbacService: options.grant.rbacService,
+      actorUserId: options.grant.actorId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+      requireBoundRbac: true,
+    })
+    : null
+
+  let preloadedRolesById: Map<string, Role> | undefined
+  if (options.grant && candidateKeyIds.length > 0 && typeof (em as Partial<EntityManager>).find === 'function') {
+    for (const id of candidateKeyIds) {
+      await resolveKey(id)
+    }
+    const allRoleIds = new Set<string>()
+    for (const key of apiKeyCache.values()) {
+      if (!key) continue
+      for (const roleId of readApiKeyRoleIds(key)) {
+        allRoleIds.add(roleId)
+      }
+    }
+    if (allRoleIds.size > 0) {
+      const roles = (await findWithDecryption(
+        em,
+        Role,
+        { id: { $in: Array.from(allRoleIds) }, deletedAt: null },
+        undefined,
+        decryptScope,
+      )) as Role[]
+      preloadedRolesById = new Map(roles.map((role) => [String(role.id), role]))
+    }
+  }
+
   for (const [index, action] of actions.entries()) {
     if (!action || typeof action !== 'object') continue
-    const typedAction = action as { type?: string; config?: Record<string, any> }
+    const typedAction = action as { type?: string; config?: Record<string, unknown> }
     if (typedAction.type !== 'CALL_OPEN_MERCATO') continue
 
     const config = typedAction.config ?? {}
@@ -390,8 +589,30 @@ export async function validateOpenMercatoCallActions(
     const apiKeyId = typeof config.apiKeyId === 'string' ? config.apiKeyId : ''
     const params = { index: index + 1 }
 
+    let endpointUnavailable = isExcludedOpenMercatoEndpoint(endpoint)
+    if (!endpointUnavailable && !options.grantCeilingOnly) {
+      if (endpointOptions) {
+        endpointUnavailable = !findOpenMercatoEndpointOption(endpoint, method, endpointOptions)
+      } else {
+        const lookupKey = JSON.stringify([method.trim().toUpperCase(), endpoint])
+        let available = endpointAvailabilityCache.get(lookupKey)
+        if (available === undefined) {
+          available = Boolean(await findCurrentOpenMercatoEndpointOption(endpoint, method))
+          endpointAvailabilityCache.set(lookupKey, available)
+        }
+        endpointUnavailable = !available
+      }
+    }
+    if (endpointUnavailable) {
+      errors.push(translate(
+        'business_rules.errors.openMercatoCall.endpointUnavailable',
+        'Action {{index}}: selected OpenMercato endpoint is not available',
+        params,
+      ))
+    }
+
     if (options.grantCeilingOnly) {
-      const storedApiKey = await resolveOpenMercatoApiKeyProfile(em, apiKeyId, scope)
+      const storedApiKey = await resolveKey(apiKeyId)
       if (storedApiKey && options.grant && readApiKeyRoleIds(storedApiKey).length > 0 && !await canActorUseOpenMercatoApiKeyProfile({
         em,
         rbacService: options.grant.rbacService,
@@ -399,6 +620,8 @@ export async function validateOpenMercatoCallActions(
         tenantId: scope.tenantId,
         organizationId: scope.organizationId ?? null,
         apiKey: storedApiKey,
+        assertRoles: sharedGrantChecks?.assertRoles,
+        preloadedRolesById,
       })) {
         errors.push(translate(
           'business_rules.errors.openMercatoCall.apiKeyRolesNotGrantable',
@@ -409,16 +632,7 @@ export async function validateOpenMercatoCallActions(
       continue
     }
 
-    availableEndpointOptions ??= await getCurrentOpenMercatoEndpointOptions()
-    if (!findOpenMercatoEndpointOption(endpoint, method, availableEndpointOptions)) {
-      errors.push(translate(
-        'business_rules.errors.openMercatoCall.endpointUnavailable',
-        'Action {{index}}: selected OpenMercato endpoint is not available',
-        params,
-      ))
-    }
-
-    const apiKey = await resolveOpenMercatoApiKeyProfile(em, apiKeyId, scope)
+    const apiKey = await resolveKey(apiKeyId)
     if (!apiKey) {
       errors.push(translate(
         'business_rules.errors.openMercatoCall.apiKeyUnavailable',
@@ -438,6 +652,8 @@ export async function validateOpenMercatoCallActions(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId ?? null,
       apiKey,
+      assertRoles: sharedGrantChecks?.assertRoles,
+      preloadedRolesById,
     })) {
       errors.push(translate(
         'business_rules.errors.openMercatoCall.apiKeyRolesNotGrantable',

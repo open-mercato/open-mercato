@@ -70,7 +70,7 @@ describe('Rule Engine (Unit Tests)', () => {
     mockEm = {
       find: jest.fn(),
       findOne: jest.fn(),
-      create: jest.fn(),
+      create: jest.fn((_entity, values) => ({ id: 'log-1', ...values })),
       persist: jest.fn(function persist(this: any) { return this }),
       flush: jest.fn(),
       nativeDelete: jest.fn(),
@@ -119,9 +119,9 @@ describe('Rule Engine (Unit Tests)', () => {
       .resolves.toMatchObject({ error: 'Rule not found' })
     await expect(ruleEngine.executeRuleByRuleId(mockEm, { ...context, tenantId: otherId }))
       .resolves.toMatchObject({ error: 'Rule not found' })
-    expect(mockEm.findOne).toHaveBeenNthCalledWith(1, BusinessRule, storedQuery)
-    expect(mockEm.findOne).toHaveBeenNthCalledWith(2, BusinessRule, { ...storedQuery, organizationId: otherId })
-    expect(mockEm.findOne).toHaveBeenNthCalledWith(3, BusinessRule, { ...storedQuery, tenantId: otherId })
+    expect(mockEm.findOne).toHaveBeenNthCalledWith(1, BusinessRule, storedQuery, undefined)
+    expect(mockEm.findOne).toHaveBeenNthCalledWith(2, BusinessRule, { ...storedQuery, organizationId: otherId }, undefined)
+    expect(mockEm.findOne).toHaveBeenNthCalledWith(3, BusinessRule, { ...storedQuery, tenantId: otherId }, undefined)
     expect(ruleEvaluator.evaluateSingleRule).toHaveBeenCalledTimes(1)
   })
 
@@ -363,7 +363,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
 
       // Mock evaluateSingleRule to return passing result
@@ -393,7 +393,8 @@ describe('Rule Engine (Unit Tests)', () => {
       )
       expect(actionExecutor.executeActions).toHaveBeenCalledWith(
         mockRule.successActions,
-        expect.any(Object)
+        expect.any(Object),
+        expect.objectContaining({ em: mockEm })
       )
     })
 
@@ -404,7 +405,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
       jest.mocked(actionExecutor.executeActions).mockResolvedValue(allowOutcome)
 
@@ -426,6 +427,7 @@ describe('Rule Engine (Unit Tests)', () => {
 
         expect(actionExecutor.executeActions).toHaveBeenCalledWith(
           mockRule.successActions,
+          expect.not.objectContaining({ ruleAuthorId: expect.anything() }),
           expect.objectContaining({ ruleAuthorId: expectedAuthor }),
         )
       }
@@ -449,19 +451,22 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }, { rbacService })
       await ruleEngine.executeRuleById(mockEm, {
         ruleId: testEntityId,
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }, { rbacService })
 
       expect(actionExecutor.executeActions).toHaveBeenCalledTimes(2)
-      for (const [, actionContext] of jest.mocked(actionExecutor.executeActions).mock.calls) {
-        expect(actionContext.rbacService).toBe(rbacService)
+      for (const [, actionContext, deps] of jest.mocked(actionExecutor.executeActions).mock.calls) {
+        expect(actionContext).not.toHaveProperty('em')
+        expect(actionContext).not.toHaveProperty('rbacService')
+        expect(actionContext).not.toHaveProperty('ruleAuthorId')
+        expect(deps?.rbacService).toBe(rbacService)
       }
     })
 
@@ -474,10 +479,20 @@ describe('Rule Engine (Unit Tests)', () => {
       })).toBeUndefined()
     })
 
-    // `dryRun` only suppresses the execution LOG — the test above proves it,
-    // because it passes `dryRun: true` and still expects actions to have run.
-    // A caller that must produce no side effects (the workflows dry-run path,
-    // spec section 8.2) therefore needs a separate flag.
+    test.each([true, false])('dryRun evaluates conditions without running either action arm (%s)', async (conditionsPassed) => {
+      jest.mocked(ruleEvaluator.evaluateSingleRule).mockResolvedValue({
+        rule: mockRule as BusinessRule, conditionsPassed, evaluationCompleted: true, evaluationTime: 1,
+      })
+      const result = await ruleEngine.executeSingleRule(mockEm, mockRule as BusinessRule, {
+        entityType: 'WorkOrder', entityId: testEntityId, data: {},
+        tenantId: testTenantId, organizationId: testOrgId, dryRun: true,
+      })
+      expect(result.conditionResult).toBe(conditionsPassed)
+      expect(result.actionsExecuted).toBeNull()
+      expect(actionExecutor.executeActions).not.toHaveBeenCalled()
+      expect(mockEm.persist).not.toHaveBeenCalled()
+    })
+
     test('skipActions evaluates the condition but does NOT run the actions', async () => {
       const context: RuleEngineContext = {
         entityType: 'WorkOrder',
@@ -485,7 +500,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
         skipActions: true,
       }
 
@@ -514,7 +529,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'DRAFT' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
         skipActions: true,
       }
 
@@ -533,14 +548,14 @@ describe('Rule Engine (Unit Tests)', () => {
       expect(result.conditionResult).toBe(false)
     })
 
-    test('omitting skipActions leaves the existing behaviour byte-identical', async () => {
+    test('live execution runs the matching actions by default', async () => {
       const context: RuleEngineContext = {
         entityType: 'WorkOrder',
         entityId: testEntityId,
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
 
       jest.mocked(ruleEvaluator.evaluateSingleRule).mockResolvedValue({
@@ -564,7 +579,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'DRAFT' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
 
       // Mock evaluateSingleRule to return failing result
@@ -585,7 +600,8 @@ describe('Rule Engine (Unit Tests)', () => {
       expect(result.actionsExecuted?.success).toBe(false)
       expect(actionExecutor.executeActions).toHaveBeenCalledWith(
         mockRule.failureActions,
-        expect.any(Object)
+        expect.any(Object),
+        expect.objectContaining({ em: mockEm })
       )
     })
 
@@ -621,7 +637,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
 
       jest.mocked(ruleEvaluator.evaluateSingleRule).mockResolvedValue({
@@ -1025,7 +1041,8 @@ describe('Rule Engine (Unit Tests)', () => {
           errorMessage: 'Evaluation error',
           tenantId: testTenantId,
           organizationId: testOrgId,
-        })
+        }),
+        { tenantId: '00000000-0000-4000-8000-000000000001', organizationId: '00000000-0000-4000-8000-000000000002' }
       )
     })
   })
@@ -1121,6 +1138,231 @@ describe('Rule Engine (Unit Tests)', () => {
         expect.objectContaining({
           executionResult: 'ERROR',
           errorMessage: 'Condition failed',
+        })
+      )
+    })
+
+    test('should record ERROR and errorMessage when an action fails even if condition passed', async () => {
+      const mockRule: Partial<BusinessRule> = {
+        id: 'rule-1',
+        ruleId: 'TEST-001',
+        ruleName: 'Test Rule',
+        ruleType: 'ACTION',
+        entityType: 'QaLog',
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      const context: RuleEngineContext = {
+        entityType: 'QaLog',
+        entityId: testEntityId,
+        eventType: 'updated',
+        data: { status: 'ACTIVE' },
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      mockEm.create.mockReturnValue({ id: 'log-3' } as any)
+      mockEm.flush.mockResolvedValue(undefined)
+
+      await ruleEngine.logRuleExecution(mockEm, {
+        rule: mockRule as BusinessRule,
+        context,
+        conditionResult: true,
+        actionsExecuted: {
+          success: false,
+          results: [
+            {
+              action: { type: 'CALL_OPEN_MERCATO' },
+              success: false,
+              error: 'CALL_OPEN_MERCATO action requires an active API key profile in scope',
+              executionTime: 5,
+            },
+          ],
+          totalTime: 5,
+          errors: ['Action CALL_OPEN_MERCATO: CALL_OPEN_MERCATO action requires an active API key profile in scope'],
+        },
+        executionTime: 10,
+      })
+
+      expect(mockEm.create).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({
+          executionResult: 'ERROR',
+          errorMessage: 'Action CALL_OPEN_MERCATO: CALL_OPEN_MERCATO action requires an active API key profile in scope',
+        })
+      )
+    })
+
+    test('should record ERROR when a failure action fails or a later action fails without errors array', async () => {
+      const mockRule: Partial<BusinessRule> = {
+        id: 'rule-1',
+        ruleId: 'TEST-002',
+        ruleName: 'Multi Action Rule',
+        ruleType: 'ACTION',
+        entityType: 'WorkOrder',
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      const context: RuleEngineContext = {
+        entityType: 'WorkOrder',
+        entityId: testEntityId,
+        data: { status: 'DRAFT' },
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      mockEm.create.mockReturnValue({ id: 'log-4' } as any)
+      mockEm.flush.mockResolvedValue(undefined)
+
+      await ruleEngine.logRuleExecution(mockEm, {
+        rule: mockRule as BusinessRule,
+        context,
+        conditionResult: false,
+        actionsExecuted: {
+          success: false,
+          results: [
+            { action: { type: 'NOTIFY' }, success: true, executionTime: 2 },
+            { action: { type: 'WEBHOOK' }, success: false, executionTime: 3 },
+          ],
+          totalTime: 5,
+        },
+        executionTime: 9,
+      })
+
+      expect(mockEm.create).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({
+          executionResult: 'ERROR',
+          errorMessage: 'Action WEBHOOK failed',
+        })
+      )
+    })
+
+    test('should record FAILURE when condition fails and failure actions succeed', async () => {
+      const mockRule: Partial<BusinessRule> = {
+        id: 'rule-1',
+        ruleId: 'TEST-003',
+        ruleName: 'Failure Action Rule',
+        ruleType: 'GUARD',
+        entityType: 'WorkOrder',
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      const context: RuleEngineContext = {
+        entityType: 'WorkOrder',
+        entityId: testEntityId,
+        data: { status: 'DRAFT' },
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      mockEm.create.mockReturnValue({ id: 'log-5' } as any)
+      mockEm.flush.mockResolvedValue(undefined)
+
+      await ruleEngine.logRuleExecution(mockEm, {
+        rule: mockRule as BusinessRule,
+        context,
+        conditionResult: false,
+        actionsExecuted: {
+          success: true,
+          results: [{ action: { type: 'NOTIFY' }, success: true, executionTime: 2 }],
+          totalTime: 2,
+        },
+        executionTime: 6,
+      })
+
+      expect(mockEm.create).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({
+          executionResult: 'FAILURE',
+          errorMessage: null,
+        })
+      )
+    })
+
+    test('should keep SUCCESS when outcome.success is false but every action result succeeded', async () => {
+      const mockRule: Partial<BusinessRule> = {
+        id: 'rule-1',
+        ruleId: 'TEST-004',
+        ruleName: 'Block Transition Rule',
+        ruleType: 'GUARD',
+        entityType: 'WorkOrder',
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      const context: RuleEngineContext = {
+        entityType: 'WorkOrder',
+        entityId: testEntityId,
+        data: { status: 'DRAFT' },
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      mockEm.create.mockReturnValue({ id: 'log-6' } as any)
+      mockEm.flush.mockResolvedValue(undefined)
+
+      await ruleEngine.logRuleExecution(mockEm, {
+        rule: mockRule as BusinessRule,
+        context,
+        conditionResult: true,
+        actionsExecuted: blockOutcome,
+        executionTime: 4,
+      })
+
+      expect(mockEm.create).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({
+          executionResult: 'SUCCESS',
+          errorMessage: null,
+        })
+      )
+    })
+
+    test('should preserve explicit engine errorMessage over action error summary', async () => {
+      const mockRule: Partial<BusinessRule> = {
+        id: 'rule-1',
+        ruleId: 'TEST-005',
+        ruleName: 'Engine Error Rule',
+        ruleType: 'ACTION',
+        entityType: 'WorkOrder',
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      const context: RuleEngineContext = {
+        entityType: 'WorkOrder',
+        entityId: testEntityId,
+        data: { status: 'DRAFT' },
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+
+      mockEm.create.mockReturnValue({ id: 'log-7' } as any)
+      mockEm.flush.mockResolvedValue(undefined)
+
+      await ruleEngine.logRuleExecution(mockEm, {
+        rule: mockRule as BusinessRule,
+        context,
+        conditionResult: true,
+        actionsExecuted: {
+          success: false,
+          results: [{ action: { type: 'WEBHOOK' }, success: false, error: 'timeout', executionTime: 3 }],
+          totalTime: 3,
+          errors: ['Action WEBHOOK: timeout'],
+        },
+        executionTime: 10,
+        error: 'Engine crashed',
+      })
+
+      expect(mockEm.create).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({
+          executionResult: 'ERROR',
+          errorMessage: 'Engine crashed',
         })
       )
     })

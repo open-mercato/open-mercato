@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-18-portal-logout-revoke-jwt-session",
+  "title": "Customer portal logout leaves the backing session live when only the JWT is sent",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/portal-logout-revoke-jwt-session",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T23:32:54.183Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "yarn workspace @open-mercato/core jest src/modules/customer_accounts/api/portal/__tests__/logout.route.test.ts",
+    "red": {
+      "state": "16e71d5cb9df",
+      "code": 1,
+      "at": "2026-12-18T23:32:37.608Z"
+    },
+    "green": {
+      "state": "f2e03b49473e",
+      "at": "2026-12-18T23:33:30.831Z"
+    }
+  },
+  "gate": {
+    "state": "f2e03b49473e",
+    "at": "2026-12-18T23:40:08.599Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 11
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 14
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 2
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 362
+      }
+    ],
+    "complete": false
+  }
+}

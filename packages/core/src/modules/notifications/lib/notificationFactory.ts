@@ -1,7 +1,8 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/core'
 import { Notification } from '../data/entities'
 import type { CreateNotificationInput } from '../data/validators'
-import { NOTIFICATION_EVENTS } from './events'
+import { NOTIFICATION_EVENTS, type NotificationCreatedPayload } from './events'
 import { assertSafeNotificationHref, sanitizeNotificationActions } from './safeHref'
 
 export type NotificationContentInput = Omit<CreateNotificationInput, 'recipientUserId'>
@@ -54,10 +55,19 @@ export function buildNotificationEntity(
   })
 }
 
+type NotificationEventBus = {
+  emit: (
+    event: string,
+    payload: unknown,
+    options?: ReturnType<typeof organizationEventScope> & { persistent?: boolean },
+  ) => Promise<void>
+}
+
 export async function emitNotificationCreated(
-  eventBus: { emit: (event: string, payload: unknown) => Promise<void> },
+  eventBus: NotificationEventBus,
   notification: Notification,
-  ctx: NotificationTenantContext
+  ctx: NotificationTenantContext,
+  refreshed = false,
 ): Promise<void> {
   await eventBus.emit(NOTIFICATION_EVENTS.CREATED, {
     notificationId: notification.id,
@@ -66,11 +76,12 @@ export async function emitNotificationCreated(
     title: notification.title,
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
-  })
+    ...(refreshed ? { refreshed: true } : {}),
+  } satisfies NotificationCreatedPayload, { ...organizationEventScope(notification), persistent: true })
 }
 
 export async function emitNotificationCreatedBatch(
-  eventBus: { emit: (event: string, payload: unknown) => Promise<void> },
+  eventBus: NotificationEventBus,
   notifications: Notification[],
   ctx: NotificationTenantContext
 ): Promise<void> {

@@ -7,9 +7,13 @@ import { createRequestContainer, type AppContainer } from '@open-mercato/shared/
 import { WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME } from '../../../../lib/webSearch/policy'
 import * as secretStorage from '../../../../lib/webSearch/secretStorage'
 import { GET, PUT } from '../route'
+import { makeModuleConfigTestEm, registerWebSearchCommandDoubles, type Serializer } from './support/webSearchSettingsFixture'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
+jest.mock('../../../../lib/requestOrganization', () => ({
+  resolveRequestOrganizationId: async () => '22222222-2222-4222-8222-222222222222',
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))
@@ -30,22 +34,13 @@ function memoryCache() {
   }
 }
 
-function makeInstance(rows: ModuleConfig[], flush: () => Promise<void>) {
+function makeInstance(rows: ModuleConfig[], flush: () => Promise<void>, serializer: Serializer) {
   const container = createContainer() as AppContainer
   container.register({
     cache: asValue(memoryCache()),
-    em: asValue({
-      getRepository: () => ({
-        findOne: async (query: Pick<ModuleConfig, 'moduleId' | 'name' | 'tenantId'>) =>
-          rows.find((row) => row.moduleId === query.moduleId && row.name === query.name && row.tenantId === query.tenantId) ?? null,
-        create: (fields: Omit<ModuleConfig, 'id'>) => ({ id: 'config-fixture', ...fields }),
-      }),
-      persist: (row: ModuleConfig) => {
-        rows.push(row)
-      },
-      flush,
-    }),
+    em: asValue(makeModuleConfigTestEm(rows, flush, serializer)),
   })
+  registerWebSearchCommandDoubles(container)
   container.register({ moduleConfigService: asValue(createModuleConfigService(container)) })
   return container
 }
@@ -53,12 +48,13 @@ function makeInstance(rows: ModuleConfig[], flush: () => Promise<void>) {
 function makeFixture() {
   const rows: ModuleConfig[] = []
   const flush = jest.fn(async () => {})
-  const container = makeInstance(rows, flush)
+  const serializer: Serializer = { tail: Promise.resolve() }
+  const container = makeInstance(rows, flush, serializer)
   jest.mocked(createRequestContainer).mockResolvedValue(container)
   jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'fixture-user', tenantId: TENANT } as never)
   const storedValue = () => rows.find((row) => row.tenantId === TENANT)?.valueJson as Record<string, unknown> | undefined
   const useInstance = (instance: AppContainer) => jest.mocked(createRequestContainer).mockResolvedValue(instance)
-  const secondInstance = makeInstance(rows, flush)
+  const secondInstance = makeInstance(rows, flush, serializer)
   return { useInstance, firstInstance: container, secondInstance, rows, flush, storedValue }
 }
 
@@ -155,13 +151,48 @@ describe('web-search settings optimistic lock (#11736)', () => {
     expect((await save({ softDeadlineMs: 4500 }, NOT_YET_SAVED_VERSION)).status).toBe(200)
   })
 
-  it('does not write when the stored version cannot be read', async () => {
+  it('does not write when the locked tenant row cannot be read', async () => {
     const { flush } = makeFixture()
+    expect((await save({ softDeadlineMs: 4000 })).status).toBe(200)
+    flush.mockClear()
+    const container = await createRequestContainer()
+    const em = container.resolve('em') as { findOne: (...args: unknown[]) => Promise<unknown> }
+    jest.spyOn(em, 'findOne').mockRejectedValue(new Error('[internal] store down'))
+    await expect(save({ hardDeadlineMs: 61000 })).rejects.toThrow('store down')
+    expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('does not merge over an empty document when the inherited instance row cannot be read', async () => {
+    const { flush, storedValue } = makeFixture()
     const container = await createRequestContainer()
     const service = container.resolve('moduleConfigService') as ReturnType<typeof createModuleConfigService>
-    jest.spyOn(service, 'getRecord').mockRejectedValue(new Error('[internal] store down'))
+    jest.spyOn(service, 'getScopedRecordFresh').mockRejectedValue(new Error('[internal] store down'))
     await expect(save({ softDeadlineMs: 4000 }, NOT_YET_SAVED_VERSION)).rejects.toThrow('store down')
     expect(flush).not.toHaveBeenCalled()
+    expect(storedValue()).toBeUndefined()
+  })
+
+  it('serializes two concurrent section saves so neither loses the other\'s fields', async () => {
+    const { storedValue } = makeFixture()
+    const [first, second] = await Promise.all([
+      save({ softDeadlineMs: 4100 }),
+      save({ guardrails: { denyDomains: ['blocked.example'] } }),
+    ])
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(storedValue()).toMatchObject({ softDeadlineMs: 4100, guardrails: { denyDomains: ['blocked.example'] } })
+  })
+
+  it('lets only one of two concurrent saves carrying the same version through', async () => {
+    makeFixture()
+    const loaded: { updatedAt: string } = await (await save({ softDeadlineMs: 4000 }, NOT_YET_SAVED_VERSION)).json()
+    const statuses = (
+      await Promise.all([
+        save({ softDeadlineMs: 4100 }, loaded.updatedAt),
+        save({ guardrails: { denyDomains: ['blocked.example'] } }, loaded.updatedAt),
+      ])
+    ).map((response) => response.status)
+    expect(statuses.sort()).toEqual([200, 409])
   })
 
   it('rejects a stale save on an instance that still caches the old row', async () => {

@@ -71,6 +71,12 @@ jest.mock('@open-mercato/ui/backend/RowActions', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
+  apiCallOrThrow: jest.fn(),
+  withScopedApiRequestHeaders: jest.fn(),
+}))
+
+jest.mock('../detail/hooks/useCanManageInteractions', () => ({
+  useCanManageInteractions: () => false,
 }))
 
 function taskRow(customerId: string, displayName: string, id = 'task-1') {

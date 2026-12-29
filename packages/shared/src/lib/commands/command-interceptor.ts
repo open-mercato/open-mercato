@@ -85,6 +85,12 @@ export interface CommandInterceptorBeforeResult {
   /** Modified input — shallow-merged into command input if ok:true */
   modifiedInput?: Record<string, unknown>
   /**
+   * Top-level input keys to delete from the command input when ok:true. Keys are collected
+   * across every matching interceptor and removed after all `modifiedInput` merges, so a later
+   * interceptor's `modifiedInput` cannot re-add a key another interceptor removed.
+   */
+  removeInputKeys?: string[]
+  /**
    * Metadata passed to the corresponding after hook.
    *
    * Reserved key — `logContext`: a record here (e.g. `{ logContext: { ip: '...' } }`) is

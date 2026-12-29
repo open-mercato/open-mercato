@@ -29,7 +29,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (key: string, fallback?: string) => fallback ?? key
-  return { useT: () => translate }
+  return { useT: () => translate, useLocale: () => 'en' }
 })
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
@@ -234,6 +234,21 @@ describe('canonical task conflicts through the section and edit dialog', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(flashMock).toHaveBeenCalledWith('Task updated', 'success')
     expect(onDataRefreshMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('reloads canonical tasks once after deletion and separately updates the host', async () => {
+    apiCallOrThrowMock.mockResolvedValueOnce(undefined)
+    await renderTasks()
+    readApiResultOrThrowMock.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(onDataRefreshMock).toHaveBeenCalledTimes(1))
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith(
+      '/api/customers/interactions?id=interaction-1', { method: 'DELETE' }, expect.anything(),
+    )
+    expect(withScopedApiRequestHeadersMock).toHaveBeenCalledWith({ [OPTIMISTIC_LOCK_HEADER_NAME]: interaction.updatedAt })
+    expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1)
+    expect(readApiResultOrThrowMock.mock.calls[0][0]).not.toContain('cursor=')
   })
 
   it.each(taskActions)('does not announce success or show a raw toast for a rejected %s action', async (_name, activate) => {

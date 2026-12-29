@@ -7,15 +7,15 @@ import {
 } from '../adapters/customers'
 import type { DataMapping } from '../../../data_sync/lib/adapter'
 
-const mockReadSyncExcelUploadBuffer = jest.fn()
-const mockCreateSyncExcelUploadReadStream = jest.fn()
+const mockOpenStream = jest.fn()
+const mockRelease = jest.fn(async () => undefined)
+const mockOpenScoped = jest.fn()
 const mockFindOneWithDecryption = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 const mockFindWithDecryption = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
 
 function setUploadCsv(lines: string[]): void {
   const buffer = Buffer.from(lines.join('\n'))
-  mockReadSyncExcelUploadBuffer.mockResolvedValue(buffer)
-  mockCreateSyncExcelUploadReadStream.mockImplementation(async () => Readable.from([buffer]))
+  mockOpenStream.mockImplementation(() => Readable.from([buffer]))
 }
 
 function setLivePeople(personIds: string[]): void {
@@ -36,6 +36,7 @@ async function runImport(mapping: DataMapping = mappingRecord.mapping, batchSize
       tenantId: 'tenant-1',
     },
     runId: 'run-1',
+    requestedBy: 'user-1',
   })) {
     batches.push(batch)
   }
@@ -89,17 +90,13 @@ const mockContainer = {
     if (token === 'em') return mockEm
     if (token === 'commandBus') return mockCommandBus
     if (token === 'externalIdMappingService') return mockExternalIdMappingService
+    if (token === 'attachmentService') return { openScoped: mockOpenScoped }
     return undefined
   }),
 }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
-}))
-
-jest.mock('../upload-storage', () => ({
-  createSyncExcelUploadReadStream: (...args: unknown[]) => mockCreateSyncExcelUploadReadStream(...args),
-  readSyncExcelUploadBuffer: (...args: unknown[]) => mockReadSyncExcelUploadBuffer(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -110,19 +107,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 describe('sync_excel customers adapter', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockOpenScoped.mockResolvedValue({ openStream: mockOpenStream, release: mockRelease })
     uploadRecord.status = 'uploaded'
     uploadRecord.syncRunId = null
     mockEm.findOne.mockImplementation(async (_entity: unknown, criteria: Record<string, unknown>) => {
       if (criteria?.syncRunId === 'run-1') return uploadRecord
       if (criteria?.id === uploadRecord.id) return uploadRecord
-      if (criteria?.id === uploadRecord.attachmentId) {
-        return {
-          id: uploadRecord.attachmentId,
-          partitionCode: 'privateAttachments',
-          storagePath: 'uploads/leads.csv',
-          storageDriver: 'local',
-        }
-      }
       if (criteria?.integrationId === 'sync_excel') return mappingRecord
       return null
     })
@@ -143,14 +133,6 @@ describe('sync_excel customers adapter', () => {
     mockFindOneWithDecryption.mockImplementation(async (_entityManager: unknown, _entity: unknown, criteria: Record<string, unknown>) => {
       if (criteria?.syncRunId === 'run-1') return uploadRecord as any
       if (criteria?.id === uploadRecord.id) return uploadRecord as any
-      if (criteria?.id === uploadRecord.attachmentId) {
-        return {
-          id: uploadRecord.attachmentId,
-          partitionCode: 'privateAttachments',
-          storagePath: 'uploads/leads.csv',
-          storageDriver: 'local',
-        } as any
-      }
       if (criteria?.integrationId === 'sync_excel') return mappingRecord as any
       return null
     })
@@ -169,6 +151,21 @@ describe('sync_excel customers adapter', () => {
       offset: 12,
     })
     expect(parseCursor('not-json')).toBeNull()
+  })
+
+  it('refuses to open a private upload without an authenticated worker subject', async () => {
+    const batches = syncExcelCustomersAdapter.streamImport!({
+      entityType: 'customers.person',
+      batchSize: 50,
+      credentials: {},
+      mapping: mappingRecord.mapping,
+      scope: { organizationId: 'org-1', tenantId: 'tenant-1' },
+      runId: 'run-1',
+    })
+
+    await expect(batches[Symbol.asyncIterator]().next()).rejects.toThrow('Start this CSV import from a signed-in session.')
+    expect(mockOpenScoped).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
   it('builds create payloads from mapped rows', () => {
@@ -282,6 +279,7 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
     })) {
       batches.push(batch)
     }
@@ -356,6 +354,7 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
       cursor: JSON.stringify({
         uploadId: uploadRecord.id,
         offset: 0,
@@ -366,10 +365,14 @@ describe('sync_excel customers adapter', () => {
     }
 
     expect(batches).toHaveLength(1)
-    expect(mockReadSyncExcelUploadBuffer).not.toHaveBeenCalled()
-    expect(mockCreateSyncExcelUploadReadStream).toHaveBeenCalledWith(expect.objectContaining({
-      id: uploadRecord.attachmentId,
+    expect(mockOpenScoped).toHaveBeenCalledWith(expect.objectContaining({
+      attachmentId: uploadRecord.attachmentId,
+      expectedOwner: { entityId: 'sync_excel:upload', recordId: uploadRecord.id },
+      expectedPartitionCode: 'privateAttachments',
+      auth: expect.objectContaining({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' }),
     }))
+    expect(mockOpenStream).toHaveBeenCalledTimes(2)
+    expect(mockRelease).toHaveBeenCalledTimes(1)
     expect(JSON.parse(String(batches[0].cursor))).toEqual({
       uploadId: uploadRecord.id,
       offset: 1,
@@ -377,8 +380,7 @@ describe('sync_excel customers adapter', () => {
   })
 
   it('streams persisted CSV rows by batch without reading the whole upload buffer', async () => {
-    mockReadSyncExcelUploadBuffer.mockRejectedValue(new Error('whole-buffer import read should not be used'))
-    mockCreateSyncExcelUploadReadStream.mockImplementation(async () => Readable.from([
+    mockOpenStream.mockImplementation(() => Readable.from([
       Buffer.from([
         'Record Id,Lead Name,Email',
         'ext-1,Ada Lovelace,ada@example.com',
@@ -406,14 +408,19 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
     })) {
       batches.push(batch)
     }
 
-    expect(mockReadSyncExcelUploadBuffer).not.toHaveBeenCalled()
-    expect(mockCreateSyncExcelUploadReadStream).toHaveBeenCalledWith(expect.objectContaining({
-      id: uploadRecord.attachmentId,
+    expect(mockOpenScoped).toHaveBeenCalledWith(expect.objectContaining({
+      attachmentId: uploadRecord.attachmentId,
+      expectedOwner: { entityId: 'sync_excel:upload', recordId: uploadRecord.id },
+      expectedPartitionCode: 'privateAttachments',
+      auth: expect.objectContaining({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' }),
     }))
+    expect(mockOpenStream).toHaveBeenCalledTimes(2)
+    expect(mockRelease).toHaveBeenCalledTimes(1)
     expect(batches).toHaveLength(2)
     expect(batches.map((batch) => ({
       cursor: JSON.parse(String(batch.cursor)),
@@ -444,14 +451,6 @@ describe('sync_excel customers adapter', () => {
     ])
     mockFindOneWithDecryption.mockImplementation(async (_entityManager: unknown, _entity: unknown, criteria: Record<string, unknown>) => {
       if (criteria?.syncRunId === 'run-1') return uploadRecord as any
-      if (criteria?.id === uploadRecord.attachmentId) {
-        return {
-          id: uploadRecord.attachmentId,
-          partitionCode: 'privateAttachments',
-          storagePath: 'uploads/leads.csv',
-          storageDriver: 'local',
-        } as any
-      }
       return null
     })
     mockCommandBus.execute.mockResolvedValue({ result: { entityId: 'existing-person-id' } })
@@ -503,6 +502,7 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
     })) {
       batches.push(batch)
     }
@@ -582,6 +582,7 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
     })) {
       batches.push(batch)
     }
@@ -653,6 +654,7 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
     })) {
       batches.push(batch)
     }
@@ -711,6 +713,7 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
     })) {
       batches.push(batch)
     }
@@ -763,6 +766,7 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
     })) {
       batches.push(batch)
     }
@@ -804,6 +808,7 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
     })) {
       batches.push(batch)
     }
@@ -847,6 +852,7 @@ describe('sync_excel customers adapter', () => {
         tenantId: 'tenant-1',
       },
       runId: 'run-1',
+      requestedBy: 'user-1',
       signal: controller.signal,
     })) {
       batches.push(batch)
@@ -1108,6 +1114,133 @@ describe('sync_excel customers adapter', () => {
       expect(personCommands[1]?.[1]).toEqual(expect.objectContaining({
         input: expect.objectContaining({ id: '33333333-3333-4333-8333-333333333333', displayName: 'Ada Byron' }),
       }))
+    })
+  })
+
+  describe('duplicate CSV headers and positional mapping', () => {
+    it.each([
+      [1, 2, 'first@example.test'],
+      [2, 1, 'second@example.test'],
+    ])('imports only the selected duplicate Email column (%i, skipping %i) across initial and resumed runs', async (selectedIndex, skippedIndex, expectedEmail) => {
+      setUploadCsv([
+        'Id,Lead Name,Email,Email',
+        'ext-1,Ada Lovelace,first@example.test,second@example.test',
+        'ext-2,Grace Hopper,first@example.test,second@example.test',
+      ])
+      const mapping = {
+        entityType: 'customers.person',
+        matchStrategy: 'externalId' as const,
+        matchField: 'person.externalId',
+        fields: [
+          { externalField: 'Id', externalColumnIndex: 0, localField: 'person.externalId', mappingKind: 'external_id' as const, dedupeRole: 'primary' as const },
+          { externalField: 'Lead Name', externalColumnIndex: 1, localField: 'person.displayName', mappingKind: 'core' as const },
+          { externalField: 'Email', externalColumnIndex: selectedIndex + 1, localField: 'person.primaryEmail', mappingKind: 'core' as const, dedupeRole: 'secondary' as const },
+          { externalField: 'Email', externalColumnIndex: skippedIndex + 1, localField: 'person.primaryEmail', mappingKind: 'ignore' as const },
+        ],
+      }
+
+      const firstBatches = await runImport(mapping, 1)
+      expect(firstBatches).toHaveLength(2)
+      expect(JSON.parse(firstBatches[0].cursor)).toEqual({ uploadId: uploadRecord.id, offset: 1 })
+      expect(mockCommandBus.execute).toHaveBeenNthCalledWith(1, 'customers.people.create', expect.objectContaining({
+        input: expect.objectContaining({ displayName: 'Ada Lovelace', primaryEmail: expectedEmail }),
+      }))
+
+      mockCommandBus.execute.mockClear()
+      const resumedBatches = []
+      for await (const batch of syncExcelCustomersAdapter.streamImport!({
+        entityType: 'customers.person',
+        batchSize: 1,
+        cursor: firstBatches[0].cursor,
+        credentials: {},
+        mapping,
+        scope: { organizationId: 'org-1', tenantId: 'tenant-1' },
+        runId: 'run-1',
+        requestedBy: 'user-1',
+      })) {
+        resumedBatches.push(batch)
+      }
+
+      expect(resumedBatches).toHaveLength(1)
+      expect(JSON.parse(resumedBatches[0].cursor)).toEqual({ uploadId: uploadRecord.id, offset: 2 })
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.people.create', expect.objectContaining({
+        input: expect.objectContaining({ displayName: 'Grace Hopper', primaryEmail: expectedEmail }),
+      }))
+    })
+
+    it('rejects ambiguous legacy mappings before writing any records', async () => {
+      setUploadCsv([
+        'Id,Lead Name,Email,Email',
+        'ext-1,Ada Lovelace,first@example.test,second@example.test',
+      ])
+
+      await expect(runImport({
+        entityType: 'customers.person',
+        matchStrategy: 'email',
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', localField: 'person.primaryEmail', mappingKind: 'core' },
+        ],
+      })).rejects.toThrow('Ambiguous column mapping for "Email" (columns 3, 4)')
+
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      expect(uploadRecord.status).toBe('failed')
+    })
+
+    it('resolves blank generated-label collisions in both directions when selected by position', async () => {
+      setUploadCsv([
+        'Lead Name,,Column 2',
+        'Ada Lovelace,from-blank,from-literal',
+      ])
+      await runImport({
+        entityType: 'customers.person',
+        matchStrategy: 'custom',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Column 2', externalColumnIndex: 1, localField: 'person.description', mappingKind: 'core' },
+        ],
+      })
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.people.create', expect.objectContaining({
+        input: expect.objectContaining({ description: 'from-blank' }),
+      }))
+
+      mockCommandBus.execute.mockClear()
+      setUploadCsv([
+        'Lead Name,Column 3,',
+        'Grace Hopper,from-literal,from-blank',
+      ])
+      await runImport({
+        entityType: 'customers.person',
+        matchStrategy: 'custom',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Column 3', externalColumnIndex: 2, localField: 'person.description', mappingKind: 'core' },
+        ],
+      })
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.people.create', expect.objectContaining({
+        input: expect.objectContaining({ description: 'from-blank' }),
+      }))
+    })
+
+    it('uses the mapped duplicate Country column when normalizing imported phone numbers', () => {
+      const payload = buildPersonPayload(
+        ['Ada Lovelace', '416-893-2731', 'Poland', 'Canada'],
+        {
+          entityType: 'customers.person',
+          matchStrategy: 'custom',
+          fields: [
+            { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+            { externalField: 'Mobile', externalColumnIndex: 1, localField: 'person.primaryPhone', mappingKind: 'core' },
+            { externalField: 'Country', externalColumnIndex: 3, localField: 'address.country', mappingKind: 'core' },
+          ],
+        },
+        { organizationId: 'org-1', tenantId: 'tenant-1' },
+        { headers: ['Lead Name', 'Mobile', 'Country', 'Country'] },
+      )
+
+      expect(payload.values.primaryPhone).toBe('+14168932731')
+      expect(payload.addressValues.country).toBe('Canada')
     })
   })
 })

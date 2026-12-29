@@ -493,6 +493,8 @@ export const ROOT_UNIT_TEST_INFRA_PATHS: readonly (string | RegExp)[] = [
   'jest.dom.setup.ts',
   'scripts/jest-mikroorm-transformer.cjs',
   'scripts/jest-typescript-resolver.cjs',
+  '.github/workflows/ci.yml',
+  'scripts/ci/run-related-unit-tests.mts',
   ROOT_TSCONFIG_PATTERN,
 ]
 const TYPECHECK_FILE_PATTERN =
@@ -517,13 +519,17 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
   const isDocsFile = (file: string): boolean => docsPatterns.some((pattern) => pattern.test(file))
   const nonIntegrationFiles = input.changedFiles.filter((file) => !isIntegrationSpecPath(file))
 
-  const hasNonAreaElevation =
-    input.level !== DEFAULT_LEVEL &&
-    (!input.reasons || input.reasons.some((reason) => !reason.startsWith(`label ${AREA_LABEL_PREFIX}`)))
+  const fullLevelLabelReason = `label ${CI_LABEL_PREFIX}${fullLevel}`
+  const isExplicitFullSuiteReason = (reason: string): boolean =>
+    reason === fullLevelLabelReason ||
+    reason.startsWith('stabilization branch ') ||
+    (reason.endsWith(' event') && !reason.startsWith('label '))
+  const requestedFullSuite = input.reasons
+    ? input.level === fullLevel && input.reasons.some(isExplicitFullSuiteReason)
+    : input.level !== DEFAULT_LEVEL
 
   const runFullUnitTests =
-    input.level === fullLevel ||
-    hasNonAreaElevation ||
+    requestedFullSuite ||
     input.changedFiles.length === 0 ||
     input.changedFiles.some(isRootUnitTestInfraPath)
 
@@ -618,12 +624,14 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
 
   const allModules = [...input.changedModules, ...input.areaModules]
   const runAuthRateLimit =
+    input.level === fullLevel ||
     runFullUnitTests ||
     allModules.some((moduleId) => AUTH_RATE_LIMIT_MODULES.has(moduleId)) ||
     input.integrationSpecs.some((spec) => spec.includes('TC-AUTH-016'))
 
   const nonIntegrationChangedModules = extractChangedModules(nonIntegrationFiles)
   const runConfigsOmitted =
+    input.level === fullLevel ||
     runFullUnitTests ||
     input.areaModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId)) ||
     nonIntegrationChangedModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId))

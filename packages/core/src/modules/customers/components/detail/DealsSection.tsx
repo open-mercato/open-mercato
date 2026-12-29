@@ -2,15 +2,21 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { Link2, Pencil, Plus } from 'lucide-react'
+import { Link2, Pencil, Plus, ExternalLink } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { LinkEntityDialog } from '../linking/LinkEntityDialog'
+import { useDealStatusVocabulary } from '../hooks/useDealStatusVocabulary'
 import { createDealLinkAdapter } from '../linking/adapters/dealAdapter'
 import { LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { hasMoreFromPage } from '@open-mercato/shared/lib/pagination/load-more'
@@ -27,6 +33,7 @@ import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { CustomFieldValuesList } from './CustomFieldValuesList'
 import { useCustomFieldDisplay } from './hooks/useCustomFieldDisplay'
 import { normalizeCustomFieldKey } from './customFieldUtils'
+import { formatCalendarDay } from '../../lib/displayDate'
 
 const DEALS_PAGE_SIZE = 10
 
@@ -124,8 +131,10 @@ function sanitizeCustomFieldEntries(
   return Array.from(map.values())
 }
 
+type SectionDeal = DealSummary & Pick<DealFormBaseValues, 'dealType'>
+
 type NormalizedDeal = Omit<
-  DealSummary,
+  SectionDeal,
   'valueAmount' | 'probability' | 'expectedCloseAt' | 'customValues' | 'customFields' | 'personIds' | 'companyIds'
 > & {
   valueAmount: number | null
@@ -176,7 +185,7 @@ function mergeIds(...sources: Array<unknown>): string[] {
   return Array.from(set)
 }
 
-function normalizeDeal(deal: Partial<DealSummary> & { id: string; title?: string }): NormalizedDeal {
+function normalizeDeal(deal: Partial<SectionDeal> & { id: string; title?: string }): NormalizedDeal {
   const title = typeof deal.title === 'string' && deal.title.trim().length ? deal.title.trim() : ''
   const normalizeIdList = (list: unknown): string[] => {
     if (!Array.isArray(list)) return []
@@ -225,6 +234,7 @@ function normalizeDeal(deal: Partial<DealSummary> & { id: string; title?: string
     id: deal.id,
     title,
     status: typeof deal.status === 'string' ? deal.status : deal.status ?? null,
+    dealType: deal.dealType ?? null,
     pipelineStage:
       typeof deal.pipelineStage === 'string' ? deal.pipelineStage : deal.pipelineStage ?? null,
     pipelineId:
@@ -312,7 +322,7 @@ export type DealsSectionProps = {
 
 export function DealsSection({
   scope,
-  canManage = true,
+  canManage: canManageProp = true,
   addActionLabel,
   emptyLabel,
   emptyState,
@@ -323,7 +333,12 @@ export function DealsSection({
   translator,
   runGuardedMutation,
 }: DealsSectionProps) {
+  const inheritedReadOnly = useDetailReadOnly()
+  const canManage = canManageProp && !inheritedReadOnly
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const canViewDictionaries = isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'dictionaries.view'))
   const tHook = useT()
+  const { vocabulary } = useDealStatusVocabulary()
   const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
@@ -334,7 +349,9 @@ export function DealsSection({
   const statusDictionaryMap = statusDictionaryQuery.data?.map ?? null
   const stageDictionaryQuery = useCustomerDictionary('pipeline-stages', scopeVersion)
   const stageDictionaryMap = stageDictionaryQuery.data?.map ?? null
-  const customFieldResources = useCustomFieldDisplay(E.customers.customer_deal)
+  const customFieldResources = useCustomFieldDisplay(E.customers.customer_deal, {
+    includeDictionaryEntries: canViewDictionaries,
+  })
 
   const [deals, setDeals] = React.useState<NormalizedDeal[]>([])
   const [isLoading, setIsLoading] = React.useState<boolean>(() => Boolean(scope))
@@ -344,6 +361,11 @@ export function DealsSection({
   const pageRef = React.useRef(0)
   const hasMoreRef = React.useRef(true)
   const [dialogOpen, setDialogOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (!canManage && dialogOpen) {
+      setDialogOpen(false)
+    }
+  }, [canManage, dialogOpen])
   const [initialValues, setInitialValues] = React.useState<
     Partial<DealFormBaseValues & Record<string, unknown>> | undefined
   >(undefined)
@@ -445,6 +467,7 @@ export function DealsSection({
               ? record.pipeline_stage_id.trim()
               : null
         const valueAmount = toNumber(record.valueAmount ?? record.value_amount)
+        const dealType = record.deal_type ?? record.dealType
         const valueCurrencyRaw = record.valueCurrency ?? record.value_currency ?? null
         const valueCurrency =
           typeof valueCurrencyRaw === 'string' && valueCurrencyRaw.trim().length
@@ -524,6 +547,7 @@ export function DealsSection({
           id,
           title,
           status,
+          dealType: typeof dealType === 'string' ? dealType : null,
           pipelineStage,
           pipelineId,
           pipelineStageId,
@@ -600,6 +624,7 @@ export function DealsSection({
   const dealLinkAdapter = React.useMemo(
     () =>
       createDealLinkAdapter({
+        vocabulary,
         dialogTitle: t('customers.linking.deal.dialogTitle', 'Link deal'),
         dialogSubtitle: t(
           'customers.linking.deal.dialogSubtitle',
@@ -617,7 +642,28 @@ export function DealsSection({
         ),
         contextEntityId: scope?.entityId,
       }),
-    [scope?.entityId, t],
+    [scope?.entityId, t, vocabulary],
+  )
+
+  const changeLink = React.useCallback(
+    async (dealId: string, action: 'link' | 'unlink', version?: string | null) => {
+      if (!scope) return
+      const errorMessage = action === 'link'
+        ? t('customers.people.detail.deals.linkError', 'Failed to link deal.')
+        : t('customers.people.detail.deals.unlinkError', 'Failed to unlink deal.')
+      const updatedAt = version ?? (await readApiResultOrThrow<{ deal?: { updatedAt?: string } }>(
+        `/api/customers/deals/${encodeURIComponent(dealId)}`,
+      ))?.deal?.updatedAt
+      if (!updatedAt) throw new Error(errorMessage)
+      const payload = { id: dealId, linkChange: { kind: scope.kind, entityId: scope.entityId, action } }
+      await runWriteMutation(
+        () => withScopedApiRequestHeaders(buildOptimisticLockHeader(updatedAt), () =>
+          updateCrud('customers/deals', payload, { errorMessage }),
+        ),
+        { ...payload, dealId, scopeKind: scope.kind, scopeEntityId: scope.entityId, operation: action === 'link' ? 'linkDeal' : 'unlinkDeal' },
+      )
+    },
+    [runWriteMutation, scope, t],
   )
 
   const handleLinkConfirm = React.useCallback(
@@ -632,74 +678,8 @@ export function DealsSection({
       if (!addedIds.length && !removedIds.length) return
       pushLoading()
       try {
-        for (const dealId of addedIds) {
-          const payload = await readApiResultOrThrow<Record<string, unknown>>(
-            `/api/customers/deals/${encodeURIComponent(dealId)}`,
-          )
-          const currentPersonIds = Array.isArray(payload.personIds)
-            ? (payload.personIds as string[]).filter((id) => typeof id === 'string')
-            : []
-          const currentCompanyIds = Array.isArray(payload.companyIds)
-            ? (payload.companyIds as string[]).filter((id) => typeof id === 'string')
-            : []
-          const nextPersonIds =
-            scope.kind === 'person' && !currentPersonIds.includes(scope.entityId)
-              ? [...currentPersonIds, scope.entityId]
-              : currentPersonIds
-          const nextCompanyIds =
-            scope.kind === 'company' && !currentCompanyIds.includes(scope.entityId)
-              ? [...currentCompanyIds, scope.entityId]
-              : currentCompanyIds
-          await runWriteMutation(
-            () =>
-              // optimistic-lock-exempt: deal association list (link)
-              updateCrud(
-                'customers/deals',
-                { id: dealId, personIds: nextPersonIds, companyIds: nextCompanyIds },
-                {
-                  errorMessage: t(
-                    'customers.people.detail.deals.linkError',
-                    'Failed to link deal.',
-                  ),
-                },
-              ),
-            { dealId, scopeKind: scope.kind, scopeEntityId: scope.entityId, operation: 'linkDeal' },
-          )
-        }
-        for (const dealId of removedIds) {
-          const payload = await readApiResultOrThrow<Record<string, unknown>>(
-            `/api/customers/deals/${encodeURIComponent(dealId)}`,
-          )
-          const currentPersonIds = Array.isArray(payload.personIds)
-            ? (payload.personIds as string[]).filter((id) => typeof id === 'string')
-            : []
-          const currentCompanyIds = Array.isArray(payload.companyIds)
-            ? (payload.companyIds as string[]).filter((id) => typeof id === 'string')
-            : []
-          const nextPersonIds =
-            scope.kind === 'person'
-              ? currentPersonIds.filter((id) => id !== scope.entityId)
-              : currentPersonIds
-          const nextCompanyIds =
-            scope.kind === 'company'
-              ? currentCompanyIds.filter((id) => id !== scope.entityId)
-              : currentCompanyIds
-          await runWriteMutation(
-            () =>
-              // optimistic-lock-exempt: deal association list (unlink)
-              updateCrud(
-                'customers/deals',
-                { id: dealId, personIds: nextPersonIds, companyIds: nextCompanyIds },
-                {
-                  errorMessage: t(
-                    'customers.people.detail.deals.unlinkError',
-                    'Failed to unlink deal.',
-                  ),
-                },
-              ),
-            { dealId, scopeKind: scope.kind, scopeEntityId: scope.entityId, operation: 'unlinkDeal' },
-          )
-        }
+        for (const dealId of addedIds) await changeLink(dealId, 'link')
+        for (const dealId of removedIds) await changeLink(dealId, 'unlink')
         await loadDeals({ append: false })
         await refreshParentData()
         if (addedIds.length + removedIds.length > 0) {
@@ -712,6 +692,10 @@ export function DealsSection({
           'success',
         )
       } catch (error) {
+        if (surfaceRecordConflict(error, t)) {
+          await loadDeals({ append: false })
+          return
+        }
         const message =
           error instanceof Error
             ? error.message
@@ -721,7 +705,7 @@ export function DealsSection({
         popLoading()
       }
     },
-    [canManage, loadDeals, onCountDelta, popLoading, pushLoading, refreshParentData, runWriteMutation, scope, t],
+    [canManage, changeLink, loadDeals, onCountDelta, popLoading, pushLoading, refreshParentData, scope, t],
   )
 
   const closeDialog = React.useCallback(() => {
@@ -751,6 +735,7 @@ export function DealsSection({
         const payload: Record<string, unknown> = {
           title: base.title,
           status: base.status ?? undefined,
+          dealType: base.dealType ?? null,
           pipelineStage: base.pipelineStage ?? undefined,
           pipelineId: base.pipelineId ?? undefined,
           pipelineStageId: base.pipelineStageId ?? undefined,
@@ -789,11 +774,11 @@ export function DealsSection({
           const customValuesForState = sanitizeCustomValues(
             Object.keys(custom).length ? custom : null,
           )
-          const timestamp = new Date().toISOString()
           const normalized = normalizeDeal({
             id: dealId,
             title: base.title,
             status: base.status ?? null,
+            dealType: base.dealType ?? null,
             pipelineStage: base.pipelineStage ?? null,
             pipelineId: base.pipelineId ?? null,
             pipelineStageId: base.pipelineStageId ?? null,
@@ -805,8 +790,8 @@ export function DealsSection({
             personIds,
             companyIds,
             customValues: customValuesForState,
-            createdAt: timestamp,
-            updatedAt: timestamp,
+            createdAt: new Date().toISOString(),
+            updatedAt: null,
           })
           setDeals((prev) => [normalized, ...prev])
           onCountDelta?.(1)
@@ -825,15 +810,6 @@ export function DealsSection({
     async (deal: NormalizedDeal) => {
       if (!canManage || !scope) return
 
-      const nextPersonIds =
-        scope.kind === 'person'
-          ? deal.personIds.filter((id) => id !== scope.entityId)
-          : deal.personIds
-      const nextCompanyIds =
-        scope.kind === 'company'
-          ? deal.companyIds.filter((id) => id !== scope.entityId)
-          : deal.companyIds
-
       const confirmed = await confirm({
         title:
           scope.kind === 'person'
@@ -851,27 +827,16 @@ export function DealsSection({
       setPendingAction({ kind: 'remove', id: deal.id })
       pushLoading()
       try {
-        const payload: Record<string, unknown> = {
-          id: deal.id,
-          personIds: nextPersonIds,
-          companyIds: nextCompanyIds,
-        }
-        await runWriteMutation(
-          () =>
-            // optimistic-lock-exempt: deal association list (unlink)
-            updateCrud('customers/deals', payload, {
-              errorMessage: translate('customers.people.detail.deals.unlinkError', 'Failed to unlink deal.'),
-            }),
-          {
-            ...payload,
-            operation: 'unlinkDeal',
-          },
-        )
+        await changeLink(deal.id, 'unlink', deal.updatedAt)
         setDeals((prev) => prev.filter((item) => item.id !== deal.id))
         onCountDelta?.(-1)
         await refreshParentData()
         flash(translate('customers.people.detail.deals.unlinkSuccess', 'Deal unlinked.'), 'success')
       } catch (error) {
+        if (surfaceRecordConflict(error, t)) {
+          await loadDeals({ append: false })
+          return
+        }
         const message =
           error instanceof Error
             ? error.message
@@ -882,7 +847,7 @@ export function DealsSection({
         popLoading()
       }
     },
-    [canManage, confirm, onCountDelta, popLoading, pushLoading, refreshParentData, runWriteMutation, scope, translate],
+    [canManage, changeLink, confirm, loadDeals, onCountDelta, popLoading, pushLoading, refreshParentData, scope, t, translate],
   )
 
   const handleDialogSubmit = React.useCallback(
@@ -976,7 +941,7 @@ export function DealsSection({
           <div className="space-y-4">
             {sortedDeals.map((deal) => {
           const valueLabel = formatValueLabel(deal.valueAmount, deal.valueCurrency ?? null, emptyLabel, locale)
-          const expectedLabel = deal.expectedCloseAt ? formatDate(deal.expectedCloseAt, locale) ?? emptyLabel : emptyLabel
+          const expectedLabel = formatCalendarDay(deal.expectedCloseAt, locale) ?? emptyLabel
           const probabilityLabel =
             typeof deal.probability === 'number' ? `${deal.probability}%` : emptyLabel
           const isUnlinkPending = pendingAction?.kind === 'remove' && pendingAction.id === deal.id
@@ -1011,7 +976,7 @@ export function DealsSection({
                         href={`/backend/customers/deals/${encodeURIComponent(deal.id)}`}
                         aria-label={t('customers.people.detail.deals.edit', 'Open deal details')}
                       >
-                        <Pencil className="size-4" />
+                        {canManage ? <Pencil className="size-4" /> : <ExternalLink className="size-4" />}
                       </Link>
                     </IconButton>
                     {canManage ? (

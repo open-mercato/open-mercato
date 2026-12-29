@@ -4,6 +4,10 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 import { deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 type DocumentKind = 'orders' | 'quotes'
 
 type PersonFixture = { entityId: string; personId: string }

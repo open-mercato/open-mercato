@@ -1,11 +1,31 @@
 import { z } from 'zod'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
-import { withDecimalCaps } from '@open-mercato/shared/lib/decimal'
+import { isAllowedMeetingEntryPointUri, isAllowedMeetingUrl, MEETING_ENTRY_POINT_TYPES } from '@open-mercato/shared/lib/url/meetingEntryPoint'
+import {
+  compareDecimals,
+  countDecimalPlaces,
+  positiveDecimalStringSchema,
+  nonNegativeDecimalStringSchema,
+  withDecimalCaps,
+} from '@open-mercato/shared/lib/decimal'
+import { moneyInputSchema as moneyValueSchema } from '@open-mercato/shared/lib/money'
 import { COORDINATE_RANGES } from '@open-mercato/shared/lib/location/coordinates'
 import { dictionaryEntrySortModeSchema } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
+import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
 import { calendarEventTypeBehaviorSchema } from '../calendar-event-types'
 import { calendarDayStartInstant, calendarInstantToWallTime, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
 import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
+import {
+  COMPANY_RELATIONSHIP_TYPE_KIND,
+  COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT,
+  COMPANY_RELATIONSHIP_TYPE_MAX_LENGTH,
+  COMPANY_RELATIONSHIP_TYPE_MAX_RAW,
+  normalizeCompanyRelationshipToken,
+} from '../lib/companyRelationshipTypeConstants'
+import { DEAL_LINE_DECIMAL_PLACES, DEAL_LINE_MAX_QUANTITY, isDealLineAmount } from '../lib/dealLineCalculator'
+import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
+import { RELATIONSHIP_HEALTH_MAX_LENGTH } from '../lib/relationshipHealthConstants'
+import { COMPANY_IDENTIFIER_TYPE_PATTERN, isCompanyIdentifierCountry } from '../lib/companyIdentifierTypes'
 
 const uuid = () => z.string().uuid()
 
@@ -18,6 +38,7 @@ export const ACTIVITY_DATE_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.d
 export const ACTIVITY_TIME_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.timeRequired'
 export const ACTIVITY_PHONE_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.phoneRequired'
 export const ACTIVITY_PHONE_INVALID_MESSAGE_KEY = 'customers.activities.errors.phoneInvalid'
+export const INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY = 'customers.errors.interaction_email_parent_required'
 export const INTERACTION_PARTICIPANT_IDENTITY_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.participantIdentityRequired'
 export const INTERACTION_PARTICIPANT_EMAIL_INVALID_MESSAGE_KEY = 'customers.activities.errors.participantEmailInvalid'
 
@@ -112,6 +133,7 @@ const baseEntitySchema = {
   source: z.string().trim().max(150).optional(),
   temperature: z.string().trim().max(100).optional(),
   renewalQuarter: z.string().trim().max(100).optional(),
+  relationshipHealth: clearableStringSchema(RELATIONSHIP_HEALTH_MAX_LENGTH),
   isActive: z.boolean().optional(),
   nextInteraction: nextInteractionSchema.nullable().optional(),
   tags: z.array(uuid()).optional(),
@@ -125,17 +147,85 @@ const personDetailsSchema = {
   timezone: z.string().trim().max(120).optional(),
   linkedInUrl: clearableUrlSchema,
   twitterUrl: clearableUrlSchema,
+  doNotContact: z.boolean().optional(),
+  doNotEmail: z.boolean().optional(),
   companyEntityId: uuid().nullable().optional(),
 }
 
 const personFirstNameSchema = z.string().trim().min(1).max(120)
 const personLastNameSchema = z.string().trim().min(1).max(120)
 
+export const companyIdentifierDraftSchema = z.strictObject({
+  category: z.enum(['tax', 'registration']),
+  type: z.string().trim().max(64).regex(COMPANY_IDENTIFIER_TYPE_PATTERN),
+  country: z.string().trim().regex(/^[A-Za-z]{2}$/).toUpperCase().refine(isCompanyIdentifierCountry),
+  value: z.string().min(1).max(128).refine((value) => value.trim().length > 0 && !value.includes('\u0000')),
+})
+
+export const companyIdentifierCreateSchema = companyIdentifierDraftSchema.extend({ companyEntityId: uuid() })
+export const companyIdentifierUpdateSchema = companyIdentifierDraftSchema.partial().extend({ id: uuid() })
+  .refine(({ id: _id, ...changes }) => Object.keys(changes).length > 0)
+export const companyIdentifierDeleteSchema = z.strictObject({ id: uuid() })
+export const companyConflictResolutionSchema = z.strictObject({
+  conflictId: uuid(),
+  resolution: z.enum(['accept_mine', 'merged']),
+})
+export const companyIdentifierPreviewSchema = companyIdentifierDraftSchema.extend({ companyEntityId: uuid().optional() })
+export const companyIdentifierListSchema = z.object({
+  companyEntityId: uuid().optional(),
+  id: uuid().optional(),
+  page: z.coerce.number().int().positive().default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).refine(({ companyEntityId, id }) => Boolean(companyEntityId || id))
+
+export type CompanyIdentifierDraft = z.infer<typeof companyIdentifierDraftSchema>
+export type CompanyIdentifierCreateInput = z.infer<typeof companyIdentifierCreateSchema>
+export type CompanyIdentifierUpdateInput = z.infer<typeof companyIdentifierUpdateSchema>
+export type CompanyIdentifierDeleteInput = z.infer<typeof companyIdentifierDeleteSchema>
+export type CompanyIdentifierPreviewInput = z.infer<typeof companyIdentifierPreviewSchema>
+
 export const COMPANY_TAX_ID_MAX_LENGTH = 64
 export const COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY = 'customers.companies.form.taxId.tooLong'
 
+const companyRelationshipTypeErrorFallbacks = {
+  invalid: 'Enter valid company types.',
+  tooMany: 'Select at most 32 company types.',
+  tooLong: 'A company type can have at most 150 characters.',
+}
+
+function companyRelationshipTypeIssue(reason: keyof typeof companyRelationshipTypeErrorFallbacks) {
+  const i18nKey = `customers.companies.relationshipTypes.errors.${reason}`
+  const i18nFallback = companyRelationshipTypeErrorFallbacks[reason]
+  return { code: 'custom' as const, message: i18nFallback, params: { i18nKey, i18nFallback } }
+}
+
+export const companyRelationshipTypeListSchema = z.unknown().superRefine((input, ctx) => {
+  if (!Array.isArray(input)) {
+    ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+  } else if (input.length > COMPANY_RELATIONSHIP_TYPE_MAX_RAW) {
+    ctx.addIssue(companyRelationshipTypeIssue('tooMany'))
+  } else if (input.some((value: unknown) => typeof value !== 'string')) {
+    ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+  }
+}).pipe(
+  z.array(z.string())
+    .overwrite((tokens) => [...new Set(tokens.map(normalizeCompanyRelationshipToken))])
+    .superRefine((tokens, ctx) => {
+      if (tokens.some((token) => token === '' || token.includes('\u0000'))) ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+      if (tokens.some((token) => token.length > COMPANY_RELATIONSHIP_TYPE_MAX_LENGTH)) {
+        ctx.addIssue(companyRelationshipTypeIssue('tooLong'))
+      }
+      if (tokens.length > COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT) {
+        ctx.addIssue(companyRelationshipTypeIssue('tooMany'))
+      }
+    }),
+)
+
 const companyDetailsSchema = {
   parentCompanyId: companyParentIdSchema.nullable().optional(),
+  relationshipType: companyRelationshipTypeListSchema.optional(),
   // Nullable so blanked values on edit clear the columns instead of being dropped. See #3050.
   legalName: clearableStringSchema(200),
   brandName: clearableStringSchema(200),
@@ -172,13 +262,26 @@ export const companyCreateSchema = scopedSchema.extend({
   ...baseEntitySchema,
   displayName: displayNameSchema,
   ...companyDetailsSchema,
+  identifiers: z.array(companyIdentifierDraftSchema).max(32).optional(),
 })
 
 export const companyUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(companyCreateSchema.partial())
+  .merge(companyCreateSchema.omit({ identifiers: true }).partial())
+
+const dealTypeErrorKey = 'customers.deals.form.dealType.invalid'
+const dealTypeSchema = z.preprocess(
+  emptyStringToNull,
+  z.string(dealTypeErrorKey)
+    .max(DEAL_TYPE_MAX_LENGTH, dealTypeErrorKey)
+    .refine((value) => !value.includes('\u0000'), dealTypeErrorKey)
+    .nullable()
+    .optional(),
+)
+
+export const dealValueModeSchema = z.enum(['manual', 'line_items'])
 
 // Every field below whose `CustomerDeal` column is `nullable: true` accepts
 // `null`, meaning "clear it". `customers.deals.update` was already written for
@@ -200,10 +303,12 @@ export const dealCreateSchema = scopedSchema.extend({
   pipelineStageId: uuid().optional().nullable(),
   valueAmount: moneyInputSchema(z.coerce.number().min(0)).optional().nullable(),
   valueCurrency: z.string().min(3).max(3).optional().nullable(),
+  valueMode: dealValueModeSchema.optional(),
   probability: z.number().min(0).max(100).optional().nullable(),
   expectedCloseAt: z.coerce.date().optional().nullable(),
   ownerUserId: uuid().optional().nullable(),
   source: z.string().max(150).optional().nullable(),
+  dealType: dealTypeSchema,
   closureOutcome: z.enum(['won', 'lost']).optional().nullable(),
   lossReasonId: uuid().optional().nullable(),
   lossNotes: z.string().max(4000).optional().nullable(),
@@ -215,6 +320,11 @@ export const dealCreateSchema = scopedSchema.extend({
 export const dealUpdateSchema = z
   .object({
     id: uuid(),
+    linkChange: z.strictObject({
+      kind: z.enum(['person', 'company']),
+      entityId: uuid(),
+      action: z.enum(['link', 'unlink']),
+    }).optional(),
   })
   .merge(dealCreateSchema.partial())
 
@@ -224,6 +334,59 @@ export const dealReopenSchema = z.strictObject({
 })
 
 export type DealReopenInput = z.infer<typeof dealReopenSchema>
+
+const dealLineAmountSchema = moneyValueSchema.refine(({ amount }) => isDealLineAmount(amount), {
+  path: ['amount'], message: 'customers.deals.lineItems.errors.amount',
+})
+const hasDealLinePrecision = (value: string) => countDecimalPlaces(value) <= DEAL_LINE_DECIMAL_PLACES
+
+const dealLineFieldsSchema = z.strictObject({
+  name: z.string().trim().min(1).max(200),
+  sku: clearableStringSchema(100),
+  quantity: positiveDecimalStringSchema.refine(
+    (value) => hasDealLinePrecision(value) && compareDecimals(value, DEAL_LINE_MAX_QUANTITY) <= 0,
+    { message: 'customers.deals.lineItems.errors.quantity' },
+  ),
+  unitPrice: dealLineAmountSchema,
+  discountType: z.enum(['none', 'percent', 'fixed']).optional(),
+  discountPercent: nonNegativeDecimalStringSchema.refine(
+    (value) => hasDealLinePrecision(value) && compareDecimals(value, 100) <= 0,
+    { message: 'customers.deals.lineItems.errors.discountPercent' },
+  ).nullable().optional(),
+  discountAmount: dealLineAmountSchema.nullable().optional(),
+  position: z.number().int().min(0).max(1_000_000).optional(),
+  source: clearableStringSchema(100),
+  productId: uuid().nullable().optional(),
+  variantId: uuid().nullable().optional(),
+})
+const dealVersionSchema = z.string().datetime({ offset: true })
+
+export const dealLineCreateSchema = dealLineFieldsSchema.extend({
+  dealId: uuid(),
+  clientMutationId: uuid().toLowerCase(),
+  expectedDealUpdatedAt: dealVersionSchema.optional(),
+  valueMode: z.literal('line_items').optional(),
+})
+export const dealLineUpdateSchema = dealLineFieldsSchema.partial().extend({
+  id: uuid(),
+  expectedDealUpdatedAt: dealVersionSchema.optional(),
+}).refine(({ id: _id, expectedDealUpdatedAt: _version, ...changes }) => Object.keys(changes).length > 0)
+export const dealLineDeleteSchema = z.strictObject({
+  id: uuid(),
+  expectedDealUpdatedAt: dealVersionSchema.optional(),
+})
+export const dealLineListSchema = z.object({
+  dealId: uuid().optional(),
+  id: uuid().optional(),
+  page: z.coerce.number().int().positive().default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).refine(({ dealId, id }) => Boolean(dealId || id))
+
+export type DealLineCreateInput = z.infer<typeof dealLineCreateSchema>
+export type DealLineUpdateInput = z.infer<typeof dealLineUpdateSchema>
+export type DealLineDeleteInput = z.infer<typeof dealLineDeleteSchema>
 
 // Bulk update schemas — used by `api/deals/bulk-update-{owner,stage}/route.ts`. Kept here
 // so all deal-write contracts live next to `dealCreateSchema` / `dealUpdateSchema`.
@@ -321,6 +484,7 @@ export const addressCreateSchema = scopedSchema.extend({
     .nullable()
     .optional(),
   isPrimary: z.boolean().optional(),
+  customValues: addressCustomValuesSchema.optional(),
 })
 
 export const addressUpdateSchema = z
@@ -328,6 +492,29 @@ export const addressUpdateSchema = z
     id: uuid(),
   })
   .merge(addressCreateSchema.partial())
+  .extend({
+    name: addressCreateSchema.shape.name.nullable(),
+    purpose: addressCreateSchema.shape.purpose.nullable(),
+    companyName: addressCreateSchema.shape.companyName.nullable(),
+    addressLine2: addressCreateSchema.shape.addressLine2.nullable(),
+    buildingNumber: addressCreateSchema.shape.buildingNumber.nullable(),
+    flatNumber: addressCreateSchema.shape.flatNumber.nullable(),
+    city: addressCreateSchema.shape.city.nullable(),
+    region: addressCreateSchema.shape.region.nullable(),
+    postalCode: addressCreateSchema.shape.postalCode.nullable(),
+    country: addressCreateSchema.shape.country.nullable(),
+  })
+
+export const ADDRESS_OWNER_CHANGED_ERROR_CODE = 'customers.address_owner_changed'
+
+/**
+ * Command-only input: `expectedEntityId` makes the update fail with a 409 carrying
+ * `ADDRESS_OWNER_CHANGED_ERROR_CODE` when the address no longer belongs to that customer
+ * at the moment it is written. The HTTP route parses `addressUpdateSchema`, which drops it.
+ */
+export const addressUpdateCommandSchema = addressUpdateSchema.extend({
+  expectedEntityId: uuid().optional(),
+})
 
 export const tagCreateSchema = scopedSchema.extend({
   slug: z
@@ -336,8 +523,8 @@ export const tagCreateSchema = scopedSchema.extend({
     .max(80)
     .regex(/^[a-z0-9_-]+$/, 'Slug must be lowercase and may contain dashes or underscores'),
   label: z.string().min(1).max(120),
-  color: z.string().max(30).optional(),
-  description: z.string().max(400).optional(),
+  color: z.string().max(30).optional().nullable(),
+  description: z.string().max(400).optional().nullable(),
 })
 
 export const tagUpdateSchema = z
@@ -358,7 +545,9 @@ const KNOWN_DICTIONARY_KINDS = [
   'industry',
   'temperature',
   'renewal_quarter',
+  'relationship_health',
   'person_company_role',
+  COMPANY_RELATIONSHIP_TYPE_KIND,
 ] as const
 const CUSTOM_DICTIONARY_KIND_PATTERN = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
 const dictionaryKindEnum = z.string().trim().refine(
@@ -404,6 +593,8 @@ export const customerDictionaryEntryCreateSchema = scopedSchema.extend({
   icon: dictionaryIconSchema.nullable().optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
   createOnly: z.boolean().optional(),
+  expectedOperation: z.enum(['create', 'update']).optional(),
+  expectedEntryId: uuid().nullable().optional(),
 }).superRefine(validateDictionaryBehavior).refine(
   (entry) => !entry.createOnly || entry.kind === 'activity_type',
   { path: ['createOnly'], message: 'Create-only is only supported for activity types' },
@@ -493,6 +684,8 @@ const interactionParticipantSchema = z
     name: z.string().trim().max(200).optional(),
     email: z.string().trim().max(320).optional(),
     status: z.string().trim().max(50).optional(),
+    role: z.enum(['attendee', 'organizer']).optional(),
+    rsvpStatus: z.enum(['accepted', 'declined', 'tentative', 'needs_action']).optional(),
   })
   .superRefine((participant, ctx) => {
     if (participant.userId) return
@@ -519,7 +712,7 @@ const interactionLinkedEntitySchema = z.object({
   // equipment) from the optional resources module (#3552).
   // 'person' links an interaction to a `customer_entities` row with kind='person',
   // a first-class CRM record like a company (#5934).
-  type: z.enum(['company', 'deal', 'offer', 'resource', 'person']),
+  type: z.enum(['company', 'deal', 'offer', 'resource', 'person', 'sales:order']),
   label: z.string().trim().max(500),
 })
 
@@ -536,10 +729,54 @@ export const calendarTimezoneSchema = z.string().trim().min(1).max(120).refine(i
 export const interactionBodyFormatSchema = z.enum(['text', 'markdown'])
 export type InteractionBodyFormat = z.infer<typeof interactionBodyFormatSchema>
 
+export const interactionInjectedFieldsSchema = z.record(z.string(), z.unknown()).optional()
+
+export const interactionMeetingUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(isAllowedMeetingUrl, { message: 'customers.calendar.editor.validation.meetingUrlInvalid' })
+
+export const interactionMeetingProviderSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9_]{1,50}$/, { message: 'customers.calendar.editor.validation.meetingProviderInvalid' })
+
+export const interactionMeetingEntryPointSchema = z
+  .object({
+    type: z.enum(MEETING_ENTRY_POINT_TYPES),
+    uri: z.string().trim().min(1).max(2048),
+    label: z.string().trim().max(200).optional(),
+    pin: z.string().trim().max(50).optional(),
+    regionCode: z.string().trim().max(10).optional(),
+  })
+  .strict()
+  .superRefine((entry, ctx) => {
+    if (!isAllowedMeetingEntryPointUri(entry.type, entry.uri)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['uri'],
+        message: 'customers.calendar.editor.validation.meetingEntryPointUriInvalid',
+      })
+    }
+  })
+
+export const interactionMeetingDetailsSchema = z
+  .object({
+    conferenceId: z.string().trim().max(200).optional(),
+    entryPoints: z.array(interactionMeetingEntryPointSchema).max(10).optional(),
+    notes: z.string().trim().max(2000).optional(),
+  })
+  .strict()
+
 const interactionExtendedFields = {
+  injectedFields: interactionInjectedFieldsSchema,
   timezone: calendarTimezoneSchema.optional().nullable(),
   durationMinutes: z.number().int().min(0).optional().nullable(),
   location: z.string().trim().max(500).optional().nullable(),
+  meetingUrl: interactionMeetingUrlSchema.optional().nullable(),
+  meetingProvider: interactionMeetingProviderSchema.optional().nullable(),
+  meetingDetails: interactionMeetingDetailsSchema.optional().nullable(),
   allDay: z.boolean().optional().nullable(),
   recurrenceRule: z.string().trim().max(500).optional().nullable(),
   recurrenceEnd: z.coerce.date().optional().nullable(),
@@ -552,7 +789,7 @@ const interactionExtendedFields = {
 
 const interactionCreateBaseSchema = scopedSchema.extend({
   id: z.string().uuid().optional(),
-  entityId: z.string().uuid(),
+  entityId: z.string().uuid().nullable().optional(),
   interactionType: z.string().trim().min(1).max(100),
   enforceSelectableType: z.boolean().optional(),
   title: z.string().trim().max(500).optional().nullable(),
@@ -594,6 +831,13 @@ function deriveScheduledAtFromDateTime(date?: string | null, time?: string | nul
 
 export const interactionCreateSchema = interactionCreateBaseSchema
   .superRefine((value, ctx) => {
+    if (value.interactionType === 'email' && !value.entityId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['entityId'],
+        message: INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY,
+      })
+    }
     if (value.interactionType === 'call' && value.phoneNumber !== undefined && value.phoneNumber !== null) {
       const phone = typeof value.phoneNumber === 'string' ? value.phoneNumber.trim() : ''
       if (!phone) {
@@ -634,11 +878,7 @@ const interactionUpdateBaseSchema = z
   .merge(
     scopedSchema
       .extend({
-        // Re-link an existing interaction to a different person/company, the same way
-        // `dealId` below already re-links it to a different deal (#5938). Not nullable:
-        // `CustomerInteraction.entity` is a required relation, so there is no "detach"
-        // state to express — that depends on #5935 making the column nullable first.
-        entityId: z.string().uuid().optional(),
+        entityId: z.string().uuid().nullable().optional(),
         interactionType: z.string().trim().min(1).max(100).optional(),
         enforceSelectableType: z.boolean().optional(),
         confirmDiscardInapplicableValues: z.boolean().optional(),
@@ -738,6 +978,7 @@ export type CommentCreateInput = z.infer<typeof commentCreateSchema>
 export type CommentUpdateInput = z.infer<typeof commentUpdateSchema>
 export type AddressCreateInput = z.infer<typeof addressCreateSchema>
 export type AddressUpdateInput = z.infer<typeof addressUpdateSchema>
+export type AddressUpdateCommandInput = z.infer<typeof addressUpdateCommandSchema>
 export type TagCreateInput = z.infer<typeof tagCreateSchema>
 export type TagUpdateInput = z.infer<typeof tagUpdateSchema>
 export type TagAssignmentInput = z.infer<typeof tagAssignmentSchema>
@@ -955,6 +1196,8 @@ export type PersonCompanyLinkCreateInput = z.infer<typeof personCompanyLinkCreat
 export type PersonCompanyLinkUpdateInput = z.infer<typeof personCompanyLinkUpdateSchema>
 export type PersonCompanyLinkDeleteInput = z.infer<typeof personCompanyLinkDeleteSchema>
 
+export { dealStatusVocabularySchema, saveDealStatusVocabularySchema } from './dealStatusVocabulary'
+
 export const DEAL_TIMELINE_SAVED_VIEW_VERSION = 1 as const
 
 export const DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES = 100
@@ -979,3 +1222,25 @@ export const dealTimelineSavedViewSchema = z.object({
 })
 
 export type DealTimelineSavedViewPayload = z.infer<typeof dealTimelineSavedViewSchema>
+
+export const emailThreadSummarySentimentSchema = z.enum(['positive', 'neutral', 'negative'])
+
+export const emailThreadSummaryOutputSchema = z.object({
+  summary: z.string().trim().min(1).max(2000),
+  sentiment: emailThreadSummarySentimentSchema,
+})
+
+export const emailThreadSummaryCreateCommandSchema = scopedSchema.extend({
+  entityId: uuid(),
+  threadKey: z.string().min(1).max(200),
+  messageSetDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  locale: z.string().min(2).max(16),
+  summary: emailThreadSummaryOutputSchema.shape.summary,
+  sentiment: emailThreadSummarySentimentSchema,
+  messageCount: z.number().int().min(1).max(12),
+  expectedEpoch: z.number().int().min(0),
+})
+
+export type EmailThreadSummarySentiment = z.infer<typeof emailThreadSummarySentimentSchema>
+export type EmailThreadSummaryOutput = z.infer<typeof emailThreadSummaryOutputSchema>
+export type EmailThreadSummaryCreateCommandInput = z.infer<typeof emailThreadSummaryCreateCommandSchema>

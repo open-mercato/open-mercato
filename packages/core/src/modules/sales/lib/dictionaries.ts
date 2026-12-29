@@ -11,10 +11,6 @@ import { buildRecordTag, isCrudCacheEnabled } from '@open-mercato/shared/lib/cru
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  backfillDealLossReasonDictionary as backfillDealLossReasonDictionaryFromCustomers,
-  type BackfillDealLossReasonDictionaryResult as CustomersBackfillDealLossReasonDictionaryResult,
-} from '@open-mercato/core/modules/customers/lib/dealLossReasons'
 
 export type SalesDictionaryKind =
   | 'order-status'
@@ -198,21 +194,6 @@ export async function requireSalesStatusValue(
 }
 
 export { normalizeDictionaryValue, sanitizeDictionaryColor, sanitizeDictionaryIcon }
-
-/**
- * @deprecated Since 0.10.0, removal no earlier than 0.12.0. The deal loss-reason dictionary is
- * owned by `customers`; import `backfillDealLossReasonDictionary` from
- * `@open-mercato/core/modules/customers/lib/dealLossReasons`.
- * earliest-removal=0.12.0
- */
-export const backfillDealLossReasonDictionary = backfillDealLossReasonDictionaryFromCustomers
-
-/**
- * @deprecated Since 0.10.0, removal no earlier than 0.12.0. Import
- * `BackfillDealLossReasonDictionaryResult` from `@open-mercato/core/modules/customers/lib/dealLossReasons`.
- * earliest-removal=0.12.0
- */
-export type BackfillDealLossReasonDictionaryResult = CustomersBackfillDealLossReasonDictionaryResult
 
 type SalesDictionarySeed = {
   value: string

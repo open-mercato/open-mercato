@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { Loader2, Pencil, X } from 'lucide-react'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { DictionaryEntrySelect } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
@@ -36,6 +37,7 @@ export function AnnualRevenueField({
   onSave,
 }: AnnualRevenueFieldProps) {
   const t = useT()
+  const readOnly = useDetailReadOnly()
   const locale = useLocale()
   const {
     data: currencyDictionary,
@@ -179,38 +181,22 @@ export function AnnualRevenueField({
     }
   }, [draftAmount, draftCurrency, locale, onSave, saving, t, validator])
 
-  const containerClasses = React.useMemo(
-    () =>
-      cn('group rounded border bg-muted/30 p-3', {
-        'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring': !editing,
-      }),
-    [editing],
-  )
-
-  const handleActivate = React.useCallback(() => {
-    if (!editing) setEditing(true)
-  }, [editing])
-
-  const handleKeyDown = React.useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (editing) return
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault()
-        handleActivate()
-      }
-    },
-    [editing, handleActivate],
-  )
+  const canActivate = !editing && !readOnly
 
   return (
     <div
-      className={containerClasses}
-      role={editing ? undefined : 'button'}
-      tabIndex={editing ? -1 : 0}
-      onClick={() => {
-        if (!editing) handleActivate()
-      }}
-      onKeyDown={handleKeyDown}
+      className={cn('group rounded border bg-muted/30 p-3', {
+        'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring': canActivate,
+      })}
+      role={canActivate ? 'button' : undefined}
+      tabIndex={canActivate ? 0 : -1}
+      onClick={canActivate ? () => setEditing(true) : undefined}
+      onKeyDown={canActivate ? (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          setEditing(true)
+        }
+      } : undefined}
     >
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -220,16 +206,18 @@ export function AnnualRevenueField({
             <p className="mt-1 text-xs text-muted-foreground">{currencyDictionaryError}</p>
           ) : null}
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          onClick={() => setEditing((prev) => !prev)}
-          className="h-8 w-8 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
-        >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-          <span className="sr-only">{editing ? t('ui.forms.actions.cancel') : t('ui.forms.actions.edit')}</span>
-        </Button>
+        {!readOnly ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={() => setEditing((prev) => !prev)}
+            className="h-8 w-8 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+          >
+            {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+            <span className="sr-only">{editing ? t('ui.forms.actions.cancel') : t('ui.forms.actions.edit')}</span>
+          </Button>
+        ) : null}
       </div>
       {editing ? (
         <div className="mt-3 space-y-3">

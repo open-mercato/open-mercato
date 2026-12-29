@@ -96,7 +96,7 @@ export const stripeAdapterV20250224Acacia: GatewayAdapter = {
       status: mapStripeStatus(captured.status),
       capturedAmount: fromCents(captured.amount_received, captured.currency),
       capturedAmountExact: fromCentsExact(captured.amount_received, captured.currency),
-      providerData: { chargeId: captured.latest_charge },
+      providerData: { chargeId: captured.latest_charge, currencyCode: captured.currency, finalCapture: true },
     }
   },
 

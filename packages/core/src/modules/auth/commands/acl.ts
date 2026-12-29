@@ -23,11 +23,15 @@
 // via `buildLog`, so any such correction is itself fully traceable.
 // =============================================================================
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { snapshotsEqual } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { MessagesClearChannelInboxStatesService } from '../../messages/lib/channelInboxRecipient'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserAcl } from '@open-mercato/core/modules/auth/data/entities'
@@ -182,7 +186,11 @@ function resolveOrganizationId(ctx: CommandRuntimeContext, tenantId: string): st
  * invalidation. Reporting one half at `debug` and the other at `error` would
  * hide a nav cache still serving revoked grants.
  */
-async function deleteCacheTags(ctx: CommandRuntimeContext, tags: string[]): Promise<void> {
+async function deleteCacheTags(
+  ctx: CommandRuntimeContext,
+  tags: string[],
+  tenantId?: string | null,
+): Promise<void> {
   let cache: TaggableCache | undefined
   try {
     cache = ctx.container.resolve('cache') as TaggableCache | undefined
@@ -191,7 +199,12 @@ async function deleteCacheTags(ctx: CommandRuntimeContext, tags: string[]): Prom
     return
   }
   if (!cache?.deleteByTags) return
-  await cache.deleteByTags(tags)
+  const targetTenant = tenantId ?? getCurrentCacheTenant()
+  if (targetTenant === getCurrentCacheTenant()) {
+    await cache.deleteByTags(tags)
+  } else {
+    await runWithCacheTenant(targetTenant, () => cache!.deleteByTags!(tags))
+  }
 }
 
 type AclCommandValues = {
@@ -234,6 +247,7 @@ export const AUTH_USER_ACL_UPDATE_COMMAND_ID = 'auth.user-acl.update'
 
 type AclCommandConfig<TInput extends AclCommandInput> = {
   id: string
+  grantee: 'role' | 'user'
   resourceKind: string
   labelKey: string
   labelFallback: string
@@ -341,6 +355,7 @@ function createAclUpdateCommand<TInput extends AclCommandInput>(
               features: existing.featuresJson,
               isSuperAdmin: existing.isSuperAdmin,
               organizations: existing.organizationsJson ?? null,
+              grantee: config.grantee,
             })
           }
         }
@@ -423,8 +438,44 @@ function createAclUpdateCommand<TInput extends AclCommandInput>(
   }
 }
 
+async function pruneChannelInboxStatesAfterAclChange(
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+  userId?: string,
+): Promise<void> {
+  try {
+    const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
+      ctx.container,
+      'messagesClearChannelInboxStates',
+    )
+    if (!clearChannelInboxStates) return
+    // Fork a clean EM so post-commit cross-module pruning stays isolated from the ACL transaction.
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await clearChannelInboxStates.pruneForTenant(em, ctx.container, tenantId, userId)
+  } catch (err) {
+    logger.warn('Failed to prune channel inbox states after ACL update', {
+      tenantId,
+      userId,
+      err,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'auth',
+        code: 'auth.channel_inbox_state_prune_failed',
+        attributes: {
+          tenantId,
+          userId,
+        },
+      })
+    } catch (reportErr) {
+      logger.warn('Failed to report channel inbox state prune error', { err: reportErr })
+    }
+  }
+}
+
 const updateRoleAclCommand = createAclUpdateCommand<RoleAclUpdateInput>({
   id: AUTH_ROLE_ACL_UPDATE_COMMAND_ID,
+  grantee: 'role',
   resourceKind: 'auth.role_acl',
   labelKey: 'auth.audit.roleAcl.update',
   labelFallback: 'Change role permissions',
@@ -455,7 +506,8 @@ const updateRoleAclCommand = createAclUpdateCommand<RoleAclUpdateInput>({
     const rbacService = ctx.container.resolve('rbacService') as RbacService
     await rbacService.invalidateTenantCache(input.tenantId)
     // Sidebar nav caches depend on RBAC; invalidate tenant scope nav caches
-    await deleteCacheTags(ctx, [`rbac:tenant:${input.tenantId}`])
+    await deleteCacheTags(ctx, [`rbac:tenant:${input.tenantId}`], input.tenantId)
+    await pruneChannelInboxStatesAfterAclChange(ctx, input.tenantId)
   },
   snapshotWhenAbsent: () => null,
   // Looked up by id alone: the entry already names this role through
@@ -470,6 +522,7 @@ const updateRoleAclCommand = createAclUpdateCommand<RoleAclUpdateInput>({
 
 const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
   id: AUTH_USER_ACL_UPDATE_COMMAND_ID,
+  grantee: 'user',
   resourceKind: 'auth.user_acl',
   labelKey: 'auth.audit.userAcl.update',
   labelFallback: 'Change user permissions',
@@ -509,8 +562,9 @@ const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
   },
   invalidate: async ({ ctx, input }) => {
     const rbacService = ctx.container.resolve('rbacService') as RbacService
-    await rbacService.invalidateUserCache(input.userId)
-    await deleteCacheTags(ctx, [`rbac:user:${input.userId}`])
+    await rbacService.invalidateUserCache(input.userId, input.tenantId)
+    await deleteCacheTags(ctx, [`rbac:user:${input.userId}`], input.tenantId)
+    await pruneChannelInboxStatesAfterAclChange(ctx, input.tenantId, input.userId)
   },
   // Clearing removes the row, so an absent row is the real post-state here.
   snapshotWhenAbsent: (input) => (input.clear ? { ...EMPTY_ACL_SNAPSHOT } : null),

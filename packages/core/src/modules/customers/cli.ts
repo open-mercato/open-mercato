@@ -9,11 +9,13 @@ import { Dictionary, DictionaryEntry, type DictionaryManagerVisibility } from '@
 import { installCustomEntitiesFromModules } from '@open-mercato/core/modules/entities/lib/install-from-ce'
 import type { CacheStrategy } from '@open-mercato/cache/types'
 import { ensureCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/field-definitions'
+import { loadScopedCustomFieldDefs } from '@open-mercato/core/modules/entities/lib/scoped-field-defs'
 import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { E as CoreEntities } from '#generated/entities.ids.generated'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
 import { buildIndexDocument, type IndexCustomFieldValue } from '@open-mercato/core/modules/query_index/lib/document'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { encryptCustomFieldValue, resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
@@ -38,8 +40,12 @@ import {
 import { ensureDictionaryEntry } from './commands/shared'
 import { backfillPersonPhoneDigests } from './lib/backfillPersonPhoneDigests'
 import { hashPersonPhoneDigits } from './lib/personPhoneLookup'
+import { applyRelationshipHealth } from './lib/relationshipHealth'
+import { RELATIONSHIP_HEALTH_LEGACY_CF_KEY } from './lib/relationshipHealthConstants'
 import { recomputeNextInteraction } from './lib/interactionProjection'
 import { backfillCustomerLookupHashes } from './lib/backfillLookupHashes'
+import { dealClosureOutcomeFromStatus } from './lib/closureStage'
+import { loadExampleOwnerIds, pickExampleOwner } from './lib/exampleOwners'
 import {
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
   CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
@@ -1358,11 +1364,16 @@ async function seedCustomerExamples(
   const companyEntities = new Map<string, CustomerEntity>()
   const personEntities = new Map<string, CustomerEntity>()
 
+  const exampleOwnerIds = await loadExampleOwnerIds(em, { tenantId, organizationId })
+  let exampleOwnerIndex = 0
+
   for (const company of CUSTOMER_EXAMPLES) {
+    const companyOwnerUserId = pickExampleOwner(exampleOwnerIds, exampleOwnerIndex++)
     const companyEntity = em.create(CustomerEntity, {
       organizationId,
       tenantId,
       kind: 'company',
+      ownerUserId: companyOwnerUserId,
       displayName: company.displayName,
       description: company.description ?? null,
       primaryEmail: company.primaryEmail ?? null,
@@ -1374,6 +1385,9 @@ async function seedCustomerExamples(
       createdAt: new Date(),
       updatedAt: new Date(),
     })
+    if (company.custom && Object.hasOwn(company.custom, RELATIONSHIP_HEALTH_LEGACY_CF_KEY)) {
+      applyRelationshipHealth(companyEntity, company.custom[RELATIONSHIP_HEALTH_LEGACY_CF_KEY])
+    }
     const companyProfile = em.create(CustomerCompanyProfile, {
       organizationId,
       tenantId,
@@ -1437,6 +1451,7 @@ async function seedCustomerExamples(
         organizationId,
         tenantId,
         kind: 'person',
+        ownerUserId: companyOwnerUserId,
         displayName,
         description: person.description ?? null,
         primaryEmail: person.email,
@@ -1582,6 +1597,7 @@ async function seedCustomerExamples(
     stageValueToId.set(PIPELINE_STAGE_DEFAULTS[i].value, pipelineStages[i].id)
   }
 
+  let exampleDealIndex = 0
   for (const company of CUSTOMER_EXAMPLES) {
     const companyEntity = companyEntities.get(company.slug)
     if (!companyEntity) continue
@@ -1602,7 +1618,8 @@ async function seedCustomerExamples(
         probability:
           typeof dealInfo.probability === 'number' ? Math.round(dealInfo.probability) : null,
         expectedCloseAt: dealInfo.expectedCloseAt ? new Date(dealInfo.expectedCloseAt) : null,
-        ownerUserId: null,
+        ownerUserId: pickExampleOwner(exampleOwnerIds, exampleDealIndex++),
+        closureOutcome: dealClosureOutcomeFromStatus(dealInfo.status),
         source: dealInfo.source ?? company.source ?? null,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -1975,8 +1992,50 @@ async function seedCustomerStressTest(
     pendingIndexDocs.clear()
   }
 
-  const queueCustomFieldAssignment = (assignment: PendingCustomFieldAssignment) => {
+  const encryptedFieldKeys = new Map<string, Promise<Set<string>>>()
+  const fieldEncryptionKeys = new Map<string | null, string | null>()
+  let fieldEncryptionService: ReturnType<typeof resolveTenantEncryptionService> | null = null
+
+  const loadEncryptedFieldKeys = (assignment: PendingCustomFieldAssignment) => {
+    const scopeKey = `${assignment.entityId}|${assignment.organizationId ?? ''}|${assignment.tenantId ?? ''}`
+    let keys = encryptedFieldKeys.get(scopeKey)
+    if (!keys) {
+      keys = loadScopedCustomFieldDefs(em, {
+        entityId: assignment.entityId,
+        organizationId: assignment.organizationId,
+        tenantId: assignment.tenantId,
+      }).then((definitions) => new Set(
+        [...definitions.values()].filter((definition) => definition.configJson?.encrypted === true).map((definition) => definition.key),
+      ))
+      encryptedFieldKeys.set(scopeKey, keys)
+    }
+    return keys
+  }
+
+  const sealEncryptedFieldValues = async (assignment: PendingCustomFieldAssignment): Promise<PendingCustomFieldAssignment> => {
+    const encryptedKeys = await loadEncryptedFieldKeys(assignment)
+    if (!encryptedKeys.size) return assignment
+    fieldEncryptionService ??= resolveTenantEncryptionService(em)
+    const service = fieldEncryptionService
+    const seal = async (fieldKey: string, value: Primitive): Promise<Primitive> => {
+      if (value === null || value === undefined) return value
+      const sealed = await encryptCustomFieldValue(value, assignment.tenantId, service, fieldEncryptionKeys, {
+        entityId: assignment.entityId,
+        fieldKey,
+      })
+      return typeof sealed === 'string' ? sealed : value
+    }
+    const values: PendingCustomFieldAssignment['values'] = {}
+    for (const [fieldKey, raw] of Object.entries(assignment.values)) {
+      if (!encryptedKeys.has(fieldKey)) values[fieldKey] = raw
+      else values[fieldKey] = Array.isArray(raw) ? await Promise.all(raw.map((entry) => seal(fieldKey, entry))) : await seal(fieldKey, raw)
+    }
+    return { ...assignment, values }
+  }
+
+  const queueCustomFieldAssignment = async (pending: PendingCustomFieldAssignment) => {
     if (!includeExtras) return
+    const assignment = await sealEncryptedFieldValues(pending)
     const recordId = assignment.getRecordId()
     if (recordId) {
       appendIndexCustomFields(
@@ -2101,6 +2160,8 @@ async function seedCustomerStressTest(
     primary_email: string | null
     primary_phone: string | null
     primary_phone_digits_hash?: string | null
+    relationship_health?: string | null
+    relationship_health_hash?: string | null
     status: string | null
     lifecycle_stage: string | null
     source: string | null
@@ -2275,7 +2336,7 @@ async function seedCustomerStressTest(
     })
   }
 
-  const createCompanyRecord = (): CompanyRecord => {
+  const createCompanyRecord = async (): Promise<CompanyRecord> => {
     const companyId = randomUUID()
     const profileId = randomUUID()
     const status = randomChoice(statusOptions)
@@ -2314,8 +2375,6 @@ async function seedCustomerStressTest(
       updated_at: timestamp,
       deleted_at: null,
     }
-    customerEntityRows.push(entityRow)
-    registerIndexBaseRow(CoreEntities.customers.customer_entity, entityRow)
     const profileRow: CustomerCompanyProfileRow = {
       id: profileId,
       organization_id: organizationId,
@@ -2342,13 +2401,21 @@ async function seedCustomerStressTest(
       displayName,
     }
     if (includeExtras) {
+      const relationshipHealth = randomChoice(STRESS_TEST_RELATIONSHIP_HEALTH)
+      const health = new CustomerEntity()
+      applyRelationshipHealth(health, relationshipHealth)
+      const encryption = container.resolve<TenantDataEncryptionService>('tenantEncryptionService')
+      Object.assign(entityRow, await encryption.encryptEntityPayload(CoreEntities.customers.customer_entity, {
+        relationship_health: health.relationshipHealth,
+        relationship_health_hash: health.relationshipHealthHash,
+      }, tenantId, organizationId))
       const companyFieldValues: Record<string, Primitive | Primitive[]> = {
-        relationship_health: randomChoice(STRESS_TEST_RELATIONSHIP_HEALTH),
+        [RELATIONSHIP_HEALTH_LEGACY_CF_KEY]: relationshipHealth,
         renewal_quarter: randomChoice(STRESS_TEST_RENEWAL_QUARTERS),
         customer_marketing_case: Math.random() < 0.35,
       }
       if (Math.random() < 0.4) companyFieldValues.executive_notes = randomChoice(STRESS_TEST_NOTE_SNIPPETS)
-      queueCustomFieldAssignment({
+      await queueCustomFieldAssignment({
         entityId: CoreEntities.customers.customer_company_profile,
         organizationId,
         tenantId,
@@ -2356,6 +2423,8 @@ async function seedCustomerStressTest(
         getRecordId: () => profileId,
       })
     }
+    customerEntityRows.push(entityRow)
+    registerIndexBaseRow(CoreEntities.customers.customer_entity, entityRow)
     companies.push(record)
     return record
   }
@@ -2364,10 +2433,10 @@ async function seedCustomerStressTest(
   for (let i = 0; i < toCreate; i += 1) {
     const desiredCompanyIndex = Math.floor(i / contactsPerCompany)
     while (companies.length <= desiredCompanyIndex && companies.length < companyCount) {
-      createCompanyRecord()
+      await createCompanyRecord()
     }
     const companyRecord =
-      companies[Math.min(desiredCompanyIndex, companies.length - 1)] ?? createCompanyRecord()
+      companies[Math.min(desiredCompanyIndex, companies.length - 1)] ?? await createCompanyRecord()
 
     const sequence = existingPersons + i + 1
     const timestamp = new Date()
@@ -2433,7 +2502,7 @@ async function seedCustomerStressTest(
         preferred_pronouns: randomChoice(STRESS_TEST_PRONOUNS),
         newsletter_opt_in: Math.random() < 0.5,
       }
-      queueCustomFieldAssignment({
+      await queueCustomFieldAssignment({
         entityId: CoreEntities.customers.customer_person_profile,
         organizationId,
         tenantId,
@@ -2484,7 +2553,7 @@ async function seedCustomerStressTest(
         created_at: timestamp,
       })
 
-      queueCustomFieldAssignment({
+      await queueCustomFieldAssignment({
         entityId: CoreEntities.customers.customer_deal,
         organizationId,
         tenantId,
@@ -2522,7 +2591,7 @@ async function seedCustomerStressTest(
         activityRows.push(activityRow)
         registerIndexBaseRow(CoreEntities.customers.customer_activity, activityRow)
 
-        queueCustomFieldAssignment({
+        await queueCustomFieldAssignment({
           entityId: CoreEntities.customers.customer_activity,
           organizationId,
           tenantId,
@@ -2590,6 +2659,8 @@ const STRESS_TEST_REQUIRED_COLUMNS: Record<string, readonly string[]> = {
     'primary_phone',
     'status',
     'lifecycle_stage',
+    'relationship_health',
+    'relationship_health_hash',
     'source',
     'next_interaction_at',
     'next_interaction_name',
@@ -2860,6 +2931,24 @@ const seedStressTest: ModuleCli = {
         `Stress test dataset already satisfied (existing contacts: ${result.existing}, requested: ${count})`
       )
     }
+  },
+}
+
+const seedPerf: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'seed-perf',
+  async run(rest) {
+    const { runPerfSeed } = await import('./lib/perfSeed/run')
+    process.exitCode = await runPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      seedDictionaries: async (em, scope) => {
+        await seedCustomerDictionaries(em, scope)
+        await em.flush()
+      },
+      ensureCustomFieldDefinitions: (em, tenantId) => ensureCustomerCustomFieldDefinitions(em, tenantId),
+      writeLine: (line) => console.log(line),
+      writeError: (line) => console.error(line),
+    })
   },
 }
 
@@ -3232,7 +3321,7 @@ const lookupHashBackfill: ModuleCli = {
   },
 }
 
-const customersCliCommands = [seedDictionaries, seedExamples, seedStressTest, interactionsBackfill, phoneDigestBackfill, lookupHashBackfill]
+const customersCliCommands = [seedDictionaries, seedExamples, seedStressTest, seedPerf, interactionsBackfill, phoneDigestBackfill, lookupHashBackfill]
 
 export default customersCliCommands
 export async function ensureCustomerCustomFieldDefinitions(

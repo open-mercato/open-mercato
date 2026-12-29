@@ -11,8 +11,8 @@ import {
 import { compareToBaseline, resolveBaselineSuiteRun, type EvalScope } from '../evalReplayService'
 import {
   EVAL_SET_UNRESOLVED,
-  readEvalSetPointer,
-  resolveManifest,
+  loadEvalSetSnapshotRef,
+  loadSnapshotManifest,
   type EvalSetManifest,
   type EvalSetManifestCase,
 } from '../manifest'
@@ -20,7 +20,7 @@ import type { Json } from '../types'
 import { detectFlaky } from './flaky'
 import { readEvalRunCallSettings, readEvalRunToolMode, readEvalRunToolSummary } from '../evalRunSettings'
 import { MOCK_USAGE_TRUNCATED, readEvalRunMockSummary } from '../toolMocks'
-import { getAgentEntry } from '../../sdk/defineAgent'
+import { createAgentRegistryService, type AgentRegistryService } from '../../sdk/agentRegistry'
 import {
   buildEnvironmentWarnings,
   buildReportModelSettings,
@@ -52,6 +52,7 @@ export type BuildEvalReportOptions = {
   cliVersion?: string | null
   env?: Record<string, string | undefined>
   now?: () => Date
+  agentRegistry?: AgentRegistryService
 }
 
 export class EvalRunNotFinishedError extends Error {
@@ -156,9 +157,10 @@ export async function buildEvalReport(
       : null
   const baseline = baselineRun ? await loadSuite(em, scope, baselineRun.id) : null
 
-  const pointer = readEvalSetPointer(suiteRun.summary)
-  const manifest = pointer
-    ? await resolveManifest(em, scope, suiteRun.agentDefinitionId, pointer.version)
+  const snapshotId = suiteRun.evalSetSnapshotId ?? null
+  const snapshot = snapshotId ? await loadEvalSetSnapshotRef(em, scope, snapshotId) : null
+  const manifest = snapshotId
+    ? await loadSnapshotManifest(em, scope, suiteRun.agentDefinitionId, snapshotId)
     : null
 
   const assertionsById = await loadAssertions(
@@ -232,7 +234,7 @@ export async function buildEvalReport(
     }
   }
 
-  const mockSummary = readEvalRunMockSummary(suiteRun.summary)
+  const mockSummary = readEvalRunMockSummary(suiteRun.mockSummary)
   const buildTrial = (caseRun: AgentEvalCaseRun): EvalReportTrial => {
     const agentRunId = caseRun.agentRunId ?? null
     const trial: EvalReportTrial = {
@@ -311,29 +313,31 @@ export async function buildEvalReport(
   const models = Array.from(
     new Set(runs.map((run) => run.model).filter((value): value is string => typeof value === 'string' && value.length > 0)),
   ).sort((left, right) => left.localeCompare(right))
+  const agentRegistry = options.agentRegistry ?? createAgentRegistryService()
+  const agentEntry = await agentRegistry.get(suiteRun.agentDefinitionId, scope)
   const effectiveModelSettings = resolveEffectiveModelSettings(
-    getAgentEntry(suiteRun.agentDefinitionId)?.modelSettings,
-    readEvalRunCallSettings(suiteRun.summary),
+    agentEntry?.modelSettings,
+    readEvalRunCallSettings(suiteRun.callSettings),
   )
   const recordedLlmCalls: RecordedLlmCall[] = runIds.length
     ? await loadRecordedLlmCalls(em, scope, await collectRunTreeIds(em, scope, runIds))
     : []
   const providers = providersOf(recordedLlmCalls)
-  const toolSummary = readEvalRunToolSummary(suiteRun.summary)
+  const toolSummary = readEvalRunToolSummary(suiteRun.toolSummary)
   const environmentWarnings = buildEnvironmentWarnings(toolSummary)
   if (mockSummary?.truncated) environmentWarnings.push(MOCK_USAGE_TRUNCATED)
   const countStatus = (target: AgentEvalCaseRun['status']) =>
     current.caseRuns.filter((entry) => entry.status === target).length
   const evalSetVersion = suiteRun.evalSetVersion ?? null
   const pinKind = pinKindOf(evalSetVersion)
-  const manifestHash = pointer?.version ?? null
-  const baselineManifestHash = baselineRun ? readEvalSetPointer(baselineRun.summary)?.version ?? null : null
+  const manifestHash = suiteRun.manifestHash ?? null
+  const baselineManifestHash = baselineRun?.manifestHash ?? null
   const sameDataset = manifestHash !== null && baselineManifestHash !== null ? manifestHash === baselineManifestHash : null
   const baselineWarnings =
     pinKind === 'label' && evalSetVersion !== null && sameDataset === false && manifestHash !== null && baselineManifestHash !== null
       ? [datasetDriftWarning(evalSetVersion, baselineManifestHash, manifestHash)]
       : []
-  if (pointer && !manifest) baselineWarnings.push(evalSetUnresolvedWarning(pointer.version))
+  if (manifestHash !== null && !manifest) baselineWarnings.push(evalSetUnresolvedWarning(manifestHash))
 
   return {
     schema: EVAL_REPORT_SCHEMA,
@@ -357,10 +361,10 @@ export async function buildEvalReport(
       version: evalSetVersion,
       pinKind,
       manifestHash,
-      label: pointer?.label ?? (pinKind === 'label' ? evalSetVersion : null),
-      source: pointer?.source ?? 'db',
-      caseCount: pointer?.caseCount ?? caseIds.length,
-      assertionCount: pointer?.assertionCount ?? Object.keys(currentBuckets).length,
+      label: snapshot?.label ?? (pinKind === 'label' ? evalSetVersion : null),
+      source: snapshot?.source ?? 'db',
+      caseCount: snapshot?.caseCount ?? caseIds.length,
+      assertionCount: snapshot?.assertionCount ?? Object.keys(currentBuckets).length,
     },
     baseline: {
       suiteRunId: baselineRun?.id ?? null,
@@ -372,8 +376,8 @@ export async function buildEvalReport(
       models,
       modelSettings: buildReportModelSettings(effectiveModelSettings, recordedLlmCalls),
       ...(providers.length ? { providers } : {}),
-      toolMode: readEvalRunToolMode(suiteRun.summary),
-      modelMode: readEvalRunModelMode(suiteRun.summary),
+      toolMode: readEvalRunToolMode(suiteRun.toolSummary),
+      modelMode: readEvalRunModelMode(suiteRun.modelMode),
       gitSha: readString(env.GITHUB_SHA) ?? readString(env.OM_EVAL_GIT_SHA),
       cliVersion: options.cliVersion ?? null,
       ...(environmentWarnings.length ? { warnings: environmentWarnings } : {}),

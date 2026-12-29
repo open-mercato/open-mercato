@@ -62,17 +62,18 @@ test.describe('TC-MSG-PRIORITY-LOCALE-001: PriorityBadge stays localized on the 
       test.setTimeout(150_000)
 
       let senderToken: string | null = null
-      const messageIdByPriority = new Map<MessagePriority, string>()
+      const fixtureByPriority = new Map<MessagePriority, { messageId: string; subject: string }>()
       let localeSwitched = false
 
       try {
         for (const priority of PRIORITIES) {
+          const subject = `QA priority-locale ${locale} ${priority} ${Date.now()}`
           const fixture = await composeInternalMessage(request, {
-            subject: `QA priority-locale ${locale} ${priority} ${Date.now()}`,
+            subject,
             priority,
           })
           senderToken = fixture.senderToken
-          messageIdByPriority.set(priority, fixture.messageId)
+          fixtureByPriority.set(priority, { messageId: fixture.messageId, subject })
         }
 
         await login(page, 'admin')
@@ -84,12 +85,16 @@ test.describe('TC-MSG-PRIORITY-LOCALE-001: PriorityBadge stays localized on the 
         }
 
         for (const priority of PRIORITIES) {
-          const messageId = messageIdByPriority.get(priority)
-          await page.goto(`/backend/messages/${messageId}`, { waitUntil: 'domcontentloaded' })
+          const fixture = fixtureByPriority.get(priority)!
+          await page.goto(`/backend/messages/${fixture.messageId}`, { waitUntil: 'domcontentloaded' })
 
           const expected = expectedLabel(locale, priority)
-          const heading = page.getByRole('heading', { level: 1 })
-          const badge = heading.locator(`[aria-label="${expected}"]`)
+          const heading = page.getByRole('heading', { level: 1, name: fixture.subject, exact: true })
+          await expect(heading).toBeVisible()
+          await expect(page.locator('main h1')).toHaveCount(1)
+          await expect(heading.locator(`[aria-label="${expected}"]`)).toHaveCount(0)
+
+          const badge = page.locator('main').locator(`[aria-label="${expected}"]`)
           await expect(badge, `priority=${priority} locale=${locale} should carry the localized aria-label`).toBeVisible()
           await expect(badge).toHaveAttribute('title', expected)
 
@@ -104,17 +109,20 @@ test.describe('TC-MSG-PRIORITY-LOCALE-001: PriorityBadge stays localized on the 
 
         // Acceptance criterion: confirm the badge stays readable on a phone viewport.
         const mobilePriority: MessagePriority = 'urgent'
-        const mobileMessageId = messageIdByPriority.get(mobilePriority)
+        const mobileFixture = fixtureByPriority.get(mobilePriority)!
         await page.setViewportSize({ width: 390, height: 844 })
-        await page.goto(`/backend/messages/${mobileMessageId}`, { waitUntil: 'domcontentloaded' })
+        await page.goto(`/backend/messages/${mobileFixture.messageId}`, { waitUntil: 'domcontentloaded' })
         const mobileExpected = expectedLabel(locale, mobilePriority)
-        const mobileBadge = page.getByRole('heading', { level: 1 }).locator(`[aria-label="${mobileExpected}"]`)
+        const mobileHeading = page.getByRole('heading', { level: 1, name: mobileFixture.subject, exact: true })
+        await expect(mobileHeading).toBeVisible()
+        await expect(mobileHeading.locator(`[aria-label="${mobileExpected}"]`)).toHaveCount(0)
+        const mobileBadge = page.locator('main').locator(`[aria-label="${mobileExpected}"]`)
         await expect(mobileBadge).toBeVisible()
         await expectViewportContained(page)
       } finally {
         if (senderToken) {
-          for (const messageId of messageIdByPriority.values()) {
-            await deleteMessageIfExists(request, senderToken, messageId)
+          for (const fixture of fixtureByPriority.values()) {
+            await deleteMessageIfExists(request, senderToken, fixture.messageId)
           }
         }
         if (localeSwitched) {

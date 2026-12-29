@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -12,6 +13,7 @@ import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/di
 import { CustomerInteraction } from '../../../../data/entities'
 import type { InteractionUpdateInput } from '../../../../data/validators'
 import { resolveAuthActorId } from '../../../../lib/interactionRequestContext'
+import { NO_EMAIL_BROWSER_RECIPIENT } from '../../../../lib/visibilityFilter'
 import { emitCustomersEvent } from '../../../../events'
 
 export const metadata = {
@@ -93,11 +95,19 @@ export async function PATCH(req: Request, context: RouteContext): Promise<Respon
       resourceKind: 'customers.interaction',
       resourceId: id,
       operation: 'custom',
+      mutationPayload: body,
     },
     legacyOperation: 'custom',
   })
   if (!guardResult.ok) {
     return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const guarded = bodySchema.safeParse(guardResult.modifiedPayload)
+    if (!guarded.success) {
+      return NextResponse.json({ error: guarded.error.message }, { status: 422 })
+    }
+    body = guarded.data
   }
 
   // No-op: visibility is already at the requested value.
@@ -129,6 +139,8 @@ export async function PATCH(req: Request, context: RouteContext): Promise<Respon
 
   await guardResult.runAfterSuccess()
 
+  const hasOrganizationScope = typeof organizationId === 'string' && organizationId.trim().length > 0
+
   // Emit audit event best-effort — failure must NOT roll back the DB flush.
   try {
     await emitCustomersEvent('customers.email.visibility_changed', {
@@ -142,6 +154,8 @@ export async function PATCH(req: Request, context: RouteContext): Promise<Respon
       adminBypass: false,
       tenantId: auth.tenantId,
       organizationId,
+      refreshId: randomUUID(),
+      ...(!hasOrganizationScope ? { recipientUserId: NO_EMAIL_BROWSER_RECIPIENT } : {}),
     })
   } catch {
     /* swallow — audit emission must not block the response */

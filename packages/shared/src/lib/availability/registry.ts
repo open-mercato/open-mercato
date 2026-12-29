@@ -102,6 +102,36 @@ function resolveAutoProvider(): AvailabilityProvider | null {
   return availabilityProviderRegistry.get(AVAILABILITY_CATALOG_ONLY_PROVIDER_ID)
 }
 
+export type ResolveSelectedAvailabilityProviderOptions = {
+  tenantId: string
+  /** `ModuleConfigService('availability', 'selectedProvider')` reader. Omitting it resolves `'auto'`. */
+  moduleConfig?: AvailabilityModuleConfigReader
+}
+
+/**
+ * The provider the tenant's `selectedProvider` setting points at, with the
+ * `'auto'` rule and the `catalog-only` fallback. `resolveAvailability()` reads
+ * through it, and so does `availability.reserve`, which treats every line as
+ * `not_tracked` unless the result is the `wms` provider (§4.1, D-R5-18).
+ */
+export async function resolveSelectedAvailabilityProvider(
+  options: ResolveSelectedAvailabilityProviderOptions,
+): Promise<AvailabilityProvider | null> {
+  const selection = options.moduleConfig
+    ? await options.moduleConfig.getValue<AvailabilityProviderSelection>('availability', 'selectedProvider', {
+        defaultValue: 'auto',
+        scope: { tenantId: options.tenantId },
+      })
+    : 'auto'
+
+  const provider =
+    !selection || selection === 'auto'
+      ? resolveAutoProvider()
+      : availabilityProviderRegistry.get(selection) ?? availabilityProviderRegistry.get(AVAILABILITY_CATALOG_ONLY_PROVIDER_ID)
+
+  return provider ?? availabilityProviderRegistry.get(AVAILABILITY_CATALOG_ONLY_PROVIDER_ID)
+}
+
 /**
  * The entry point every read-side consumer calls. Advisory only — see §4.1:
  * `resolveAvailability()` is never a stock guarantee, `reserveAvailability()`
@@ -111,19 +141,10 @@ export async function resolveAvailability(
   query: AvailabilityQuery,
   options?: ResolveAvailabilityOptions,
 ): Promise<AvailabilityResult> {
-  const selection = options?.moduleConfig
-    ? await options.moduleConfig.getValue<AvailabilityProviderSelection>('availability', 'selectedProvider', {
-        defaultValue: 'auto',
-        scope: { tenantId: query.tenantId },
-      })
-    : 'auto'
-
-  const provider =
-    !selection || selection === 'auto'
-      ? resolveAutoProvider()
-      : availabilityProviderRegistry.get(selection) ?? availabilityProviderRegistry.get(AVAILABILITY_CATALOG_ONLY_PROVIDER_ID)
-
-  const resolved = provider ?? availabilityProviderRegistry.get(AVAILABILITY_CATALOG_ONLY_PROVIDER_ID)
+  const resolved = await resolveSelectedAvailabilityProvider({
+    tenantId: query.tenantId,
+    moduleConfig: options?.moduleConfig,
+  })
   if (!resolved) {
     throw new Error('[internal] No availability provider registered, including the built-in catalog-only fallback')
   }

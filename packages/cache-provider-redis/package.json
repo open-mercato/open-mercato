@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/cache-provider-redis",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Open Mercato cache provider for a single writable Redis Open Source endpoint (ACL, TLS, bounded timeouts)",
   "type": "module",

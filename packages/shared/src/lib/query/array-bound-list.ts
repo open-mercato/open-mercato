@@ -20,3 +20,12 @@ export function buildArrayBoundListPredicate(
     ? sql<boolean>`${sql.ref(column)} = any(${sql.val(values)})`
     : sql<boolean>`${sql.ref(column)} <> all(${sql.val(values)})`
 }
+
+export function normalizeMembership(op: 'in' | 'nin', value: unknown) {
+  const values = Array.isArray(value) ? value : [value]
+  return {
+    values,
+    operator: op === 'in' ? 'in' as const : 'not in' as const,
+    constant: values.length === 0 ? op === 'nin' : undefined,
+  }
+}

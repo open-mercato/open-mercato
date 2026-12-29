@@ -210,3 +210,14 @@ test('a public type that cannot be written to a declaration fails the build', as
 
   await assert.rejects(buildPackage(packageDir, { declarations: true }), /declaration emit failed/)
 })
+
+test('Enterprise packages keep their source types and get no declarations by default', async (context) => {
+  const packageDir = path.join(createPackage(context), 'enterprise-sample')
+  fs.mkdirSync(path.join(packageDir, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(packageDir, 'src/index.ts'), 'export const value = 2\n')
+
+  await buildPackage(packageDir)
+
+  assert.ok(fs.existsSync(path.join(packageDir, 'dist/index.js')))
+  assert.equal(fs.existsSync(path.join(packageDir, 'dist/index.d.ts')), false)
+})

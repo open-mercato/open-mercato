@@ -237,4 +237,212 @@ test.describe('TC-PLAN-003: Weekly & Date-specific availability replace APIs', (
       await deleteStaffEntityIfExists(request, token, '/api/staff/team-members', memberId)
     }
   })
+
+  test('should reject oversized date-specific availability replacements without mutating saved rules and accept boundary requests', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    let memberId: string | null = null
+    const baseDateMs = Date.UTC(2028, 0, 1)
+    const makeDates = (count: number) => Array.from(
+      { length: count },
+      (_date, index) => new Date(baseDateMs + index * 86_400_000).toISOString().slice(0, 10),
+    )
+    const makeWindows = (count: number) => Array.from(
+      { length: count },
+      (_window, index) => ({
+        start: `${String(Math.min(index, 23)).padStart(2, '0')}:00`,
+        end: `${String(Math.min(index, 23)).padStart(2, '0')}:30`,
+      }),
+    )
+    const all366Dates = makeDates(366)
+
+    const listMemberRules = async (id: string) => {
+      const response = await apiRequest(
+        request,
+        'GET',
+        `/api/planner/availability?subjectType=member&subjectIds=${encodeURIComponent(id)}&pageSize=100`,
+        { token },
+      )
+      expect(response.status(), 'GET /api/planner/availability should return 200').toBe(200)
+      const body = await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(response)
+      return body?.items ?? []
+    }
+
+    try {
+      memberId = await createStaffTeamMemberFixture(request, token, {
+        displayName: `QA DateSpec Bounds ${stamp}`,
+      })
+
+      const seedDate = all366Dates[0]!
+      const seedResponse = await apiRequest(
+        request,
+        'POST',
+        '/api/planner/availability-date-specific',
+        {
+          token,
+          data: {
+            subjectType: 'member',
+            subjectId: memberId,
+            timezone: 'UTC',
+            dates: [seedDate],
+            windows: [{ start: '09:00', end: '12:00' }],
+            isAvailable: true,
+          },
+        },
+      )
+      expect(seedResponse.status(), 'Seed date-specific replace should return 200').toBe(200)
+      const beforeSnapshot = await listMemberRules(memberId)
+      expect(beforeSnapshot.length, 'Seed should create exactly one saved rule').toBe(1)
+
+      // 1. Over 366 dates -> 400 + unchanged saved rule
+      const overDatesResponse = await apiRequest(
+        request,
+        'POST',
+        '/api/planner/availability-date-specific',
+        {
+          token,
+          data: {
+            subjectType: 'member',
+            subjectId: memberId,
+            timezone: 'UTC',
+            dates: makeDates(367),
+            windows: [{ start: '10:00', end: '11:00' }],
+            isAvailable: true,
+          },
+        },
+      )
+      expect(overDatesResponse.status(), 'Over 366 dates should return 400').toBe(400)
+      const overDatesBody = await readJsonSafe<{ error?: string }>(overDatesResponse)
+      expect(overDatesBody?.error).toContain('366')
+      expect(overDatesBody?.error).toContain('24')
+      expect(overDatesBody?.error).toContain('1500')
+      expect(await listMemberRules(memberId)).toEqual(beforeSnapshot)
+
+      // 2. Over 24 windows (even for unavailability) -> 400 + unchanged saved rule
+      const overWindowsResponse = await apiRequest(
+        request,
+        'POST',
+        '/api/planner/availability-date-specific',
+        {
+          token,
+          data: {
+            subjectType: 'member',
+            subjectId: memberId,
+            timezone: 'UTC',
+            dates: [seedDate],
+            kind: 'unavailability',
+            windows: makeWindows(25),
+          },
+        },
+      )
+      expect(overWindowsResponse.status(), 'Over 24 windows should return 400').toBe(400)
+      const overWindowsBody = await readJsonSafe<{ error?: string }>(overWindowsResponse)
+      expect(overWindowsBody?.error).toContain('366')
+      expect(overWindowsBody?.error).toContain('24')
+      expect(overWindowsBody?.error).toContain('1500')
+      expect(await listMemberRules(memberId)).toEqual(beforeSnapshot)
+
+      // 3. Over 1,500 generated rules (366 x 5 = 1,830) -> 400 + unchanged saved rule
+      const overRulesResponse = await apiRequest(
+        request,
+        'POST',
+        '/api/planner/availability-date-specific',
+        {
+          token,
+          data: {
+            subjectType: 'member',
+            subjectId: memberId,
+            timezone: 'UTC',
+            dates: all366Dates,
+            windows: makeWindows(5),
+            isAvailable: true,
+          },
+        },
+      )
+      expect(overRulesResponse.status(), 'Over 1500 rules should return 400').toBe(400)
+      const overRulesBody = await readJsonSafe<{ error?: string }>(overRulesResponse)
+      expect(overRulesBody?.error).toContain('366')
+      expect(overRulesBody?.error).toContain('24')
+      expect(overRulesBody?.error).toContain('1500')
+      expect(await listMemberRules(memberId)).toEqual(beforeSnapshot)
+
+      // 4. Accepted boundary: 24 windows on a single date -> 200
+      const maxWindowsResponse = await apiRequest(
+        request,
+        'POST',
+        '/api/planner/availability-date-specific',
+        {
+          token,
+          data: {
+            subjectType: 'member',
+            subjectId: memberId,
+            timezone: 'UTC',
+            dates: [seedDate],
+            windows: makeWindows(24),
+            isAvailable: true,
+          },
+        },
+      )
+      expect(maxWindowsResponse.status(), '24 windows on one date should return 200').toBe(200)
+      expect((await listMemberRules(memberId)).length).toBe(24)
+
+      // 5. Accepted boundary: exact 1,500 generated rules (75 dates x 20 windows) -> 200
+      const maxRulesResponse = await apiRequest(
+        request,
+        'POST',
+        '/api/planner/availability-date-specific',
+        {
+          token,
+          data: {
+            subjectType: 'member',
+            subjectId: memberId,
+            timezone: 'UTC',
+            dates: makeDates(75),
+            windows: makeWindows(20),
+            isAvailable: true,
+          },
+        },
+      )
+      expect(maxRulesResponse.status(), '1500 generated rules (75 x 20) should return 200').toBe(200)
+
+      // 6. Accepted boundary: 366 distinct dates as unavailability -> 200
+      const maxDatesUnavailResponse = await apiRequest(
+        request,
+        'POST',
+        '/api/planner/availability-date-specific',
+        {
+          token,
+          data: {
+            subjectType: 'member',
+            subjectId: memberId,
+            timezone: 'UTC',
+            dates: all366Dates,
+            kind: 'unavailability',
+            windows: [],
+          },
+        },
+      )
+      expect(maxDatesUnavailResponse.status(), '366 dates unavailability should return 200').toBe(200)
+    } finally {
+      if (memberId) {
+        await apiRequest(
+          request,
+          'POST',
+          '/api/planner/availability-date-specific',
+          {
+            token,
+            data: {
+              subjectType: 'member',
+              subjectId: memberId,
+              timezone: 'UTC',
+              dates: all366Dates,
+              windows: [],
+              isAvailable: true,
+            },
+          },
+        ).catch(() => {})
+      }
+      await deleteStaffEntityIfExists(request, token, '/api/staff/team-members', memberId)
+    }
+  })
 })

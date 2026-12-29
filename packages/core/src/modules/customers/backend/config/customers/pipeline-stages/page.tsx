@@ -1,5 +1,6 @@
 'use client'
 
+import { useInvalidatePipelineMetadata } from '../../../../components/pipelineQueries'
 import * as React from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -102,6 +103,7 @@ export default function PipelineStagesPage() {
   const [stageDefaultProbability, setStageDefaultProbability] = React.useState('')
   const [saving, setSaving] = React.useState(false)
 
+  const invalidateMetadata = useInvalidatePipelineMetadata()
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
     resourceKind: string
@@ -227,6 +229,7 @@ export default function PipelineStagesPage() {
           return
         }
         flash(t('customers.config.pipelineStages.createdPipeline', 'Pipeline created'), 'success')
+        invalidateMetadata('pipelines')
         await loadPipelines()
         if (newId) setSelectedPipelineId(newId)
       } else if (pipelineDialog?.mode === 'edit') {
@@ -255,6 +258,7 @@ export default function PipelineStagesPage() {
           return
         }
         flash(t('customers.config.pipelineStages.updatedPipeline', 'Pipeline updated'), 'success')
+        invalidateMetadata('pipelines')
         await loadPipelines()
       }
       setPipelineDialog(null)
@@ -300,6 +304,7 @@ export default function PipelineStagesPage() {
     }
     flash(t('customers.config.pipelineStages.deletedPipeline', 'Pipeline deleted'), 'success')
     if (selectedPipelineId === pipeline.id) setSelectedPipelineId(null)
+    invalidateMetadata('pipelines')
     await loadPipelines()
   }
 
@@ -381,6 +386,7 @@ export default function PipelineStagesPage() {
         flash(t('customers.config.pipelineStages.updatedStage', 'Stage updated'), 'success')
       }
       setStageDialog(null)
+      invalidateMetadata('stages')
       await loadStages(selectedPipelineId)
     } finally {
       setSaving(false)
@@ -423,6 +429,7 @@ export default function PipelineStagesPage() {
       return
     }
     flash(t('customers.config.pipelineStages.deletedStage', 'Stage deleted'), 'success')
+    invalidateMetadata('stages')
     if (selectedPipelineId) await loadStages(selectedPipelineId)
   }
 
@@ -453,6 +460,7 @@ export default function PipelineStagesPage() {
         context: stageMutationContext,
         mutationPayload: { action: 'reorder', stages: orderedStages },
       })
+      invalidateMetadata('stages')
     } catch (err) {
       const msg = err instanceof Error && err.message ? err.message : t('customers.config.pipelineStages.errorReorder', 'Failed to reorder stages')
       flash(msg, 'error')

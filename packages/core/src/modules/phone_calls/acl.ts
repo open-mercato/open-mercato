@@ -6,6 +6,12 @@ export const features = [
     module: 'phone_calls',
     dependsOn: ['phone_calls.view'],
   },
+  {
+    id: 'phone_calls.transcript.view',
+    title: 'View phone call transcripts',
+    module: 'phone_calls',
+    dependsOn: ['phone_calls.view'],
+  },
 ]
 
 export default features

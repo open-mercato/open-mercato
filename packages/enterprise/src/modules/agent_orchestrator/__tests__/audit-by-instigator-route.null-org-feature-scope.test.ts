@@ -157,7 +157,7 @@ describe('GET /api/agent_orchestrator/audit/by-instigator/[humanUserId] organiza
 
     const response = await GET(req, { params: Promise.resolve({ humanUserId: HUMAN }) })
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ humanUserId: HUMAN, items: [], total: 0 })
+    expect(await response.json()).toEqual({ humanUserId: HUMAN, humanUserName: null, items: [], total: 0 })
     expect(kyselyChain.execute).not.toHaveBeenCalled()
   })
 

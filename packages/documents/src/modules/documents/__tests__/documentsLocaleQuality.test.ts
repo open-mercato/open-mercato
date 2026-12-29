@@ -84,6 +84,10 @@ function placeholders(value: string): string[] {
 }
 
 describe('Documents locale quality', () => {
+  it('describes the document list search as a title filter', () => {
+    expect(en['documents.list.searchPlaceholder']).toMatch(/title/i)
+  })
+
   it.each(Object.entries(catalogs))('%s has the same key shape as English', (_locale, catalog) => {
     expect(Object.keys(catalog).sort()).toEqual(Object.keys(en).sort())
   })

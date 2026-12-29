@@ -163,6 +163,8 @@ export async function fetchTemplatesIndex(options: {
       })
       if (!response.ok) {
         reason = `HTTP ${response.status}`
+        const body = (response as { body?: { cancel?: () => Promise<unknown> } | null }).body
+        await body?.cancel?.().catch(() => undefined)
         if (response.status < 500) break
         continue
       }

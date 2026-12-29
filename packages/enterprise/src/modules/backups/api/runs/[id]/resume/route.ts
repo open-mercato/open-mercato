@@ -11,7 +11,7 @@ import {
   backupsJsonResponse,
   runBackupsMutationGuards,
 } from '../../../../lib/authorization'
-import { resolveBackupConfig } from '../../../../lib/config'
+import { closeBackupConfigDrivers, resolveBackupConfig } from '../../../../lib/config'
 import {
   enqueueBackupRun,
   claimBackupResume,
@@ -45,64 +45,73 @@ export async function POST(
   })
   if (!guarded.ok) return guarded.response
 
-  const config = await resolveBackupConfig()
-  if (!config.configured) {
-    return backupsApiError('backup_not_configured', 412, { missing: config.missing })
-  }
-
-  const claim = await claimBackupResume(ctx.em, parsedId.data.id, config)
-
-  if (claim.kind === 'running') {
-    return backupsApiError('backup_running', 409, { activeRunId: claim.activeRunId })
-  }
-  if (claim.kind === 'not_found') {
-    return backupsApiError('not_found', 404)
-  }
-  if (claim.kind === 'not_resumable') {
-    return backupsApiError('not_resumable', 409)
-  }
-  if (claim.kind === 'workspace_unavailable') {
-    return backupsApiError('workspace_unavailable', 409)
-  }
-
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
-    await enqueueBackupRun({
-      runId: claim.runId,
-      trigger: 'manual',
-      resume: true,
-      resumeRequestedAt: claim.resumeRequestedAt,
-      tenantId: ctx.tenantId,
-      userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
-    })
-  } catch (error) {
-    logger.error('Failed to enqueue backup resume run', { runId: claim.runId, err: error })
-    reportTelemetryError(error, {
-      module: 'backups',
-      code: 'backups.enqueue_failed',
-      attributes: { runId: claim.runId, resume: true },
-    })
-    await withBackupSingleFlightLock(ctx.em, async (tx) => {
-      const row = await tx.findOne(BackupRun, { id: claim.runId })
-      if (row?.status === 'pending' && row.lastHeartbeatAt?.toISOString() === claim.resumeRequestedAt) {
-        row.status = claim.previousStatus
-        row.errorCode = claim.previousErrorCode
-        row.resumable = true
-        await tx.flush()
-      }
-    })
-    return backupsApiError('enqueue_failed', 503)
+    if (!config.configured) {
+      return backupsApiError('backup_not_configured', 412, { missing: config.missing })
+    }
+
+    const claim = await claimBackupResume(ctx.em, parsedId.data.id, config)
+
+    if (claim.kind === 'running') {
+      return backupsApiError('backup_running', 409, {
+        activeRunId: claim.activeRunId,
+        destinationId: claim.destinationId,
+      })
+    }
+    if (claim.kind === 'not_found') {
+      return backupsApiError('not_found', 404)
+    }
+    if (claim.kind === 'not_resumable') {
+      return backupsApiError('not_resumable', 409)
+    }
+    if (claim.kind === 'workspace_unavailable') {
+      return backupsApiError('workspace_unavailable', 409)
+    }
+
+    try {
+      await enqueueBackupRun({
+        runId: claim.runId,
+        destinationId: claim.destinationId,
+        trigger: 'manual',
+        resume: true,
+        resumeRequestedAt: claim.resumeRequestedAt,
+        tenantId: ctx.tenantId,
+        userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+      })
+    } catch (error) {
+      logger.error('Failed to enqueue backup resume run', { runId: claim.runId, err: error })
+      reportTelemetryError(error, {
+        module: 'backups',
+        code: 'backups.enqueue_failed',
+        attributes: { runId: claim.runId, resume: true },
+      })
+      await withBackupSingleFlightLock(ctx.em, async (tx) => {
+        const row = await tx.findOne(BackupRun, { id: claim.runId })
+        if (row?.status === 'pending' && row.lastHeartbeatAt?.toISOString() === claim.resumeRequestedAt) {
+          row.status = claim.previousStatus
+          row.errorCode = claim.previousErrorCode
+          row.enqueueSequence = claim.previousEnqueueSequence
+          row.resumable = true
+          await tx.flush()
+        }
+      })
+      return backupsApiError('enqueue_failed', 503)
+    }
+
+    await guarded.afterSuccess()
+
+    return backupsJsonResponse(
+      {
+        runId: claim.runId,
+        progressJobId: null,
+        mode: claim.mode,
+      },
+      { status: 202 },
+    )
+  } finally {
+    await closeBackupConfigDrivers(config)
   }
-
-  await guarded.afterSuccess()
-
-  return backupsJsonResponse(
-    {
-      runId: claim.runId,
-      progressJobId: null,
-      mode: claim.mode,
-    },
-    { status: 202 },
-  )
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -122,7 +131,7 @@ export const openApi: OpenApiRouteDoc = {
           }),
         },
         { status: 404, description: 'Run not found', schema: backupsErrorSchema },
-        { status: 409, description: 'Not resumable, workspace missing, or another run active', schema: backupsErrorSchema },
+        { status: 409, description: 'Not resumable, workspace missing, or destination busy', schema: backupsErrorSchema },
         { status: 412, description: 'Backups not configured', schema: backupsErrorSchema },
       ],
     },

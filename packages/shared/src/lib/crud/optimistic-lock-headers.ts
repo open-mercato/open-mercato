@@ -14,7 +14,16 @@ export const OPTIMISTIC_LOCK_MODULE_ID = 'optimistic_lock'
 
 export const OPTIMISTIC_LOCK_HEADER_NAME = 'x-om-ext-optimistic-lock-expected-updated-at'
 
+export const OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME = 'x-om-optimistic-lock-updated-at'
+
 export const OPTIMISTIC_LOCK_CONFLICT_CODE = 'optimistic_lock_conflict'
+
+/**
+ * The enterprise `record_locks` 409 conflict code. Defined alongside the OSS
+ * wire constants so shared server helpers and client UI helpers share one
+ * source of truth without importing from `@open-mercato/enterprise`.
+ */
+export const RECORD_LOCK_CONFLICT_CODE = 'record_lock_conflict' as const
 
 export const OPTIMISTIC_LOCK_CONFLICT_ERROR = 'record_modified'
 

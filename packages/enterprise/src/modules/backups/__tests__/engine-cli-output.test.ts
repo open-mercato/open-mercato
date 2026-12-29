@@ -99,3 +99,164 @@ test('configure preserves the application wrapper refusal of machine JSON', asyn
   expect(await runBackupCli(['configure', '--json', '--progress', 'json'], { appWrapper: true, stdout: value => stdout.push(value), stderr: () => {} })).toBe(2)
   expect(JSON.parse(stdout[0]).error.code).toBe('BACKUP_USE_STANDALONE_FOR_JSON')
 })
+
+test('configure --json lists declared multi-destination entries statically without rights or database access', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'backup-configure-multi-'))
+  const envKeys = [
+    'OM_ENABLE_ENTERPRISE_MODULES',
+    'OM_BACKUP_DESTINATIONS',
+    'OM_BACKUP_DEFAULT_DESTINATION',
+    'OM_BACKUP_DEST_LOCAL_DISK_PROVIDER',
+    'OM_BACKUP_DEST_LOCAL_DISK_LABEL',
+    'OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR',
+    'OM_BACKUP_DEST_ARCHIVE_S3_PROVIDER',
+    'OM_BACKUP_DEST_ARCHIVE_S3_S3_BUCKET',
+  ] as const
+  const prior = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]))
+  const stdout: string[] = [], stderr: string[] = []
+  const sourceFactory = jest.fn(), targetFactory = jest.fn()
+  try {
+    delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+    process.env.OM_BACKUP_DESTINATIONS = 'local-disk,archive-s3'
+    process.env.OM_BACKUP_DEFAULT_DESTINATION = 'local-disk'
+    process.env.OM_BACKUP_DEST_LOCAL_DISK_PROVIDER = 'open-mercato/directory'
+    process.env.OM_BACKUP_DEST_LOCAL_DISK_LABEL = 'Local NVMe'
+    process.env.OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR = join(root, 'local-backups')
+    process.env.OM_BACKUP_DEST_ARCHIVE_S3_PROVIDER = 'open-mercato/s3'
+    process.env.OM_BACKUP_DEST_ARCHIVE_S3_S3_BUCKET = 'om-prod-dr'
+
+    const code = await runBackupCli(
+      ['configure', '--json', '--progress', 'json', '--workspace', join(root, 'workspace'), '--binaries-dir', join(root, 'missing-clients')],
+      { stdout: text => stdout.push(text), stderr: text => stderr.push(text), sourceFactory, targetFactory },
+    )
+    expect(code).toBe(0)
+    expect(stdout).toHaveLength(1)
+    expect(stderr).toEqual([])
+    const parsed = JSON.parse(stdout[0])
+    expect(parsed.destinationId).toBe('local-disk')
+    expect(parsed.destinations).toEqual([
+      {
+        id: 'local-disk',
+        label: 'Local NVMe',
+        isDefault: true,
+        providerId: 'open-mercato/directory',
+        mode: 'local',
+        configured: true,
+        missingEnv: [],
+        warnings: [],
+      },
+      {
+        id: 'archive-s3',
+        label: 'S3 · us-east-1',
+        isDefault: false,
+        providerId: 'open-mercato/s3',
+        mode: 'remote',
+        configured: false,
+        missingEnv: ['OM_BACKUP_DEST_ARCHIVE_S3_S3_CREDENTIALS'],
+        warnings: [],
+      },
+    ])
+    expect(sourceFactory).not.toHaveBeenCalled()
+    expect(targetFactory).not.toHaveBeenCalled()
+  } finally {
+    for (const key of envKeys) {
+      if (prior[key] === undefined) delete process.env[key]
+      else process.env[key] = prior[key]
+    }
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('multi-destination restore without --destination emits a clean NDJSON BACKUP_DESTINATION_REQUIRED refusal', async () => {
+  const envKeys = [
+    'OM_ENABLE_ENTERPRISE_MODULES',
+    'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
+    'OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED',
+    'OM_BACKUP_DESTINATIONS',
+    'OM_BACKUP_DEST_LOCAL_DISK_PROVIDER',
+    'OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR',
+    'OM_BACKUP_DEST_ARCHIVE_S3_PROVIDER',
+  ] as const
+  const prior = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]))
+  const stdout: string[] = [], stderr: string[] = []
+  try {
+    process.env.OM_ENABLE_ENTERPRISE_MODULES = 'true'
+    process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS = 'true'
+    process.env.OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED = 'true'
+    process.env.OM_BACKUP_DESTINATIONS = 'local-disk,archive-s3'
+    process.env.OM_BACKUP_DEST_LOCAL_DISK_PROVIDER = 'open-mercato/directory'
+    process.env.OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR = '/srv/recovery/local'
+    process.env.OM_BACKUP_DEST_ARCHIVE_S3_PROVIDER = 'open-mercato/s3'
+
+    const code = await runBackupCli(
+      ['restore', '--json', '--progress', 'json', '--artifact-id', '11111111-1111-4111-8111-111111111111'],
+      { stdout: text => stdout.push(text), stderr: text => stderr.push(text) },
+    )
+    expect(code).toBe(3)
+    expect(stdout).toHaveLength(1)
+    expect(JSON.parse(stdout[0])).toMatchObject({
+      schemaVersion: 1,
+      command: 'restore',
+      status: 'refused',
+      error: { code: 'BACKUP_DESTINATION_REQUIRED' },
+    })
+    expect(stderr).toHaveLength(2)
+    expect(JSON.parse(stderr[1])).toMatchObject({
+      schemaVersion: 1,
+      type: 'phase.changed',
+      phase: 'backup.refused',
+      entity: expect.stringContaining('BACKUP_DESTINATION_REQUIRED'),
+    })
+  } finally {
+    for (const key of envKeys) {
+      if (prior[key] === undefined) delete process.env[key]
+      else process.env[key] = prior[key]
+    }
+  }
+})
+
+test('conflicting --destination and --storage-provider emits a clean NDJSON BACKUP_DESTINATION_PROVIDER_CONFLICT refusal', async () => {
+  const envKeys = [
+    'OM_ENABLE_ENTERPRISE_MODULES',
+    'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
+    'OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED',
+    'OM_BACKUP_DESTINATIONS',
+    'OM_BACKUP_DEST_LOCAL_DISK_PROVIDER',
+    'OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR',
+  ] as const
+  const prior = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]))
+  const stdout: string[] = [], stderr: string[] = []
+  try {
+    process.env.OM_ENABLE_ENTERPRISE_MODULES = 'true'
+    process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS = 'true'
+    process.env.OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED = 'true'
+    process.env.OM_BACKUP_DESTINATIONS = 'local-disk'
+    process.env.OM_BACKUP_DEST_LOCAL_DISK_PROVIDER = 'open-mercato/directory'
+    process.env.OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR = '/srv/recovery/local'
+
+    const code = await runBackupCli(
+      ['create', '--json', '--progress', 'json', '--destination', 'local-disk', '--storage-provider', 'open-mercato/s3'],
+      { stdout: text => stdout.push(text), stderr: text => stderr.push(text) },
+    )
+    expect(code).toBe(3)
+    expect(stdout).toHaveLength(1)
+    expect(JSON.parse(stdout[0])).toMatchObject({
+      schemaVersion: 1,
+      command: 'create',
+      status: 'refused',
+      error: { code: 'BACKUP_DESTINATION_PROVIDER_CONFLICT' },
+    })
+    expect(stderr).toHaveLength(2)
+    expect(JSON.parse(stderr[1])).toMatchObject({
+      schemaVersion: 1,
+      type: 'phase.changed',
+      phase: 'backup.refused',
+      entity: expect.stringContaining('BACKUP_DESTINATION_PROVIDER_CONFLICT'),
+    })
+  } finally {
+    for (const key of envKeys) {
+      if (prior[key] === undefined) delete process.env[key]
+      else process.env[key] = prior[key]
+    }
+  }
+})

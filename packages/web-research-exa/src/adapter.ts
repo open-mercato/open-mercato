@@ -21,12 +21,15 @@ import { z } from 'zod'
  */
 const SEARCH_TYPES = ['instant', 'fast', 'auto', 'deep-lite', 'deep', 'deep-reasoning'] as const
 
+const DEFAULT_SEARCH_TYPE = 'auto'
+const DEFAULT_INCLUDE_CONTENT = false
+
 export const exaOptionsSchema = z.object({
   apiKey: z.string().min(1).optional(),
   baseUrl: z.url().optional(),
-  searchType: z.enum(SEARCH_TYPES).optional(),
+  searchType: z.enum(SEARCH_TYPES).optional().meta({ default: DEFAULT_SEARCH_TYPE }),
   /** Return page text inline, sparing the engine a follow-up fetch per result. */
-  includeContent: z.boolean().optional(),
+  includeContent: z.boolean().optional().meta({ default: DEFAULT_INCLUDE_CONTENT }),
   /** Cap on inline text per result; Exa's own ceiling is 10000. */
   maxCharacters: z.number().int().min(200).max(10_000).optional(),
   timeoutMs: z.number().int().min(1000).max(120_000).optional(),
@@ -80,8 +83,8 @@ function parseJson(body: string): unknown {
 export function createExaAdapter(options: ExaOptions): SearchAdapter {
   const apiKey = options.apiKey?.trim() ?? ''
   const baseUrl = stripTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL)
-  const searchType = options.searchType ?? 'auto'
-  const includeContent = options.includeContent ?? false
+  const searchType = options.searchType ?? DEFAULT_SEARCH_TYPE
+  const includeContent = options.includeContent ?? DEFAULT_INCLUDE_CONTENT
   const maxCharacters = options.maxCharacters ?? DEFAULT_MAX_CHARACTERS
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
 
@@ -127,6 +130,13 @@ export function createExaAdapter(options: ExaOptions): SearchAdapter {
           signal: context.signal,
         })
 
+        if (response.truncated) {
+          return {
+            status: 'error',
+            reason: 'Exa response exceeded the HTTP byte limit and was truncated',
+            retriable: false,
+          }
+        }
         const parsed = responseSchema.safeParse(parseJson(response.body))
         if (!parsed.success) {
           return { status: 'error', reason: 'Exa returned an unrecognized response shape', retriable: false }

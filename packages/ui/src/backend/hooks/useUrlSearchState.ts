@@ -36,12 +36,23 @@ export function useUrlSearchState(options: UseUrlSearchStateOptions = {}): UrlSe
   const urlSearch = normalizeUrlSearchValue(searchParams?.get(paramName))
   const [search, setSearch] = React.useState<string>(urlSearch)
   const syncedValueRef = React.useRef(urlSearch)
+  const pendingLocalWritesRef = React.useRef<string[]>([])
   const prevParamNameRef = React.useRef(paramName)
   const navigationRef = React.useRef({ router, pathname, query: searchParams?.toString() ?? '', urlSearch })
   navigationRef.current = { router, pathname, query: searchParams?.toString() ?? '', urlSearch }
 
   React.useEffect(() => {
-    if (urlSearch === syncedValueRef.current) return
+    if (urlSearch === syncedValueRef.current) {
+      pendingLocalWritesRef.current = []
+      return
+    }
+    const pending = pendingLocalWritesRef.current
+    const echoedIndex = pending.indexOf(urlSearch)
+    if (echoedIndex !== -1) {
+      pendingLocalWritesRef.current = pending.slice(echoedIndex + 1)
+      return
+    }
+    pendingLocalWritesRef.current = []
     syncedValueRef.current = urlSearch
     setSearch(urlSearch)
   }, [urlSearch])
@@ -50,6 +61,7 @@ export function useUrlSearchState(options: UseUrlSearchStateOptions = {}): UrlSe
     if (prevParamNameRef.current !== paramName) {
       prevParamNameRef.current = paramName
       const nextUrlSearch = navigationRef.current.urlSearch
+      pendingLocalWritesRef.current = []
       syncedValueRef.current = nextUrlSearch
       setSearch(nextUrlSearch)
       return
@@ -59,6 +71,10 @@ export function useUrlSearchState(options: UseUrlSearchStateOptions = {}): UrlSe
     const { router: currentRouter, pathname: currentPathname, query } = navigationRef.current
     if (!currentPathname) return
     syncedValueRef.current = next
+    const pending = pendingLocalWritesRef.current
+    if (pending[pending.length - 1] !== next) {
+      pending.push(next)
+    }
     currentRouter.replace(buildUrlWithSearch(currentPathname, query, next, paramName), { scroll: false })
   }, [search, paramName])
 

@@ -1,3 +1,4 @@
+import { geoJsonSchema } from '../../data/validators'
 import {
   COMPLETENESS_DIMENSIONS,
   HARVEST_CUTOFF_DATE,
@@ -16,16 +17,31 @@ describe('computeSubmissionCompleteness', () => {
   it('returns one hundred when all dimensions are met', () => {
     expect(computeSubmissionCompleteness({
       originCountry: 'PL',
-      geolocation: { type: 'Feature', properties: {} },
+      geolocation: { type: 'Point', coordinates: [4, 5] },
       quantityKg: '12.5',
       harvestFrom: '2026-01-01',
       harvestTo: '2026-01-31',
       producerName: 'Producer Cooperative',
       attachmentIds: ['11111111-1111-4111-8111-111111111111'],
-    })).toEqual({
+    }, { linkedAttachmentCount: 1 })).toEqual({
       score: 100,
       missingFields: [],
     })
+  })
+
+  it('rejects unverified IDs and malformed geometries', () => {
+    expect(computeSubmissionCompleteness({ geolocation: { type: 'Point' }, attachmentIds: ['fake'] }).missingFields)
+      .toEqual(expect.arrayContaining(['geolocation', 'documents']))
+  })
+
+  it.each([
+    { type: 'FeatureCollection', features: [] },
+    { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [181, 2] } }] },
+    { type: 'Point' },
+    { type: 'Polygon', coordinates: [[[1, 2], [3, 4], [4, 5], [5, 6]]] },
+  ])('refuses invalid legacy geometry %# at intake and on recheck', (geolocation) => {
+    expect(geoJsonSchema.safeParse(geolocation).success).toBe(false)
+    expect(computeSubmissionCompleteness({ geolocation }).missingFields).toContain('geolocation')
   })
 
   it('marks harvest period missing when harvestFrom is after harvestTo', () => {

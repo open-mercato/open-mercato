@@ -20,6 +20,7 @@ import {
   generateModuleRegistryCli,
 } from '../module-registry'
 import { generateModuleDi } from '../module-di'
+import { generateModuleInstrumentation } from '../module-instrumentation'
 import { generateModuleEntities } from '../module-entities'
 import { generateEntityIds } from '../entity-ids'
 
@@ -732,6 +733,7 @@ describe('generator output compatibility', () => {
 
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistryApp({ resolver, quiet: true })
@@ -741,6 +743,7 @@ describe('generator output compatibility', () => {
     expect(generatedFiles).toEqual(expect.arrayContaining([
       ...registryFiles,
       'di.generated.ts',
+      'instrumentation-hooks.generated.ts',
       'entities.generated.ts',
       'entities.ids.generated.ts',
       'entity-fields-registry.ts',
@@ -757,6 +760,7 @@ describe('generator output compatibility', () => {
 
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistryApp({ resolver, quiet: true })
@@ -766,6 +770,7 @@ describe('generator output compatibility', () => {
 
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistryApp({ resolver, quiet: true })
@@ -823,6 +828,7 @@ describe('generator output compatibility', () => {
 
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistryApp({ resolver, quiet: true })
@@ -832,6 +838,7 @@ describe('generator output compatibility', () => {
     expect(generatedFiles).toEqual(expect.arrayContaining([
       ...registryFiles,
       'di.generated.ts',
+      'instrumentation-hooks.generated.ts',
       'entities.generated.ts',
       'entities.ids.generated.ts',
       'entity-fields-registry.ts',

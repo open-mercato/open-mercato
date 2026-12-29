@@ -51,6 +51,10 @@ const SOURCES = {
     file: 'lib/push-receipt-reaper.ts',
     default: /envInt\('OM_PUSH_RECEIPT_BATCH_LIMIT', ([\d_]+)\)/,
   },
+  OM_PUSH_NOTIFICATIONS_PUSH_NOTIFICATION_DELIVERIES_RETENTION_DAYS: {
+    file: 'lib/retention.ts',
+    default: /const DEFAULT_PUSH_NOTIFICATION_DELIVERIES_RETENTION_DAYS = ([\d_]+)/,
+  },
 };
 
 // Feature switches rather than tuned numbers: the table documents them as on/off, so there is no

@@ -1,11 +1,13 @@
 import { OptionalProps } from '@mikro-orm/core'
 import {
+  Check,
   Entity,
   Index,
   PrimaryKey,
   Property,
   Unique,
 } from '@mikro-orm/decorators/legacy'
+import type { McpMutationMode } from '../lib/mcp-exposure'
 import type {
   AiPendingActionChannel,
   AiPendingActionExecutionResult,
@@ -125,6 +127,16 @@ export class AiAgentPromptOverride {
   name: 'ai_pending_actions_tenant_org_status_channel_created_idx',
   properties: ['tenantId', 'organizationId', 'status', 'channel', 'createdAt'],
 })
+@Index({
+  name: 'ai_pending_actions_terminal_age_idx',
+  expression:
+    'create index "ai_pending_actions_terminal_age_idx" on "ai_pending_actions" ((coalesce("resolved_at", "created_at"))) where "status" in (\'confirmed\', \'cancelled\', \'expired\', \'failed\')',
+})
+@Index({
+  name: 'ai_pending_actions_attachment_ids_gin_idx',
+  expression:
+    'create index "ai_pending_actions_attachment_ids_gin_idx" on "ai_pending_actions" using gin ("attachment_ids") where "attachment_ids" <> \'[]\'::jsonb',
+})
 export class AiPendingAction {
   [OptionalProps]?:
     | 'createdAt'
@@ -229,15 +241,16 @@ export class AiPendingAction {
 }
 
 /**
- * Per-tenant runtime override row that controls which provider, model, and
- * base URL the AI runtime uses for a given agent (or all agents when
- * `agent_id` is null).
+ * Org/tenant-scoped runtime override row that controls which provider, model,
+ * and base URL the AI runtime uses for a specific agent (`agent_id` set) or as
+ * the default for the `(tenant_id, organization_id)` scope (`agent_id` null).
  *
- * Resolution at query time: a non-null `agent_id` row takes precedence over
- * a null `agent_id` (tenant-wide) row for the same `(tenant_id,
- * organization_id)` scope. All value columns are nullable — an admin can
- * override just the provider, just the model, or any subset. A null value
- * means "inherit from the next source in the factory resolution chain."
+ * Precedence follows "most specific wins": a per-agent row (`agent_id` set)
+ * overrides an agent's declared `defaultProvider`/`defaultModel`, whereas the
+ * scope default row (`agent_id` null) applies beneath explicit agent defaults
+ * and above module/global env defaults. All value columns are nullable — an
+ * admin can override just the provider, just the model, or any subset. A null
+ * value means "inherit from the next source in the factory resolution chain."
  *
  * Soft-delete via `deleted_at` so the unique partial index and audit trail
  * remain intact across upsert operations.
@@ -580,9 +593,9 @@ export class AiTokenUsageDaily {
  * equals the MOST RESTRICTIVE of `{ code-declared, override }`. Escalation is
  * a code-level change and is rejected at the route layer.
  *
- * Hierarchy (most restrictive → least): `read-only` < `destructive-confirm-required`
- * < `confirm-required`. The route never allows an override to widen the
- * code-declared policy.
+ * Hierarchy (most restrictive → least): `read-only` < `confirm-required`
+ * < `destructive-confirm-required`. The route never allows an override to
+ * widen the code-declared policy.
  */
 /**
  * Tenant-scoped allowlist clipping which providers and models the runtime is
@@ -736,6 +749,11 @@ export class AiAgentMutationPolicyOverride {
 @Index({
   name: 'ai_chat_conversations_tenant_org_deleted_idx',
   properties: ['tenantId', 'organizationId', 'deletedAt'],
+})
+@Index({
+  name: 'ai_chat_conversations_deleted_at_idx',
+  expression:
+    'create index "ai_chat_conversations_deleted_at_idx" on "ai_chat_conversations" ("deleted_at") where "deleted_at" is not null',
 })
 export class AiChatConversation {
   [OptionalProps]?:
@@ -900,6 +918,16 @@ export class AiChatConversationParticipant {
   name: 'ai_chat_messages_tenant_org_deleted_idx',
   properties: ['tenantId', 'organizationId', 'deletedAt'],
 })
+@Index({
+  name: 'ai_chat_messages_deleted_at_idx',
+  expression:
+    'create index "ai_chat_messages_deleted_at_idx" on "ai_chat_messages" ("deleted_at") where "deleted_at" is not null',
+})
+@Index({
+  name: 'ai_chat_messages_attachment_ids_gin_idx',
+  expression:
+    'create index "ai_chat_messages_attachment_ids_gin_idx" on "ai_chat_messages" using gin ("attachment_ids") where "attachment_ids" is not null and "attachment_ids" <> \'[]\'::jsonb',
+})
 export class AiChatMessage {
   [OptionalProps]?:
     | 'createdAt'
@@ -977,6 +1005,7 @@ export class AiChatMessage {
 @Entity({ tableName: 'ai_moderation_flags' })
 @Index({ name: 'ai_moderation_flags_tenant_created_idx', properties: ['tenantId', 'createdAt'] })
 @Index({ name: 'ai_moderation_flags_tenant_user_idx', properties: ['tenantId', 'userId'] })
+@Index({ name: 'ai_moderation_flags_created_at_idx', properties: ['createdAt'] })
 export class AiModerationFlag {
   [OptionalProps]?: 'id' | 'createdAt' | 'organizationId'
 
@@ -1328,4 +1357,73 @@ export class AiAgentRunToolCall {
 
   @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
   updatedAt: Date = new Date()
+}
+
+/**
+ * Per-tool MCP mutation-mode override scoped to `(tenant_id, organization_id)`.
+ *
+ * Rows store only explicit overrides (`deny | approval | direct`); unconfigured
+ * tools inherit the deployment default (`OM_MCP_MUTATION_MODE`, fallback `approval`).
+ * `organization_id = null` defines a tenant-wide override inherited by all
+ * organizations in that tenant unless an organization-scoped row overrides it.
+ *
+ * Soft-deletes (`deleted_at`) preserve a monotonic `MAX(updated_at)` watermark
+ * for optimistic locking while avoiding unbounded tombstone growth via row reuse.
+ *
+ * Spec `.ai/specs/2026-12-23-mcp-per-tool-mutation-modes.md`.
+ */
+@Entity({ tableName: 'ai_mcp_tool_policies' })
+@Index({
+  name: 'ai_mcp_tool_policies_tenant_org_tool_uq',
+  expression:
+    'create unique index "ai_mcp_tool_policies_tenant_org_tool_uq" on "ai_mcp_tool_policies" ("tenant_id", "organization_id", "tool_name") where "organization_id" is not null and "deleted_at" is null',
+})
+@Index({
+  name: 'ai_mcp_tool_policies_tenant_tool_null_org_uq',
+  expression:
+    'create unique index "ai_mcp_tool_policies_tenant_tool_null_org_uq" on "ai_mcp_tool_policies" ("tenant_id", "tool_name") where "organization_id" is null and "deleted_at" is null',
+})
+@Index({
+  name: 'ai_mcp_tool_policies_tenant_org_active_idx',
+  properties: ['tenantId', 'organizationId', 'deletedAt'],
+})
+@Index({
+  name: 'ai_mcp_tool_policies_tenant_org_updated_idx',
+  expression:
+    'create index "ai_mcp_tool_policies_tenant_org_updated_idx" on "ai_mcp_tool_policies" ("tenant_id", "organization_id", "updated_at" desc)',
+})
+@Check({
+  name: 'ai_mcp_tool_policies_mutation_mode_chk',
+  expression: `"mutation_mode" in ('deny', 'approval', 'direct')`,
+})
+export class AiMcpToolPolicy {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'organizationId' | 'updatedByUserId' | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'tool_name', type: 'text' })
+  toolName!: string
+
+  @Property({ name: 'mutation_mode', type: 'text' })
+  mutationMode!: McpMutationMode
+
+  @Property({ name: 'updated_by_user_id', type: 'uuid', nullable: true })
+  updatedByUserId?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  // Monotonically assigned by AiMcpToolPolicyRepository (omits onUpdate so MikroORM flush never drifts from returned/undo watermark)
+  @Property({ name: 'updated_at', type: Date })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
 }

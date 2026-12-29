@@ -8,19 +8,31 @@ import {
 } from '../components/proposalFactsData'
 
 const liabilityFinding = {
-  actions: [
+  options: [
     {
-      type: 'flag_liability',
-      payload: { responsibility_verdict: 'accept_responsibility', responsibility_verdict_reason: 'Covered.' },
+      id: 'primary',
+      label: 'Liability',
+      actions: [
+        {
+          type: 'flag_liability',
+          payload: { responsibility_verdict: 'accept_responsibility', responsibility_verdict_reason: 'Covered.' },
+        },
+      ],
+      confidence: 0.85,
     },
   ],
-  confidence: 0.85,
   rationale: 'Policy active at loss; culprit is our insured.',
 }
 
 const decisionPayload = {
-  actions: [{ type: 'make_decision', payload: { outcome: 'wyplata', amount: 14500, preparePosition: false } }],
-  confidence: 0.8,
+  options: [
+    {
+      id: 'primary',
+      label: 'Decision',
+      actions: [{ type: 'make_decision', payload: { outcome: 'wyplata', amount: 14500, preparePosition: false } }],
+      confidence: 0.8,
+    },
+  ],
   rationale: 'Liability accepted; amount from the value sub-process reserve.',
 }
 
@@ -33,16 +45,16 @@ const runInput = {
 
 describe('resolvePath', () => {
   it('resolves nested object paths and array indexes', () => {
-    expect(resolvePath(runInput, 'liability.actions.0.payload.responsibility_verdict')).toBe(
+    expect(resolvePath(runInput, 'liability.options.0.actions.0.payload.responsibility_verdict')).toBe(
       'accept_responsibility',
     )
     expect(resolvePath(runInput, 'claimNumber')).toBe('SZK-2026-000001')
   })
 
   it('returns undefined for missing segments, null roots, and bad indexes', () => {
-    expect(resolvePath(runInput, 'liability.actions.9.payload')).toBeUndefined()
-    expect(resolvePath(runInput, 'value.actions.0')).toBeUndefined()
-    expect(resolvePath(runInput, 'liability.actions.x')).toBeUndefined()
+    expect(resolvePath(runInput, 'liability.options.0.actions.9.payload')).toBeUndefined()
+    expect(resolvePath(runInput, 'value.options.0')).toBeUndefined()
+    expect(resolvePath(runInput, 'liability.options.0.actions.x')).toBeUndefined()
     expect(resolvePath(null, 'anything')).toBeUndefined()
   })
 })
@@ -67,8 +79,8 @@ describe('resolveDeclaredFacts', () => {
   it('resolves facts per declared source and drops unresolvable entries', () => {
     const resolved = resolveDeclaredFacts(
       [
-        { label: 'Verdict', source: 'input', path: 'liability.actions.0.payload.responsibility_verdict' },
-        { label: 'Amount', source: 'payload', path: 'actions.0.payload.amount', format: 'number' },
+        { label: 'Verdict', source: 'input', path: 'liability.options.0.actions.0.payload.responsibility_verdict' },
+        { label: 'Amount', source: 'payload', path: 'options.0.actions.0.payload.amount', format: 'number' },
         { label: 'Missing', source: 'output', path: 'nothing.here' },
       ],
       { input: runInput, payload: decisionPayload, output: null },
@@ -81,7 +93,7 @@ describe('resolveDeclaredFacts', () => {
 
   it('resolves payload facts from an encrypted payload delivered as a decrypted JSON string', () => {
     const resolved = resolveDeclaredFacts(
-      [{ label: 'Amount', source: 'payload', path: 'actions.0.payload.amount', format: 'number' }],
+      [{ label: 'Amount', source: 'payload', path: 'options.0.actions.0.payload.amount', format: 'number' }],
       { input: null, payload: JSON.stringify(decisionPayload), output: null },
     )
     expect(resolved).toEqual([{ label: 'Amount', value: (14500).toLocaleString() }])

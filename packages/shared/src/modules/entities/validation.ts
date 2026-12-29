@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { testLinearRegex } from '../../lib/regex/linear'
+import { normalizeCustomFieldOptions } from './options'
 
 export const MAX_CUSTOM_FIELD_REGEX_PATTERN_LENGTH = 500
 export const MAX_CUSTOM_FIELD_REGEX_INPUT_LENGTH = 10_000
@@ -55,6 +56,18 @@ export type CustomFieldDefLike = {
 const isEmpty = (v: any) => v == null || (typeof v === 'string' && v.trim() === '') || (Array.isArray(v) && v.length === 0)
 
 const NUMERIC_FIELD_KINDS = new Set(['integer', 'float'])
+
+function includesOnlySelectOptions(value: unknown, configuredOptions: unknown): boolean {
+  if (isEmpty(value) || !Array.isArray(configuredOptions) || configuredOptions.length === 0) return true
+  const options = normalizeCustomFieldOptions(configuredOptions.map((option: unknown) =>
+    typeof option === 'number' ? String(option) : option,
+  ))
+  const allowedValues = new Set(options.map((option) => option.value))
+  const selections: unknown[] = Array.isArray(value) ? value : [value]
+  return selections.every((selection) => selection == null || (
+    (typeof selection === 'string' || typeof selection === 'number') && allowedValues.has(String(selection))
+  ))
+}
 
 function comparableValue(raw: unknown, kind: string): unknown {
   if (!NUMERIC_FIELD_KINDS.has(kind) || typeof raw !== 'string' || raw.trim() === '') return raw
@@ -130,6 +143,23 @@ function evalScalarRule(rule: ValidationRule, value: any, kind: string): string 
   }
 }
 
+export const INTEGER_CUSTOM_FIELD_ERROR = 'entities.customFields.validation.integer'
+export const FLOAT_CUSTOM_FIELD_ERROR = 'entities.customFields.validation.float'
+
+const IMPLICIT_KIND_RULES: Partial<Record<string, ValidationRule>> = {
+  integer: { rule: 'integer', message: INTEGER_CUSTOM_FIELD_ERROR },
+  float: { rule: 'float', message: FLOAT_CUSTOM_FIELD_ERROR },
+}
+
+// Integer/float fields must reject non-matching input even when no admin added
+// the matching rule to the definition, otherwise `22.2` is silently truncated
+// and `asd` silently dropped by the storage layer.
+function withImplicitKindRule(rules: ValidationRule[], kind: string): ValidationRule[] {
+  const implicit = IMPLICIT_KIND_RULES[kind]
+  if (!implicit || rules.some((rule) => rule?.rule === implicit.rule)) return rules
+  return [...rules, implicit]
+}
+
 function countPresentValueKeys(values: Record<string, unknown>): number {
   let count = 0
   for (const key of Object.keys(values)) {
@@ -170,15 +200,18 @@ export function validateValuesAgainstDefs(
 
   for (const def of defs) {
     const cfg = def?.configJson || {}
-    const rules: ValidationRule[] = Array.isArray(cfg.validation) ? cfg.validation : []
-    if (rules.length === 0) continue
+    const rules = withImplicitKindRule(Array.isArray(cfg.validation) ? cfg.validation : [], def.kind)
     const value = values[def.key]
-    for (const r of rules) {
-      const msg = evalRule(r as any, value, def.kind)
-      if (msg) {
-        errors[`cf_${def.key}`] = msg
+    const field = `cf_${def.key}`
+    for (const rule of rules) {
+      const message = evalRule(rule, value, def.kind)
+      if (message) {
+        errors[field] = message
         break
       }
+    }
+    if (!errors[field] && def.kind === 'select' && !cfg.optionsUrl && !includesOnlySelectOptions(value, cfg.options)) {
+      errors[field] = 'entities.customFields.validation.invalidOption'
     }
   }
   return { ok: Object.keys(errors).length === 0, fieldErrors: errors }

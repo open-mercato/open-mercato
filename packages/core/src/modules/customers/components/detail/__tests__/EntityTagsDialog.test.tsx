@@ -4,15 +4,25 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { EntityTagsDialog } from '../EntityTagsDialog'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { readScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
+import {
+  OPTIMISTIC_LOCK_CONFLICT_CODE,
+  OPTIMISTIC_LOCK_HEADER_NAME,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { EntityTagsDialog, type EntityTagsDialogProps } from '../EntityTagsDialog'
 import { PersonDetailHeader } from '../PersonDetailHeader'
 
 const apiCallMock = jest.fn()
+const writeMock = jest.fn()
 const readApiResultOrThrowMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
   apiCall: (...args: unknown[]) => apiCallMock(...args),
-  apiCallOrThrow: jest.fn(),
+  apiCallOrThrow: (path: string, init: RequestInit) =>
+    writeMock(path, init.method, JSON.parse(String(init.body)), readScopedApiRequestHeaders()),
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
 }))
 
@@ -24,9 +34,11 @@ jest.mock('@open-mercato/ui/backend/messages', () => ({
   SendObjectMessageDialog: () => null,
 }))
 
-jest.mock('../ManageTagsDialog', () => ({
-  ManageTagsDialog: ({ open }: { open: boolean }) => (open ? <div>manage-tags-dialog</div> : null),
-}))
+const mockLoadManager = jest.fn()
+jest.mock('../ManageTagsDialog', () => {
+  mockLoadManager()
+  return jest.requireActual('../ManageTagsDialog')
+})
 
 // Mirrors `REMOTE_CATEGORY_PAGE_SIZE` in the dialog. A page that comes back
 // with this many entries is the only "there may be more" signal the load-more
@@ -52,6 +64,7 @@ function makeLabelEntries(count: number) {
 
 describe('EntityTagsDialog', () => {
   beforeEach(() => {
+    mockLoadManager.mockClear()
     apiCallMock.mockReset()
     readApiResultOrThrowMock.mockReset()
     apiCallMock.mockImplementation((url: string) => {
@@ -129,25 +142,48 @@ describe('EntityTagsDialog', () => {
     readApiResultOrThrowMock.mockResolvedValue({ items: [], assignedIds: [] })
   })
 
-  it('opens tag settings from the manage-tags modal header', async () => {
+  it.each(['person', 'company'] as const)('leaves the %s editor unloaded without management access', async (entityType) => {
     await act(async () => {
       renderWithProviders(
         <EntityTagsDialog
           open
           onClose={jest.fn()}
-          entityId="person-1"
-          entityType="person"
+          entityId="record-1"
+          entityType={entityType}
+          entityOrganizationId="org-1"
+          entityData={{}}
+          canManageSettings={false}
+        />,
+      )
+    })
+    expect(screen.queryByRole('button', { name: 'Tag settings' })).not.toBeInTheDocument()
+    expect(mockLoadManager).not.toHaveBeenCalled()
+  })
+
+  it.each(['person', 'company'] as const)('opens %s settings on demand and returns focus on Escape', async (entityType) => {
+    await act(async () => {
+      renderWithProviders(
+        <EntityTagsDialog
+          open
+          onClose={jest.fn()}
+          entityId="record-1"
+          entityType={entityType}
           entityOrganizationId="org-1"
           entityData={{}}
         />,
       )
     })
 
+    expect(mockLoadManager).not.toHaveBeenCalled()
     expect(screen.getAllByRole('button', { name: 'Tag settings' })).toHaveLength(1)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Tag settings' }))
-
-    expect(screen.getByText('manage-tags-dialog')).toBeInTheDocument()
+    const opener = screen.getByRole('button', { name: 'Tag settings' })
+    opener.focus()
+    fireEvent.click(opener)
+    const editor = await screen.findByRole('button', { name: 'New category' })
+    fireEvent.keyDown(editor, { key: 'Escape' })
+    await waitFor(() => expect(opener).toHaveFocus())
+    expect(screen.queryByRole('button', { name: 'New category' })).not.toBeInTheDocument()
   })
 
   it('filters options within the active category and keeps the category model scoped', async () => {
@@ -199,6 +235,165 @@ describe('EntityTagsDialog', () => {
 
     expect(screen.getByRole('button', { name: /^Industry\b/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Job title\b/ })).not.toBeInTheDocument()
+  })
+
+  describe('relationship health', () => {
+    const noScopedHeaders = {}
+    const loadedVersion = '2026-12-18T10:00:00.000Z'
+
+    beforeEach(() => {
+      writeMock.mockReset().mockResolvedValue({ ok: true })
+      jest.mocked(flash).mockClear()
+      dismissRecordConflict()
+      apiCallMock.mockImplementation(async (url: string) => {
+        const path = new URL(url, 'http://localhost').pathname
+        if (path === '/api/customers/dictionaries/kind-settings') {
+          return { ok: true, result: { items: [
+            { kind: 'relationship_health', selectionMode: 'multi', visibleInTags: true, sortOrder: 1 },
+            { kind: 'relationship-health', selectionMode: 'multi', visibleInTags: true, sortOrder: 2 },
+          ] } }
+        }
+        if (path === '/api/customers/dictionaries/relationship_health') {
+          return { ok: true, result: { items: [
+            { id: 'health-1', value: 'healthy', label: 'In good standing' },
+            { id: 'health-2', value: 'monitor', label: 'Follow up' },
+          ] } }
+        }
+        if (path === '/api/customers/dictionaries/relationship-health') {
+          return { ok: true, result: { items: [{ id: 'custom-1', value: 'custom', label: 'Partner' }] } }
+        }
+        return { ok: true, result: { items: [] } }
+      })
+    })
+
+
+    async function openHealth(
+      entityType: EntityTagsDialogProps['entityType'],
+      entityData: EntityTagsDialogProps['entityData'],
+    ) {
+      const onClose = jest.fn()
+      renderWithProviders(
+        <EntityTagsDialog
+          open
+          onClose={onClose}
+          entityId="record-1"
+          entityType={entityType}
+          entityOrganizationId="org-1"
+          entityData={entityData}
+        />,
+        { dict: {
+          'customers.relationshipHealth.label': 'Customer health',
+          'customers.relationshipHealth.notReconciled': 'Not reconciled',
+        } },
+      )
+      fireEvent.click(await screen.findByRole('button', { name: /^Customer health\b/ }))
+      expect(apiCallMock).toHaveBeenCalledWith(
+        '/api/customers/dictionaries/relationship_health?organizationId=org-1',
+        expect.anything(),
+      )
+      return onClose
+    }
+
+    it.each([
+      ['person', 'people', 'ctrlKey'],
+      ['company', 'companies', 'metaKey'],
+    ] as const)('saves one native choice with the loaded version for a %s', async (entityType, endpoint, shortcut) => {
+      const onClose = await openHealth(entityType, {
+        relationshipHealth: 'Healthy',
+        customFields: { relationship_health: 'monitor' },
+        updatedAt: loadedVersion,
+      })
+      const current = screen.getByRole('button', { name: 'In good standing', pressed: true })
+      expect(screen.queryByText('Healthy')).toBeNull()
+      expect(screen.queryByText('Not reconciled')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Follow up' }))
+      expect(current).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter', [shortcut]: true })
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+      expect(writeMock).toHaveBeenCalledTimes(1)
+      expect(writeMock).toHaveBeenCalledWith(
+        `/api/customers/${endpoint}`,
+        'PUT',
+        { id: 'record-1', relationshipHealth: 'monitor' },
+        { [OPTIMISTIC_LOCK_HEADER_NAME]: loadedVersion },
+      )
+      expect(readScopedApiRequestHeaders()).toEqual({})
+    })
+
+    it.each(['person', 'company'] as const)('surfaces a stale health write for a %s as a record conflict', async (entityType) => {
+      const currentUpdatedAt = '2026-12-18T11:00:00.000Z'
+      writeMock.mockRejectedValueOnce(Object.assign(new Error('[internal] conflict'), {
+        status: 409,
+        code: OPTIMISTIC_LOCK_CONFLICT_CODE,
+        error: 'record_modified',
+        currentUpdatedAt,
+        expectedUpdatedAt: loadedVersion,
+      }))
+      const onClose = await openHealth(entityType, { relationshipHealth: 'healthy', updatedAt: loadedVersion })
+      fireEvent.click(screen.getByRole('button', { name: 'Follow up' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+      expect(writeMock).toHaveBeenCalledTimes(1)
+      expect(writeMock.mock.calls[0]?.[3]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: loadedVersion })
+      expect(getRecordConflictForTest()).toMatchObject({ currentUpdatedAt })
+      expect(flash).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { relationshipHealth: 'retired_token' },
+      { customFields: { 'cf:relationship_health': 'retired_token' } },
+    ])('allows an explicit clear of a historical selection %j', async (entityData) => {
+      const onClose = await openHealth('company', entityData)
+      const current = screen.getByRole('button', { name: 'retired_token', pressed: true })
+      expect(Boolean(screen.queryByText('Not reconciled'))).toBe('customFields' in entityData)
+      fireEvent.click(current)
+      expect(screen.queryByText('Not reconciled')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+      expect(writeMock).toHaveBeenCalledWith(
+        '/api/customers/companies', 'PUT', { id: 'record-1', relationshipHealth: null }, noScopedHeaders,
+      )
+    })
+
+    it.each(['company', 'person'] as const)('resends only appropriate custom fields for a %s', async (entityType) => {
+      const legacyFields = {
+        relationship_health: 'healthy',
+        cf_relationship_health: 'healthy',
+        'cf:relationship_health': 'healthy',
+      }
+      const onClose = await openHealth(entityType, {
+        customFields: { ...legacyFields, region: 'west' },
+        updatedAt: loadedVersion,
+      })
+      expect(screen.getByRole('button', { name: 'In good standing', pressed: entityType === 'company' })).toBeVisible()
+      expect(Boolean(screen.queryByText('Not reconciled'))).toBe(entityType === 'company')
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+      fireEvent.click(screen.getByRole('button', { name: /^Relationship Health\b/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Partner' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+      expect(writeMock).toHaveBeenCalledWith(
+        entityType === 'company' ? '/api/customers/companies' : '/api/customers/people',
+        'PUT',
+        {
+          id: 'record-1',
+          customFields: {
+            ...(entityType === 'person' ? legacyFields : {}),
+            region: 'west',
+            'crmTagCategory:relationship-health': ['custom'],
+          },
+        },
+        noScopedHeaders,
+      )
+    })
+
+    it('cancels a pending health edit on Escape', async () => {
+      const onClose = await openHealth('person', {})
+      fireEvent.click(screen.getByRole('button', { name: 'Follow up' }))
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+      expect(writeMock).not.toHaveBeenCalled()
+    })
   })
 
   it.each(['tags', 'labels'])('keeps the %s search when unrelated person header props change', async (category) => {
@@ -580,6 +775,7 @@ describe('EntityTagsDialog', () => {
           '/api/customers/dictionaries/lifecycle-stages',
           '/api/customers/dictionaries/sources',
           '/api/customers/dictionaries/temperature',
+          '/api/customers/dictionaries/relationship_health',
           '/api/customers/dictionaries/renewal-quarters',
           '/api/customers/dictionaries/job-titles',
         ]),

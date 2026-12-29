@@ -1,4 +1,4 @@
-export type PhoneCallDirection = 'inbound' | 'outbound' | 'internal' | 'unknown'
+export type PhoneCallDirection = 'inbound' | 'outbound' | 'internal' | 'web' | 'unknown'
 
 export type PhoneCallStatus =
   | 'new'
@@ -10,6 +10,14 @@ export type PhoneCallStatus =
   | 'unknown'
 
 export type PhoneCallParticipantRole = 'caller' | 'callee' | 'agent' | 'unknown'
+
+export interface PhoneCallTranscriptSegment {
+  role: PhoneCallParticipantRole
+  speaker?: string | null
+  startSec: number
+  endSec?: number | null
+  text: string
+}
 
 export interface NormalizedPhoneCallParticipant {
   role: PhoneCallParticipantRole

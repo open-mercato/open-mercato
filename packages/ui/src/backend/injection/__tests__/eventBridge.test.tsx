@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { act, renderHook } from '@testing-library/react'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { APP_EVENT_DOM_NAME, BRIDGE_RECONNECTED_EVENT_ID } from '../useAppEvent'
 import { useEventBridge } from '../eventBridge'
 
 class EventSourceMock {
@@ -125,6 +126,41 @@ describe('useEventBridge connection lifecycle', () => {
 
     expect(source.close).not.toHaveBeenCalled()
     expect(EventSourceMock.instances).toHaveLength(1)
+    unmount()
+  })
+
+  it('retries with backoff on initial 503 error and emits reconnect signal after recovering from an established stream drop', () => {
+    const receivedIds: string[] = []
+    const handleEvent = (event: Event) => {
+      receivedIds.push((event as CustomEvent<{ id: string }>).detail.id)
+    }
+    window.addEventListener(APP_EVENT_DOM_NAME, handleEvent)
+
+    const { unmount } = renderHook(() => useEventBridge())
+    const initialSource = EventSourceMock.instances[0]
+    expect(initialSource).toBeDefined()
+
+    // Initial 503 before onopen triggers exponential retry without spurious reconnect event.
+    act(() => initialSource.onerror?.(new Event('error')))
+    expect(initialSource.close).toHaveBeenCalledTimes(1)
+    act(() => jest.advanceTimersByTime(1_000))
+    expect(EventSourceMock.instances).toHaveLength(2)
+
+    const connectedSource = EventSourceMock.instances[1]
+    act(() => connectedSource.onopen?.(new Event('open')))
+    expect(receivedIds).toEqual([])
+
+    // Transport disconnect closes active stream, retry hits 503 once, then recovers and emits BRIDGE_RECONNECTED_EVENT_ID.
+    act(() => connectedSource.onerror?.(new Event('error')))
+    act(() => jest.advanceTimersByTime(1_000))
+    expect(EventSourceMock.instances).toHaveLength(3)
+    act(() => EventSourceMock.instances[2].onerror?.(new Event('error')))
+    act(() => jest.advanceTimersByTime(2_000))
+    expect(EventSourceMock.instances).toHaveLength(4)
+    act(() => EventSourceMock.instances[3].onopen?.(new Event('open')))
+
+    expect(receivedIds).toEqual([BRIDGE_RECONNECTED_EVENT_ID])
+    window.removeEventListener(APP_EVENT_DOM_NAME, handleEvent)
     unmount()
   })
 })

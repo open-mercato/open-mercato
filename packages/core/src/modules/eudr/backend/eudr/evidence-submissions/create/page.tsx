@@ -5,11 +5,15 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
+import { LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { Alert } from '@open-mercato/ui/primitives/alert'
+import { loadSubmissionStatements } from '../../../../lib/load-submission-statements'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import {
   CompanySelectField,
   CountrySelectField,
@@ -52,11 +56,11 @@ function optionalUpperText(value: unknown): string | null {
   return text ? text.toUpperCase() : null
 }
 
-function optionalNumber(value: unknown, translate: ReturnType<typeof useT>): number | null {
+function optionalNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
   const text = optionalText(value)
   if (!text) return null
-  const parsedNumber = Number(text)
-  if (!Number.isFinite(parsedNumber)) {
+  const parsedNumber = parseLocaleNumber(text, locale)
+  if (parsedNumber === null) {
     const message = translate('eudr.evidenceSubmissions.form.quantityKgInvalid')
     throw createCrudFormError(message, { quantityKg: message })
   }
@@ -104,9 +108,22 @@ function EvidenceAdvancedFields({
 
 export default function CreateEudrEvidenceSubmissionPage() {
   const translate = useT()
+  const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
   const prefilledStatementId = searchParams.get('statementId') ?? ''
+  const [prefill, setPrefill] = React.useState<{ id: string; commodity: string } | null>(null)
+
+  React.useEffect(() => {
+    if (!prefilledStatementId) return
+    let cancelled = false
+    void loadSubmissionStatements([prefilledStatementId]).then((statements) => {
+      if (cancelled) return
+      const linked = statements.get(prefilledStatementId)
+      setPrefill({ id: prefilledStatementId, commodity: linked?.status === 'draft' ? linked.commodity : '' })
+    })
+    return () => { cancelled = true }
+  }, [prefilledStatementId])
 
   const fields = React.useMemo<CrudField[]>(() => [
     {
@@ -115,8 +132,9 @@ export default function CreateEudrEvidenceSubmissionPage() {
       label: translate('eudr.evidenceSubmissions.form.supplier'),
       type: 'custom',
       required: true,
-      component: ({ id, value, setValue, setFormValue }) => (
+      component: ({ id, value, setValue, setFormValue, disabled }) => (
         <CompanySelectField
+          disabled={disabled}
           id={id}
           value={typeof value === 'string' ? value : null}
           onChange={(nextValue) => setValue(nextValue ?? '')}
@@ -139,8 +157,9 @@ export default function CreateEudrEvidenceSubmissionPage() {
       layout: 'half',
       label: translate('eudr.evidenceSubmissions.form.productMapping'),
       type: 'custom',
-      component: ({ id, value, setValue }) => (
+      component: ({ id, value, setValue, disabled }) => (
         <MappingSelectField
+          disabled={disabled}
           id={id}
           value={typeof value === 'string' ? value : null}
           onChange={(nextValue) => setValue(nextValue ?? '')}
@@ -155,8 +174,10 @@ export default function CreateEudrEvidenceSubmissionPage() {
       layout: 'half',
       label: translate('eudr.evidenceSubmissions.form.statement'),
       type: 'custom',
-      component: ({ id, value, setValue }) => (
+      component: ({ id, value, setValue, values, disabled }) => (
         <StatementSelectField
+          disabled={disabled}
+          draftCommodity={typeof values?.commodity === 'string' ? values.commodity : ''}
           id={id}
           value={typeof value === 'string' ? value : null}
           onChange={(nextValue) => setValue(nextValue ?? '')}
@@ -170,8 +191,11 @@ export default function CreateEudrEvidenceSubmissionPage() {
       id: 'plotIds',
       label: translate('eudr.evidenceSubmissions.form.plots'),
       type: 'custom',
-      component: ({ id, value, setValue, values }) => (
+      component: ({ id, value, setValue, values, disabled }) => (
         <PlotMultiSelectField
+          disabled={disabled}
+          supplierSnapshot={isCompanySnapshot(values?.supplierSnapshot) ? values.supplierSnapshot : null}
+          originCountry={typeof values?.originCountry === 'string' ? values.originCountry : undefined}
           id={id}
           value={stringArray(value)}
           onChange={(nextValue) => setValue(nextValue)}
@@ -308,9 +332,16 @@ export default function CreateEudrEvidenceSubmissionPage() {
     },
   ], [translate])
 
+  if (prefilledStatementId && prefill?.id !== prefilledStatementId) {
+    return <Page><PageBody><LoadingMessage label={translate('eudr.statements.form.loading')} /></PageBody></Page>
+  }
+  const commodity = prefilledStatementId ? prefill?.commodity ?? '' : ''
   return (
     <Page>
       <PageBody>
+        {prefilledStatementId && !commodity ? (
+          <Alert status="warning" style="lighter">{translate('eudr.evidenceSubmissions.form.invalidPrefill')}</Alert>
+        ) : null}
         <CrudForm<EvidenceSubmissionFormValues>
           title={translate('eudr.evidenceSubmissions.create.title')}
           titleHeadingLevel={1}
@@ -322,9 +353,9 @@ export default function CreateEudrEvidenceSubmissionPage() {
           initialValues={{
             supplierEntityId: '',
             supplierSnapshot: null,
-            commodity: '',
+            commodity,
             productMappingId: '',
-            statementId: prefilledStatementId,
+            statementId: commodity ? prefilledStatementId : '',
             plotIds: [],
             originCountry: '',
             geolocation: '',
@@ -356,7 +387,7 @@ export default function CreateEudrEvidenceSubmissionPage() {
               plotIds: stringArray(values.plotIds),
               originCountry: optionalUpperText(values.originCountry),
               geolocation: parseGeolocationInput(typeof values.geolocation === 'string' ? values.geolocation : '', translate),
-              quantityKg: optionalNumber(values.quantityKg, translate),
+              quantityKg: optionalNumber(values.quantityKg, translate, locale),
               batchNumber: optionalText(values.batchNumber),
               harvestFrom: optionalText(values.harvestFrom),
               harvestTo: optionalText(values.harvestTo),

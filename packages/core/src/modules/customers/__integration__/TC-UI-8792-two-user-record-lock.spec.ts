@@ -31,7 +31,7 @@ import {
  *  2. `superadmin`, in its own context, loads the same page and saves a
  *     real change through the UI — a genuine second user's write, not an
  *     out-of-band API bump.
- *  3. `admin` edits and saves with its now-stale token → 409 → the conflict
+ *  3. `admin` edits and saves with its now-stale token → the conflict
  *     banner appears.
  *  4. The admin tab's edited value is still in the DOM while the conflict
  *     surface is visible — it coexists with the page's content instead of
@@ -86,11 +86,17 @@ test.describe('TC-UI-8792: two real distinct users and the record-lock conflict 
       await superadminPage.goto(`/backend/customers/companies-v2/${companyId}`)
       const superadminNameInput = await revealDisplayNameInput(superadminPage)
       await fillControlledInput(superadminNameInput, `QA 8792 superadmin-save ${stamp}`)
-      await superadminPage.getByRole('button', { name: /^save$/i }).first().click()
+      const [saved] = await Promise.all([
+        superadminPage.waitForResponse((response) =>
+          response.request().method() === 'PUT' && new URL(response.url()).pathname === COMPANIES_API_BASE,
+        ),
+        superadminPage.getByRole('button', { name: /^save$/i }).first().click(),
+      ])
+      expect(saved.status()).toBe(200)
       await expectNoConflictBanner(superadminPage)
 
       // First user's tab still holds the pre-superadmin-save token. Editing and
-      // saving now must 409 against the second user's real write.
+      // saving now must surface a conflict, including when a guard stops the PUT.
       const adminNameInput = adminPage.locator('[data-crud-field-id="displayName"] input').first()
       const marker = `QA 8792 admin-stale-marker ${stamp}`
       await fillControlledInput(adminNameInput, marker)

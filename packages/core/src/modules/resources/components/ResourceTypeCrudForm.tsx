@@ -119,6 +119,7 @@ export function ResourceTypeCrudForm({
       fields={fields}
       groups={groups}
       entityId={E.resources.resources_resource_type}
+      resourceId={mode === 'edit' ? initialValues.id : undefined}
       initialValues={initialValues}
       optimisticLockUpdatedAt={mode === 'edit' ? initialValues.updatedAt : undefined}
       isLoading={isLoading}

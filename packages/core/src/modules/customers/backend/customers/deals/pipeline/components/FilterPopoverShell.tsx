@@ -25,6 +25,7 @@ type FilterPopoverShellProps = {
   onApply: () => void
   /** Override the primary CTA label (e.g. "Add" on the +Add-filter popover) */
   applyLabel?: string
+  applyDisabled?: boolean
   /** Body wrapper className override — defaults to standard padded white block */
   bodyClassName?: string
 }
@@ -48,6 +49,7 @@ export function FilterPopoverShell({
   onCancel,
   onApply,
   applyLabel,
+  applyDisabled,
   bodyClassName,
 }: FilterPopoverShellProps): React.ReactElement {
   const t = useT()
@@ -78,9 +80,9 @@ export function FilterPopoverShell({
 
       <div className={cn('min-h-0 overflow-y-auto', bodyClassName ?? 'flex flex-col gap-4 bg-card px-5 py-4')}>{children}</div>
 
-      <div className="flex shrink-0 items-center justify-between border-t border-border bg-muted px-5 py-3.5">
-        <div className="text-xs leading-normal text-muted-foreground">{footerLeft ?? null}</div>
-        <div className="flex items-center gap-6">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-muted px-5 py-3.5">
+        <div className="min-w-0 text-xs leading-normal text-muted-foreground">{footerLeft ?? null}</div>
+        <div className="flex shrink-0 items-center gap-3">
           <Button
             variant="outline"
             type="button"
@@ -92,6 +94,7 @@ export function FilterPopoverShell({
           <Button
             type="button"
             onClick={onApply}
+            disabled={applyDisabled}
             className="h-auto rounded-lg bg-foreground px-5 py-2 text-sm font-semibold text-background hover:bg-foreground/90"
           >
             {applyLabel ?? translateWithFallback(t, 'customers.deals.kanban.filter.apply', 'Apply')}

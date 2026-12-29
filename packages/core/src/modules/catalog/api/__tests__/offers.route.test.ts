@@ -1,4 +1,4 @@
-import { CatalogProduct, CatalogProductPrice } from '../../data/entities'
+import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from '../../data/entities'
 import { buildOfferFilters, decorateOffersWithDetails, normalizeSearch } from '../offers/route'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -99,20 +99,24 @@ describe('catalog offers route helpers', () => {
           if (where && 'offer' in where && where.offer !== null) {
             return offerPriceRows
           }
-          const hasFallbackTargets = Boolean((where as any)?.$or || (where as any)?.$and)
-          if (hasFallbackTargets) {
+          if (where && 'offer' in where && where.offer === null && 'product' in where) {
             return fallbackPriceRows
           }
         }
         return []
       }),
     }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-1', { features: ['catalog.pricing.view'], isSuperAdmin: false }],
+    ]))
     const ctx = {
       query: { channelId: 'channel-1' },
-      auth: { tenantId: 'tenant-1', orgId: 'org-1' },
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
       selectedOrganizationId: 'org-1',
       organizationIds: null,
-      container: { resolve: jest.fn().mockReturnValue(em) },
+      container: {
+        resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)),
+      },
     } as any
 
     await decorateOffersWithDetails(items, ctx)
@@ -170,25 +174,144 @@ describe('catalog offers route helpers', () => {
   })
 
   it('scopes every catalog read by tenant and organization', async () => {
-    const items: any[] = [{ id: 'offer-1', productId: 'prod-1', channelId: 'channel-1' }]
+    const items: any[] = [{ id: 'offer-1', productId: 'prod-1', channelId: 'channel-1', organizationId: 'org-a' }]
     const em = { find: jest.fn(async () => []) }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-a', { features: ['catalog.pricing.view'], isSuperAdmin: false }],
+      ['org-b', { features: ['catalog.products.view'], isSuperAdmin: false }],
+    ]))
     const ctx = {
       query: { channelId: 'channel-1' },
-      auth: { tenantId: 'tenant-9', orgId: 'org-fallback' },
+      auth: { sub: 'user-1', tenantId: 'tenant-9', orgId: 'org-fallback' },
       selectedOrganizationId: null,
       organizationIds: ['org-a', 'org-b'],
-      container: { resolve: jest.fn().mockReturnValue(em) },
+      container: { resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)) },
     } as any
 
     await decorateOffersWithDetails(items, ctx)
 
     expect(em.find).toHaveBeenCalled()
-    for (const call of em.find.mock.calls) {
-      const where = call[1] as Record<string, unknown>
+    for (const [entity, whereArg] of em.find.mock.calls) {
+      const where = whereArg as Record<string, unknown>
       expect(where.tenantId).toBe('tenant-9')
-      // Multi-org scope (organizationIds set, no selected org) → $in over the allowed set.
-      expect(where.organizationId).toEqual({ $in: ['org-a', 'org-b'] })
+      if (entity === CatalogProduct) {
+        expect(where.organizationId).toEqual({ $in: ['org-a', 'org-b'] })
+      } else {
+        expect(where.organizationId).toEqual({ $in: ['org-a'] })
+      }
     }
+  })
+
+  it('scopes offer pricing to pricing-allowed organizations in unrestricted all-organizations mode', async () => {
+    const items: any[] = [
+      { id: 'offer-hidden', productId: 'prod-hidden', channelId: 'channel-1', organizationId: 'org-hidden' },
+      { id: 'offer-visible', productId: 'prod-visible', channelId: 'channel-1', organizationId: 'org-visible' },
+    ]
+    const visibleFallbackPrice = {
+      id: 'price-visible',
+      product: { id: 'prod-visible' },
+      offer: null,
+      channelId: null,
+      currencyCode: 'EUR',
+      unitPriceNet: '123.45',
+      unitPriceGross: '123.45',
+      priceKind: { id: 'kind-1', code: 'retail', displayMode: 'excluding-tax' },
+    }
+    const em = {
+      find: jest.fn(async (entity, where) => {
+        if (entity === CatalogProduct) {
+          return [
+            { id: 'prod-hidden', title: 'Hidden', sku: 'H-1' },
+            { id: 'prod-visible', title: 'Visible', sku: 'V-1' },
+          ]
+        }
+        if (entity === CatalogProductPrice && ((where as any)?.$or || (where as any)?.$and)) {
+          return [visibleFallbackPrice]
+        }
+        return []
+      }),
+    }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-hidden', { features: ['sales.channels.manage'], isSuperAdmin: false }],
+      ['org-visible', { features: ['sales.channels.manage', 'catalog.pricing.view'], isSuperAdmin: false }],
+    ]))
+    const ctx = {
+      query: {},
+      auth: { sub: 'user-1', tenantId: 'tenant-9', orgId: 'org-hidden' },
+      selectedOrganizationId: null,
+      organizationIds: null,
+      container: { resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)) },
+    } as any
+
+    await decorateOffersWithDetails(items, ctx)
+
+    expect(items[0].prices).toEqual([])
+    expect(items[0].productDefaultPrices).toEqual([])
+    expect(items[0].productChannelPrice).toBeNull()
+    expect(items[1].productDefaultPrices).toEqual([
+      expect.objectContaining({ unitPriceNet: '123.45', currencyCode: 'EUR' }),
+    ])
+    const productCall = em.find.mock.calls.find(([entity]) => entity === CatalogProduct)
+    expect(productCall?.[1]).toEqual({ id: { $in: ['prod-hidden', 'prod-visible'] }, tenantId: 'tenant-9' })
+    const priceCalls = em.find.mock.calls.filter(([entity]) => entity === CatalogProductPrice)
+    expect(priceCalls.length).toBeGreaterThan(0)
+    for (const [, whereArg] of priceCalls) {
+      expect((whereArg as Record<string, unknown>).organizationId).toEqual({ $in: ['org-visible'] })
+    }
+  })
+
+  it('fails closed without querying DB on explicit deny-all organizationIds=[]', async () => {
+    const items: any[] = [{ id: 'offer-1', productId: 'prod-1', organizationId: 'org-1' }]
+    const em = { find: jest.fn(async () => []) }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-1', { features: ['catalog.pricing.view'], isSuperAdmin: false }],
+    ]))
+    const ctx = {
+      query: {},
+      auth: { sub: 'user-1', tenantId: 'tenant-9', orgId: 'org-1' },
+      selectedOrganizationId: null,
+      organizationIds: [],
+      container: { resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)) },
+    } as any
+
+    await decorateOffersWithDetails(items, ctx)
+
+    expect(em.find).not.toHaveBeenCalled()
+    expect(loadOrganizationAcls).not.toHaveBeenCalled()
+    expect(items[0]).toMatchObject({
+      product: null,
+      prices: [],
+      productChannelPrice: null,
+      productDefaultPrices: [],
+    })
+  })
+
+  it('omits offer prices when caller lacks catalog.pricing.view', async () => {
+    const items: any[] = [{ id: 'offer-1', productId: 'prod-1', channelId: 'channel-1', organizationId: 'org-1' }]
+    const em = {
+      find: jest.fn(async (entity) => {
+        if (entity === CatalogProduct) return [{ id: 'prod-1', title: 'Sneakers', sku: 'SKU-1' }]
+        return []
+      }),
+    }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-1', { features: ['sales.channels.manage'], isSuperAdmin: false }],
+    ]))
+    const ctx = {
+      query: { channelId: 'channel-1' },
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+      selectedOrganizationId: 'org-1',
+      organizationIds: null,
+      container: { resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)) },
+    } as any
+
+    await decorateOffersWithDetails(items, ctx)
+
+    expect(items[0].product).toEqual(expect.objectContaining({ id: 'prod-1', title: 'Sneakers' }))
+    expect(items[0].prices).toEqual([])
+    expect(items[0].productChannelPrice).toBeNull()
+    expect(items[0].productDefaultPrices).toEqual([])
+    expect(em.find.mock.calls.some(([entity]) => entity === CatalogProductPrice)).toBe(false)
   })
 
   it('hard-fails when tenant scope is missing instead of issuing unscoped reads', async () => {
@@ -204,5 +327,244 @@ describe('catalog offers route helpers', () => {
 
     await expect(decorateOffersWithDetails(items, ctx)).rejects.toMatchObject({ status: 403 })
     expect(em.find).not.toHaveBeenCalled()
+  })
+
+  describe('split fallback price lookups (issue #13707)', () => {
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-1', { features: ['catalog.pricing.view'], isSuperAdmin: false }],
+    ]))
+    const createCtx = (em: { find: jest.Mock }) => ({
+      query: {},
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+      selectedOrganizationId: 'org-1',
+      organizationIds: null,
+      container: {
+        resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)),
+      },
+    }) as any
+
+    it('queries only product fallback prices when there are no default variants', async () => {
+      const items: any[] = [{ id: 'offer-1', productId: 'prod-1', channelId: 'channel-1' }]
+      const productFallback = {
+        id: 'fb-prod-1',
+        product: { id: 'prod-1' },
+        variant: null,
+        offer: null,
+        channelId: 'channel-1',
+        currencyCode: 'USD',
+        unitPriceNet: 50,
+        unitPriceGross: 60,
+        priceKind: { id: 'kind-1', code: 'regular', title: 'Regular', displayMode: 'excluding-tax' },
+      }
+      const em = {
+        find: jest.fn(async (entity, where) => {
+          if (entity === CatalogProductPrice && where?.offer === null && where?.product) {
+            return [productFallback]
+          }
+          return []
+        }),
+      }
+
+      await decorateOffersWithDetails(items, createCtx(em))
+
+      const fallbackCalls = em.find.mock.calls.filter(
+        ([entity, where]) => entity === CatalogProductPrice && (where as Record<string, unknown>)?.offer === null,
+      )
+      expect(fallbackCalls).toHaveLength(1)
+      expect(fallbackCalls[0][1]).toEqual({
+        offer: null,
+        product: { $in: ['prod-1'] },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        $or: [{ channelId: { $in: ['channel-1'] } }, { channelId: null }],
+      })
+      expect(fallbackCalls[0][1]).not.toHaveProperty('$and')
+      expect(items[0].productDefaultPrices).toHaveLength(1)
+      expect(items[0].productChannelPrice).toEqual(expect.objectContaining({ unitPriceNet: 50 }))
+    })
+
+    it('splits product and variant fallback queries, preserves filters, and resolves variant-only rows', async () => {
+      const items: any[] = [{ id: 'offer-1', productId: 'prod-1', channelId: 'channel-1' }]
+      const variantOnlyFallback = {
+        id: 'fb-var-1',
+        product: null,
+        variant: { id: 'var-1' },
+        offer: null,
+        channelId: 'channel-1',
+        currencyCode: 'USD',
+        unitPriceNet: 40,
+        unitPriceGross: 48,
+        priceKind: { id: 'kind-1', code: 'regular', title: 'Regular', displayMode: 'excluding-tax' },
+      }
+      const em = {
+        find: jest.fn(async (entity, where) => {
+          if (entity === CatalogProductVariant) {
+            return [{ id: 'var-1', product: { id: 'prod-1' } }]
+          }
+          if (entity === CatalogProductPrice && where?.offer === null && where?.variant) {
+            return [variantOnlyFallback]
+          }
+          return []
+        }),
+      }
+
+      await decorateOffersWithDetails(items, createCtx(em))
+
+      const fallbackCalls = em.find.mock.calls.filter(
+        ([entity, where]) => entity === CatalogProductPrice && (where as Record<string, unknown>)?.offer === null,
+      )
+      expect(fallbackCalls).toHaveLength(2)
+      expect(fallbackCalls[0][1]).toEqual({
+        offer: null,
+        product: { $in: ['prod-1'] },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        $or: [{ channelId: { $in: ['channel-1'] } }, { channelId: null }],
+      })
+      expect(fallbackCalls[1][1]).toEqual({
+        offer: null,
+        variant: { $in: ['var-1'] },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        $and: [
+          { $or: [{ channelId: { $in: ['channel-1'] } }, { channelId: null }] },
+          { $or: [{ product: null }, { product: { $nin: ['prod-1'] } }] },
+        ],
+      })
+      expect(items[0].productDefaultPrices).toEqual([
+        expect.objectContaining({ unitPriceNet: 40, unitPriceGross: 48 }),
+      ])
+      expect(items[0].productChannelPrice).toEqual(expect.objectContaining({ unitPriceNet: 40 }))
+    })
+
+    it('deduplicates overlapping fallback rows returned by both product and variant queries', async () => {
+      const items: any[] = [{ id: 'offer-1', productId: 'prod-1' }]
+      const productOnlyFallback = {
+        id: 'fb-prod-only',
+        product: { id: 'prod-1' },
+        variant: null,
+        offer: null,
+        channelId: null,
+        currencyCode: 'USD',
+        unitPriceNet: 70,
+        unitPriceGross: 84,
+        priceKind: { id: 'kind-1', code: 'retail', title: 'Retail', displayMode: 'excluding-tax' },
+      }
+      const overlappingVariantFallback = {
+        id: 'fb-both',
+        product: { id: 'prod-1' },
+        variant: { id: 'var-1' },
+        offer: null,
+        channelId: null,
+        currencyCode: 'USD',
+        unitPriceNet: 55,
+        unitPriceGross: 66,
+        priceKind: { id: 'kind-1', code: 'retail', title: 'Retail', displayMode: 'excluding-tax' },
+      }
+      const secondVariantFallback = {
+        id: 'fb-var-only',
+        product: null,
+        variant: { id: 'var-1' },
+        offer: null,
+        channelId: null,
+        currencyCode: 'USD',
+        unitPriceNet: 45,
+        unitPriceGross: 54,
+        priceKind: { id: 'kind-2', code: 'promo', title: 'Promo', displayMode: 'excluding-tax' },
+      }
+      const em = {
+        find: jest.fn(async (entity, where) => {
+          if (entity === CatalogProductVariant) {
+            return [{ id: 'var-1', product: { id: 'prod-1' } }]
+          }
+          if (entity === CatalogProductPrice && where?.offer === null) {
+            if (where.product) return [productOnlyFallback, overlappingVariantFallback]
+            if (where.variant) return [overlappingVariantFallback, secondVariantFallback]
+          }
+          return []
+        }),
+      }
+
+      await decorateOffersWithDetails(items, createCtx(em))
+
+      const fallbackCalls = em.find.mock.calls.filter(
+        ([entity, where]) => entity === CatalogProductPrice && (where as Record<string, unknown>)?.offer === null,
+      )
+      expect(fallbackCalls).toHaveLength(2)
+      expect(fallbackCalls[0][1]).toEqual({
+        offer: null,
+        product: { $in: ['prod-1'] },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        channelId: null,
+      })
+      expect(fallbackCalls[1][1]).toEqual({
+        offer: null,
+        variant: { $in: ['var-1'] },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        channelId: null,
+        $or: [{ product: null }, { product: { $nin: ['prod-1'] } }],
+      })
+      // Variant-level rows (priority 3) supersede product-level (priority 1), and overlapping row appears once.
+      expect(items[0].productDefaultPrices).toEqual([
+        expect.objectContaining({ priceKindCode: 'retail', unitPriceNet: 55 }),
+        expect.objectContaining({ priceKindCode: 'promo', unitPriceNet: 45 }),
+      ])
+      expect(items[0].productChannelPrice).toEqual(
+        expect.objectContaining({ priceKindCode: 'retail', unitPriceNet: 55 }),
+      )
+    })
+
+    it('deduplicates repeated productIds across offers before querying fallback prices', async () => {
+      const items: any[] = [
+        { id: 'offer-1', productId: 'prod-1', channelId: 'channel-1' },
+        { id: 'offer-2', productId: 'prod-1', channelId: 'channel-2' },
+      ]
+      const em = {
+        find: jest.fn(async (entity) => {
+          if (entity === CatalogProductVariant) {
+            return [{ id: 'var-1', product: { id: 'prod-1' } }]
+          }
+          return []
+        }),
+      }
+
+      await decorateOffersWithDetails(items, createCtx(em))
+
+      const fallbackCalls = em.find.mock.calls.filter(
+        ([entity, where]) => entity === CatalogProductPrice && (where as Record<string, unknown>)?.offer === null,
+      )
+      expect(fallbackCalls).toHaveLength(2)
+      expect(fallbackCalls[0][1]).toEqual({
+        offer: null,
+        product: { $in: ['prod-1'] },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        $or: [{ channelId: { $in: ['channel-1', 'channel-2'] } }, { channelId: null }],
+      })
+      expect(fallbackCalls[1][1]).toEqual({
+        offer: null,
+        variant: { $in: ['var-1'] },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        $and: [
+          { $or: [{ channelId: { $in: ['channel-1', 'channel-2'] } }, { channelId: null }] },
+          { $or: [{ product: null }, { product: { $nin: ['prod-1'] } }] },
+        ],
+      })
+    })
+
+    it('skips fallback queries when items have no productIds', async () => {
+      const items: any[] = [{ id: 'offer-1' }]
+      const em = { find: jest.fn(async () => []) }
+
+      await decorateOffersWithDetails(items, createCtx(em))
+
+      const fallbackCalls = em.find.mock.calls.filter(
+        ([entity, where]) => entity === CatalogProductPrice && (where as Record<string, unknown>)?.offer === null,
+      )
+      expect(fallbackCalls).toHaveLength(0)
+    })
   })
 })

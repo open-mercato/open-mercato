@@ -62,6 +62,24 @@ describe('usePersonTasks load-more termination', () => {
     readApiResultOrThrowMock.mockReset()
   })
 
+  it('keeps loaded legacy pages on a rerender with omitted initial tasks and resets for another person', async () => {
+    readApiResultOrThrowMock
+      .mockResolvedValueOnce({ items: makeRows(PAGE_SIZE), page: 1, pageSize: PAGE_SIZE })
+      .mockResolvedValueOnce({ items: makeRows(1, PAGE_SIZE), page: 2, pageSize: PAGE_SIZE })
+      .mockResolvedValueOnce({ items: makeRows(1, 10), page: 1, pageSize: PAGE_SIZE })
+    const { result, rerender } = renderHook((entityId) =>
+      usePersonTasks({ entityId, pageSize: PAGE_SIZE, useLegacyReadEndpoint: true }),
+    { initialProps: 'person-1' })
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+    await act(() => result.current.loadMore())
+    rerender('person-1')
+    expect(result.current.tasks).toHaveLength(4)
+    expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(2)
+    rerender('person-2')
+    await waitFor(() => expect(result.current.tasks.map((task) => task.id)).toEqual(['link-11']))
+    expect(readApiResultOrThrowMock.mock.calls[2][0]).toBe('/api/customers/todos?page=1&pageSize=3&entityId=person-2')
+  })
+
   it('offers more on a full page even when totalPages reports a single page', async () => {
     readApiResultOrThrowMock.mockResolvedValue({
       items: makeRows(PAGE_SIZE),
@@ -326,6 +344,27 @@ describe('usePersonTasks merged customer task reads', () => {
     expect(result.current.tasks).toEqual([])
   })
 
+  it('sends injected fields separately from legacy create and update metadata', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: makeRows(1), total: 1, page: 1, pageSize: PAGE_SIZE })
+    const { result } = await renderTasks()
+    const task = result.current.tasks[0]
+    const payload = {
+      base: { title: 'Task', priority: 2 },
+      custom: { severity: 'high' },
+      extra: { severity: 'injected', reminderOffset: 0 },
+    }
+    await act(async () => { await result.current.createTask(payload) })
+    await act(async () => { await result.current.updateTask(task, payload) })
+
+    const metadata = { severity: 'high', priority: 2 }
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body)).toEqual({
+      entityId: 'person-1', title: 'Task', injectedFields: payload.extra, todoCustom: metadata,
+    })
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[1][1].body)).toEqual({
+      id: task.todoId, linkId: task.id, title: 'Task', injectedFields: payload.extra, customFields: metadata,
+    })
+  })
+
   it.each(['canceled', 'in_progress', 'waiting'])('preserves native %s status during a title-only edit', async (status) => {
     const updatedAt = '2026-10-16T10:00:00.000Z'
     readApiResultOrThrowMock.mockResolvedValue({
@@ -355,10 +394,12 @@ describe('usePersonTasks merged customer task reads', () => {
     await act(async () => {
       await result.current.updateTask(result.current.tasks[0], {
         base: { title: 'Renamed', status: 'waiting' },
+        extra: { reminderOffset: null },
         custom: { shared_with_leadership: false, empty_text: null, empty_list: [], existing_flag: false },
       })
     })
     const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body)
+    expect(payload.injectedFields).toEqual({ reminderOffset: null })
     expect(payload.customValues).toEqual({ existing_flag: false })
     expect(result.current.tasks[0].customValues).toMatchObject({ existing_flag: false })
   })

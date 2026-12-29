@@ -61,7 +61,7 @@ shared package build emit `.d.ts` files into `dist/` next to the JavaScript, poi
    `apps/mercato` extend it, so type-checking, editors and the Next.js TypeScript step keep reading
    sources without a build.
 4. **Fix what cannot be written to a declaration.** `GET` in
-   `core/src/modules/inbox_ops/api/proposals/route.ts` declares `Promise<NextResponse>` (TS4058:
+   `inbox-ops/src/modules/inbox_ops/api/proposals/route.ts` declares `Promise<NextResponse>` (TS4058:
    the inferred type named MikroORM's `OptionalProps`), and `emptyStateIllustrations` in
    `ui/src/primitives/empty-state-illustration.tsx` is annotated as a readonly array of its two
    artwork entry types (TS7056: the inferred tuple is too long to serialize). The payment_gateways
@@ -85,10 +85,10 @@ shared package build emit `.d.ts` files into `dist/` next to the JavaScript, poi
   design-system and example surface inventories keep naming source files under `node_modules`
   rather than declarations.
 - `turbo.json` adds `scripts/lib/emit-declarations.mjs` to `globalDependencies`.
-- `packages/enterprise` keeps its manifest. It is maintained by the core team (CONTRIBUTING.md §
-  Enterprise Module Contributions); the build already emits its declarations, so moving its
-  `exports` to the same shape is a manifest-only follow-up. The metadata guard lists it as an
-  exception until then.
+- Enterprise packages (`packages/enterprise` and `packages/enterprise-*`) keep their manifests and
+  sources. Only the core team changes them (CONTRIBUTING.md § Enterprise Module Contributions), so
+  `buildPackage` emits no declarations for them by default and the metadata guard skips them. Moving
+  them to the same shape is a separate follow-up.
 
 ## Data Models
 
@@ -126,8 +126,8 @@ Single phase, shipped in one PR:
    cache-provider-ignite.
 3. Rewrite the manifests, add `customConditions`, switch the jest resolver and the create-app
    inventory generator to the new condition, and update the tests that pinned the old manifest shape
-   (shared export-map tests, the ai-assistant packed-export test, the marketing-automation
-   entrypoint test).
+   (shared export-map tests, the ai-assistant packed-export test, the core and ledger
+   moved-module tests).
 4. Guard: `scripts/__tests__/publish-package-metadata.test.mjs` fails when a `types` entry is not one
    `./dist/**/*.d.ts` path, when `@open-mercato/source` is not the first condition, or when `types`
    and `default` disagree. The build fails on any declaration diagnostic.
@@ -150,7 +150,7 @@ TypeScript now reads its declaration instead of its source. `src` stays in the p
   `dist/index.d.ts` exists.
 - Consumers must not set `@open-mercato/source`: it maps to `.ts` sources that rely on the
   monorepo's generated files and dependencies.
-- `UPGRADE_NOTES.md` records the change; no action is required. Nothing is deprecated.
+- An `upgrade-notes/unreleased/` fragment records the change; no action is required. Nothing is deprecated.
 
 ## Integration Coverage
 
@@ -161,7 +161,6 @@ package level:
 |------|-------|
 | Declaration emit, JSON copy, authored `.d.ts`, pruning, several roots, failure on a diagnostic | `scripts/__tests__/build-package.test.mjs` |
 | Manifest shape for every package | `scripts/__tests__/publish-package-metadata.test.mjs` |
-| Advertised root `types` exists after a package build | `packages/marketing-automation/src/__tests__/package-entrypoint.test.ts` |
 | A packed package resolves its root types to `dist/index.d.ts` under `bundler` and `NodeNext` | `packages/ai-assistant/src/__tests__/package-exports.test.ts` |
 | Explicit shared subpaths map source, declaration and runtime files that all exist | `packages/shared/src/lib/{auth,db}/__tests__/*Export.test.ts` |
 | Create-app inventories still name source files | `packages/create-app/src/lib/design-system-inventory.test.ts` |
@@ -178,7 +177,7 @@ package level:
 | A bundler honours unknown conditions and loads `.ts` sources | Low | Runtime | Node, esbuild and Next.js ignore unknown conditions; `yarn build:app` output references only `dist` | None found |
 | Build time, memory and package size grow | Low | CI, release, consumers | One `tsc --noCheck` per package; core is the largest emit (about 6 s, 3.7 GB) | `yarn build:packages --force` 106 s → 114 s; core tarball +8.1 MB of `.d.ts` (182 MB unpacked) |
 | Large declarations for generated data-URI assets (`ui/src/assets/*.generated.ts`) | Low | Consumers | Consumers already parse the same literals from sources today | Follow-up: widen to `string` |
-| packages/enterprise still points `types` at sources | Low | Enterprise consumers | Its imports of other packages resolve declarations; manifest-only follow-up | Enterprise sources still checked by consumers that import it |
+| Enterprise packages still point `types` at sources | Low | Enterprise consumers | Their imports of other packages resolve declarations; follow-up by the core team | Enterprise sources still checked by consumers that import them |
 
 ## Final Compliance Report
 
@@ -189,6 +188,14 @@ package level:
   of sources.
 
 ## Changelog
+
+### 2026-12-29
+- Merged `main`. Packages and subpaths added since now use the same shape: 637 condition objects in
+  87 packages. Enterprise packages are left out completely, as CONTRIBUTING.md now asks.
+- Three more exports got written-out types (TS4058): `loadEvidence` and `loadEvidenceBatch` in
+  `eudr/lib/evidence.ts`, and `GET` in `workflows/api/instances/[id]/steps/route.ts`.
+- The inbox_ops proposals route moved to `packages/inbox-ops`; its annotation moved with it.
+- The upgrade note is a fragment in `upgrade-notes/unreleased/`.
 
 ### 2026-12-10
 - Initial specification and implementation (#7701, design proposed in the issue): declaration emit

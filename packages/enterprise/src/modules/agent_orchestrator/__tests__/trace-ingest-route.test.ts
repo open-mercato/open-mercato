@@ -212,3 +212,42 @@ describe('trace ingest request body limit', () => {
     expectNoDownstreamWork()
   })
 })
+
+describe('trace ingest span field lengths', () => {
+  function spanPayload(span: { externalSpanId: string; name: string }): string {
+    return JSON.stringify({
+      runtime: 'in-process',
+      externalRunId: 'external-1',
+      agentId: 'agent-1',
+      spans: [{ ...span, sequence: 0, kind: 'system', startedAt: '2026-12-16T10:00:00.000Z' }],
+    })
+  }
+
+  function signedRequest(body: string): Request {
+    return new Request('http://localhost/api/agent_orchestrator/trace/ingest', {
+      method: 'POST',
+      headers: signedHeaders(body),
+      body,
+    })
+  }
+
+  it.each([
+    ['name', { externalSpanId: 'span-1', name: 'n'.repeat(201) }],
+    ['externalSpanId', { externalSpanId: 's'.repeat(201), name: 'step' }],
+  ])('answers 422 with a validation error for a span %s longer than its varchar(200) column', async (_field, span) => {
+    const response = await POST(signedRequest(spanPayload(span)))
+
+    expect(response.status).toBe(422)
+    const json = (await response.json()) as { error: string; details: { fieldErrors: Record<string, string[]> } }
+    expect(json.error).toBe('Invalid trace payload')
+    expect(json.details.fieldErrors.spans?.join(' ')).toMatch(/200/)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('accepts span name and externalSpanId at exactly 200 characters', async () => {
+    const response = await POST(signedRequest(spanPayload({ externalSpanId: 's'.repeat(200), name: 'n'.repeat(200) })))
+
+    expect(response.status).toBe(202)
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+})

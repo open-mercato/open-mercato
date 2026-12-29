@@ -303,6 +303,40 @@ describe('executeUpgradeAction locking and targeting', () => {
     expect(lockMock.mock.calls[0][1]).toBe(`configs_upgrade_actions:${TENANT_ID}:tenant:99.0.0:${POST_COMMIT_ACTION_ID}`)
   })
 
+  it('rejects a tenant-wide action when allowTenantWide is false without running or writing the ledger', async () => {
+    const run = jest.fn()
+    upgradeActions.push(testAction({ scope: 'tenant', run }))
+    const { container, tem } = createTransactionalEm()
+    await expect(
+      executeUpgradeAction(container, {
+        actionId: POST_COMMIT_ACTION_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        version: '99.0.0',
+        allowTenantWide: false,
+      }),
+    ).rejects.toThrow('UPGRADE_ACTION_TENANT_SCOPE_REQUIRED')
+    expect(run).not.toHaveBeenCalled()
+    expect(lockMock).not.toHaveBeenCalled()
+    expect(tem.persist).not.toHaveBeenCalled()
+  })
+
+  it('allows an organization-scoped action when allowTenantWide is false', async () => {
+    const run = jest.fn()
+    upgradeActions.push(testAction({ scope: 'organization', run }))
+    const { container } = createTransactionalEm()
+    await expect(
+      executeUpgradeAction(container, {
+        actionId: POST_COMMIT_ACTION_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        version: '99.0.0',
+        allowTenantWide: false,
+      }),
+    ).resolves.toMatchObject({ status: 'completed' })
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it('rereads the ledger under the lock and skips an already-applied handler', async () => {
     const run = jest.fn()
     upgradeActions.push(testAction({ run }))

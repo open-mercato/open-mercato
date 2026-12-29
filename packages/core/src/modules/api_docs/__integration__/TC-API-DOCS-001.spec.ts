@@ -21,15 +21,15 @@ type DocsFixture = {
 }
 
 const test = base.extend<{ docs: DocsFixture }>({
-  docs: async ({ request }, use) => {
+  docs: async ({ request }, provideFixture) => {
     const tenantId = randomUUID()
     const adminRoleId = randomUUID()
     const bootstrapToken = await getAuthToken(request, 'superadmin')
     try {
       await withClient(async (client) => {
         await client.query('insert into tenants (id, name, is_active, created_at, updated_at) values ($1, $2, true, now(), now())', [tenantId, `docs-${tenantId}`])
-        await client.query('insert into roles (id, name, tenant_id, created_at, updated_at) values ($1, $2, $3, now(), now())', [adminRoleId, 'admin', tenantId])
-        await client.query('insert into roles (id, name, tenant_id, created_at, updated_at) values ($1, $2, $3, now(), now())', [randomUUID(), 'employee', tenantId])
+        await client.query('insert into roles (id, name, tenant_id, seeded_key, created_at, updated_at) values ($1, $2, $3, $4, now(), now())', [adminRoleId, 'admin', tenantId, 'admin'])
+        await client.query('insert into roles (id, name, tenant_id, seeded_key, created_at, updated_at) values ($1, $2, $3, $4, now(), now())', [randomUUID(), 'employee', tenantId, 'employee'])
       })
       const organizationId = await createOrganizationFixture(request, bootstrapToken, { name: `docs-home-${tenantId}`, tenantId })
       const otherOrganizationId = await createOrganizationFixture(request, bootstrapToken, { name: `docs-other-${tenantId}`, tenantId })
@@ -62,7 +62,7 @@ const test = base.extend<{ docs: DocsFixture }>({
         }
         return createActor(roleNames, options.organizationId ?? organizationId)
       }
-      await use({ tenantId, organizationId, otherOrganizationId, actor, adminRoleId, adminActor: () => createActor(['admin'], organizationId) })
+      await provideFixture({ tenantId, organizationId, otherOrganizationId, actor, adminRoleId, adminActor: () => createActor(['admin'], organizationId) })
     } finally {
       await withClient(async (client) => {
         await client.query('delete from sessions where user_id in (select id from users where tenant_id = $1)', [tenantId])

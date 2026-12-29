@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { buildInventoryMutationReferenceId } from '../../../lib/inventoryMutationUi'
 import { MoveInventoryDialog } from '../MoveInventoryDialog'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
@@ -40,23 +41,30 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }))
 
+const comboboxLoaders = new Map<string, (query?: string) => Promise<Array<{ value: string; label: string }>>>()
+
 jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
   ComboboxInput: ({
     placeholder,
     value,
     onChange,
+    loadSuggestions,
   }: {
     placeholder: string
     value: string
     onChange: (v: string) => void
-  }) => (
-    <input
-      placeholder={placeholder}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      data-testid={`combobox-${placeholder}`}
-    />
-  ),
+    loadSuggestions?: (query?: string) => Promise<Array<{ value: string; label: string }>>
+  }) => {
+    if (loadSuggestions) comboboxLoaders.set(placeholder, loadSuggestions)
+    return (
+      <input
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        data-testid={`combobox-${placeholder}`}
+      />
+    )
+  },
 }))
 
 jest.mock('@open-mercato/ui/primitives/select', () => ({
@@ -79,13 +87,14 @@ jest.mock('../../../lib/inventoryMutationUi', () => ({
 
 const mockFetchBalanceAvailable = jest.fn()
 const mockFetchLocationCapacitySnapshot = jest.fn()
+const mockLoadLocationOptions = jest.fn(async () => [])
 
 jest.mock('../inventoryMutationLoaders', () => ({
   BalanceLookupError: class BalanceLookupError extends Error {},
   fetchBalanceAvailable: (...args: unknown[]) => mockFetchBalanceAvailable(...args),
   fetchLocationCapacitySnapshot: (...args: unknown[]) => mockFetchLocationCapacitySnapshot(...args),
   loadCatalogVariantOptions: jest.fn(async () => []),
-  loadLocationOptions: jest.fn(async () => []),
+  loadLocationOptions: (...args: unknown[]) => mockLoadLocationOptions(...args),
   loadWarehouseOptions: jest.fn(async () => []),
   resolveCatalogVariantLabel: jest.fn(async () => null),
   resolveLocationLabel: jest.fn(async () => null),
@@ -220,7 +229,7 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
     mockRunMutation.mockResolvedValue({})
   })
 
-  const renderFromLotRow = () =>
+  const renderFromLotRow = (serialNumber?: string) =>
     render(
       <MoveInventoryDialog
         open
@@ -230,6 +239,7 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
         initialWarehouseId={warehouseId}
         initialFromLocationId={fromLocationId}
         initialLotId={lotId}
+        initialSerialNumber={serialNumber}
       />,
     )
 
@@ -243,6 +253,47 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
     const [callArg] = mockRunMutation.mock.calls[0] as [{ mutationPayload: Record<string, unknown> }]
     return callArg.mutationPayload
   }
+
+  it('previews and submits the selected serial, retaining it and the reference on retry', async () => {
+    mockRunMutation.mockRejectedValueOnce(new Error('Response lost'))
+    renderFromLotRow('SN-123')
+    await waitFor(() => expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ catalogVariantId: variantA, lotId, serialNumber: 'SN-123' }),
+    ))
+    expect(screen.getByText(/SN-123/)).toBeInTheDocument()
+    const first = await submitMove()
+    expect(first).toMatchObject({ serialNumber: 'SN-123', lotId, fromLocationId, requireDistinctLocations: true })
+    await waitFor(() => expect(screen.getByTestId('wms-inventory-move-submit')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('wms-inventory-move-submit'))
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(2))
+    expect(mockRunMutation.mock.calls[1][0].mutationPayload).toEqual(first)
+    expect(buildInventoryMutationReferenceId).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a valid quantity typed before the source preview settles', async () => {
+    let finishPreview!: (available: number) => void
+    mockFetchBalanceAvailable.mockReturnValueOnce(new Promise<number>((resolve) => { finishPreview = resolve }))
+    renderFromLotRow()
+    fireEvent.change(screen.getByDisplayValue('1'), { target: { value: '8' } })
+    await act(async () => finishPreview(10))
+    expect(await submitMove()).toMatchObject({ quantity: 8 })
+  })
+
+  it('blocks a stale serial selection when the source lookup fails', async () => {
+    mockFetchBalanceAvailable.mockRejectedValueOnce(new Error('Missing source'))
+    renderFromLotRow('SN-123')
+    expect(await screen.findByText('Failed to load available quantity.')).toBeInTheDocument()
+    expect(screen.getByTestId('wms-inventory-move-submit')).toBeDisabled()
+    expect(mockRunMutation).not.toHaveBeenCalled()
+  })
+
+  it('drops the serial when a different source location is selected', async () => {
+    renderFromLotRow('SN-123')
+    fireEvent.change(screen.getByPlaceholderText('Select source location'), { target: { value: variantB } })
+    const payload = await submitMove()
+    expect(payload).not.toHaveProperty('serialNumber')
+    expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(expect.objectContaining({ locationId: variantB, serialNumber: null }))
+  })
 
   it('stops previewing the lot once a different variant is selected', async () => {
     renderFromLotRow()
@@ -313,5 +364,80 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
 
     const payload = await submitMove()
     expect(payload).toMatchObject({ catalogVariantId: variantA, lotId })
+  })
+
+  it('keeps inactive locations available as move sources while excluding them as move destinations (#12066)', async () => {
+    comboboxLoaders.clear()
+    mockLoadLocationOptions.mockClear()
+    render(
+      <MoveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="11111111-1111-4111-8111-111111111111"
+      />,
+    )
+
+    const loadSource = comboboxLoaders.get('Select source location')
+    const loadDestination = comboboxLoaders.get('Select destination location')
+    expect(loadSource).toBeDefined()
+    expect(loadDestination).toBeDefined()
+
+    await loadSource!('BIN')
+    expect(mockLoadLocationOptions).toHaveBeenCalledWith(
+      '11111111-1111-4111-8111-111111111111',
+      'BIN',
+      { inactiveLabel: 'Inactive' },
+    )
+
+    await loadDestination!('BIN')
+    expect(mockLoadLocationOptions).toHaveBeenCalledWith(
+      '11111111-1111-4111-8111-111111111111',
+      'BIN',
+      { activeOnly: true },
+    )
+  })
+})
+
+describe('MoveInventoryDialog reason validation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockFetchBalanceAvailable.mockResolvedValue(10)
+    mockFetchLocationCapacitySnapshot.mockResolvedValue({ capacityUnits: null, totalOnHand: 0 })
+  })
+
+  it('shows a localized error instead of the raw enum message when no reason is selected', async () => {
+    render(
+      <MoveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialCatalogVariantId="11111111-1111-4111-8111-111111111111"
+        initialWarehouseId="22222222-2222-4222-8222-222222222222"
+        initialFromLocationId="33333333-3333-4333-8333-333333333333"
+      />,
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('Select destination location'), {
+      target: { value: '44444444-4444-4444-8444-444444444444' },
+    })
+    fireEvent.click(screen.getByTestId('wms-inventory-move-submit'))
+
+    expect(await screen.findByText('Reason is required.')).toBeTruthy()
+    expect(screen.queryByText(/Invalid option/)).toBeNull()
+  })
+
+  it('shows localized errors for every empty picker instead of raw zod messages', async () => {
+    render(<MoveInventoryDialog open onOpenChange={jest.fn()} access={buildAccess()} />)
+
+    fireEvent.click(screen.getByTestId('wms-inventory-move-submit'))
+
+    expect(await screen.findByText('Variant is required.')).toBeTruthy()
+    expect(screen.getByText('Warehouse is required.')).toBeTruthy()
+    expect(screen.getByText('Source location is required.')).toBeTruthy()
+    expect(screen.getByText('Destination location is required.')).toBeTruthy()
+    expect(screen.getByText('Reason is required.')).toBeTruthy()
+    expect(screen.queryByText(/Invalid UUID/)).toBeNull()
+    expect(screen.queryByText(/Invalid option/)).toBeNull()
   })
 })

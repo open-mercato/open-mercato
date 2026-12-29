@@ -13,6 +13,7 @@ const ignoredDirs = new Set([
   '.next',
   '.turbo',
   '.mercato',
+  '__tests__',
   'coverage',
   'dist',
   'generated',

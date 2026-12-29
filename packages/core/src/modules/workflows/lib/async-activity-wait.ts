@@ -37,6 +37,31 @@ export function readPendingAsyncJobIds(pending: unknown): string[] {
   return jobIds
 }
 
+/**
+ * Determine whether an `ACTIVITY_FAILED` event represents a terminal failure
+ * for its queued job (so the wait may settle as failed) rather than a transient
+ * retryable attempt that BullMQ will re-attempt.
+ *
+ * - Explicit `final: boolean` wins whenever recorded by the worker.
+ * - When both `attemptNumber` and `maxAttempts` are numbers, only
+ *   `attemptNumber >= maxAttempts` is terminal.
+ * - Legacy events carrying neither `final` nor `attemptNumber` remain terminal
+ *   for backward compatibility with pre-existing logs and tests.
+ */
+export function isFinalAsyncActivityFailure(
+  eventData: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!eventData) return true
+  if (typeof eventData.final === 'boolean') return eventData.final
+  if (
+    typeof eventData.attemptNumber === 'number' &&
+    typeof eventData.maxAttempts === 'number'
+  ) {
+    return eventData.attemptNumber >= eventData.maxAttempts
+  }
+  return typeof eventData.attemptNumber !== 'number'
+}
+
 export function resolveAsyncActivityWait<TEvent extends AsyncActivityOutcomeEvent>(
   pendingJobIds: readonly string[],
   events: readonly TEvent[],
@@ -47,7 +72,9 @@ export function resolveAsyncActivityWait<TEvent extends AsyncActivityOutcomeEven
     const jobId = event.eventData?.jobId
     if (typeof jobId !== 'string') continue
     if (event.eventType === 'ACTIVITY_COMPLETED') completedByJob.set(jobId, event)
-    else if (event.eventType === 'ACTIVITY_FAILED') failedByJob.set(jobId, event)
+    else if (event.eventType === 'ACTIVITY_FAILED' && isFinalAsyncActivityFailure(event.eventData)) {
+      failedByJob.set(jobId, event)
+    }
   }
 
   const completed: TEvent[] = []

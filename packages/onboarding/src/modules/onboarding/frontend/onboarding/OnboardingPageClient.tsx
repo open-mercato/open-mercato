@@ -6,7 +6,6 @@ import { useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
-import { formatPasswordRequirements, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { onboardingStartSchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -14,23 +13,31 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@open
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { EmailInput } from '@open-mercato/ui/primitives/email-input'
-import { PasswordInput } from '@open-mercato/ui/primitives/password-input'
+import { renderOnboardingMarketingLabel } from '../../lib/marketing-label'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 
 type SubmissionState = 'idle' | 'loading' | 'success'
 type FieldErrors = Partial<Record<
-  'email' | 'firstName' | 'lastName' | 'organizationName' | 'password' | 'confirmPassword' | 'termsAccepted' | 'marketingConsent',
+  'email' | 'firstName' | 'lastName' | 'organizationName' | 'termsAccepted' | 'marketingConsent',
   string
 >>
 
-type Props = {
-  onboardingEnabled: boolean
+export type OnboardingLegalEntity = {
+  name: string
+  email?: string | null
+  address?: string | null
+  registration?: string | null
 }
 
-export default function OnboardingPageClient({ onboardingEnabled }: Props) {
+type Props = {
+  onboardingEnabled: boolean
+  legalEntity?: OnboardingLegalEntity | null
+}
+
+export default function OnboardingPageClient({ onboardingEnabled, legalEntity = null }: Props) {
   const t = useT()
-  const translate = (key: string, fallback: string, params?: Record<string, string | number>) =>
+  const translate = (key: string, fallback?: string, params?: Record<string, string | number>) =>
     translateWithFallback(t, key, fallback, params)
   const locale = useLocale()
   const searchParams = useSearchParams()
@@ -38,17 +45,9 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
   const [globalError, setGlobalError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [termsAccepted, setTermsAccepted] = useState(false)
+  const marketingLabel = renderOnboardingMarketingLabel(translate, legalEntity)
   const [marketingConsent, setMarketingConsent] = useState(false)
   const [emailSubmitted, setEmailSubmitted] = useState<string | null>(null)
-  const passwordPolicy = getPasswordPolicy()
-  const passwordRequirements = formatPasswordRequirements(passwordPolicy, translate, 'onboarding.password.requirements')
-  const passwordDescription = passwordRequirements
-    ? translate(
-        'onboarding.password.requirements.help',
-        'Password requirements: {requirements}',
-        { requirements: passwordRequirements },
-      )
-    : ''
 
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -64,8 +63,6 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
       firstName: String(form.get('firstName') ?? '').trim(),
       lastName: String(form.get('lastName') ?? '').trim(),
       organizationName: String(form.get('organizationName') ?? '').trim(),
-      password: String(form.get('password') ?? ''),
-      confirmPassword: String(form.get('confirmPassword') ?? ''),
       termsAccepted,
       marketingConsent,
       locale,
@@ -77,31 +74,47 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
       parsed.error.issues.forEach((issue) => {
         const path = issue.path[0]
         if (!path) return
+        const isInvalidText = issue.code === 'custom' || issue.code === 'too_big'
         switch (path) {
           case 'email':
-            issueMap.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+            if (!issueMap.email) {
+              issueMap.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+            }
             break
           case 'firstName':
-            issueMap.firstName = translate('onboarding.errors.firstNameRequired', 'First name is required.')
+            if (!issueMap.firstName) {
+              issueMap.firstName = isInvalidText
+                ? translate(
+                    'onboarding.errors.firstNameInvalid',
+                    'Enter a valid first name without links, domains, email addresses, or control characters.',
+                  )
+                : translate('onboarding.errors.firstNameRequired', 'First name is required.')
+            }
             break
           case 'lastName':
-            issueMap.lastName = translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+            if (!issueMap.lastName) {
+              issueMap.lastName = isInvalidText
+                ? translate(
+                    'onboarding.errors.lastNameInvalid',
+                    'Enter a valid last name without links, domains, email addresses, or control characters.',
+                  )
+                : translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+            }
             break
           case 'organizationName':
-            issueMap.organizationName = translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
-            break
-          case 'password':
-            issueMap.password = translate(
-              'onboarding.errors.passwordRequired',
-              'Password must meet the requirements: {requirements}.',
-              { requirements: passwordRequirements },
-            )
-            break
-          case 'confirmPassword':
-            issueMap.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
+            if (!issueMap.organizationName) {
+              issueMap.organizationName = isInvalidText
+                ? translate(
+                    'onboarding.errors.organizationNameInvalid',
+                    'Enter a valid organization name without links, domains, email addresses, or control characters.',
+                  )
+                : translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+            }
             break
           case 'termsAccepted':
-            issueMap.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+            if (!issueMap.termsAccepted) {
+              issueMap.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+            }
             break
           default:
             break
@@ -120,8 +133,16 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
         '/api/onboarding/onboarding',
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ...parsed.data, termsAccepted: true, marketingConsent }),
+          headers: {
+            'content-type': 'application/json',
+            'x-om-forbidden-redirect': '0',
+          },
+          body: JSON.stringify({
+            ...parsed.data,
+            termsAccepted: true,
+            marketingConsent,
+            marketingLabelText: marketingConsent ? marketingLabel.text : undefined,
+          }),
         },
       )
       const data = call.result ?? {}
@@ -183,6 +204,11 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
   }
   const verifyStatus = searchParams.get('status') ?? ''
   const verifyStatusError = verifyStatusMessages[verifyStatus] ?? null
+  const legalEntityDetails = legalEntity?.name?.trim()
+    ? [legalEntity.name.trim(), legalEntity.address?.trim(), legalEntity.registration?.trim()]
+        .filter((part): part is string => Boolean(part))
+        .join(', ')
+    : null
 
   return (
     <div className="relative flex min-h-svh items-center justify-center bg-muted/50 px-4 pb-24">
@@ -305,40 +331,6 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
                 <p id="organizationName-error" className="text-xs text-status-error-text">{fieldErrors.organizationName}</p>
               )}
             </div>
-            <div className="grid gap-1">
-              <Label htmlFor="password">{translate('onboarding.form.password', 'Password')}</Label>
-              <PasswordInput
-                id="password"
-                name="password"
-                required
-                disabled={disabled}
-                autoComplete="new-password"
-                minLength={passwordPolicy.minLength}
-                aria-invalid={Boolean(fieldErrors.password)}
-                aria-describedby={fieldErrors.password ? 'password-error' : undefined}
-              />
-              {passwordDescription ? (
-                <p className="text-xs text-muted-foreground">{passwordDescription}</p>
-              ) : null}
-              {fieldErrors.password && (
-                <p id="password-error" className="text-xs text-status-error-text">{fieldErrors.password}</p>
-              )}
-            </div>
-            <div className="grid gap-1">
-              <Label htmlFor="confirmPassword">{translate('onboarding.form.confirmPassword', 'Confirm password')}</Label>
-              <PasswordInput
-                id="confirmPassword"
-                name="confirmPassword"
-                required
-                disabled={disabled}
-                autoComplete="new-password"
-                aria-invalid={Boolean(fieldErrors.confirmPassword)}
-                aria-describedby={fieldErrors.confirmPassword ? 'confirmPassword-error' : undefined}
-              />
-              {fieldErrors.confirmPassword && (
-                <p id="confirmPassword-error" className="text-xs text-status-error-text">{fieldErrors.confirmPassword}</p>
-              )}
-            </div>
             <label className="flex items-start gap-3 text-sm text-muted-foreground">
               <Checkbox
                 id="terms"
@@ -380,35 +372,26 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
                 }}
               />
               <span>
-                {translate(
-                  'onboarding.form.marketingLabel',
-                  "I consent to receiving direct marketing from Open Mercato sp. z o.o. by email at the address I provide. I'm aware that I can withdraw my consent at any time (e.g., via the unsubscribe link), and that Open Mercato sp. z o.o. may also process my email address under its legitimate interests to manage its mailing list, keep proof of my consent, and record opt-outs. See our {termsLink} and {privacyLink}.",
-                )
-                  .split(/{termsLink}|{privacyLink}/)
-                  .map((part, index, parts) => (
-                    <span key={index}>
-                      {part}
-                      {index < parts.length - 1 && (
-                        index === 0 ? (
-                          <a className="underline hover:text-foreground" href="/terms" target="_blank" rel="noreferrer">
-                            {translate('onboarding.form.termsLink', 'Terms of Service')}
-                          </a>
-                        ) : (
-                          <a className="underline hover:text-foreground" href="/privacy" target="_blank" rel="noreferrer">
-                            {translate('onboarding.form.privacyLink', 'Privacy Policy')}
-                          </a>
-                        )
-                      )}
-                    </span>
-                  ))}
+                {marketingLabel.parts.map((part, index) => (
+                  <span key={index}>
+                    {part.href ? (
+                      <a className="underline hover:text-foreground" href={part.href} target="_blank" rel="noreferrer">
+                        {part.text}
+                      </a>
+                    ) : part.text}
+                  </span>
+                ))}
               </span>
             </label>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {translate(
-                'onboarding.form.legalEntity',
-                'Open Mercato sp. z o.o., with its registered office at ul. Wyspa Słodowa 7, 50-266 Wrocław, Poland, entered into the Register of Entrepreneurs of the National Court Register (KRS) maintained by the District Court for Wrocław-Fabryczna in Wrocław, 6th Commercial Division of the National Court Register, under KRS No. 0001253104, VAT No. (NIP) PL8982336029, REGON 545230330, with a share capital of PLN 80,000.00, fully paid.',
-              )}
-            </p>
+            {legalEntityDetails ? (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {translate(
+                  'onboarding.form.legalEntity',
+                  'Data controller: {details}',
+                  { details: legalEntityDetails },
+                )}
+              </p>
+            ) : null}
             <Button
               type="submit"
               disabled={disabled}

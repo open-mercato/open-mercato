@@ -14,6 +14,13 @@ export type SearchTokenDictionaryKind = 'entity_type' | 'field'
 export type SearchTokenDbExecutor = Kysely<any> | Transaction<any>
 export type SearchTokenProbeExecutor = Partial<QueryExecutorProvider> & { isTransaction?: boolean }
 
+type ScopedIdRead = (
+  executor: QueryExecutorProvider,
+  statement: OperationNodeSource,
+  column: string,
+  readDirectly: () => Promise<string[]>,
+) => Promise<string[]>
+
 export type SearchTokenKeyMaterial = {
   key: Buffer
   keyVersion: number
@@ -208,6 +215,7 @@ export interface LogicalTokenLookupInput {
   scope?: SearchTokenScope
   maxCrossTenantScopes: number
   keyDeps?: SearchTokenKeyDeps
+  readScopedIds?: ScopedIdRead
 }
 
 export interface LogicalCrossSourceSpec {
@@ -229,6 +237,7 @@ export interface LogicalCrossSourceLookupInput {
   scope?: SearchTokenScope
   maxCrossTenantScopes: number
   keyDeps?: SearchTokenKeyDeps
+  readScopedIds?: ScopedIdRead
 }
 
 export interface LogicalRankedParentSourceArm {
@@ -254,6 +263,13 @@ export interface LogicalRankedSearchInput {
   keyDeps?: SearchTokenKeyDeps
   buildEligibilityPredicate: (projection: SearchTokenLogicalProjection) => RawBuilder<boolean>
   buildIndexDocPredicate?: (projection: SearchTokenLogicalProjection) => RawBuilder<boolean>
+  /** Row access predicate (additive, 2026-12-10), ANDed next to the index-doc predicate before LIMIT/OFFSET. */
+  buildAccessPredicate?: (projection: SearchTokenLogicalProjection) => RawBuilder<boolean>
+  /**
+   * Optional allowlist of indexed field names to match against (additive, 2026-12-27).
+   * Omit (`undefined`) to match across all indexed fields; an empty list fails closed (`[]`).
+   */
+  fields?: readonly string[]
 }
 
 export interface RankedTokenCandidate {

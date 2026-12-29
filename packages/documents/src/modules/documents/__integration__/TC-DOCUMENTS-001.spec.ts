@@ -23,7 +23,7 @@ type DocumentDetailBody = {
 }
 
 type DocumentListBody = {
-  items?: DocumentDetailBody[]
+  items?: Array<DocumentDetailBody & { lastActivityAt?: string }>
 }
 
 type ContentBody = {
@@ -97,6 +97,7 @@ test.describe('TC-DOCUMENTS-001: CRUD, folders, content, and optimistic lock', (
     let movedFolderId: string | null = null
     let documentId: string | null = null
     let documentUpdatedAt: string | null = null
+    let sibling: MutationBody | null = null
 
     try {
       token = await getAuthToken(request, 'admin')
@@ -174,6 +175,16 @@ test.describe('TC-DOCUMENTS-001: CRUD, folders, content, and optimistic lock', (
       })
       expect(staleResponse.status(), 'stale metadata PUT should return 409').toBe(409)
 
+      const siblingResponse = await apiRequest(request, 'POST', '/api/documents', {
+        token, data: { title: `${title} sibling`, folderId: movedFolderId },
+      })
+      sibling = await readJsonSafe<MutationBody>(siblingResponse)
+      expect(siblingResponse.status()).toBe(201)
+      const siblingId = expectId(sibling?.id, 'second document should have an id')
+      const firstPageUrl = `/api/documents?search=${encodeURIComponent(title)}&page=1&pageSize=1`
+      const beforeEdit = await readJsonSafe<DocumentListBody>(await apiRequest(request, 'GET', firstPageUrl, { token }))
+      expect(beforeEdit?.items?.[0]?.id).toBe(siblingId)
+
       const contentHtml = `<p>${title} body</p>`
       const contentText = `${title} body`
       const initialContentResponse = await apiRequest(
@@ -206,6 +217,24 @@ test.describe('TC-DOCUMENTS-001: CRUD, folders, content, and optimistic lock', (
         putContentBody?.updatedAt,
         'content PUT should return updatedAt',
       )
+      const afterEdit = await readJsonSafe<DocumentListBody>(await apiRequest(request, 'GET', firstPageUrl, { token }))
+      expect(afterEdit?.items?.[0]).toMatchObject({
+        id: documentId,
+        lastActivityAt: persistedContentUpdatedAt,
+        updatedAt: documentUpdatedAt,
+      })
+      const renameResponse = await request.fetch(`/api/documents/${encodeURIComponent(documentId)}`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          [OPTIMISTIC_LOCK_HEADER_NAME]: documentUpdatedAt,
+        },
+        data: { title: `${title} renamed` },
+      })
+      expect(renameResponse.status(), 'a body edit should preserve the metadata version').toBe(200)
+      const renameBody = await readJsonSafe<MutationBody>(renameResponse)
+      documentUpdatedAt = expectUpdatedAt(renameBody?.updatedAt, 'rename should return updatedAt')
 
       const staleContentResponse = await request.fetch(
         `/api/documents/${encodeURIComponent(documentId)}/content`,
@@ -272,6 +301,7 @@ test.describe('TC-DOCUMENTS-001: CRUD, folders, content, and optimistic lock', (
       expect(deleteResponse.status(), 'DELETE /api/documents/[id] should return 200').toBe(200)
       documentId = null
     } finally {
+      await deleteDocumentIfExists(request, token, sibling?.id ?? null, sibling?.updatedAt ?? null)
       await deleteDocumentIfExists(request, token, documentId, documentUpdatedAt)
       await deleteFolderIfExists(request, token, movedFolderId)
       await deleteFolderIfExists(request, token, folderId)

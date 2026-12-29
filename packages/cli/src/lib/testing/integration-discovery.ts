@@ -1,6 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import ts from 'typescript-js'
+import type { WmsModuleRegistration } from '../legacy-wms-integrations'
 
 export type IntegrationSpecDiscoveryItem = {
   path: string
@@ -15,6 +19,7 @@ const MODULE_INTEGRATION_DIRECTORY_NAME = '__integration__'
 const DISCOVERY_IGNORED_DIRS = new Set([
   'node_modules',
   '.git',
+  '.mercato',
   '.next',
   'dist',
   '.turbo',
@@ -165,18 +170,17 @@ function collectModuleIdsFromModulesRoot(modulesRoot: string, enabledModules: Se
   }
 }
 
-function readModuleEntryId(element: ts.Expression): string[] {
+function readModuleEntry(element: ts.Expression): WmsModuleRegistration[] {
   if (!ts.isObjectLiteralExpression(element)) return []
-  const idProperty = element.properties.find((property): property is ts.PropertyAssignment =>
+  const fields = new Map(element.properties.flatMap((property) => (
     ts.isPropertyAssignment(property)
-    && (
-      (ts.isIdentifier(property.name) && property.name.text === 'id')
-      || (ts.isStringLiteralLike(property.name) && property.name.text === 'id')
-    ),
-  )
-  return idProperty && ts.isStringLiteralLike(idProperty.initializer)
-    ? [idProperty.initializer.text]
-    : []
+    && (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name))
+    && ts.isStringLiteralLike(property.initializer)
+      ? [[property.name.text, property.initializer.text] as const]
+      : []
+  )))
+  const id = fields.get('id')
+  return id ? [{ id, from: fields.get('from'), locator: fields.get('locator'), packageName: fields.get('packageName') }] : []
 }
 
 function isPushOntoVariable(node: ts.Node, variableName: string): node is ts.CallExpression {
@@ -193,10 +197,10 @@ function isPushOntoVariable(node: ts.Node, variableName: string): node is ts.Cal
  * Pushes are usually conditional (enterprise or env-gated modules), so including them
  * yields an upper bound of what the app can register, never narrower than the runtime set.
  */
-function readDeclaredModuleIdsFromConfig(
+function readDeclaredModulesFromConfig(
   registryPath: string,
   options: { variableName?: string; includePushes?: boolean; optional?: boolean } = {},
-): string[] {
+): WmsModuleRegistration[] {
   const variableName = options.variableName ?? 'enabledModules'
   if (options.optional && !existsSync(registryPath)) return []
   const source = readFileSync(registryPath, 'utf8')
@@ -208,7 +212,7 @@ function readDeclaredModuleIdsFromConfig(
     ts.ScriptKind.TS,
   )
 
-  const declared: string[] = []
+  const declared: WmsModuleRegistration[] = []
   const visit = (node: ts.Node): void => {
     if (
       ts.isVariableDeclaration(node)
@@ -219,10 +223,10 @@ function readDeclaredModuleIdsFromConfig(
       && node.initializer
       && ts.isArrayLiteralExpression(node.initializer)
     ) {
-      declared.push(...node.initializer.elements.flatMap(readModuleEntryId))
+      declared.push(...node.initializer.elements.flatMap(readModuleEntry))
     }
     if (options.includePushes && isPushOntoVariable(node, variableName)) {
-      declared.push(...node.arguments.flatMap(readModuleEntryId))
+      declared.push(...node.arguments.flatMap(readModuleEntry))
     }
     ts.forEachChild(node, visit)
   }
@@ -236,30 +240,69 @@ function resolveTestAppRoot(): string | null {
 }
 
 /**
- * Every module a standalone test app may register: its `enabledModules` literal, its
- * conditional `enabledModules.push(...)` entries, and its official-module activations.
- * Used to skip specs whose owning module the app does not ship at all.
+ * In a CJS Playwright config, `require('../resolver')` runs through Playwright's
+ * pirates CJS hook, which also transforms symlinked `"type": "module"` workspace
+ * packages (`packages/shared/dist/lib/modules/renamed-modules.js`) into CJS and
+ * poisons subsequent ESM imports from `.spec.ts` files inside `"type": "module"`
+ * packages (e.g. `TC-CRM-8802`). Resolve `modules.ts` in a clean ESM subprocess
+ * so Playwright never transforms those workspace packages as CommonJS.
  */
-function resolvePossiblyEnabledTestAppModuleIds(testAppRoot: string): Set<string> {
-  return new Set(
-    [
-      ...readDeclaredModuleIdsFromConfig(path.join(testAppRoot, 'src', 'modules.ts'), { includePushes: true }),
-      ...readDeclaredModuleIdsFromConfig(
-        path.join(testAppRoot, 'src', 'official-modules.generated.ts'),
-        { variableName: 'officialModuleEntries', includePushes: true, optional: true },
-      ),
-    ].map(normalizeModuleId),
+function readEnabledModulesFromConfigInSubprocess(configPath: string, projectRoot: string): WmsModuleRegistration[] {
+  const resolverPath = require.resolve('../resolver')
+  const distResolverPath = resolverPath.endsWith('.js')
+    ? resolverPath
+    : path.resolve(path.dirname(resolverPath), '../../dist/lib/resolver.js')
+  const script = [
+    "import { pathToFileURL } from 'node:url'",
+    'const { readEnabledModulesFromConfig } = await import(pathToFileURL(process.argv[1]).href)',
+    'process.stdout.write(JSON.stringify(readEnabledModulesFromConfig(process.argv[2])))',
+  ].join('\n')
+  const args = existsSync(distResolverPath)
+    ? ['--input-type=module', '-e', script, distResolverPath, configPath]
+    : ['--import', pathToFileURL(require.resolve('tsx')).href, '--input-type=module', '-e', script, resolverPath, configPath]
+  const output = execFileSync(process.execPath, args, {
+    cwd: projectRoot,
+    env: process.env,
+    encoding: 'utf8',
+  })
+  return JSON.parse(output) as WmsModuleRegistration[]
+}
+
+/**
+ * The active app registrations drive dependency filtering. The declarations also
+ * include inactive branches and official modules for filtering spec ownership.
+ */
+function resolveTestAppModuleSelection(projectRoot: string, testAppRoot: string): { enabled: Set<string>; possible: Set<string> } {
+  const isCommonJs = typeof require === 'function'
+  const loadModule = isCommonJs ? require : createRequire(path.join(projectRoot, 'package.json'))
+  const moduleRoot = isCommonJs ? '..' : '@open-mercato/cli/lib'
+  const { inferLegacyWmsIntegrations }: typeof import('../legacy-wms-integrations') = loadModule(`${moduleRoot}/legacy-wms-integrations`)
+  const configPath = path.join(testAppRoot, 'src', 'modules.ts')
+  const enabled = isCommonJs && !process.env.JEST_WORKER_ID
+    ? readEnabledModulesFromConfigInSubprocess(configPath, projectRoot)
+    : (loadModule(`${moduleRoot}/resolver`) as typeof import('../resolver')).readEnabledModulesFromConfig(configPath)
+  const declared = new Set([
+    ...readDeclaredModulesFromConfig(configPath, { includePushes: true }),
+    ...readDeclaredModulesFromConfig(path.join(testAppRoot, 'src', 'official-modules.generated.ts'), {
+      variableName: 'officialModuleEntries', includePushes: true, optional: true,
+    }),
+  ].map(({ id }) => normalizeModuleId(id)))
+  const corePackage = path.join(testAppRoot, 'node_modules', '@open-mercato', 'core')
+  const compiledModules = path.join(corePackage, 'dist', 'modules')
+  const coreModules = existsSync(compiledModules) ? compiledModules : path.join(corePackage, 'src', 'modules')
+  const legacy = inferLegacyWmsIntegrations(
+    enabled,
+    (id) => declared.has(id),
+    (id) => existsSync(path.join(corePackage, 'package.json'))
+      && ['index.ts', 'index.js'].some((file) => existsSync(path.join(coreModules, id, file))),
   )
+  return {
+    enabled: new Set([...enabled, ...legacy].map(({ id }) => normalizeModuleId(id))),
+    possible: new Set([...declared, ...legacy.map(({ id }) => id)]),
+  }
 }
 
 function resolveEnabledModuleIds(projectRoot: string): Set<string> {
-  const testAppRoot = resolveTestAppRoot()
-  if (testAppRoot) {
-    return new Set(
-      readDeclaredModuleIdsFromConfig(path.join(testAppRoot, 'src', 'modules.ts')).map(normalizeModuleId),
-    )
-  }
-
   const enabledModules = new Set<string>()
   const appModulesRoot = path.join(projectRoot, 'src', 'modules')
   const appsRoot = path.join(projectRoot, 'apps')
@@ -567,9 +610,9 @@ export function discoverIntegrationSpecFiles(
     writeDiscoverySelectionReport(projectRoot, selected)
     return selected
   }
-  const enabledModules = resolveEnabledModuleIds(projectRoot)
   const testAppRoot = resolveTestAppRoot()
-  const testAppModules = testAppRoot ? resolvePossiblyEnabledTestAppModuleIds(testAppRoot) : null
+  const testAppModules = testAppRoot ? resolveTestAppModuleSelection(projectRoot, testAppRoot) : null
+  const enabledModules = testAppModules?.enabled ?? resolveEnabledModuleIds(projectRoot)
   const enabledModuleNames = new Set<string>()
   for (const file of discovered) {
     if (!file.isOverlay && file.moduleName) {
@@ -590,7 +633,7 @@ export function discoverIntegrationSpecFiles(
       }
       if (testAppModules && !file.isOverlay) {
         const owningModuleId = resolveOwningModuleId(projectRoot, file.path)
-        if (owningModuleId && !testAppModules.has(owningModuleId)) {
+        if (owningModuleId && !testAppModules.possible.has(owningModuleId)) {
           return exclude(file, 'owning-module-disabled', [owningModuleId])
         }
       }

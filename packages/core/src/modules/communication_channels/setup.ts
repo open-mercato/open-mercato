@@ -1,10 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { CommunicationChannel } from './data/entities'
 import { isAutomaticSyncAvailable, pollTickScheduleId, stableScheduleUuid } from './lib/automatic-sync'
 import { COMMUNICATION_CHANNELS_QUEUES } from './lib/queue'
+import { registerCommunicationChannelsRetentionSchedule } from './lib/retention'
+import { ensureCommunicationChannelsSystemUser } from './lib/system-user'
 import { isTestChannelSeedingEnabled, TEST_SEED_PROVIDER_KEY } from './lib/test-seed'
 
 const logger = createLogger('communication_channels')
@@ -104,6 +107,25 @@ async function ensureCommunicationChannelSchedules(ctx: {
       sourceModule: 'communication_channels',
       isEnabled: true,
     })
+
+    await schedulerService.register({
+      id: stableScheduleUuid(`communication_channels:push-renew-watch:${ctx.organizationId}`),
+      name: 'Provider push watch renewal',
+      description:
+        'Daily 04:15 UTC. Renews expiring push subscriptions and retries failed registrations for non-Gmail push-capable channels.',
+      scopeType: 'organization',
+      organizationId: ctx.organizationId,
+      tenantId: ctx.tenantId,
+      scheduleType: 'cron',
+      scheduleValue: '15 4 * * *',
+      timezone: 'UTC',
+      targetType: 'queue',
+      targetQueue: COMMUNICATION_CHANNELS_QUEUES.pushRenewWatch,
+      targetPayload: { scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId } },
+      sourceType: 'module',
+      sourceModule: 'communication_channels',
+      isEnabled: true,
+    })
   } catch (error) {
     logger.warn('Failed to register module schedules', { err: error })
   }
@@ -122,6 +144,7 @@ export const setup: ModuleSetupConfig = {
       'communication_channels.admin',
       'communication_channels.channel.import_history',
       'communication_channels.channel.push.manage',
+      'communication_channels.channel.inbound_sources.manage',
     ],
     admin: [
       'communication_channels.view',
@@ -134,6 +157,7 @@ export const setup: ModuleSetupConfig = {
       'communication_channels.admin',
       'communication_channels.channel.import_history',
       'communication_channels.channel.push.manage',
+      'communication_channels.channel.inbound_sources.manage',
     ],
     manager: [
       'communication_channels.view',
@@ -151,7 +175,43 @@ export const setup: ModuleSetupConfig = {
     ],
   },
 
-  async seedDefaults({ container, organizationId, tenantId }) {
+  async onTenantCreated({ em, tenantId }) {
+    try {
+      await ensureCommunicationChannelsSystemUser(em, tenantId)
+    } catch (error) {
+      logger.warn('Failed to provision communication_channels system user during tenant creation', {
+        err: error,
+        tenantId,
+      })
+      reportTelemetryError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.system_user_provision_failed',
+        attributes: { tenantId },
+      })
+    }
+  },
+
+  async seedDefaults({ em, container, organizationId, tenantId }) {
+    try {
+      const hasEmRegistration = typeof (container as { hasRegistration?: (name: string) => boolean }).hasRegistration === 'function'
+        ? (container as { hasRegistration: (name: string) => boolean }).hasRegistration('em')
+        : true
+      const resolvedEm = em ?? (hasEmRegistration ? (container.resolve('em') as EntityManager | undefined) : undefined)
+      if (resolvedEm) {
+        await ensureCommunicationChannelsSystemUser(resolvedEm, tenantId)
+      }
+    } catch (error) {
+      logger.warn('Failed to provision communication_channels system user during seedDefaults', {
+        err: error,
+        tenantId,
+      })
+      reportTelemetryError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.system_user_provision_failed',
+        attributes: { tenantId },
+      })
+    }
+
     if (isTestChannelSeedingEnabled() && process.env.SYSTEM_EMAIL_PROVIDER === TEST_SEED_PROVIDER_KEY) {
       const em = (container.resolve('em') as EntityManager).fork()
       const existing = await findOneWithDecryption(
@@ -234,6 +294,7 @@ export const setup: ModuleSetupConfig = {
      * test harnesses; the profile page reports that automatic sync is off.
      */
     await ensureCommunicationChannelSchedules({ container, tenantId, organizationId })
+    await registerCommunicationChannelsRetentionSchedule(container)
   },
 
   async onOrganizationCreated({ container, tenantId, organizationId }) {

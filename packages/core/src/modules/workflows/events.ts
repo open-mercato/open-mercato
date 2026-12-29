@@ -6,18 +6,15 @@ import { createModuleEvents } from '@open-mercato/shared/modules/events'
  * Declares all events that can be emitted by the workflows module.
  */
 const events = [
-  { id: 'approval.completed', label: 'Approval Completed', category: 'lifecycle', workflowEmittable: true },
-  { id: 'approval.requested', label: 'Approval Requested', category: 'lifecycle', workflowEmittable: true },
-  { id: 'checkout.started', label: 'Checkout Started', category: 'lifecycle', workflowEmittable: true },
-  { id: 'fulfillment.ready', label: 'Fulfillment Ready', category: 'lifecycle', workflowEmittable: true },
-  { id: 'order.approved', label: 'Order Approved', category: 'lifecycle', workflowEmittable: true },
-  { id: 'order.created', label: 'Order Created', category: 'lifecycle', workflowEmittable: true },
-  { id: 'oze.install.failed', label: 'Oze Install Failed', category: 'lifecycle', workflowEmittable: true },
-  { id: 'oze.quote.sent', label: 'Oze Quote Sent', category: 'lifecycle', workflowEmittable: true },
-  { id: 'sales.order.approval.approved', label: 'Sales Order Approval Approved', category: 'lifecycle', workflowEmittable: true },
-  { id: 'sales.order.approval.rejected', label: 'Sales Order Approval Rejected', category: 'lifecycle', workflowEmittable: true },
-  { id: 'sales.order.approval.requested', label: 'Sales Order Approval Requested', category: 'lifecycle', workflowEmittable: true },
-  { id: 'sales.pipeline.completed', label: 'Sales Pipeline Completed', category: 'lifecycle', workflowEmittable: true },
+  { id: 'workflows.example.approval_completed', label: 'Example: Approval Completed', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.approval_requested', label: 'Example: Approval Requested', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.checkout_started', label: 'Example: Checkout Started', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.fulfillment_ready', label: 'Example: Fulfillment Ready', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.order_approved', label: 'Example: Order Approved', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.order_created', label: 'Example: Order Created', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.oze_install_failed', label: 'Example: Oze Install Failed', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.oze_quote_sent', label: 'Example: Oze Quote Sent', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.sales_pipeline_completed', label: 'Example: Sales Pipeline Completed', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
   { id: 'workflows.task.escalated', label: 'Workflows Task Escalated', category: 'lifecycle', workflowEmittable: true },
 
   // Workflow Definitions
@@ -43,10 +40,10 @@ const events = [
    * name and no run context. It is also already tenant + organization scoped by
    * the bridge, which refuses to deliver a payload with no `tenantId` at all.
    *
-   * `paused` and `resumed` are declared but have never had an emit site (see
-   * `InstanceLifecycleEventId` in `lib/workflow-executor.ts`); the flag is
-   * declared on them anyway so that whoever wires the emit does not have to
-   * revisit the contract.
+   * `paused` and `resumed` are published by `emitInstanceParkTransition`
+   * (`lib/instance-lifecycle-events.ts`) once per actual instance-level
+   * `→ PAUSED` / `PAUSED → RUNNING` transition; a branch park or a re-park of
+   * an already-parked instance publishes nothing.
    */
   { id: 'workflows.instance.started', label: 'Workflow Started', category: 'lifecycle', clientBroadcast: true },
   { id: 'workflows.instance.completed', label: 'Workflow Completed', category: 'lifecycle', clientBroadcast: true },
@@ -111,6 +108,56 @@ const events = [
    * dedup/heartbeat envelope where a token stream never could.
    */
   { id: 'workflows.agent.action', label: 'Workflow Agent Action', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
+
+  /**
+   * Step-level live state (spec 2026-12-21-workflows-live-step-events). Emitted
+   * after every step state transition (entered → ACTIVE, COMPLETED, FAILED)
+   * and on every reported progress change of a running step, so the run view
+   * can refresh step state without waiting for an instance lifecycle event.
+   *
+   * Safe to broadcast for the same reason the lifecycle events are: the
+   * `clientPayloadFields` allowlist keeps it to identity and state keys — no
+   * step input/output, no progress message, no run context. Emitted
+   * ephemerally (not `persistent`): it is UI telemetry and high-frequency, so
+   * it must not enqueue a job per step transition for every wildcard
+   * persistent subscriber. `excludeFromTriggers` for the same reason.
+   */
+  {
+    id: 'workflows.step.changed',
+    label: 'Workflow Step Changed',
+    entity: 'step',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    excludeFromTriggers: true,
+    clientPayloadFields: [
+      'instanceId',
+      'stepInstanceId',
+      'stepId',
+      'status',
+      'previousStatus',
+      'subStatus',
+      'previousSubStatus',
+      'branchInstanceId',
+      'occurredAt',
+      'tenantId',
+      'organizationId',
+    ],
+  },
+  /**
+   * INBOUND contract: any module (including optional peers that core must not
+   * import, such as an external-runtime agent bridge) emits this to report the
+   * progress of a running step. The workflows module's own subscriber applies
+   * it through `reportStepProgress` (`lib/step-progress.ts`). Payload:
+   * `{ instanceId, stepId? | stepInstanceId?, subStatus?: string | null,
+   * message?: string, tenantId, organizationId }`.
+   */
+  {
+    id: 'workflows.step.progress_reported',
+    label: 'Workflow Step Progress Reported',
+    entity: 'step',
+    category: 'lifecycle',
+    excludeFromTriggers: true,
+  },
 
   // Event Triggers
   { id: 'workflows.trigger.created', label: 'Trigger Created', entity: 'trigger', category: 'crud' },

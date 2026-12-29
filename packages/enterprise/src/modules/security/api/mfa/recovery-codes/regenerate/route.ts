@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { requireSudo } from '../../../../lib/sudo-middleware'
 import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
@@ -18,6 +19,7 @@ export async function POST(req: Request) {
   if (context instanceof NextResponse) return context
 
   try {
+    await requireSudo(req, 'security.mfa.self.manage', context.commandContext)
     const commandBus = context.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.mfa.recovery_codes.regenerate', {
       input: {},
@@ -35,7 +37,10 @@ export const openApi = buildSecurityOpenApi({
     POST: {
       summary: 'Regenerate recovery codes',
       responses: [{ status: 200, description: 'Recovery codes regenerated', schema: responseSchema }],
-      errors: [{ status: 401, description: 'Unauthorized', schema: securityErrorSchema }],
+      errors: [
+        { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 409, description: 'No active MFA method enrolled', schema: securityErrorSchema },
+      ],
     },
   },
 })

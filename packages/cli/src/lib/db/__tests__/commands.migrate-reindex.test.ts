@@ -146,6 +146,31 @@ describe('dbMigrate discharges query-index reindex declarations', () => {
     }
   })
 
+  it('applies existing migrations without writing temporary entity modules into package sources', async () => {
+    const module = { id: 'alpha', dir: createTempModule('alpha') }
+    const resolver = createMockResolver([module])
+    resolver.loadEnabledModules = () => [{ id: 'alpha', from: '@open-mercato/core' }]
+    stubOrmsFor({ alpha: { pending: ['Migration20260901120000_reindex_alpha'] } })
+    const writeFile = fs.writeFileSync.bind(fs)
+    const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+      if (String(file).includes('.mercato-db-generate-')) {
+        throw Object.assign(new Error('[internal] Package sources are read-only'), { code: 'EACCES' })
+      }
+      writeFile(file, data, options)
+    })
+
+    try {
+      await expect(dbMigrate(resolver)).resolves.toBeUndefined()
+
+      expect(ormCloses).toEqual(['alpha'])
+      expect(collectQueryIndexReindexEntityTypes.mock.calls[0][0]).toEqual([
+        expect.objectContaining({ moduleId: 'alpha', name: 'Migration20260901120000_reindex_alpha' }),
+      ])
+    } finally {
+      writeSpy.mockRestore()
+    }
+  })
+
   it('queues a reindex for the migrations it applied, after every module closed its ORM', async () => {
     const moduleA = { id: 'alpha', dir: createTempModule('alpha') }
     const moduleB = { id: 'beta', dir: createTempModule('beta') }
@@ -215,6 +240,35 @@ describe('dbMigrate discharges query-index reindex declarations', () => {
 
     expect(collectQueryIndexReindexEntityTypes).not.toHaveBeenCalled()
     expect(requestQueryIndexReindex).not.toHaveBeenCalled()
+  })
+
+  describe('OM_DB_DEFAULT_TIMEZONE', () => {
+    const originalTimeZone = process.env.OM_DB_DEFAULT_TIMEZONE
+
+    afterEach(() => {
+      if (originalTimeZone === undefined) delete process.env.OM_DB_DEFAULT_TIMEZONE
+      else process.env.OM_DB_DEFAULT_TIMEZONE = originalTimeZone
+    })
+
+    it('opens migration connections with the configured session time zone', async () => {
+      process.env.OM_DB_DEFAULT_TIMEZONE = 'Europe/Warsaw'
+      stubOrmsFor({ alpha: { pending: [] } })
+
+      await dbMigrate(createMockResolver([{ id: 'alpha', dir: createTempModule('alpha') }]))
+
+      expect(ormInit.mock.calls[0][0].driverOptions).toEqual(
+        expect.objectContaining({ options: '-c TimeZone=Europe/Warsaw' }),
+      )
+    })
+
+    it('leaves the connection options untouched when the variable is unset', async () => {
+      delete process.env.OM_DB_DEFAULT_TIMEZONE
+      stubOrmsFor({ alpha: { pending: [] } })
+
+      await dbMigrate(createMockResolver([{ id: 'alpha', dir: createTempModule('alpha') }]))
+
+      expect(ormInit.mock.calls[0][0].driverOptions).not.toHaveProperty('options')
+    })
   })
 
   it('does not resolve the application directory when no migrations ran', async () => {

@@ -249,6 +249,8 @@ Error responses (same as HTTP endpoint):
 
 The handler delegates to the same `executionEngine.executeAction()` used by the HTTP endpoint — no parallel permission or locking logic.
 
+Contact creation checks the permission for the normalized contact type. The claim, the read of the claimed action and, when its required permission changed before the claim, a second permission check run in one database transaction; a denied or failed check rolls the claim back, so the action keeps its status and previous error. An unexpected permission-check error returns a fixed 503 and is reported to telemetry. Edits of `create_contact`, `link_contact` and `log_activity` persist the normalized contact type, including after a mutation guard rewrites the payload; other actions' payloads are stored as merged. This uses the existing permission IDs and needs no data migration. `TC-INBOX-017-execution-permissions.spec.ts` covers execution and editing through the API, the execution engine unit tests cover the claim transaction, and `executionEngine.claim.pg.test.ts` covers rollback and the edit row lock on PostgreSQL.
+
 #### inbox_ops_categorize_email
 
 Classify an email thread into a category. Requires `inbox_ops.proposals.view`.

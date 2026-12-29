@@ -2,7 +2,7 @@
 title: "Selected calendar days need day-aware time defaults"
 modules: ["customers"]
 areas: ["backend-ui","testing"]
-topics: ["calendar","date-time","testing"]
+topics: ["calendar","date-time","testing","fixture-clock"]
 ---
 
 # Selected calendar days need day-aware time defaults
@@ -14,3 +14,5 @@ topics: ["calendar","date-time","testing"]
 **Verification**: Cover a future task after today's end-of-day default, today after the last available slot, and an explicitly historical day. Assert both date and time, prove the cases fail against the original helper, and run west and east of UTC.
 
 **Applies to**: `resolveActivityStartOnDay` and its company/person/deal activity-creation callers.
+
+**Integration fixture alignment**: In PR #12854, TC-EXAMPLE-018 created a booking at23:00UTC while the editor combined the grid day with the next-hour00:00 clock value on that same day. Both warning assertions timed out because the intervals did not overlap. Pin browser wall time before login/navigation and derive the booking from the same clock, retaining live timers with `page.clock.setFixedTime`. Assert the editor start and end as fixture preconditions before testing availability warnings.

@@ -123,6 +123,20 @@ describe('computeTaskSlaSchedule', () => {
     expect(schedule.entries).toHaveLength(1)
     expect(schedule.entries[0].delayMs).toBe(0)
   })
+  test('deduplicates reminders that resolve to the same fireAt timestamp', () => {
+    const now = new Date('2026-07-28T10:00:00.000Z')
+    const dueDate = new Date('2026-07-28T14:00:00.000Z')
+    const schedule = computeTaskSlaSchedule({
+      dueDate,
+      reminders: [{ offset: 'PT1H' }, { offset: 'PT60M' }, { offset: 'PT30M' }],
+      now,
+    })
+
+    expect(schedule.entries.filter((entry) => entry.phase === 'reminder')).toEqual([
+      { phase: 'reminder', fireAt: '2026-07-28T13:00:00.000Z', delayMs: 3 * 60 * 60 * 1000 },
+      { phase: 'reminder', fireAt: '2026-07-28T13:30:00.000Z', delayMs: 3.5 * 60 * 60 * 1000 },
+    ])
+  })
 })
 
 describe('scheduleUserTaskSla', () => {
@@ -206,7 +220,7 @@ describe('runTaskSlaJob', () => {
     stepInstanceId,
     workflowInstanceId: instanceId,
     phase: 'breach' as const,
-    deadlineAt: '2026-07-28T14:00:00.000Z',
+    deadlineAt: new Date(Date.now() - 1_000).toISOString(),
     tenantId,
     organizationId,
   }
@@ -222,6 +236,7 @@ describe('runTaskSlaJob', () => {
     }
     mockEm = {
       findOne: jest.fn(),
+      transactional: jest.fn(async (callback: (em: EntityManager) => Promise<unknown>) => callback(mockEm)),
       nativeUpdate: jest.fn(),
       flush: jest.fn(),
     } as unknown as jest.Mocked<EntityManager>
@@ -244,7 +259,7 @@ describe('runTaskSlaJob', () => {
     expect(mockEmit).toHaveBeenCalledWith(
       'workflows.task.deadline_breached',
       expect.objectContaining({ taskId, dueDate: jobOptions.deadlineAt }),
-      { persistent: true }
+      { persistent: true, tenantId, organizationId }
     )
   })
 
@@ -322,23 +337,109 @@ describe('runTaskSlaJob', () => {
     )
   })
 
-  test('a reminder before the deadline emits the reminder event', async () => {
-    ;(mockEm.findOne as jest.Mock).mockResolvedValue(makeTask() as never)
+  test('a reminder before the deadline atomically claims remindersSent without touching updatedAt and emits once', async () => {
+    const task = makeTask()
+    ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity) => entity === UserTask ? task : null)
+    ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(1 as never)
     const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    const fireAt = new Date(Date.now() - 1_000).toISOString()
 
     const outcome = await runTaskSlaJob(mockEm, mockContainer as never, {
       ...jobOptions,
       phase: 'reminder',
       deadlineAt,
+      fireAt,
     })
 
     expect(outcome).toBe('reminded')
-    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(1)
+    const updatePayload = (mockEm.nativeUpdate as jest.Mock).mock.calls[0][2] as Record<string, unknown>
+    expect(updatePayload).toEqual({ remindersSent: { [fireAt]: expect.any(String) } })
+    expect(updatePayload).not.toHaveProperty('updatedAt')
     expect(mockEmit).toHaveBeenCalledWith(
       'workflows.task.reminder_due',
       expect.objectContaining({ taskId }),
-      { persistent: true }
+      { persistent: true, tenantId, organizationId }
     )
+
+    // Re-delivery of the same fireAt is a no-op.
+    const secondOutcome = await runTaskSlaJob(mockEm, mockContainer as never, {
+      ...jobOptions,
+      phase: 'reminder',
+      deadlineAt,
+      fireAt,
+    })
+    expect(secondOutcome).toBe('noop')
+    expect(mockEmit).toHaveBeenCalledTimes(1)
+  })
+
+  test('a second reminder with a distinct fireAt still fires while a duplicate fireAt is suppressed', async () => {
+    const task = makeTask()
+    ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity) => entity === UserTask ? task : null)
+    ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(1 as never)
+    const deadlineAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+    const firstFireAt = new Date(Date.now() - 2_000).toISOString()
+    const secondFireAt = new Date(Date.now() - 1_000).toISOString()
+
+    expect(await runTaskSlaJob(mockEm, mockContainer as never, {
+      ...jobOptions,
+      phase: 'reminder',
+      deadlineAt,
+      fireAt: firstFireAt,
+    })).toBe('reminded')
+    expect(await runTaskSlaJob(mockEm, mockContainer as never, {
+      ...jobOptions,
+      phase: 'reminder',
+      deadlineAt,
+      fireAt: secondFireAt,
+    })).toBe('reminded')
+    expect(mockEmit).toHaveBeenCalledTimes(2)
+  })
+
+  test('a reminder that loses the atomic claim returns noop without logging or emitting', async () => {
+    ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity) => entity === UserTask ? makeTask() : null)
+    ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(0 as never)
+    const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    const fireAt = new Date(Date.now() - 1_000).toISOString()
+
+    const outcome = await runTaskSlaJob(mockEm, mockContainer as never, {
+      ...jobOptions,
+      phase: 'reminder',
+      deadlineAt,
+      fireAt,
+    })
+
+    expect(outcome).toBe('noop')
+    expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  test('a premature breach is rescheduled to the original deadline', async () => {
+    ;(mockEm.findOne as jest.Mock).mockResolvedValue(makeTask() as never)
+    ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(0 as never)
+    const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    await expect(runTaskSlaJob(mockEm, mockContainer as never, { ...jobOptions, deadlineAt })).resolves.toBe('noop')
+    expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ deadlineAt, fireAt: deadlineAt, phase: 'breach' }))
+    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  test('a premature reminder is rescheduled to its fireAt timestamp without claiming', async () => {
+    ;(mockEm.findOne as jest.Mock).mockResolvedValue(makeTask() as never)
+    const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    const fireAt = new Date(Date.now() + 30 * 60 * 1000).toISOString()
+
+    const outcome = await runTaskSlaJob(mockEm, mockContainer as never, {
+      ...jobOptions,
+      phase: 'reminder',
+      deadlineAt,
+      fireAt,
+    })
+
+    expect(outcome).toBe('noop')
+    expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ deadlineAt, fireAt, phase: 'reminder' }))
+    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 
   test('a reminder that arrives after the deadline is a no-op', async () => {
@@ -403,7 +504,7 @@ describe('breach routing (spec §6.1 §4)', () => {
     stepInstanceId,
     workflowInstanceId: instanceId,
     phase: 'breach' as const,
-    deadlineAt: '2026-07-28T14:00:00.000Z',
+    deadlineAt: new Date(Date.now() - 1_000).toISOString(),
     tenantId,
     organizationId,
   }
@@ -463,10 +564,10 @@ describe('breach routing (spec §6.1 §4)', () => {
       findOne: jest.fn((entity: unknown) => {
         if (entity === UserTask) return Promise.resolve(task)
         if (entity === StepInstance) {
-          return Promise.resolve({ id: stepInstanceId, stepId, status: 'ACTIVE' })
+          return Promise.resolve({ id: stepInstanceId, stepId, status: 'ACTIVE', stepType: 'USER_TASK' })
         }
         if (entity === WorkflowInstance) {
-          return Promise.resolve({ id: instanceId, workflowId: 'order-approval', context: {} })
+          return Promise.resolve({ id: instanceId, workflowId: 'order-approval', context: {}, status: 'PAUSED', currentStepId: stepId, tenantId, organizationId })
         }
         return Promise.resolve(null)
       }),
@@ -499,7 +600,10 @@ describe('breach routing (spec §6.1 §4)', () => {
 
     expect(outcome).toBe('breached')
     expect(task.status).toBe('ESCALATED')
-    expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
+    expect(mockEm.nativeUpdate).toHaveBeenCalledWith(WorkflowInstance, expect.objectContaining({
+      id: instanceId, status: 'PAUSED', currentStepId: stepId, tenantId, organizationId,
+    }), expect.objectContaining({ status: 'RUNNING' }))
     expect(mockEm.nativeUpdate).toHaveBeenCalledWith(UserTask, expect.objectContaining({
       id: taskId,
       tenantId,
@@ -595,7 +699,7 @@ describe('breach routing (spec §6.1 §4)', () => {
     expect(mockEmit).toHaveBeenCalledWith(
       'workflows.task.assigned',
       expect.objectContaining({ taskId }),
-      { persistent: true }
+      { persistent: true, tenantId, organizationId }
     )
   })
 
@@ -660,7 +764,7 @@ describe('breach routing (spec §6.1 §4)', () => {
     expect(mockEmit).toHaveBeenCalledWith(
       'workflows.task.deadline_breached',
       expect.objectContaining({ taskId }),
-      { persistent: true }
+      { persistent: true, tenantId, organizationId }
     )
   })
 })
@@ -705,7 +809,7 @@ describe('breach handling on a closed run', () => {
     stepInstanceId,
     workflowInstanceId: instanceId,
     phase: 'breach' as const,
-    deadlineAt: '2026-07-28T14:00:00.000Z',
+    deadlineAt: new Date(Date.now() - 1_000).toISOString(),
     tenantId,
     organizationId,
   }
@@ -800,7 +904,7 @@ describe('breach handling on a closed run', () => {
       findOne: jest.fn((entity: unknown) => {
         if (entity === UserTask) return Promise.resolve(task)
         if (entity === StepInstance) {
-          return Promise.resolve({ id: stepInstanceId, stepId, status: 'ACTIVE' })
+          return Promise.resolve({ id: stepInstanceId, stepId, status: 'ACTIVE', stepType: 'USER_TASK' })
         }
         if (entity === WorkflowInstance) return Promise.resolve(instance)
         return Promise.resolve(null)
@@ -840,7 +944,7 @@ describe('breach handling on a closed run', () => {
       expect(mockEmit).toHaveBeenCalledWith(
         'workflows.task.deadline_breached',
         expect.objectContaining({ taskId }),
-        { persistent: true }
+        { persistent: true, tenantId, organizationId }
       )
     }
   )
@@ -890,7 +994,7 @@ describe('breach handling on a closed run', () => {
     expect(mockEmit).toHaveBeenCalledWith(
       'workflows.task.assigned',
       expect.objectContaining({ taskId }),
-      { persistent: true }
+      { persistent: true, tenantId, organizationId }
     )
   })
 
@@ -904,6 +1008,7 @@ describe('breach handling on a closed run', () => {
   })
 
   test('a reminder still fires on a FAILED run', async () => {
+    ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(1 as never)
     const outcome = await runTaskSlaJob(mockEm, mockContainer as never, {
       ...jobOptions,
       phase: 'reminder',
@@ -918,7 +1023,7 @@ describe('breach handling on a closed run', () => {
     expect(mockEmit).toHaveBeenCalledWith(
       'workflows.task.reminder_due',
       expect.objectContaining({ taskId }),
-      { persistent: true }
+      { persistent: true, tenantId, organizationId }
     )
   })
 

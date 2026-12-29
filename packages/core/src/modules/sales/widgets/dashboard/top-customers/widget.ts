@@ -7,6 +7,15 @@ export const dashboardWidgetKey = 'dashboards:top-customers:widget'
 const widget: DashboardWidgetModule<TopCustomersSettings> = {
   metadata: {
     id: 'dashboards.analytics.topCustomers',
+    visualization: 'table',
+    intent: {
+      answers: ['Which customers bring the most revenue?', 'How concentrated is revenue among customers?'],
+      whenToUse: 'Key-account, B2B and retention goals.',
+      whenNotToUse: 'Anonymous retail where single customers do not matter.',
+      pairsWith: ['dashboards.analytics.topProducts'],
+      maxPerView: 1,
+      placement: 'bottom',
+    },
     title: 'Top Customers',
     description: 'Top customers by revenue',
     features: ['analytics.view', 'sales.orders.view', 'customers.people.view'],
@@ -17,10 +26,11 @@ const widget: DashboardWidgetModule<TopCustomersSettings> = {
     category: 'analytics',
     icon: 'users',
     supportsRefresh: true,
+    respectsDashboardDateRange: true,
   },
   Widget: TopCustomersWidget,
   hydrateSettings,
-  dehydrateSettings: (s) => ({ dateRange: s.dateRange, limit: s.limit }),
+  dehydrateSettings: (s) => ({ dateRangeMode: s.dateRangeMode, dateRange: s.dateRange, limit: s.limit }),
 }
 
 export default widget

@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/shared",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
-    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/lib/(db/__tests__/advisoryLock|db/__tests__/moneyColumns|data/__tests__/engine.custom-entity-storage-upsert|crud/__tests__/deleted-list-scope|encryption/__tests__/tenantDataEncryptionService.transaction)\\.integration\\.test\\.ts$'",
+    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/lib/(db/__tests__/advisoryLock|db/__tests__/moneyColumns|data/__tests__/engine.custom-entity-storage-upsert|crud/__tests__/deleted-list-scope|crud/__tests__/enricher-presence-subscriber|crud/__tests__/enricher-presence-cross-process|encryption/__tests__/tenantDataEncryptionService.transaction)\\.integration\\.test\\.ts$'",
     "typecheck": "tsc --noEmit"
   },
   "exports": {
@@ -23,15 +23,50 @@
       "types": "./dist/lib/backups/storage-driver.d.ts",
       "default": "./dist/lib/backups/storage-driver.js"
     },
+    "./lib/storage/storage-driver": {
+      "@open-mercato/source": "./src/lib/storage/storage-driver.ts",
+      "types": "./dist/lib/storage/storage-driver.d.ts",
+      "default": "./dist/lib/storage/storage-driver.js"
+    },
+    "./lib/storage/storage-host": {
+      "@open-mercato/source": "./src/lib/storage/storage-host.ts",
+      "types": "./dist/lib/storage/storage-host.d.ts",
+      "default": "./dist/lib/storage/storage-host.js"
+    },
+    "./lib/storage/storage-service": {
+      "@open-mercato/source": "./src/lib/storage/storage-service.ts",
+      "types": "./dist/lib/storage/storage-service.d.ts",
+      "default": "./dist/lib/storage/storage-service.js"
+    },
+    "./lib/storage/testing": {
+      "@open-mercato/source": "./src/lib/storage/testing/index.ts",
+      "types": "./dist/lib/storage/testing/index.d.ts",
+      "default": "./dist/lib/storage/testing/index.js"
+    },
+    "./lib/search/fulltext-provider": {
+      "@open-mercato/source": "./src/lib/search/fulltext-provider.ts",
+      "types": "./dist/lib/search/fulltext-provider.d.ts",
+      "default": "./dist/lib/search/fulltext-provider.js"
+    },
     "./lib/openapi": {
       "@open-mercato/source": "./src/lib/openapi/index.ts",
       "types": "./dist/lib/openapi/index.d.ts",
       "default": "./dist/lib/openapi/index.js"
     },
+    "./lib/date-locale": {
+      "@open-mercato/source": "./src/lib/date-locale/index.ts",
+      "types": "./dist/lib/date-locale/index.d.ts",
+      "default": "./dist/lib/date-locale/index.js"
+    },
     "./lib/commands": {
       "@open-mercato/source": "./src/lib/commands/index.ts",
       "types": "./dist/lib/commands/index.d.ts",
       "default": "./dist/lib/commands/index.js"
+    },
+    "./lib/access": {
+      "@open-mercato/source": "./src/lib/access/index.ts",
+      "types": "./dist/lib/access/index.d.ts",
+      "default": "./dist/lib/access/index.js"
     },
     "./lib/money": {
       "@open-mercato/source": "./src/lib/money/index.ts",
@@ -57,6 +92,11 @@
       "types": "./dist/lib/profiler/index.d.ts",
       "default": "./dist/lib/profiler/index.js"
     },
+    "./lib/perfSeed": {
+      "@open-mercato/source": "./src/lib/perfSeed/index.ts",
+      "types": "./dist/lib/perfSeed/index.d.ts",
+      "default": "./dist/lib/perfSeed/index.js"
+    },
     "./lib/testing": {
       "@open-mercato/source": "./src/lib/testing/index.ts",
       "types": "./dist/lib/testing/index.d.ts",
@@ -67,10 +107,20 @@
       "types": "./dist/lib/bootstrap/index.d.ts",
       "default": "./dist/lib/bootstrap/index.js"
     },
+    "./lib/encryption/kmsReadiness": {
+      "@open-mercato/source": "./src/lib/encryption/kmsReadiness.ts",
+      "types": "./dist/lib/encryption/kmsReadiness.d.ts",
+      "default": "./dist/lib/encryption/kmsReadiness.js"
+    },
     "./lib/bootstrap/dynamicLoader": {
       "@open-mercato/source": "./src/lib/bootstrap/dynamicLoader.ts",
       "types": "./dist/lib/bootstrap/dynamicLoader.d.ts",
       "default": "./dist/lib/bootstrap/dynamicLoader.js"
+    },
+    "./lib/auth/cookies": {
+      "@open-mercato/source": "./src/lib/auth/cookies.ts",
+      "types": "./dist/lib/auth/cookies.d.ts",
+      "default": "./dist/lib/auth/cookies.js"
     },
     "./lib/auth/principal-service": {
       "@open-mercato/source": "./src/lib/auth/principal-service.ts",
@@ -92,6 +142,16 @@
       "types": "./dist/lib/auth/readScopeUnsafe.d.ts",
       "default": "./dist/lib/auth/readScopeUnsafe.js"
     },
+    "./lib/auth/userDeletedEvent": {
+      "@open-mercato/source": "./src/lib/auth/userDeletedEvent.ts",
+      "types": "./dist/lib/auth/userDeletedEvent.d.ts",
+      "default": "./dist/lib/auth/userDeletedEvent.js"
+    },
+    "./lib/scope/cookies": {
+      "@open-mercato/source": "./src/lib/scope/cookies.ts",
+      "types": "./dist/lib/scope/cookies.d.ts",
+      "default": "./dist/lib/scope/cookies.js"
+    },
     "./lib/testing/readScope": {
       "@open-mercato/source": "./src/lib/testing/readScope.ts",
       "types": "./dist/lib/testing/readScope.d.ts",
@@ -101,6 +161,11 @@
       "@open-mercato/source": "./src/lib/webhooks/index.ts",
       "types": "./dist/lib/webhooks/index.d.ts",
       "default": "./dist/lib/webhooks/index.js"
+    },
+    "./lib/url/meetingEntryPoint": {
+      "@open-mercato/source": "./src/lib/url/meetingEntryPoint.ts",
+      "types": "./dist/lib/url/meetingEntryPoint.d.ts",
+      "default": "./dist/lib/url/meetingEntryPoint.js"
     },
     "./lib/events/patterns": {
       "@open-mercato/source": "./src/lib/events/patterns.ts",
@@ -122,15 +187,55 @@
       "types": "./dist/lib/data/consistency.d.ts",
       "default": "./dist/lib/data/consistency.js"
     },
+    "./lib/crud/conflict-metrics": {
+      "@open-mercato/source": "./src/lib/crud/conflict-metrics.ts",
+      "types": "./dist/lib/crud/conflict-metrics.d.ts",
+      "default": "./dist/lib/crud/conflict-metrics.js"
+    },
     "./lib/host-pinning": {
       "@open-mercato/source": "./src/lib/host-pinning.ts",
       "types": "./dist/lib/host-pinning.d.ts",
       "default": "./dist/lib/host-pinning.js"
     },
+    "./lib/hostname": {
+      "@open-mercato/source": "./src/lib/hostname.ts",
+      "types": "./dist/lib/hostname.d.ts",
+      "default": "./dist/lib/hostname.js"
+    },
     "./lib/logger": {
       "@open-mercato/source": "./src/lib/logger/index.ts",
       "types": "./dist/lib/logger/index.d.ts",
       "default": "./dist/lib/logger/index.js"
+    },
+    "./lib/ocr/provider": {
+      "@open-mercato/source": "./src/lib/ocr/provider.ts",
+      "types": "./dist/lib/ocr/provider.d.ts",
+      "default": "./dist/lib/ocr/provider.js"
+    },
+    "./lib/ocr/conformance": {
+      "@open-mercato/source": "./src/lib/ocr/conformance.ts",
+      "types": "./dist/lib/ocr/conformance.d.ts",
+      "default": "./dist/lib/ocr/conformance.js"
+    },
+    "./lib/ratelimit/admission": {
+      "@open-mercato/source": "./src/lib/ratelimit/admission.ts",
+      "types": "./dist/lib/ratelimit/admission.d.ts",
+      "default": "./dist/lib/ratelimit/admission.js"
+    },
+    "./lib/ratelimit/telemetryContext": {
+      "@open-mercato/source": "./src/lib/ratelimit/telemetryContext.ts",
+      "types": "./dist/lib/ratelimit/telemetryContext.d.ts",
+      "default": "./dist/lib/ratelimit/telemetryContext.js"
+    },
+    "./lib/ratelimit/provider": {
+      "@open-mercato/source": "./src/lib/ratelimit/provider.ts",
+      "types": "./dist/lib/ratelimit/provider.d.ts",
+      "default": "./dist/lib/ratelimit/provider.js"
+    },
+    "./lib/ratelimit/conformance": {
+      "@open-mercato/source": "./src/lib/ratelimit/conformance.ts",
+      "types": "./dist/lib/ratelimit/conformance.d.ts",
+      "default": "./dist/lib/ratelimit/conformance.js"
     },
     "./lib/search/dictionary": {
       "@open-mercato/source": "./src/lib/search/dictionary.ts",
@@ -222,12 +327,15 @@
     "@node-rs/argon2": "^2.2.2",
     "@open-mercato/cache": "workspace:*",
     "@open-mercato/kms-driver-vault": "workspace:*",
+    "@open-mercato/rate-limit-provider-memory": "workspace:*",
+    "@open-mercato/rate-limit-provider-redis": "workspace:*",
     "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@types/big.js": "^7.0.0",
     "@types/html-to-text": "^9.0.4",
     "@types/sanitize-html": "^2.16.1",
     "bcryptjs": "^3.0.3",
     "big.js": "^7.0.1",
+    "clsx": "^2.1.1",
     "dotenv": "^17.4.2",
     "gpt-tokenizer": "^3.4.0",
     "html-to-text": "^10.0.0",
@@ -236,6 +344,7 @@
     "re2js": "2.8.7",
     "reflect-metadata": "^0.2.2",
     "sanitize-html": "2.18.1",
+    "tailwind-merge": "^3.6.0",
     "undici": "^8.12.2",
     "zod": "^4.6.6"
   },

@@ -191,6 +191,17 @@ export const staffTeamMemberTagAssignmentSchema = z.object({
 
 const staffLeaveRequestStatusSchema = z.enum(['pending', 'approved', 'rejected'])
 
+export const STAFF_LEAVE_REQUEST_MAX_DAYS = 366
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+const utcDayStart = (value: Date) => Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate())
+
+export function exceedsStaffLeaveRequestMaxDays(startDate: Date, endDate: Date): boolean {
+  const spanDays = Math.round((utcDayStart(endDate) - utcDayStart(startDate)) / DAY_MS) + 1
+  return spanDays > STAFF_LEAVE_REQUEST_MAX_DAYS
+}
+
 const validateStaffLeaveRequestDateRange = (
   value: { startDate?: Date; endDate?: Date },
   ctx: z.RefinementCtx,
@@ -201,6 +212,18 @@ const validateStaffLeaveRequestDateRange = (
       code: z.ZodIssueCode.custom,
       message: 'End date must be after start date.',
       path: ['endDate'],
+    })
+    return
+  }
+  if (exceedsStaffLeaveRequestMaxDays(value.startDate, value.endDate)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Leave request cannot span more than 366 days.',
+      path: ['endDate'],
+      params: {
+        i18nKey: 'staff.leaveRequests.errors.dateRangeTooLong',
+        i18nFallback: 'Leave request cannot span more than 366 days.',
+      },
     })
   }
 }

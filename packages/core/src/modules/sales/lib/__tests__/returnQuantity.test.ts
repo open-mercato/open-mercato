@@ -84,4 +84,22 @@ describe('sumShippedQuantityByLine (issue #3034 UI parity)', () => {
     ])
     expect(result.size).toBe(0)
   })
+
+  it('excludes canceled, cancelled, pending, and packed shipments while counting dispatched, returned, unset, and custom statuses (issue #3530)', () => {
+    const result = sumShippedQuantityByLine([
+      { status: 'canceled', items: [{ orderLineId: 'line-a', quantity: 10 }] },
+      { status: 'cancelled', items: [{ orderLineId: 'line-a', quantity: 5 }] },
+      { status: ' CANCELED ', items: [{ orderLineId: 'line-a', quantity: 2 }] },
+      { status: 'pending', items: [{ orderLineId: 'line-a', quantity: 4 }] },
+      { status: 'packed', items: [{ orderLineId: 'line-a', quantity: 3 }] },
+      { status: 'shipped', items: [{ orderLineId: 'line-a', quantity: 2 }] },
+      { status: 'in_transit', items: [{ orderLineId: 'line-a', quantity: 1 }] },
+      { status: 'delivered', items: [{ orderLineId: 'line-a', quantity: 2 }] },
+      { status: 'returned', items: [{ orderLineId: 'line-a', quantity: 1 }] },
+      { status: null, items: [{ orderLineId: 'line-b', quantity: 3 }] },
+      { status: 'custom_dispatch', items: [{ orderLineId: 'line-b', quantity: 1 }] },
+    ])
+    expect(result.get('line-a')).toBe(6)
+    expect(result.get('line-b')).toBe(4)
+  })
 })

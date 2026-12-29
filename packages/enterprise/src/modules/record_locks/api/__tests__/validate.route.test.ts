@@ -4,7 +4,14 @@ import { resolveRecordLocksApiContext } from '../utils'
 import { POST } from '../validate/route'
 
 jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-store', () => ({ getAllOptimisticLockReaders: jest.fn() }))
-jest.mock('../utils', () => ({ resolveRecordLocksApiContext: jest.fn() }))
+jest.mock('../utils', () => ({
+  ...jest.requireActual('../utils'),
+  resolveRecordLocksApiContext: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key }),
+}))
 
 const tenantId = '20000000-0000-4000-8000-000000000001'
 const organizationId = '30000000-0000-4000-8000-000000000001'
@@ -12,6 +19,7 @@ const userId = '40000000-0000-4000-8000-000000000001'
 const resourceId = '50000000-0000-4000-8000-000000000001'
 const conflictId = '60000000-0000-4000-8000-000000000001'
 const version = '2026-12-02T10:00:00.000Z'
+const canReadTarget = jest.fn()
 const readVersion = jest.fn()
 const canKeepMineOverrideStaleVersion = jest.fn()
 const userHasAllFeatures = jest.fn()
@@ -20,7 +28,8 @@ const em = {}
 const context = {
   auth: { sub: userId, tenantId },
   organizationId,
-  recordLockService: { canKeepMineOverrideStaleVersion, validateMutation },
+  hasReadScope: true,
+  recordLockService: { canReadTarget, canKeepMineOverrideStaleVersion, validateMutation },
   container: {
     resolve(key: string) {
       if (key === 'em') return { fork: () => em }
@@ -51,6 +60,7 @@ beforeEach(() => {
     context as unknown as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>
   ))
   jest.mocked(getAllOptimisticLockReaders).mockReturnValue({ 'sales.order': readVersion })
+  canReadTarget.mockResolvedValue(true)
   readVersion.mockResolvedValue(version)
   canKeepMineOverrideStaleVersion.mockResolvedValue(true)
   userHasAllFeatures.mockResolvedValue(true)
@@ -99,4 +109,103 @@ test.each([
 
   expect(response.headers.get(OPTIMISTIC_LOCK_HEADER_NAME)).toBeNull()
   expect(readVersion).not.toHaveBeenCalled()
+})
+
+const target = {
+  tenantId: '10000000-0000-4000-8000-000000000001',
+  organizationId: '20000000-0000-4000-8000-000000000001',
+  userId: '30000000-0000-4000-8000-000000000001',
+  resourceKind: 'customers.person',
+  resourceId: '40000000-0000-4000-8000-000000000001',
+}
+
+function makeTargetRequest(body: unknown = { resourceKind: target.resourceKind, resourceId: target.resourceId }) {
+  return new Request('http://localhost/api/record_locks/validate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+function mockContext(hasReadScope = true) {
+  const canReadTarget = jest.fn<Promise<boolean>, [typeof target]>()
+  const validateMutation = jest.fn()
+  const fork = jest.fn()
+  jest.mocked(resolveRecordLocksApiContext).mockResolvedValue({
+    auth: { tenantId: target.tenantId, sub: target.userId },
+    organizationId: target.organizationId,
+    hasReadScope,
+    container: { resolve: () => ({ fork }) },
+    recordLockService: { canReadTarget, validateMutation },
+  } as never)
+  return { canReadTarget, validateMutation, fork }
+}
+
+describe('record_locks validate route', () => {
+  beforeEach(() => {
+    jest.resetAllMocks()
+  })
+
+  test('rejects a denied organization scope before consulting the lock service', async () => {
+    const { canReadTarget, validateMutation, fork } = mockContext(false)
+
+    const response = await POST(makeTargetRequest())
+
+    expect(response.status).toBe(403)
+    expect(canReadTarget).not.toHaveBeenCalled()
+    expect(validateMutation).not.toHaveBeenCalled()
+    expect(fork).not.toHaveBeenCalled()
+  })
+
+  test('rejects malformed input before checking target access', async () => {
+    const { canReadTarget, validateMutation } = mockContext()
+
+    const response = await POST(makeTargetRequest({}))
+
+    expect(response.status).toBe(400)
+    expect(canReadTarget).not.toHaveBeenCalled()
+    expect(validateMutation).not.toHaveBeenCalled()
+  })
+
+  test('returns a generic 404 for an unreadable target without opening conflict history', async () => {
+    const { canReadTarget, validateMutation, fork } = mockContext()
+    canReadTarget.mockResolvedValue(false)
+
+    const response = await POST(makeTargetRequest())
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({
+      code: 'record_not_found',
+      error: 'record_locks.errors.not_found',
+    })
+    expect(canReadTarget).toHaveBeenCalledWith(target)
+    expect(validateMutation).not.toHaveBeenCalled()
+    expect(fork).not.toHaveBeenCalled()
+  })
+
+  test('preserves the validation result for an authorized reader', async () => {
+    const { canReadTarget, validateMutation } = mockContext()
+    canReadTarget.mockResolvedValue(true)
+    const result = {
+      ok: true,
+      enabled: true,
+      resourceEnabled: true,
+      strategy: 'optimistic',
+      shouldReleaseOnSuccess: false,
+      lock: null,
+      latestActionLogId: null,
+    }
+    validateMutation.mockResolvedValue(result)
+
+    const response = await POST(makeTargetRequest())
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(result)
+    expect(validateMutation).toHaveBeenCalledWith({
+      ...target,
+      method: 'PUT',
+      headers: expect.objectContaining({ resourceKind: target.resourceKind, resourceId: target.resourceId }),
+      mutationPayload: null,
+    })
+  })
 })

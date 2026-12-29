@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ATTACHMENT_TRANSFER_MAX_IDS } from '../lib/transferLimits'
 
 export const attachmentsTag = 'Attachments'
 
@@ -78,13 +79,14 @@ export const partitionSchema = z.object({
   isPublic: z.boolean(),
   requiresOcr: z.boolean(),
   ocrModel: z.string().nullable(),
-  storageDriver: z.string().optional().describe('Storage driver: local (default) or s3'),
-  configJson: z.record(z.string(), z.unknown()).nullable().optional().describe('Driver-specific configuration'),
+  storageDriver: z.string().optional().describe('Registered storage driver key (e.g. local, s3, cloudflare-r2, gcs, azure-blob)'),
+  configJson: z.record(z.string(), z.unknown()).nullable().optional().describe('Driver-specific non-secret configuration'),
   extractDocumentStructure: z.boolean().describe('Whether uploads are parsed into a document outline and sections'),
   indexDocumentSections: z.boolean().describe('Whether extracted document sections are indexed in search'),
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
   envKey: z.string(),
+  hasAttachments: z.boolean().optional().describe('Whether this partition currently holds attachments in the caller scope'),
 })
 
 export const partitionListResponseSchema = z.object({
@@ -99,7 +101,11 @@ export const partitionResponseSchema = z.object({
 
 export const transferAttachmentsRequestSchema = z.object({
   entityId: z.string().min(1).describe('Entity type identifier'),
-  attachmentIds: z.array(z.string().uuid()).min(1).describe('Array of attachment IDs to transfer'),
+  attachmentIds: z
+    .array(z.string().uuid())
+    .min(1)
+    .max(ATTACHMENT_TRANSFER_MAX_IDS)
+    .describe(`Array of attachment IDs to transfer (max ${ATTACHMENT_TRANSFER_MAX_IDS})`),
   fromRecordId: z.string().min(1).optional().describe('Optional source record ID'),
   toRecordId: z.string().min(1).describe('Target record ID'),
 })

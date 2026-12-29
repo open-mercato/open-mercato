@@ -8,6 +8,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { FormRunner } from './FormRunner'
 import {
   createAnonymousRuntimeClient,
+  resolveRunnerLocale,
   type PublicFormContext,
   type PublicStartResponse,
   type RuntimeClient,
@@ -40,6 +41,11 @@ export type EmbeddedFormProps = {
   onReturnHome?: () => void
   /** Optional wrapper class applied to the mounted runner. */
   className?: string
+  /**
+   * Called once the anonymous form context resolves (open links and personal
+   * invitations), so the hosting page can react to it, e.g. set its title.
+   */
+  onContextResolved?: (context: PublicFormContext) => void
 }
 
 type BootstrapState =
@@ -52,6 +58,7 @@ type BootstrapState =
       context: PublicFormContext
       client: RuntimeClient
       subjectId: string
+      initialLocale: string | null
     }
 
 function anonymousContextUrl(source: EmbeddedFormSource): string {
@@ -64,10 +71,12 @@ function anonymousContextUrl(source: EmbeddedFormSource): string {
   return ''
 }
 
-export function EmbeddedForm({ source, onReturnHome, className }: EmbeddedFormProps) {
+export function EmbeddedForm({ source, onReturnHome, className, onContextResolved }: EmbeddedFormProps) {
   const t = useT()
   const isAnonymous = source.kind !== 'portal'
   const [state, setState] = React.useState<BootstrapState>({ phase: 'loading' })
+  const onContextResolvedRef = React.useRef(onContextResolved)
+  onContextResolvedRef.current = onContextResolved
 
   const bootstrapKey =
     source.kind === 'distribution'
@@ -95,15 +104,21 @@ export function EmbeddedForm({ source, onReturnHome, className }: EmbeddedFormPr
         return
       }
       const context = contextResp.result
+      onContextResolvedRef.current?.(context)
       if (context.requires_customer_auth) {
         setState({ phase: 'auth_required' })
         return
       }
 
+      const initialLocale =
+        source.kind === 'invitation'
+          ? resolveRunnerLocale(context.invitation?.locale, context.form.supportedLocales)
+          : null
+      const startLocale = initialLocale ?? context.default_locale
       const startBody =
         source.kind === 'distribution'
-          ? { slug: source.slug, locale: context.default_locale }
-          : { token: (source as { token: string }).token, locale: context.default_locale }
+          ? { slug: source.slug, locale: startLocale }
+          : { token: (source as { token: string }).token, locale: startLocale }
       const startResp = await apiCall<PublicStartResponse>('/api/forms/public/start', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -147,6 +162,7 @@ export function EmbeddedForm({ source, onReturnHome, className }: EmbeddedFormPr
         context,
         client,
         subjectId: context.invitation?.id ?? started.submission.subjectId ?? '',
+        initialLocale,
       })
     }
 
@@ -233,6 +249,7 @@ export function EmbeddedForm({ source, onReturnHome, className }: EmbeddedFormPr
         completionTitle={state.context.completion?.title}
         completionMessage={state.context.completion?.message}
         redirectUrl={state.context.redirect_url}
+        initialLocale={state.initialLocale}
       />
     </div>
   )

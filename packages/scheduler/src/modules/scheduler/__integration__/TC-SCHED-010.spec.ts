@@ -162,6 +162,7 @@ test.describe('TC-SCHED-010: undo/redo respect the tenant active-schedule cap', 
       ;({ id: jobId } = await createFixture(request, token))
       await settleAuditClock()
 
+      const capMessage = await fillToCap(request, token, fillers)
       await login(page, 'admin')
       await page.goto(`/backend/config/scheduled-jobs/${jobId}/edit`, { waitUntil: 'domcontentloaded' })
       const enabledSwitch = page.locator('#enabled-switch').first()
@@ -177,7 +178,8 @@ test.describe('TC-SCHED-010: undo/redo respect the tenant active-schedule cap', 
       await expect(page).toHaveURL(/\/backend\/config\/scheduled-jobs$/)
       expect((await getScheduleJobById(request, token, jobId))?.isEnabled, 'schedule disabled from the UI').toBe(false)
 
-      const capMessage = await fillToCap(request, token, fillers)
+      const replacement = await createFixture(request, token)
+      fillers.push(replacement.id)
 
       const undoButton = page.getByRole('button', { name: /^Undo(?: last action)?$/ })
       await expect(undoButton).toBeVisible()

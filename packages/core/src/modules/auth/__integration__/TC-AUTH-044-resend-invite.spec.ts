@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { getTokenContext, readJsonSafe, expectId } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { createUserFixture, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 
 /**
  * TC-AUTH-044 [P1]: Resend the onboarding invitation email (#2464)
@@ -42,16 +43,28 @@ test.describe('TC-AUTH-044: resend user invitation (#2464)', () => {
         'invited user response should include id',
       );
 
-      // Resend succeeds, and remains successful when called again (rate limiting disabled in CI).
-      for (const attempt of [1, 2]) {
-        const resend = await apiRequest(request, 'POST', '/api/auth/users/resend-invite', {
-          token: superadminToken,
-          data: { id: invitedUserId },
-        });
-        expect(resend.status(), `resend attempt ${attempt} should return 200`).toBe(200);
-        const body = await readJsonSafe<{ ok?: boolean }>(resend);
-        expect(body?.ok, `resend attempt ${attempt} should report ok=true`).toBe(true);
+      const readInvites = () => withClient(async (client) => (await client.query<{ id: string; active: boolean }>(
+        'select id, used_at is null and expires_at > now() as active from password_resets where user_id = $1',
+        [invitedUserId],
+      )).rows);
+      const originalInvites = await readInvites();
+      expect(originalInvites).toHaveLength(1);
+      expect(originalInvites[0].active).toBe(true);
+
+      const resend = () => apiRequest(request, 'POST', '/api/auth/users/resend-invite', {
+        token: superadminToken,
+        data: { id: invitedUserId },
+        retryTransport: false,
+      });
+      for (const response of await Promise.all([resend(), resend()])) {
+        expect(response.status(), 'concurrent resend should return 200').toBe(200);
+        const body = await readJsonSafe<{ ok?: boolean }>(response);
+        expect(body?.ok).toBe(true);
       }
+      const invites = await readInvites();
+      expect(invites).toHaveLength(3);
+      expect(invites.filter((invite) => invite.active)).toHaveLength(1);
+      expect(invites).toContainEqual({ id: originalInvites[0].id, active: false });
 
       // A user who already has a password is not invite-eligible → 409.
       passwordUserId = await createUserFixture(request, superadminToken, {

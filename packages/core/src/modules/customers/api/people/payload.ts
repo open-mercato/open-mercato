@@ -11,6 +11,8 @@ const SUPPORTED_PERSON_PROFILE_KEYS = new Set([
   'timezone',
   'linkedInUrl',
   'twitterUrl',
+  'doNotContact',
+  'doNotEmail',
   'companyEntityId',
 ])
 

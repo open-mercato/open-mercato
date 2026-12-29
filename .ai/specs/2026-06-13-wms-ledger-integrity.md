@@ -110,8 +110,19 @@ New query parameter:
 | WMS-LI-INT-04 | Concurrent reserve on hot SKU (extends TC-WMS-021 pattern) | `TC-WMS-027` — concurrent reserve |
 | WMS-LI-INT-05 | Multi-line order partial auto-reserve emits shortfall | `TC-WMS-027` — shortfall notification |
 | WMS-LI-INT-06 | Movements filtered by locationId server-side | `TC-WMS-027` — locationId filter |
+| WMS-LI-INT-07 | Catalog deletion and stock writes serialize on the same variant row in PostgreSQL | `wmsReservationService.integration.test.ts` — catalog stock lock in both transaction orders |
 
 ## Migration & Backward Compatibility
+
+### Stock write compatibility (#14380, 2026-12-27)
+
+The public quantity schemas retain finite numeric coercion and their existing sign constraints. The six stock command schemas (`inventoryReceiveSchema`, `inventoryReservationCreateSchema`, `inventoryReservationReleaseSchema`, `inventoryAdjustSchema`, `inventoryMoveSchema`, `inventoryCycleCountSchema`) are deprecated for writes with earliest-removal=0.14.0. The API and commands share the corresponding `WriteSchema` validators. Existing configuration and movement parsers retain their precision. Values outside `numeric(16,4)` never fit in the stock columns and receive a validation error before the write.
+
+For legacy decimal writes, round once at scale four using decimal half-up before reservation checks, identity construction and ledger or balance arithmetic. Reject implicit zero counts and nonzero inputs that round to zero. A transfer of 0.00005 debits and credits the same 0.0001. Exact validators remain available to clients that reject rounding.
+
+Legacy same-bin moves lock the original bucket, check available stock and record the idempotent movement with equal endpoints. Reconciliation nets these endpoints to zero. No balance is changed or reported as updated. New callers can request distinct endpoints with `requireDistinctLocations`, including for case variants of one UUID. See the [upgrade note](../../upgrade-notes/unreleased/2026-12-27-wms-stock-write-compatibility.md).
+
+### Original ledger rollout
 
 - Additive columns and indexes only.
 - New events and notification types are additive.
@@ -131,3 +142,7 @@ New query parameter:
 ### 2026-08-20
 - Reservation release and allocate commands reject non-active reservations with `409 invalid_reservation_state` before changing balances; cancelled-order release automation treats the error as an idempotent per-reservation skip.
 - The release API documents its `409` responses, and the release dialog explains when a reservation was already released or fulfilled.
+
+### 2026-12-16
+- Catalog product and variant deletion recheck WMS balances and active reservations after locking the affected variants. Stock writes and new reservations hold a shared lock on the same scoped variant row until their transaction commits.
+- New stock receipts and positive adjustments require a live catalog variant. Existing movement replays, reductions, and relocation of legacy stock still work after variant deletion.

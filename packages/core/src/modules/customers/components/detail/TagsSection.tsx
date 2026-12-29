@@ -7,16 +7,21 @@ import {
   type TagsSectionLabels,
   type TagOption,
 } from '@open-mercato/ui/backend/detail'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { slugifyTagLabel } from '@open-mercato/shared/lib/utils'
 
-type TagsSectionProps = {
+export type TagsSectionProps = {
   entityId: string
   tags: TagOption[]
   onChange?: (next: TagOption[]) => void
   isSubmitting?: boolean
+  canEdit?: boolean
+  readOnly?: boolean
   title?: string
   controllerRef?: React.MutableRefObject<TagsSectionController | null>
 }
@@ -26,10 +31,19 @@ export function TagsSection({
   tags,
   onChange,
   isSubmitting = false,
+  canEdit = true,
+  readOnly: readOnlyProp = false,
   title,
   controllerRef,
 }: TagsSectionProps) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const t = useT()
+  const { payload: chrome, isReady } = useBackendChrome()
+  const canManageTags =
+    isReady &&
+    hasFeature(chrome?.grantedFeatures, 'customers.activities.view') &&
+    hasFeature(chrome?.grantedFeatures, 'customers.activities.manage')
+  const effectiveCanEdit = Boolean(entityId) && !readOnly && canEdit && canManageTags
 
   const fetchTags = React.useCallback(
     async (query?: string): Promise<TagOption[]> => {
@@ -163,7 +177,7 @@ export function TagsSection({
       tags={tags}
       onChange={onChange}
       isSubmitting={isSubmitting}
-      canEdit={!!entityId}
+      canEdit={effectiveCanEdit}
       autoSave
       controllerRef={controllerRef}
       loadOptions={fetchTags}

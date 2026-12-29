@@ -4,6 +4,7 @@ import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionarie
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { PlannerAvailabilityRule, PlannerAvailabilityRuleSet } from '../data/entities'
 import {
+  DEFAULT_UNAVAILABILITY_REASONS,
   UNAVAILABILITY_REASON_DICTIONARIES,
   type UnavailabilityReasonSubjectType,
 } from './unavailabilityReasons'
@@ -32,23 +33,6 @@ const AVAILABILITY_RULESET_SEEDS = [
     hours: WEEKEND_WORKING_HOURS,
   },
 ] as const
-
-const UNAVAILABILITY_REASON_DEFAULTS: Record<UnavailabilityReasonSubjectType, Array<{ value: string; label: string }>> = {
-  member: [
-    { value: 'Sick off', label: 'Sick off' },
-    { value: 'Holidays', label: 'Holidays' },
-    { value: 'Work from home', label: 'Work from home' },
-    { value: 'Unspecified', label: 'Unspecified' },
-  ],
-  resource: [
-    { value: 'In use', label: 'In use' },
-    { value: 'Maintenance', label: 'Maintenance' },
-    { value: 'Failure', label: 'Failure' },
-  ],
-  ruleset: [
-    { value: 'Unspecified', label: 'Unspecified' },
-  ],
-}
 
 function formatDuration(minutes: number): string {
   const clamped = Math.max(1, minutes)
@@ -190,9 +174,13 @@ export async function seedPlannerUnavailabilityReasons(
       organizationId: scope.organizationId,
     })
     const existingMap = new Map(existingEntries.map((entry) => [entry.normalizedValue, entry]))
-    for (const reason of UNAVAILABILITY_REASON_DEFAULTS[subjectType]) {
+    for (const reason of DEFAULT_UNAVAILABILITY_REASONS[subjectType]) {
       const normalized = normalizeDictionaryValue(reason.value)
-      if (!normalized || existingMap.has(normalized)) continue
+      const legacyExists = (reason.legacyValues ?? []).some((legacyValue) => {
+        const normalizedLegacy = normalizeDictionaryValue(legacyValue)
+        return Boolean(normalizedLegacy && existingMap.has(normalizedLegacy))
+      })
+      if (!normalized || existingMap.has(normalized) || legacyExists) continue
       const entry = em.create(DictionaryEntry, {
         dictionary,
         tenantId: scope.tenantId,
@@ -206,6 +194,7 @@ export async function seedPlannerUnavailabilityReasons(
         updatedAt: now,
       })
       em.persist(entry)
+      existingMap.set(normalized, entry)
     }
     await em.flush()
   }

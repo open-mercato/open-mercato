@@ -282,4 +282,49 @@ describe('entities backfill-system-encryption CLI', () => {
     expect(execute).not.toHaveBeenCalled()
     expect(errorSpy.mock.calls.flat().join('\n')).toContain('No system-scoped encryption map declared for entity "onboarding:unknown"')
   })
+
+  it('refuses to overwrite rotated ciphertext with plaintext if the current system DEK is unavailable', async () => {
+    const { encryptWithAesGcm } = require('@open-mercato/shared/lib/encryption/aes')
+    const { createDerivedKeyKmsService } = require('@open-mercato/shared/lib/encryption/kms')
+    const oldRoot = 'fixture-old-root-secret-0123456789abcdef'
+    const oldDek = await createDerivedKeyKmsService(oldRoot).getTenantDek('system:onboarding:onboarding_request')
+    const oldEmail = encryptWithAesGcm('ada@example.com', oldDek.key).value
+    const savedOldKey = process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
+    process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = oldRoot
+    getDek.mockResolvedValue(null)
+    encryptEntityPayload.mockImplementation(async (_entityId: string, payload: Record<string, unknown>) => payload)
+    queueSelects([{ id: 'row-1', email: oldEmail, email_hash: null, first_name: null }])
+
+    try {
+      await expect(loadCommand().run([])).rejects.toThrow('refusing to overwrite ciphertext with plaintext')
+      expect(execute.mock.calls.filter(([sql]) => String(sql).startsWith('update'))).toHaveLength(0)
+    } finally {
+      if (savedOldKey === undefined) delete process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
+      else process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = savedOldKey
+    }
+  })
+
+  it('provisions no system DEK on --dry-run with TENANT_DATA_ENCRYPTION_OLD_KEY when none exists yet', async () => {
+    const { encryptWithAesGcm } = require('@open-mercato/shared/lib/encryption/aes')
+    const { createDerivedKeyKmsService } = require('@open-mercato/shared/lib/encryption/kms')
+    const oldRoot = 'fixture-old-root-secret-0123456789abcdef'
+    const oldDek = await createDerivedKeyKmsService(oldRoot).getTenantDek('system:onboarding:onboarding_request')
+    const oldEmail = encryptWithAesGcm('ada@example.com', oldDek.key).value
+    const savedOldKey = process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
+    process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = oldRoot
+    getDek.mockResolvedValue(null)
+    queueSelects([{ id: 'row-1', email: oldEmail, email_hash: null, first_name: null }])
+
+    try {
+      await loadCommand().run(['--dry-run'])
+
+      expect(getDek).toHaveBeenCalledWith('system:onboarding:onboarding_request')
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+      expect(execute.mock.calls.filter(([sql]) => String(sql).startsWith('update'))).toHaveLength(0)
+      expect(logSpy.mock.calls.flat().join('\n')).toContain('[dry-run] onboarding:onboarding_request: scanned 1, encrypted 1')
+    } finally {
+      if (savedOldKey === undefined) delete process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
+      else process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = savedOldKey
+    }
+  })
 })

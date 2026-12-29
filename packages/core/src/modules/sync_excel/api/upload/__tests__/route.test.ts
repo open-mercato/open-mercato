@@ -1,16 +1,20 @@
 /** @jest-environment node */
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CreateScopedAttachmentInput } from '@open-mercato/core/modules/attachments'
+import { DefaultAttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
+import type { StorageDriverFactory } from '@open-mercato/core/modules/attachments/lib/drivers'
 
 const mockGetAuthFromRequest = jest.fn()
 const mockResolveSyncExcelConcreteScope = jest.fn()
-const mockCreateSyncExcelUploadAttachment = jest.fn()
+const mockCreateScoped = jest.fn()
 const mockEntityManager = {
   create: jest.fn((_entity: unknown, payload: Record<string, unknown>) => payload),
   persist: jest.fn(),
   flush: jest.fn(),
 }
-const mockContainer = {
-  resolve: jest.fn(() => mockEntityManager),
-}
+const reader = new DefaultAttachmentService(mockEntityManager as unknown as EntityManager, {} as StorageDriverFactory)
+const mockAttachmentService = { readUploadForm: reader.readUploadForm.bind(reader), createScoped: mockCreateScoped }
+const mockContainer = { resolve: jest.fn(() => mockAttachmentService) }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn((request: Request) => mockGetAuthFromRequest(request)),
@@ -22,10 +26,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('../../../lib/scope', () => ({
   resolveSyncExcelConcreteScope: jest.fn((params: unknown) => mockResolveSyncExcelConcreteScope(params)),
-}))
-
-jest.mock('../../../lib/upload-storage', () => ({
-  createSyncExcelUploadAttachment: jest.fn((params: unknown) => mockCreateSyncExcelUploadAttachment(params)),
 }))
 
 const mockRunRouteMutationGuards = jest.fn()
@@ -62,7 +62,11 @@ describe('sync_excel upload route limits', () => {
         tenantId: '22222222-2222-4222-8222-222222222222',
       },
     })
-    mockCreateSyncExcelUploadAttachment.mockResolvedValue({ id: 'attachment-1' })
+    mockCreateScoped.mockImplementation(async (input: CreateScopedAttachmentInput) => {
+      await input.persistLink?.(mockEntityManager as unknown as EntityManager, 'attachment-1')
+      await mockEntityManager.flush()
+      return { id: 'attachment-1' }
+    })
     mockEntityManager.flush.mockResolvedValue(undefined)
     mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess: mockRunAfterSuccess })
   })
@@ -128,7 +132,7 @@ describe('sync_excel upload route limits', () => {
 
       expect(response.status).toBe(413)
       await expect(response.json()).resolves.toEqual({ error: 'CSV upload exceeds the maximum upload size.' })
-      expect(mockCreateSyncExcelUploadAttachment).not.toHaveBeenCalled()
+      expect(mockCreateScoped).not.toHaveBeenCalled()
     },
   )
 
@@ -167,7 +171,7 @@ describe('sync_excel upload route limits', () => {
       fileSize: maxUploadBytes,
       entityType: 'customers.person',
     })
-    expect(mockCreateSyncExcelUploadAttachment).toHaveBeenCalled()
+    expect(mockCreateScoped).toHaveBeenCalled()
   })
 
   function buildCsvUploadRequest(): Request {
@@ -189,7 +193,7 @@ describe('sync_excel upload route limits', () => {
 
     expect(response.status).toBe(423)
     await expect(response.json()).resolves.toEqual({ error: 'Record locked' })
-    expect(mockCreateSyncExcelUploadAttachment).not.toHaveBeenCalled()
+    expect(mockCreateScoped).not.toHaveBeenCalled()
     expect(mockEntityManager.persist).not.toHaveBeenCalled()
     expect(mockEntityManager.flush).not.toHaveBeenCalled()
     expect(mockRunAfterSuccess).not.toHaveBeenCalled()
@@ -216,6 +220,21 @@ describe('sync_excel upload route limits', () => {
     })
     const body = await response.json()
     expect(guardParams.input.resourceId).toBe(body.uploadId)
+    expect(mockCreateScoped).toHaveBeenCalledWith(expect.objectContaining({
+      recordId: body.uploadId,
+      entityId: 'sync_excel:upload',
+      partitionCode: 'privateAttachments',
+      requireConfiguredDriver: true,
+      skipTextExtraction: true,
+      organizationId: '33333333-3333-4333-8333-333333333333',
+      tenantId: '22222222-2222-4222-8222-222222222222',
+      buffer: Buffer.from('firstName\nAda\n'),
+    }))
+    expect(mockEntityManager.persist).toHaveBeenCalledWith(expect.objectContaining({
+      id: body.uploadId,
+      attachmentId: 'attachment-1',
+      status: 'uploaded',
+    }))
     expect(mockRunAfterSuccess).toHaveBeenCalledTimes(1)
     expect(mockEntityManager.flush.mock.invocationCallOrder[0]).toBeLessThan(mockRunAfterSuccess.mock.invocationCallOrder[0])
   })

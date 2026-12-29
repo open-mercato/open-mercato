@@ -133,15 +133,19 @@ function toDateOrNull(value: unknown): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
 
+export function isEffectiveDateRangeInverted(effectiveFrom: unknown, effectiveTo: unknown): boolean {
+  const from = toDateOrNull(effectiveFrom)
+  const to = toDateOrNull(effectiveTo)
+  if (from === null || to === null) return false
+  return to.getTime() <= from.getTime()
+}
+
 export function refineEffectiveDateRange(
   data: { effectiveFrom?: unknown; effectiveTo?: unknown },
   ctx: z.RefinementCtx,
   message: string = EFFECTIVE_DATE_RANGE_DEFAULT_MESSAGE,
 ): void {
-  const from = toDateOrNull(data.effectiveFrom)
-  const to = toDateOrNull(data.effectiveTo)
-  if (from === null || to === null) return
-  if (to.getTime() <= from.getTime()) {
+  if (isEffectiveDateRangeInverted(data.effectiveFrom, data.effectiveTo)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message,
@@ -189,6 +193,20 @@ export const createBusinessRuleSchema = z
   .superRefine((data, ctx) => refineEffectiveDateRange(data, ctx))
 
 export type CreateBusinessRuleInput = z.input<typeof createBusinessRuleSchema>
+
+// Public HTTP/OpenAPI request body schema: tenantId, organizationId, and createdBy
+// are injected server-side from the authenticated request scope.
+export const createBusinessRuleRequestSchema = z
+  .object({
+    ...businessRuleBaseFields,
+    conditionExpression: conditionExpressionSchema.optional().nullable(),
+    successActions: actionsArraySchema,
+    failureActions: actionsArraySchema,
+  })
+  .omit({ tenantId: true, organizationId: true, createdBy: true })
+  .superRefine((data, ctx) => refineEffectiveDateRange(data, ctx))
+
+export type CreateBusinessRuleRequestInput = z.input<typeof createBusinessRuleRequestSchema>
 
 export const updateBusinessRuleSchema = z
   .object({
@@ -272,7 +290,7 @@ export type CreateRuleExecutionLogInput = z.infer<typeof createRuleExecutionLogS
 // RuleExecutionLog Query/Filter Schema
 export const ruleExecutionLogFilterSchema = z.object({
   ruleId: uuid.optional(),
-  entityId: uuid.optional(),
+  entityId: z.string().min(1).max(255).optional(),
   entityType: z.string().optional(),
   executionResult: executionResultSchema.optional(),
   tenantId: uuid.optional(),
@@ -296,6 +314,15 @@ export const createRuleSetSchema = z.object({
 })
 
 export type CreateRuleSetInput = z.infer<typeof createRuleSetSchema>
+
+// Public HTTP/OpenAPI request body schema: scope fields are injected server-side.
+export const createRuleSetRequestSchema = createRuleSetSchema.omit({
+  tenantId: true,
+  organizationId: true,
+  createdBy: true,
+})
+
+export type CreateRuleSetRequestInput = z.infer<typeof createRuleSetRequestSchema>
 
 // RuleSet Update Schema
 export const updateRuleSetSchema = createRuleSetSchema
@@ -336,6 +363,12 @@ export const updateRuleSetMemberSchema = z.object({
 })
 
 export type UpdateRuleSetMemberInput = z.infer<typeof updateRuleSetMemberSchema>
+
+export const addMemberRequestSchema = createRuleSetMemberSchema.pick({ ruleId: true, sequence: true, enabled: true })
+export const updateMemberRequestSchema = updateRuleSetMemberSchema.omit({ id: true }).extend({ memberId: uuid })
+export const updateMemberCommandSchema = updateMemberRequestSchema.extend({ ruleSetId: uuid })
+export const removeMemberCommandSchema = z.object({ ruleSetId: uuid, memberId: z.string().min(1) })
+export const deleteRecordSchema = z.object({ id: z.string().min(1) })
 
 // RuleSetMember Query/Filter Schema
 export const ruleSetMemberFilterSchema = z.object({

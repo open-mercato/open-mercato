@@ -15,6 +15,7 @@ import { CustomerTokenService } from '@open-mercato/core/modules/customer_accoun
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { CustomerInvitationService } from '@open-mercato/core/modules/customer_accounts/services/customerInvitationService'
 import { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+import type { CacheStrategy } from '@open-mercato/cache'
 import { createCustomerAccountsPrivacyHandler } from './lib/privacy'
 
 type DomainCacheService = {
@@ -76,11 +77,21 @@ export function register(container: AppContainer) {
   container.register({ customerRbacService: asClass(CustomerRbacService).scoped() })
   container.register({ customerInvitationService: asClass(CustomerInvitationService).scoped() })
   container.register({
-    customerAccountsPrivacyHandler: asFunction(({ em }: { em: EntityManager }) =>
-      createCustomerAccountsPrivacyHandler(em),
-    )
-      .scoped()
-      .proxy(),
+    customerAccountsPrivacyHandler: asScopedService((scope) => {
+      const em = scope.resolve<EntityManager>('em')
+      const customerUserService = scope.hasRegistration('customerUserService')
+        ? scope.resolve<CustomerUserService>('customerUserService')
+        : null
+      const customerSessionService = scope.hasRegistration('customerSessionService')
+        ? scope.resolve<CustomerSessionService>('customerSessionService')
+        : null
+      const cache = scope.hasRegistration('cache') ? scope.resolve<CacheStrategy>('cache') : null
+      return createCustomerAccountsPrivacyHandler(em, {
+        customerUserService,
+        customerSessionService,
+        cache,
+      })
+    }),
   })
   container.register({
     [databaseUsageRetentionProviderKey('customer_accounts')]: asValue(

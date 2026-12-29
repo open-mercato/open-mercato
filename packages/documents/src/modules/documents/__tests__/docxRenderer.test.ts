@@ -195,6 +195,30 @@ describe('process-local DOCX renderer', () => {
     expect(documentXml).toContain('<w:b/>')
   }, REAL_WORKER_TEST_TIMEOUT_MS)
 
+  it('AC-1: converts deeply nested lists in linear time instead of timing out', async () => {
+    const renderer = createDocxRenderer({ renderTimeoutMs: REAL_WORKER_RENDER_TIMEOUT_MS })
+    const depth = 40
+    const html = '<ul><li>'.repeat(depth) + 'Innermost list item' + '</li></ul>'.repeat(depth)
+
+    const result = await renderer.render(html)
+
+    const archive = await JSZip.loadAsync(result)
+    const documentXml = await archive.file('word/document.xml')?.async('string')
+    expect(documentXml).toContain('Innermost list item')
+  }, REAL_WORKER_TEST_TIMEOUT_MS)
+
+  it('AC-2: converts deeply nested tables in linear time instead of timing out', async () => {
+    const renderer = createDocxRenderer({ renderTimeoutMs: REAL_WORKER_RENDER_TIMEOUT_MS })
+    const depth = 40
+    const html = '<table><tr><td>'.repeat(depth) + 'Innermost table cell' + '</td></tr></table>'.repeat(depth)
+
+    const result = await renderer.render(html)
+
+    const archive = await JSZip.loadAsync(result)
+    const documentXml = await archive.file('word/document.xml')?.async('string')
+    expect(documentXml).toContain('Innermost table cell')
+  }, REAL_WORKER_TEST_TIMEOUT_MS)
+
   it('resolves the traced dependency at worker runtime when a bundler replaces its path', async () => {
     const renderer = createDocxRenderer(
       { renderTimeoutMs: REAL_WORKER_RENDER_TIMEOUT_MS },

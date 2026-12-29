@@ -122,10 +122,16 @@ async function seedPendingProposal(scope: {
         runId,
         JSON.stringify({
           rationale: RATIONALE,
-          actions: [
+          options: [
             {
-              commandId: 'customers.deals.update',
-              payload: { stage: PROPOSED_STAGE, owner: PROPOSED_OWNER },
+              id: 'primary',
+              label: 'Update deal',
+              actions: [
+                {
+                  type: 'customers.deals.update',
+                  payload: { stage: PROPOSED_STAGE, owner: PROPOSED_OWNER },
+                },
+              ],
             },
           ],
         }),

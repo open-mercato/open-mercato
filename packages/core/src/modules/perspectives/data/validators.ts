@@ -15,6 +15,10 @@ export const perspectiveSettingsSchema: z.ZodType<PerspectiveSettings> = z.objec
   // the same [60, 900] bound the client enforces so a saved perspective cannot
   // carry a column width that collapses or blows out the table.
   columnSizing: z.record(z.string().min(1), z.number().int().min(60).max(900)).optional(),
+  recordWatch: z.object({
+    hours: z.number().int().min(1).max(8760),
+    reviewedIds: z.array(z.string().uuid()).max(10000),
+  }).optional(),
   filters: z.record(z.string(), z.unknown()).optional(),
   sorting: z
     .array(z.object({ id: z.string().min(1), desc: z.boolean().optional() }))

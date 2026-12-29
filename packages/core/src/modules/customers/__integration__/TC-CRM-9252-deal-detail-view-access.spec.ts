@@ -57,7 +57,7 @@ test('TC-CRM-9252 opens deal details for a view-only role and denies deal writes
     await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
     await expect(page.getByRole('heading', { level: 1, name: title, exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { level: 2, name: 'Deal details', exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Save activity', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Log call now', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Close deal', exact: true })).toHaveCount(0)

@@ -123,16 +123,26 @@ describe('PriceEditorOmnibusRow', () => {
     expect(screen.queryByTestId('catalog-price-omnibus-reference')).not.toBeInTheDocument()
   })
 
-  it('shows the frozen reference and the price before a progressive reduction', async () => {
+  it('distinguishes the frozen reference from the current progressive campaign price', async () => {
     mockApiCall.mockResolvedValue({
       ok: true,
       status: 200,
-      result: buildBlock({ applicabilityReason: 'progressive_reduction_frozen', lowestPriceGross: '90.0000', previousPriceGross: '120.0000' }),
+      result: buildBlock({ applicabilityReason: 'progressive_reduction_frozen', lowestPriceGross: '120.0000', previousPriceGross: '90.0000' }),
     })
     renderRow()
-    expect(await screen.findByTestId('catalog-price-omnibus-reference')).toHaveTextContent(money(90))
+    expect(await screen.findByTestId('catalog-price-omnibus-reference')).toHaveTextContent(money(120))
     expect(screen.getByText('Reference price (frozen for the progressive reduction)')).toBeInTheDocument()
-    expect(screen.getByText(`Price before the reduction: ${money(120)}`)).toBeInTheDocument()
+    expect(screen.getByText(`Current campaign price: ${money(90)}`)).toBeInTheDocument()
+  })
+
+  it('labels the last price of a perishable good as the price before the reduction', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true, status: 200, result: buildBlock({ applicabilityReason: 'perishable_last_price' }),
+    })
+    renderRow()
+    expect(await screen.findByTestId('catalog-price-omnibus-reference')).toHaveTextContent(money(100))
+    expect(screen.getByText('Price before the reduction')).toBeInTheDocument()
+    expect(screen.queryByText('Lowest price in the last 30 days')).not.toBeInTheDocument()
   })
 
   it('warns when the history does not cover the full window', async () => {

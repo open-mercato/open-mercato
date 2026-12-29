@@ -1,4 +1,5 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { WarrantyClaimLine } from '../data/entities'
 import type { ExternalClaimIntakeInput } from '../data/validators'
 import {
   buildExternalClaimCreateInput,
@@ -251,6 +252,34 @@ describe('external warranty claim intake helpers', () => {
     )
   })
 
+  test.each([
+    ['USD', true], ['EUR', false], [null, false],
+  ] as const)('checks a linked draft currency %s while preserving derived intake defaults', async (currencyCode, matches) => {
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const request = baseInput({ orderId: ORDER_ID })
+    const createInput = buildExternalClaimCreateInput(request, {
+      orderId: ORDER_ID, orderPlacedAt: new Date('2026-01-15T10:00:00Z'),
+      customerId: CUSTOMER_ID, customerName: 'Buyer Name', currencyCode: 'USD',
+    }, { defaultWarrantyMonths: 12 }, scope)
+    const execute = jest.fn().mockResolvedValue({ result: { claimId: PRODUCT_ID } })
+    const replay = createAndSubmitExternalClaim({
+      commandBus: { execute }, commandCtx: {}, createInput, scope, externalRef: request.externalRef,
+      existing: {
+        ...createInput, id: PRODUCT_ID, status: 'draft', currencyCode,
+        totalClaimedAmount: '0.00', totalApprovedAmount: '0', totalRecoveredAmount: '0',
+      },
+      loadDraftLines: async () => [{
+        ...createInput.lines?.[0], lineStatus: 'pending', qtyClaimed: '1.0000', quarantineStatus: 'none',
+        warrantyStatus: 'in_warranty', warrantyExpiresAt: new Date('2027-01-15T00:00:00Z'),
+      } as WarrantyClaimLine],
+      loadExistingByExternalRef: async () => null,
+      saveFailedError: () => new Error('[internal] save failed'),
+    })
+    if (matches) await expect(replay).resolves.toEqual({ outcome: 'existing' })
+    else await expect(replay).rejects.toMatchObject({ status: 409 })
+    expect(execute).toHaveBeenCalledTimes(matches ? 1 : 0)
+  })
+
   test('createAndSubmitExternalClaim covers happy path, unique-violation replay, and submit compensation', async () => {
     const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
     const saveFailedError = () => new Error('[internal] save failed')
@@ -346,7 +375,9 @@ describe('external warranty claim intake helpers', () => {
       createInput: {} as never,
       scope,
       externalRef: 'EXT-ORPHAN',
-      loadExistingByExternalRef: async () => ({ id: ORDER_ID, status: 'draft' }),
+      loadExistingByExternalRef: async () => ({
+        id: ORDER_ID, status: 'draft', channel: 'api', claimType: 'warranty', externalRef: 'EXT-ORPHAN',
+      }),
       saveFailedError,
     })).resolves.toEqual({ outcome: 'existing' })
     expect(retryCalls).toEqual([

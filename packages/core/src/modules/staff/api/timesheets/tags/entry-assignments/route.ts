@@ -18,6 +18,7 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitStaffEvent } from '../../../../events'
@@ -176,7 +177,7 @@ async function handle(req: Request, commandId: string, operation: 'create' | 'de
     id: input.timeEntryId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  }, { persistent: true }).catch((err) => {
+  }, { persistent: true, ...organizationEventScope(scope) }).catch((err) => {
     logger.error('staff.timesheets emit time_entry.updated failed', { err })
   })
 

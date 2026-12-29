@@ -1,0 +1,19 @@
+<!--meta
+{
+  "id": "s13-dodaj", "order": 13.1, "label": "13a Kody podatkowe — dodaj kod",
+  "task": "Księgowa dodaje nowy kod podatkowy ze stawką, rodzajem i datą obowiązywania.",
+  "base": "s13", "overlay": "modal", "refs": ["Figma 14:42039"],
+  "notes": ["Kod musi być unikalny. Data obowiązywania nie może wypadać w zamkniętym okresie."]
+}
+meta-->
+<div class="fin-modal w-600 s-registry">
+  <div class="fin-modal-head"><div><b>Dodaj kod podatkowy</b></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s13"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Kod <span class="req">*</span></label><div class="fin-input">VAT23-UE</div></div>
+    <div class="fin-field"><label>Stawka <span class="req">*</span></label><button class="fin-select" type="button"><span>23%</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Rodzaj <span class="req">*</span></label><button class="fin-select" type="button"><span>Sprzedaż</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Obowiązuje od <span class="req">*</span></label><button class="fin-select" type="button"><span>1 stycznia 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s13">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s13">Dodaj</button></div>
+</div>

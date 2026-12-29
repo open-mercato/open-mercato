@@ -147,7 +147,7 @@ test.describe('TC-WMS-MOVE-LOT-001 move dialog opened from a lot row', () => {
 
       await fillCombobox(page, 'Search variant or SKU', otherVariantSku, {
         scope: moveDialog,
-        suggestionsApiPath: '/api/catalog/variants',
+        suggestionsApiPath: '/api/wms/catalog-variant-labels',
       })
       await fillCombobox(page, 'Select warehouse', warehouseName, {
         scope: moveDialog,

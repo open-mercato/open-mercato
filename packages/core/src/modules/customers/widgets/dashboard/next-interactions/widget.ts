@@ -9,6 +9,15 @@ const CustomerNextInteractionsWidget = lazyDashboardWidget(() => import('./widge
 const widget: DashboardWidgetModule<CustomerNextInteractionsSettings> = {
   metadata: {
     id: 'customers.dashboard.nextInteractions',
+    visualization: 'list',
+    intent: {
+      answers: ['Which customer meetings, calls or follow-ups are coming up?'],
+      whenToUse: 'Account management and sales planning.',
+      whenNotToUse: 'Operations or finance goals.',
+      pairsWith: ['customers.dashboard.todos'],
+      maxPerView: 1,
+      placement: 'bottom',
+    },
     title: 'Next Customer Interactions',
     description: 'See the customers with the next interactions scheduled to stay proactive.',
     features: ['dashboards.view', 'customers.widgets.next-interactions'],

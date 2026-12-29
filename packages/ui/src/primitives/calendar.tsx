@@ -8,6 +8,7 @@ import { format } from 'date-fns/format'
 import type { Locale } from 'date-fns/locale'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useOptionalT, useT } from '@open-mercato/shared/lib/i18n/context'
+import { resolveWeekStartsOn, useDateLocaleSettings } from './date-locale-settings'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { CompactButton } from './compact-button'
@@ -28,7 +29,7 @@ export function CalendarMonthSelector({
 }: CalendarMonthSelectorProps) {
   const t = useT()
   return (
-    <div data-slot="calendar-month-selector" className={cn('flex h-9 items-center gap-1.5 rounded-md bg-muted p-1.5', className)} {...props}>
+    <div data-slot="calendar-month-selector" className={cn('flex h-9 items-center gap-2 rounded-md bg-muted p-2', className)} {...props}>
       {onPreviousMonth
         ? <CompactButton appearance="white" size={24} className="shadow-xs" onClick={onPreviousMonth} disabled={disabledPrevious} aria-label={t('ui.calendar.previousMonth', 'Previous month')}><ChevronLeft className="size-5" aria-hidden="true" /></CompactButton>
         : <span className="size-6 shrink-0" aria-hidden="true" />}
@@ -171,6 +172,7 @@ function buildMonthCaption(
 function MonthGrid({
   initialYear,
   selectedMonth,
+  today,
   locale,
   onSelectMonth,
   onClose,
@@ -178,6 +180,7 @@ function MonthGrid({
 }: {
   initialYear: number
   selectedMonth: Date
+  today: Date
   locale?: Locale
   onSelectMonth: (month: Date) => void
   onClose: () => void
@@ -217,7 +220,6 @@ function MonthGrid({
       firstButton?.focus()
     }
   }
-  const today = new Date()
   const monthLabels = React.useMemo(
     () =>
       Array.from({ length: 12 }, (_, monthIndex) =>
@@ -309,13 +311,18 @@ export function Calendar({
   defaultMonth,
   onMonthChange,
   labels,
+  weekStartsOn: weekStartsOnProp,
+  today,
   ...props
 }: CalendarProps) {
+  const dateLocaleSettings = useDateLocaleSettings()
+  const weekStartsOn = weekStartsOnProp ?? resolveWeekStartsOn(dateLocaleSettings)
+  const referenceToday = today ?? new Date()
   // The month/year grid (fast navigation) is only meaningful for single-month
   // calendars; multi-month layouts (range pickers) keep the static caption.
   const monthGridEnabled = numberOfMonths === 1
   const [displayMonth, setDisplayMonth] = React.useState<Date>(
-    () => month ?? defaultMonth ?? new Date(),
+    () => month ?? defaultMonth ?? referenceToday,
   )
   const [showMonthGrid, setShowMonthGrid] = React.useState(false)
   const monthGridTriggerRef = React.useRef<HTMLButtonElement>(null)
@@ -369,6 +376,7 @@ export function Calendar({
             pagedNavigation={pagedNavigation}
             hideNavigation
             locale={locale}
+            weekStartsOn={weekStartsOn}
             labels={labels}
             numberOfMonths={numberOfMonths}
             month={displayMonth}
@@ -437,6 +445,7 @@ export function Calendar({
               MonthCaption: monthCaption,
               ...components,
             }}
+            today={today}
             {...props}
           />
         </div>
@@ -444,6 +453,7 @@ export function Calendar({
           <MonthGrid
             initialYear={displayMonth.getFullYear()}
             selectedMonth={displayMonth}
+            today={referenceToday}
             locale={locale as Locale | undefined}
             onSelectMonth={handleSelectMonth}
             onClose={() => setShowMonthGrid(false)}

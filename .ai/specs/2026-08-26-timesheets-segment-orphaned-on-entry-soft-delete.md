@@ -51,7 +51,7 @@ segment: deleted_at=NULL                     ended_at=NULL
 
 **The delete round-trip is the part that needs care.** For `delete.undo` to restore exactly what it removed, `delete.execute` stamps the entry and its segments with the **same** `deletedAt` instant and records that instant in the undo payload. Undo then restores segments matching `(timeEntryId, deletedAt = recordedInstant)` — which cannot resurrect a segment the user had deleted individually beforehand, because that row carries a different timestamp.
 
-Logs written **before** this change carry no recorded instant; their undo restores nothing, which is correct — those deletes never cascaded, so there is nothing to put back.
+Logs written **before** this change carry no recorded instant. Because `Migration20260826193000_staff_segment_orphan_backfill` stamps orphaned segments from those deletes with the parent entry's `deleted_at`, `deleteTimeEntryCommand.undo` falls back to `entry.deletedAt` when `segmentsDeletedAt` is absent (#9080): backfilled segments are restored with the entry, segments deleted individually earlier stay deleted, and un-backfilled live segments are unaffected.
 
 ## 📝 Architecture
 
@@ -88,7 +88,7 @@ Call sites:
 |---|---|
 | `startTimerCommand.undo` | After `entry.deletedAt = now`, cascade with the same `now` |
 | `deleteTimeEntryCommand.execute` | After `entry.deletedAt = now`, cascade with the same `now`; record `now` in the undo payload |
-| `deleteTimeEntryCommand.undo` | After restoring the entry, restore segments at the recorded instant (no-op when absent) |
+| `deleteTimeEntryCommand.undo` | After restoring the entry, restore segments at the recorded instant (or `entry.deletedAt` when absent, recovering segments stamped by the orphan backfill — #9080) |
 | `createTimeEntryCommand.undo` | After `entry.deletedAt = now`, cascade with the same `now` (added in review) |
 | `createTimeEntryCommand.redo` | `beforeRestore` restores segments keyed on the still-soft-deleted row's own `deletedAt` (added in review) |
 | `bulk/route.ts` grid save, duration zeroed | After `existing.deletedAt = now`, cascade with the same `now` inside the route's existing transaction (added in review) |
@@ -122,7 +122,7 @@ WHERE s.time_entry_id = e.id
   AND s.deleted_at IS NULL;
 ```
 
-Adopting the parent's `deleted_at` (rather than `now()`) keeps the timestamps coherent, and deliberately does **not** collide with the recorded-instant restore path, since no pre-existing log carries `segmentsDeletedAt`.
+Adopting the parent's `deleted_at` (rather than `now()`) keeps the timestamps coherent. For pre-existing action logs without `segmentsDeletedAt`, `deleteTimeEntryCommand.undo` later gained a fallback to `entry.deletedAt` (#9080) so backfilled orphans are restored with their parent while earlier individually-deleted segments stay deleted.
 
 The coalesce has **two** terms, not three: the entry's own `ended_at` is deliberately not consulted. A row in the population this backfill repairs can carry an `ended_at` that predates its newest segment's `started_at` — `staffTimeEntryCreateSchema` accepts `startedAt` and `endedAt` as independent optional fields, so a manual create could record an end with no start, and `POST .../timer-start` then gave that entry a `startedAt` and a fresh segment while leaving the stale `ended_at` untouched. Adopting the entry's end for such a row would write `ended_at < started_at`, a negative-duration segment that this migration's no-op `down()` can never take back. The two-term form reproduces the runtime cascade rule (`if (!segment.endedAt) segment.endedAt = deletedAt`) exactly, which is the property that matters: the repair rule and the write rule must not diverge.
 
@@ -164,7 +164,7 @@ Unchanged. No route, request, or response shape is touched — `DELETE /api/staf
 |---|---|
 | Entry with zero segments | Helper returns 0; no-op |
 | Entry with a mix of live and previously deleted segments | Only live ones cascade; the pre-deleted keep their original timestamp and are not restored later |
-| Undo of a `delete` written before this change | `segmentsDeletedAt` absent → segments untouched (correct: they were never cascaded) |
+| Undo of a `delete` written before this change | `segmentsDeletedAt` absent → falls back to `entry.deletedAt` (#9080): backfilled segments stamped at `entry.deleted_at` are restored, earlier individual deletes stay deleted, and un-backfilled live segments remain live |
 | Segment individually deleted, then the entry deleted, then undone | Individually-deleted segment keeps its own timestamp, so restore skips it — it stays deleted, as the user intended |
 | Cascade fails mid-transaction | Helper does not flush; the caller's transaction rolls back entry and segments together |
 | Concurrent segment write during cascade | Serialized by the caller's existing transaction/lock; a segment created after the cascade is a new orphan only if the entry delete already committed — covered by the `delete` command running both in one transaction |
@@ -197,10 +197,10 @@ Unchanged. No route, request, or response shape is touched — `DELETE /api/staf
 2. Unit-test the helper directly: zero-segment entry, mixed live/pre-deleted, open-segment closing, scope isolation (a segment in another org is never touched).
 3. Call the helper from `startTimerCommand.undo` using the same `Date` instance that stamps the entry. Test: undo a start → entry soft-deleted **and** segment soft-deleted with `ended_at` set.
 4. Add the optional `segmentsDeletedAt` to `TimeEntryUndoPayload`; have `deleteTimeEntryCommand.execute` cascade and record the instant. Test: delete → all live segments soft-deleted at the same instant.
-5. Restore in `deleteTimeEntryCommand.undo`, keyed on the recorded instant; no-op when the field is absent. Tests: full round-trip restores exactly the cascaded set; a legacy payload restores nothing; an individually-deleted segment stays deleted.
+5. Restore in `deleteTimeEntryCommand.undo`, keyed on the recorded instant (falling back to `entry.deletedAt` when absent — #9080). Tests: full round-trip restores exactly the cascaded set; a legacy payload after backfill restores segments matching `entry.deletedAt` and leaves earlier individual deletes deleted; an un-backfilled live segment remains live; an individually-deleted segment stays deleted.
 6. Integration specs under `packages/core/src/modules/staff/__integration__/`, self-contained with fixtures cleaned up in teardown per `.ai/qa/AGENTS.md`, covering every affected API path:
    - `TC-STAFF-041` — `POST .../time-entries/start-timer` → undo → assert no live orphan and nothing left running.
-   - `TC-STAFF-042` — `DELETE .../time-entries` → undo → assert the segment set round-trips, and that a payload without `segmentsDeletedAt` restores none.
+   - `TC-STAFF-042` — `DELETE .../time-entries` → undo → assert the segment set round-trips, that a legacy payload without `segmentsDeletedAt` restores backfilled segments matching `entry.deleted_at` (keeping earlier individual deletes deleted), and that un-backfilled live segments remain live (#9080).
    - `TC-STAFF-043` — `POST .../time-entries/bulk` with `durationMinutes: 0` → assert the cascade, that a non-zero save does NOT cascade, and that a foreign-tenant entry is rejected with its segments untouched.
    - `TC-STAFF-044` — create with `endedAt` and no `startedAt` → `POST .../{id}/timer-start` → assert the entry is returned by a live `?running=true` request, that the stale end is cleared, that a second concurrent start is rejected with 409, and that undo restores the previous end and source. Covers the second defect (§ *Stale `ended_at` on `start_timer_existing`*) rather than the cascade.
 

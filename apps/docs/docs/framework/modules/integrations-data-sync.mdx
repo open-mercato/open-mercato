@@ -252,6 +252,28 @@ The predicate is per entity type for the same reason `persistsSharedCursor` is: 
 
 Do not infer the answer from `persistsSharedCursor`. Where a cursor is stored and whether restarting from scratch is meaningful are independent facts — an entity type kept out of the shared row can still have a genuine beginning — and both are yours to state.
 
+### The page size an operator did not choose
+
+A control that applies still has to start somewhere. **Batch size** starts at 100, which is a safe number for a source paged over HTTP and a starving one for a batch you apply across parallel workers — and core has no way to tell the two apart. Say so:
+
+```ts
+const adapter: DataSyncAdapter = {
+  providerKey: 'my_provider',
+  direction: 'import',
+  supportedEntities: ['orders.feed', 'orders.backfill'],
+  defaultBatchSize: (entityType) => (entityType === 'orders.backfill' ? 500 : undefined),
+  // ...
+}
+```
+
+Return `undefined` — or omit the hook — to keep core's 100. The declaration applies wherever a run starts without naming a page size: the dashboard's card, the integration page's schedule row, a recurring schedule, **Retry**, and any provider route of your own that calls `startDataSyncRun`.
+
+It is a default, not a ceiling. An explicit `batchSize` on the run request still wins, so an operator can page smaller for one run; what you set is what they get when they choose nothing. The value is clamped to the same `1..1000` the run API accepts, and anything that is not a positive integer is ignored rather than fatal — an adapter must not be able to make itself unstartable over its page size.
+
+`GET /api/data_sync/options` ships the resolved values as a sparse `defaultBatchSizes` map, which the dashboard uses to seed the field, so the operator sees the number their run will actually use before they start it.
+
+One thing the declaration cannot recover: the run row does not record the page size a run used, so **Retry** re-resolves your default rather than replaying the original value. A retry of a run started with an explicit `batchSize` therefore gets your default, not that value.
+
 ## Describing the progress job a run creates
 
 By default, every run creates a progress job (a caller can opt out with `createProgressJob: false`), and the top bar shows every active one to every user with `progress.view` — and its Cancel works for the user who started the run (`progress.cancel`) or anyone holding `progress.manage`. That is right for a run that finishes, and wrong for one that is meant to keep going: a continuously running feed never reaches 100%, so the bar reads *"1 operations running (0%)"* forever and its Cancel stops the feed.
@@ -322,21 +344,31 @@ do keep the shared row.
 
 ## Provider-owned environment preconfiguration
 
-New integration providers should not require manual admin setup after every fresh install when deployment already knows the credentials and defaults. The provider package should own that bootstrap path itself.
+New integration providers should not require manual admin setup after every fresh install when deployment already knows the operator's credentials and defaults. The provider package owns that bootstrap path itself, while the setup runner enforces which tenants may receive deployment credentials.
+
+:::caution Tenant isolation rule for environment presets
+Deployment environment presets (`OM_INTEGRATION_*`, `OM_CHANNEL_*`, `OM_ELEVENLABS_*`, and system email presets) belong to the instance operator. They MUST apply **only** to:
+
+1. the initial tenant created by `yarn initialize` (`mercato init`, where `ctx.creationSource === 'initialize'`), or
+2. tenants explicitly listed by UUID in the comma-separated `OM_INTEGRATION_PRESET_TENANTS` environment variable (wildcard `*` is ignored).
+
+Self-service onboarding tenants (`ctx.creationSource === 'self-service'`) **never** receive deployment environment presets. Putting preset writes in `onTenantCreated` or `seedDefaults` would copy operator credentials into every tenant created by self-service sign-up or touched by `yarn mercato seed:defaults`.
+:::
 
 Recommended pattern:
 
 1. Read provider env vars in a provider-local helper such as `lib/preset.ts`.
-2. Apply them from the provider module's `setup.ts` so tenant bootstrap can save credentials and default mappings automatically.
-3. Expose a provider-local CLI command such as `configure-from-env` so operators can rerun the same logic later.
-4. Persist through the normal integration services and data-sync mapping APIs instead of adding provider-specific branches to `integrations` or `data_sync`.
+2. Apply them from the provider module's `setup.ts` using `applyIntegrationPresets` (never `onTenantCreated` or `seedDefaults`). The setup runner (`runModuleIntegrationPresets` in `@open-mercato/shared/modules/setup`) gates `applyIntegrationPresets` centrally once per tenant using `shouldApplyIntegrationEnvPresets`.
+3. If a module's `seedDefaults` needs to distinguish how a tenant is being provisioned, inspect the optional `ctx.creationSource` field (`'initialize' | 'self-service' | 'seed-defaults'`).
+4. Expose a provider-local CLI command such as `configure-from-env --tenant <tenantId> --org <organizationId>` so operators can explicitly apply or rerun the preset for a chosen tenant later.
+5. Persist through the normal integration services and data-sync mapping APIs instead of adding provider-specific branches to `integrations` or `data_sync`.
 
 ```ts
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { applyMyProviderEnvPreset } from './lib/preset'
 
 export const setup: ModuleSetupConfig = {
-  async onTenantCreated({ em, tenantId, organizationId, container }) {
+  async applyIntegrationPresets({ em, tenantId, organizationId, container }) {
     await applyMyProviderEnvPreset({
       em,
       tenantId,
@@ -352,6 +384,12 @@ export default setup
 
 Use stable provider-prefixed env names. Prefer the `OM_INTEGRATION_<PROVIDER>_*` shape for primary names.
 
+### Controlling preset target tenants
+
+- During `yarn initialize` (`mercato init`), the newly bootstrapped operator tenant automatically receives configured integration env presets.
+- During `yarn mercato seed:defaults`, integration env presets are skipped by default so rerunning reference-data seeding on a multi-tenant database never copies operator credentials into other tenants. To opt specific existing tenants in during `seed:defaults`, set `OM_INTEGRATION_PRESET_TENANTS=<tenant-uuid-1>,<tenant-uuid-2>` or run the provider's `configure-from-env --tenant <tenantId> --org <organizationId>` command directly.
+- During self-service onboarding (`/api/onboarding/onboarding/verify`), `applyIntegrationPresets` is never executed and `seedDefaults` receives `creationSource: 'self-service'`.
+
 ### Akeneo example envs
 
 The Akeneo sync provider supports this pattern today. Primary envs:
@@ -362,6 +400,7 @@ OM_INTEGRATION_AKENEO_CLIENT_ID=
 OM_INTEGRATION_AKENEO_CLIENT_SECRET=
 OM_INTEGRATION_AKENEO_USERNAME=
 OM_INTEGRATION_AKENEO_PASSWORD=
+OM_INTEGRATION_AKENEO_ENABLED=true
 OM_INTEGRATION_AKENEO_FORCE_PRECONFIGURE=false
 OM_INTEGRATION_AKENEO_PRODUCT_LOCALE=
 OM_INTEGRATION_AKENEO_CATEGORY_LOCALE=
@@ -380,8 +419,9 @@ Operational notes:
 
 - only one product locale is imported into base Open Mercato fields at a time
 - `OM_INTEGRATION_AKENEO_IMPORT_CHANNELS` is a comma-separated list
+- `OM_INTEGRATION_AKENEO_ENABLED` defaults to `true`; set it to `false` to preconfigure credentials and mappings without enabling the integration immediately
 - if you do not set locale envs, the Akeneo preset defaults product and category locale to `en_US`
-- the provider can auto-apply these during tenant setup and can be rerun with `yarn mercato sync_akeneo configure-from-env --tenant <tenantId> --org <organizationId>`
+- the provider auto-applies these only for the `mercato init` tenant or tenants listed in `OM_INTEGRATION_PRESET_TENANTS`, and can be rerun explicitly with `yarn mercato sync_akeneo configure-from-env --tenant <tenantId> --org <organizationId>`
 - legacy aliases `OPENMERCATO_AKENEO_*` and `AKENEO_*` are still accepted for backward compatibility
 
 ## Run lifecycle

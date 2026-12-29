@@ -1,5 +1,5 @@
 import type { EntityId } from '@open-mercato/shared/modules/entities'
-import type { SearchIndexDocFilter } from '@open-mercato/shared/modules/search'
+import type { SearchAccessRestriction, SearchIndexDocFilter } from '@open-mercato/shared/modules/search'
 import type {
   VectorDriverId,
   VectorIndexSource,
@@ -58,6 +58,11 @@ export type VectorDriverQuery = {
      * `supportsIndexDocFilter` receive it; see `SearchOptions.indexDocFilter`.
      */
     indexDocFilter?: SearchIndexDocFilter
+    /**
+     * Row access restrictions applied inside the similarity query (additive, 2026-12-10). Only
+     * drivers that declare `supportsAccessTerms` receive them; see `SearchOptions.accessRestrictions`.
+     */
+    accessRestrictions?: SearchAccessRestriction[]
   }
 }
 
@@ -116,6 +121,11 @@ export interface VectorDriver {
    * Absent or `false` makes the vector strategy return no results for a filtered search.
    */
   readonly supportsIndexDocFilter?: boolean
+  /**
+   * Whether `query()` applies `filter.accessRestrictions` in the same query that ranks by similarity.
+   * Absent or `false` makes the search service remove restricted entity types from its requests.
+   */
+  readonly supportsAccessTerms?: boolean
   ensureReady(): Promise<void>
   close?(): Promise<void>
   /**
@@ -129,6 +139,7 @@ export interface VectorDriver {
   getStatus?(): Promise<VectorDriverStatus>
   upsert(doc: VectorDriverDocument): Promise<void>
   delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void>
+  deleteForPrivacy?(entityId: EntityId, recordId: string, tenantId: string): Promise<void>
   query(input: VectorDriverQuery): Promise<VectorDriverQueryResult[]>
   getChecksum(entityId: EntityId, recordId: string, tenantId: string): Promise<string | null>
   purge?(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void>

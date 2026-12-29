@@ -4,13 +4,11 @@ export const RUN_MANIFEST_VIEW_SPAN_NAME = 'run.manifest'
 export const RUN_MANIFEST_VIEW_SPAN_KIND = 'system'
 
 const optionalString = z.string().min(1).optional().catch(undefined)
-const nullableId = z.string().nullable().optional().catch(undefined)
 
 export const runManifestViewSchema = z.object({
   'om.manifest.version': z.number().optional().catch(undefined),
   'om.runtime': optionalString,
   'om.agent.id': optionalString,
-  'om.agent.definition_hash': optionalString,
   'om.agent.source': optionalString,
   'om.prompt.override': z.object({ id: z.string(), version: z.number() }).optional().catch(undefined),
   'om.prompt.system.sha256': optionalString,
@@ -20,21 +18,19 @@ export const runManifestViewSchema = z.object({
   'om.model.resolved': optionalString,
   'om.provider': optionalString,
   'om.knowledge': z.record(z.string(), z.string()).optional().catch(undefined),
-  'om.invoker': z
-    .object({ kind: z.string(), userId: nullableId, apiKeyId: nullableId, ownerUserId: nullableId })
+  'om.capture': z
+    .object({
+      source: z.string().min(1).optional().catch(undefined),
+      retentionDays: z.number().optional().catch(undefined),
+      redactPii: z.boolean().optional().catch(undefined),
+    })
     .optional()
     .catch(undefined),
-  'om.entry_point': optionalString,
-  'om.channel': optionalString,
-  'om.correlation_id': nullableId,
-  'om.principal': z
-    .object({ agentPrincipalId: nullableId, agentUserId: nullableId, onBehalfOfUserId: nullableId })
-    .optional()
-    .catch(undefined),
-  'om.capture': z.object({ level: z.string() }).passthrough().optional().catch(undefined),
   'om.tool_acl': z
     .object({
       mode: z.string(),
+      effective_mode: z.string().min(1).optional().catch(undefined),
+      fallback_reason: z.string().min(1).optional().catch(undefined),
       denied_by_principal: z.array(z.string()).catch([]),
       denied_count: z.number().int().nonnegative().optional().catch(undefined),
     })

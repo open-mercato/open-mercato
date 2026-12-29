@@ -4,6 +4,7 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { ProgressJob } from '../../../data/entities'
+import { createProgressService } from '../../../lib/progressServiceImpl'
 import { GET } from '../route'
 
 const mockResolve = jest.fn()
@@ -99,4 +100,53 @@ describeWithPostgres('progress jobs list paging against PostgreSQL', () => {
       await em.nativeDelete(ProgressJob, { organizationId, tenantId })
     }
   }, 30_000)
+
+  it('keeps older owned jobs visible when other users fill the active and recent limits', async () => {
+    const activeOrm = orm
+    if (!activeOrm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const userId = randomUUID()
+    const otherUserId = randomUUID()
+    const em = activeOrm.em.fork()
+    const now = new Date()
+    const earlier = new Date(now.getTime() - 10_000)
+    const createJob = (status: 'running' | 'completed', starter: string, createdAt: Date) => em.create(ProgressJob, {
+      tenantId,
+      organizationId,
+      startedByUserId: starter,
+      status,
+      createdAt,
+      finishedAt: status === 'completed' ? createdAt : null,
+      jobType: 'test.export',
+      name: 'Test export',
+    })
+
+    try {
+      const ownedActive = createJob('running', userId, earlier)
+      const ownedRecent = createJob('completed', userId, earlier)
+      for (let index = 0; index < 51; index += 1) createJob('running', otherUserId, now)
+      for (let index = 0; index < 11; index += 1) createJob('completed', otherUserId, now)
+      await em.flush()
+
+      const service = createProgressService(em.fork(), { emit: jest.fn() })
+      const ctx = {
+        tenantId,
+        organizationIds: [organizationId],
+        listViewer: { userId, managedOrganizationIds: [], canManageWithoutOrganization: false },
+      }
+      expect((await service.getActiveJobs(ctx)).map((job) => job.id)).toEqual([ownedActive.id])
+      expect((await service.getRecentlyCompletedJobs(ctx)).map((job) => job.id)).toEqual([ownedRecent.id])
+
+      const managerCtx = { ...ctx, listViewer: { ...ctx.listViewer, managedOrganizationIds: [organizationId] } }
+      const managedActive = await service.getActiveJobs(managerCtx)
+      const managedRecent = await service.getRecentlyCompletedJobs(managerCtx)
+      expect(managedActive).toHaveLength(50)
+      expect(managedRecent).toHaveLength(10)
+      expect(managedActive.every((job) => job.startedByUserId === otherUserId)).toBe(true)
+      expect(managedRecent.every((job) => job.startedByUserId === otherUserId)).toBe(true)
+    } finally {
+      await em.nativeDelete(ProgressJob, { tenantId, organizationId })
+    }
+  })
 })

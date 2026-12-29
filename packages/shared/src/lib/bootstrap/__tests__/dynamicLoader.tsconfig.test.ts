@@ -133,7 +133,7 @@ describe('dynamic loader app tsconfig and content-addressed cache', () => {
     loadBootstrapDataInNode(appRoot)
     const after = readCacheMetadata(appRoot, 'entities')
 
-    expect(after.version).toBe(5)
+    expect(after.version).toBe(6)
     expect(after.inputHash).not.toBe(before.inputHash)
   })
 
@@ -227,9 +227,12 @@ describe('dynamic loader app tsconfig and content-addressed cache', () => {
 
     const metadata = readCacheMetadata(appRoot, 'modules.cli')
     expect(Object.keys(metadata.dependencies)).not.toContain('om-client-only-stub:./widget.client')
-    expect(
-      fs.readFileSync(path.join(generatedDir, 'modules.cli.generated.mjs'), 'utf8'),
-    ).toContain('clientOnlyModuleUnavailable')
+    const chunkDir = path.join(generatedDir, 'chunks')
+    const emittedCode = [
+      path.join(generatedDir, 'modules.cli.generated.mjs'),
+      ...(fs.existsSync(chunkDir) ? fs.readdirSync(chunkDir).map((name) => path.join(chunkDir, name)) : []),
+    ].map((filePath) => fs.readFileSync(filePath, 'utf8')).join('\n')
+    expect(emittedCode).toContain('clientOnlyModuleUnavailable')
   })
 
   it('invalidates compiled output when only a bundled local dependency changes', async () => {
@@ -287,6 +290,6 @@ describe('dynamic loader app tsconfig and content-addressed cache', () => {
 
     loadBootstrapDataInNode(appRoot)
 
-    expect(readCacheMetadata(appRoot, 'entities').version).toBe(5)
+    expect(readCacheMetadata(appRoot, 'entities').version).toBe(6)
   })
 })

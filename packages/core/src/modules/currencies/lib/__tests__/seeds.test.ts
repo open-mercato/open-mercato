@@ -14,6 +14,10 @@ function buildEm(existing: Row[]) {
       if (!existing.includes(row)) persisted.push(row)
     }),
     flush: jest.fn(async () => undefined),
+    // The seed runs under the base-currency fence: it takes the scope lock and
+    // reads the live base with raw SQL. No guards are registered here.
+    isInTransaction: jest.fn(() => true),
+    execute: jest.fn(async () => []),
   }
   return { em, persisted }
 }

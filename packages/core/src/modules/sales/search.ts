@@ -11,6 +11,7 @@ import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { omitAddressIndexValues } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
 type SalesDocumentKind = 'order' | 'quote' | 'invoice' | 'credit_memo'
@@ -197,6 +198,67 @@ const SALES_CHANNELS_URL = '/backend/sales/channels'
 const SALES_ORDERS_URL = '/backend/sales/orders'
 const SALES_QUOTES_URL = '/backend/sales/quotes'
 
+const SALES_DOCUMENT_CUSTOMER_SNAPSHOT_TOKEN_PATHS: readonly string[] = [
+  'customer.displayName',
+  'customer.companyName',
+  'customer.legalName',
+  'customer.name',
+  'customer.firstName',
+  'customer.lastName',
+  'customer.primaryEmail',
+  'customer.email',
+  'customer.primaryPhone',
+  'customer.phone',
+  'customer.taxId',
+  'customer.vatId',
+  'customer.personProfile.firstName',
+  'customer.personProfile.lastName',
+  'customer.personProfile.preferredName',
+  'customer.companyProfile.legalName',
+  'customer.companyProfile.brandName',
+  'contact.displayName',
+  'contact.name',
+  'contact.firstName',
+  'contact.lastName',
+  'contact.preferredName',
+  'contact.primaryEmail',
+  'contact.email',
+  'contact.primaryPhone',
+  'contact.phone',
+  'displayName',
+  'display_name',
+  'companyName',
+  'company_name',
+  'legalName',
+  'legal_name',
+  'name',
+  'firstName',
+  'first_name',
+  'lastName',
+  'last_name',
+  'primaryEmail',
+  'primary_email',
+  'email',
+  'primaryPhone',
+  'primary_phone',
+  'phone',
+  'taxId',
+  'tax_id',
+  'vatId',
+  'vat_id',
+]
+
+const SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS: string[] = [
+  'totals_snapshot',
+  'shipping_method_snapshot',
+  'payment_method_snapshot',
+  'delivery_window_snapshot',
+  'billing_address_snapshot',
+  'shipping_address_snapshot',
+  'address_custom_values',
+  'metadata',
+]
+
 function normalizeText(value: unknown): string | null {
   if (value === null || value === undefined) return null
   if (typeof value === 'string') {
@@ -275,13 +337,17 @@ function buildIndexSource(
   ctx: SearchBuildContext,
   presenter: SearchResultPresenter,
   lines: string[],
+  entityId?: string,
 ): SearchIndexSource | null {
   appendCustomFieldLines(lines, ctx.customFields)
   if (!lines.length) return null
   return {
     text: lines,
     presenter,
-    checksumSource: { record: ctx.record, customFields: ctx.customFields },
+    checksumSource: {
+      record: omitAddressIndexValues(entityId, ctx.record),
+      customFields: ctx.customFields,
+    },
   }
 }
 
@@ -371,7 +437,7 @@ function buildOrderPresenter(
     readRecordText(record, 'fulfillment_status', 'fulfillmentStatus'),
     readRecordText(record, 'payment_status', 'paymentStatus'),
   )
-  return { title, subtitle, icon: 'shopping-cart', badge: label }
+  return { title, subtitle, icon: 'shopping-cart' }
 }
 
 function buildQuotePresenter(
@@ -390,7 +456,7 @@ function buildQuotePresenter(
     readRecordText(record, 'status'),
     readRecordText(record, 'valid_until', 'validUntil'),
   )
-  return { title, subtitle, icon: 'file-text', badge: label }
+  return { title, subtitle, icon: 'file-text' }
 }
 
 function buildInvoicePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -401,7 +467,7 @@ function buildInvoicePresenter(translate: TranslateFn, record: Record<string, un
     readRecordText(record, 'due_date', 'dueDate'),
     formatAmount(readRecordText(record, 'grand_total_gross_amount', 'grandTotalGrossAmount'), record.currency_code ?? record.currencyCode),
   )
-  return { title, subtitle, icon: 'receipt', badge: label }
+  return { title, subtitle, icon: 'receipt' }
 }
 
 function buildCreditMemoPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -415,7 +481,7 @@ function buildCreditMemoPresenter(translate: TranslateFn, record: Record<string,
     readRecordText(record, 'status'),
     formatAmount(readRecordText(record, 'grand_total_gross_amount', 'grandTotalGrossAmount'), record.currency_code ?? record.currencyCode),
   )
-  return { title, subtitle, icon: 'file-minus', badge: label }
+  return { title, subtitle, icon: 'file-minus' }
 }
 
 function buildShipmentPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -423,7 +489,7 @@ function buildShipmentPresenter(translate: TranslateFn, record: Record<string, u
   const title = buildDocumentTitle(label, readRecordText(record, 'shipment_number', 'shipmentNumber'), readRecordText(record, 'id'))
   const tracking = record.tracking_numbers ?? record.trackingNumbers
   const subtitle = formatSubtitle(readRecordText(record, 'status'), Array.isArray(tracking) ? tracking.join(', ') : tracking)
-  return { title, subtitle, icon: 'truck', badge: label }
+  return { title, subtitle, icon: 'truck' }
 }
 
 function buildPaymentPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -433,14 +499,14 @@ function buildPaymentPresenter(translate: TranslateFn, record: Record<string, un
     formatAmount(readRecordText(record, 'amount'), record.currency_code ?? record.currencyCode),
     readRecordText(record, 'status'),
   )
-  return { title, subtitle, icon: 'credit-card', badge: label }
+  return { title, subtitle, icon: 'credit-card' }
 }
 
 function buildPaymentAllocationPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.paymentAllocation', 'Payment allocation')
   const title = buildDocumentTitle(label, null, readRecordText(record, 'id'))
   const subtitle = formatSubtitle(formatAmount(readRecordText(record, 'amount'), record.currency_code ?? record.currencyCode))
-  return { title, subtitle, icon: 'layers', badge: label }
+  return { title, subtitle, icon: 'layers' }
 }
 
 function buildDocumentAddressPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -457,14 +523,14 @@ function buildDocumentAddressPresenter(translate: TranslateFn, record: Record<st
     readRecordText(record, 'region'),
     readRecordText(record, 'country'),
   )
-  return { title: title ?? label, subtitle, icon: 'map-pin', badge: label }
+  return { title: title ?? label, subtitle, icon: 'map-pin' }
 }
 
 function buildNotePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.note', 'Note')
   const title = snippet(readRecordText(record, 'body'), 120) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'author_user_id', 'authorUserId'))
-  return { title, subtitle, icon: 'sticky-note', badge: label }
+  return { title, subtitle, icon: 'sticky-note' }
 }
 
 function buildOrderLinePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -479,7 +545,7 @@ function buildOrderLinePresenter(translate: TranslateFn, record: Record<string, 
     formatAmount(readRecordText(record, 'total_gross_amount', 'totalGrossAmount'), record.currency_code ?? record.currencyCode),
     readRecordText(record, 'status'),
   )
-  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list', badge: label }
+  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list' }
 }
 
 function buildQuoteLinePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -494,7 +560,7 @@ function buildQuoteLinePresenter(translate: TranslateFn, record: Record<string, 
     formatAmount(readRecordText(record, 'total_gross_amount', 'totalGrossAmount'), record.currency_code ?? record.currencyCode),
     readRecordText(record, 'status'),
   )
-  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list', badge: label }
+  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list' }
 }
 
 function buildInvoiceLinePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -504,7 +570,7 @@ function buildInvoiceLinePresenter(translate: TranslateFn, record: Record<string
     readRecordText(record, 'kind'),
     formatAmount(readRecordText(record, 'total_gross_amount', 'totalGrossAmount'), record.currency_code ?? record.currencyCode),
   )
-  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list', badge: label }
+  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list' }
 }
 
 function buildCreditMemoLinePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -514,13 +580,13 @@ function buildCreditMemoLinePresenter(translate: TranslateFn, record: Record<str
     readRecordText(record, 'kind'),
     formatAmount(readRecordText(record, 'total_gross_amount', 'totalGrossAmount'), record.currency_code ?? record.currencyCode),
   )
-  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list', badge: label }
+  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list' }
 }
 
 function buildShipmentItemPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.shipmentItem', 'Shipment item')
   const subtitle = formatSubtitle(readRecordText(record, 'quantity'))
-  return { title: label, subtitle, icon: 'package', badge: label }
+  return { title: label, subtitle, icon: 'package' }
 }
 
 function buildOrderAdjustmentPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -530,7 +596,7 @@ function buildOrderAdjustmentPresenter(translate: TranslateFn, record: Record<st
     readRecordText(record, 'kind'),
     formatAmount(readRecordText(record, 'amount_gross', 'amountGross'), record.currency_code ?? record.currencyCode),
   )
-  return { title: title ? `${label} ${title}` : label, subtitle, icon: 'sliders', badge: label }
+  return { title: title ? `${label} ${title}` : label, subtitle, icon: 'sliders' }
 }
 
 function buildQuoteAdjustmentPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -540,49 +606,49 @@ function buildQuoteAdjustmentPresenter(translate: TranslateFn, record: Record<st
     readRecordText(record, 'kind'),
     formatAmount(readRecordText(record, 'amount_gross', 'amountGross'), record.currency_code ?? record.currencyCode),
   )
-  return { title: title ? `${label} ${title}` : label, subtitle, icon: 'sliders', badge: label }
+  return { title: title ? `${label} ${title}` : label, subtitle, icon: 'sliders' }
 }
 
 function buildChannelPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.channel', 'Channel')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'code'), readRecordText(record, 'status'))
-  return { title, subtitle, icon: 'store', badge: label }
+  return { title, subtitle, icon: 'store' }
 }
 
 function buildShippingMethodPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.shippingMethod', 'Shipping method')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'carrier_code', 'carrierCode'), readRecordText(record, 'service_level', 'serviceLevel'))
-  return { title, subtitle, icon: 'truck', badge: label }
+  return { title, subtitle, icon: 'truck' }
 }
 
 function buildDeliveryWindowPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.deliveryWindow', 'Delivery window')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'lead_time_days', 'leadTimeDays'), readRecordText(record, 'timezone'))
-  return { title, subtitle, icon: 'clock', badge: label }
+  return { title, subtitle, icon: 'clock' }
 }
 
 function buildPaymentMethodPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.paymentMethod', 'Payment method')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'provider_key', 'providerKey'))
-  return { title, subtitle, icon: 'credit-card', badge: label }
+  return { title, subtitle, icon: 'credit-card' }
 }
 
 function buildTaxRatePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.taxRate', 'Tax rate')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'rate'), readRecordText(record, 'country_code', 'countryCode'))
-  return { title, subtitle, icon: 'percent', badge: label }
+  return { title, subtitle, icon: 'percent' }
 }
 
 function buildDocumentTagPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.documentTag', 'Document tag')
   const title = pickText(readRecordText(record, 'label'), readRecordText(record, 'slug'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'description'))
-  return { title, subtitle, icon: 'tag', badge: label }
+  return { title, subtitle, icon: 'tag' }
 }
 
 export const searchConfig: SearchModuleConfig = {
@@ -621,6 +687,18 @@ export const searchConfig: SearchModuleConfig = {
       priority: 10,
       fieldPolicy: {
         literalSearchFields: ['order_number'],
+        excluded: [
+          'address_custom_values',
+          'addressCustomValues',
+          'payment_method_snapshot',
+          'paymentMethodSnapshot',
+          'shipping_method_snapshot',
+          'shippingMethodSnapshot',
+        ],
+        tokenExcluded: SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS,
+        jsonTokenPaths: {
+          customer_snapshot: SALES_DOCUMENT_CUSTOMER_SNAPSHOT_TOKEN_PATHS,
+        },
         enumFields: ['status', 'fulfillment_status', 'payment_status', 'currency_code', 'totals_mode', 'amounts_mode'],
       },
       buildSource: async (ctx) => {
@@ -634,7 +712,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'Payment status', record.payment_status ?? record.paymentStatus)
         appendLine(lines, 'External reference', record.external_reference ?? record.externalReference)
         appendLine(lines, 'Customer reference', record.customer_reference ?? record.customerReference)
-        return buildIndexSource(ctx, buildOrderPresenter(translate, record, ctx.customFields), lines)
+        return buildIndexSource(ctx, buildOrderPresenter(translate, record, ctx.customFields), lines, 'sales:sales_order')
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -649,6 +727,18 @@ export const searchConfig: SearchModuleConfig = {
       priority: 10,
       fieldPolicy: {
         literalSearchFields: ['quote_number'],
+        excluded: [
+          'address_custom_values',
+          'addressCustomValues',
+          'payment_method_snapshot',
+          'paymentMethodSnapshot',
+          'shipping_method_snapshot',
+          'shippingMethodSnapshot',
+        ],
+        tokenExcluded: SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS,
+        jsonTokenPaths: {
+          customer_snapshot: SALES_DOCUMENT_CUSTOMER_SNAPSHOT_TOKEN_PATHS,
+        },
         enumFields: ['status', 'currency_code', 'totals_mode', 'amounts_mode'],
       },
       buildSource: async (ctx) => {
@@ -661,7 +751,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'Valid until', record.valid_until ?? record.validUntil)
         appendLine(lines, 'External reference', record.external_reference ?? record.externalReference)
         appendLine(lines, 'Customer reference', record.customer_reference ?? record.customerReference)
-        return buildIndexSource(ctx, buildQuotePresenter(translate, record, ctx.customFields), lines)
+        return buildIndexSource(ctx, buildQuotePresenter(translate, record, ctx.customFields), lines, 'sales:sales_quote')
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -677,6 +767,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['name', 'description', 'quantity_unit', 'normalized_unit'],
         excluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
+        tokenExcluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
       },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -706,6 +797,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['name', 'description', 'quantity_unit', 'normalized_unit'],
         excluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
+        tokenExcluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
       },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -732,6 +824,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -753,6 +849,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.quotes.view'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -842,6 +942,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['description', 'quantity_unit', 'normalized_unit'],
         excluded: ['uom_snapshot', 'metadata'],
+        tokenExcluded: ['uom_snapshot', 'metadata'],
       },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -894,6 +995,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['description', 'quantity_unit', 'normalized_unit'],
         excluded: ['uom_snapshot', 'metadata'],
+        tokenExcluded: ['uom_snapshot', 'metadata'],
       },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -988,6 +1090,10 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 7,
       filterResults: filterVisibleSalesDocumentAddresses,
+      fieldPolicy: {
+        excluded: ['custom_values', 'customValues'],
+        tokenExcluded: ['custom_values', 'customValues'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -998,7 +1104,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'City', record.city)
         appendLine(lines, 'Region', record.region)
         appendLine(lines, 'Country', record.country)
-        return buildIndexSource(ctx, buildDocumentAddressPresenter(translate, record), lines)
+        return buildIndexSource({ ...ctx, customFields: {} }, buildDocumentAddressPresenter(translate, record), lines, 'sales:sales_document_address')
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -1015,6 +1121,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -1057,6 +1167,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record

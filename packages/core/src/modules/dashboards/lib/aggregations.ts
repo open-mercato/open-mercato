@@ -2,6 +2,7 @@ import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import type { AnalyticsEntityTypeConfig, AnalyticsFieldMapping } from '@open-mercato/shared/modules/analytics'
 import { isValidGranularity, type DateGranularity } from '@open-mercato/shared/modules/analytics/granularity'
 import { assertSafeIdentifier, isSafeIdentifier, readOwnProperty } from './identifiers'
+import { buildDeclaredConditionSql, type DeclaredCondition } from './declaredFilters'
 
 export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max'
 export { isValidGranularity, type DateGranularity } from '@open-mercato/shared/modules/analytics/granularity'
@@ -35,12 +36,37 @@ export function buildAggregateExpression(aggregate: AggregateFunction, column: s
   }
 }
 
-export function buildDateTruncExpression(column: string, granularity: DateGranularity): string {
+/**
+ * `DATE_TRUNC` for a date bucket. Postgres weeks always start on Monday, so for another
+ * `weekStartsOn` (0 = Sunday … 6 = Saturday) the value is shifted forward to the next Monday
+ * boundary, truncated, and shifted back: each bucket then starts on the configured day, matching
+ * the `this_week` / `last_week` ranges. Monday or no week start keeps the plain ISO expression.
+ */
+export function buildDateTruncExpression(column: string, granularity: DateGranularity, weekStartsOn?: number): string {
   if (!isValidGranularity(granularity)) {
     throw new Error(`Invalid granularity: ${granularity}`)
   }
   const safeColumn = assertSafeIdentifier(column, 'column name')
+  if (granularity === 'week' && weekStartsOn !== undefined) {
+    if (!Number.isInteger(weekStartsOn) || weekStartsOn < 0 || weekStartsOn > 6) {
+      throw new Error(`[internal] Invalid weekStartsOn: ${weekStartsOn}`)
+    }
+    const shiftDays = (8 - weekStartsOn) % 7
+    if (shiftDays > 0) {
+      return `(DATE_TRUNC('week', ${safeColumn} + INTERVAL '${shiftDays} days') - INTERVAL '${shiftDays} days')`
+    }
+  }
   return `DATE_TRUNC('${granularity}', ${safeColumn})`
+}
+
+/**
+ * Group key for a date bucket. `DATE_TRUNC` on a timestamptz column starts each bucket at
+ * midnight in the database session zone, so the raw instant reads as a different calendar day
+ * (or month, quarter, year) in any other zone. Re-anchoring the bucket's wall-clock start at UTC
+ * midnight makes the key carry the bucket's calendar date, which clients label in UTC.
+ */
+function buildDateBucketExpression(column: string, granularity: DateGranularity, weekStartsOn?: number): string {
+  return `((${buildDateTruncExpression(column, granularity, weekStartsOn)})::timestamp AT TIME ZONE 'UTC')`
 }
 
 export function buildJsonbFieldExpression(column: string, path: string): string {
@@ -59,6 +85,11 @@ export function buildJsonbFieldExpression(column: string, path: string): string 
   return `${safeColumn}->${intermediate}->>'${lastPart}'`
 }
 
+export type GroupSort = {
+  by: 'value' | 'label'
+  direction: 'asc' | 'desc'
+}
+
 export type AggregationQuery = {
   sql: string
   params: unknown[]
@@ -74,7 +105,10 @@ export type BuildAggregationQueryOptions = {
     field: string
     granularity?: DateGranularity
     limit?: number
+    sort?: GroupSort
   }
+  /** First day of a `week` bucket (0 = Sunday … 6 = Saturday); Monday when omitted. */
+  weekStartsOn?: number
   dateRange?: {
     field: string
     start: Date
@@ -85,6 +119,8 @@ export type BuildAggregationQueryOptions = {
     operator: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'is_null' | 'is_not_null'
     value?: unknown
   }>
+  /** Conditions resolved from declared dashboard filters; combined with `filters` using AND. */
+  declaredConditions?: DeclaredCondition[]
   authorizationPredicate?: { sql: string; params: unknown[] }
   scope: {
     tenantId: string
@@ -110,6 +146,7 @@ export function resolveGroupExpression(
   registry: AnalyticsRegistry,
   entityType: string,
   groupBy: { field: string; granularity?: DateGranularity },
+  weekStartsOn?: number,
 ): ResolvedGroupExpression | null {
   const groupMapping = registry.getFieldMapping(entityType, groupBy.field)
 
@@ -134,7 +171,7 @@ export function resolveGroupExpression(
 
   if (groupType === 'timestamp' && groupBy.granularity) {
     return {
-      expression: buildDateTruncExpression(groupColumn, groupBy.granularity),
+      expression: buildDateBucketExpression(groupColumn, groupBy.granularity, weekStartsOn),
       dbColumn: groupColumn,
       jsonPath: null,
     }
@@ -190,7 +227,10 @@ function normalizeSetFilterValues(value: unknown): unknown[] {
  * `normalizeSetFilterValues`.
  */
 function buildWhereClause(
-  options: Pick<BuildAggregationQueryOptions, 'entityType' | 'dateRange' | 'filters' | 'authorizationPredicate' | 'scope' | 'registry'>,
+  options: Pick<
+    BuildAggregationQueryOptions,
+    'entityType' | 'dateRange' | 'filters' | 'declaredConditions' | 'authorizationPredicate' | 'scope' | 'registry'
+  >,
 ): { clause: string; params: unknown[] } {
   const { registry } = options
   const params: unknown[] = []
@@ -284,6 +324,12 @@ function buildWhereClause(
     }
   }
 
+  for (const condition of options.declaredConditions ?? []) {
+    const declared = buildDeclaredConditionSql(condition)
+    whereClauses.push(declared.clause)
+    params.push(...declared.params)
+  }
+
   return { clause: whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '', params }
 }
 
@@ -299,7 +345,7 @@ function resolveTableName(config: EntityTypeConfig): string {
 
 export type BuildDistinctCurrencyQueryOptions = Pick<
   BuildAggregationQueryOptions,
-  'entityType' | 'dateRange' | 'filters' | 'authorizationPredicate' | 'scope' | 'registry'
+  'entityType' | 'dateRange' | 'filters' | 'declaredConditions' | 'authorizationPredicate' | 'scope' | 'registry'
 >
 
 /**
@@ -362,7 +408,7 @@ export function buildAggregationQuery(options: BuildAggregationQueryOptions): Ag
   let limitClause = ''
 
   if (options.groupBy) {
-    const resolved = resolveGroupExpression(registry, options.entityType, options.groupBy)
+    const resolved = resolveGroupExpression(registry, options.entityType, options.groupBy, options.weekStartsOn)
 
     if (resolved) {
       selectClause = `SELECT ${resolved.expression} AS group_key, ${aggregateExpr} AS value`
@@ -370,7 +416,14 @@ export function buildAggregationQuery(options: BuildAggregationQueryOptions): Ag
       // NULLS LAST is stated explicitly (PostgreSQL defaults DESC to NULLS FIRST) so a group limit
       // keeps the highest-value buckets instead of the empty ones, and so the application-side
       // encrypted path can mirror the same ordering (#4622).
-      orderByClause = `ORDER BY value DESC NULLS LAST`
+      const isTimeSeries = Boolean(options.groupBy.granularity)
+        && registry.getFieldMapping(options.entityType, options.groupBy.field)?.type === 'timestamp'
+      const ascendingByValue = options.groupBy.sort?.by === 'value' && options.groupBy.sort.direction === 'asc'
+      orderByClause = isTimeSeries
+        ? 'ORDER BY group_key ASC'
+        : ascendingByValue
+          ? 'ORDER BY value ASC NULLS LAST'
+          : 'ORDER BY value DESC NULLS LAST'
 
       const calendarRange = Boolean(options.groupBy.granularity && options.dateRange?.field === options.groupBy.field)
       const limit = resolveWidgetGroupLimit(options.groupBy.limit, calendarRange)

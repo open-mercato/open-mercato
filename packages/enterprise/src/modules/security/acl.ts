@@ -1,4 +1,10 @@
 export const features = [
+  {
+    id: 'security.sign_ins.view',
+    title: 'View sign-in activity',
+    module: 'security',
+    dependsOn: ['security.profile.view', 'auth.users.list'],
+  },
   { id: 'security.profile.view', title: 'View security profile', module: 'security' },
   {
     id: 'security.profile.password',
@@ -23,6 +29,16 @@ export const features = [
     title: 'Manage security policies',
     module: 'security',
     dependsOn: ['security.profile.view', 'auth.users.list'],
+  },
+  {
+    id: 'security.portal_mfa.manage',
+    title: 'Manage portal MFA policies',
+    module: 'security',
+  },
+  {
+    id: 'security.portal_mfa.reset',
+    title: 'Reset customer user MFA',
+    module: 'security',
   },
   { id: 'security.sudo.view', title: 'View sudo protection', module: 'security' },
   {

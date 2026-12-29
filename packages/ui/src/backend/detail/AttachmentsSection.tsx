@@ -13,6 +13,7 @@ import { AttachmentDeleteDialog } from './AttachmentDeleteDialog'
 import { AttachmentMetadataDialog, type AttachmentItem, type AttachmentMetadataSavePayload } from './AttachmentMetadataDialog'
 import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '../injection/useRegisteredComponent'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 
 type AttachmentsResponse = {
   items?: AttachmentItem[]
@@ -34,6 +35,7 @@ type Props = {
   showHeader?: boolean
   compact?: boolean
   readOnly?: boolean
+  readOnlyNotice?: React.ReactNode
   hideWhenUnavailable?: boolean
   onChanged?: () => void
 }
@@ -46,10 +48,12 @@ function AttachmentsSectionImpl({
   className,
   showHeader = true,
   compact = false,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
+  readOnlyNotice,
   hideWhenUnavailable = false,
   onChanged,
 }: Props) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const t = useT()
   const [items, setItems] = React.useState<AttachmentItem[]>([])
   const [page, setPage] = React.useState(1)
@@ -199,14 +203,24 @@ function AttachmentsSectionImpl({
   }, [])
 
   const openMetadataDialog = React.useCallback((item: AttachmentItem) => {
+    if (readOnly) return
     setSelectedItem(item)
     setMetadataOpen(true)
-  }, [])
+  }, [readOnly])
 
   const openDeleteDialog = React.useCallback((item: AttachmentItem) => {
+    if (readOnly) return
     setDeleteTarget(item)
     setDeleteOpen(true)
-  }, [])
+  }, [readOnly])
+
+  React.useEffect(() => {
+    if (!readOnly) return
+    setMetadataOpen(false)
+    setDeleteOpen(false)
+    setDeleteTarget(null)
+    setIsDragOver(false)
+  }, [readOnly])
 
   const handleDelete = React.useCallback(async () => {
     if (readOnly || !deleteTarget) return
@@ -267,7 +281,7 @@ function AttachmentsSectionImpl({
         </div>
       ) : null}
 
-      {readOnly ? null : !recordId ? (
+      {readOnly ? (readOnlyNotice ?? null) : !recordId ? (
         <div className="rounded-md border border-dashed border-border/70 px-4 py-6 text-sm text-muted-foreground">
           {t('attachments.library.upload.saveFirst', 'Save the record before uploading files.')}
         </div>
@@ -376,7 +390,7 @@ function AttachmentsSectionImpl({
             )
           })}
         </div>
-      ) : (
+      ) : readOnly && readOnlyNotice ? null : (
         <div className="text-sm text-muted-foreground">
           {t('attachments.library.table.empty', 'No attachments found.')}
         </div>

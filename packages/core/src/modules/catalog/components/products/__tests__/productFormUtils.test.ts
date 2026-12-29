@@ -26,9 +26,9 @@ import {
 } from "../productFormUtils";
 
 describe("UNIT_PRICE_REFERENCE_UNITS", () => {
-  it("contains exactly kg, l, m2, m3, pc", () => {
-    expect(UNIT_PRICE_REFERENCE_UNITS).toEqual(new Set(["kg", "l", "m2", "m3", "pc"]));
-    expect(UNIT_PRICE_REFERENCE_UNITS.size).toBe(5);
+  it("contains built-in reference units including length (m)", () => {
+    expect(UNIT_PRICE_REFERENCE_UNITS).toEqual(new Set(["kg", "l", "m", "m2", "m3", "pc"]));
+    expect(UNIT_PRICE_REFERENCE_UNITS.size).toBe(6);
   });
 });
 

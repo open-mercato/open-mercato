@@ -74,6 +74,10 @@ async function copyJsonFiles(packageDir, outdir, ignore) {
   }
 }
 
+// Enterprise manifests still point `types` at sources and are changed by the core team only
+// (CONTRIBUTING.md § Enterprise Module Contributions), so their builds emit no declarations yet.
+export const isEnterprisePackage = (packageDir) => /^enterprise(-|$)/.test(basename(packageDir))
+
 // Shared package builder. Every packages/*/build.mjs should call this instead of
 // inlining its own esbuild + addJsExtension plugin.
 //
@@ -91,7 +95,8 @@ async function copyJsonFiles(packageDir, outdir, ignore) {
 //   copyJson             — copy src/**/*.json to dist after build (default: false)
 //   copyJsonIgnore       — extra ignore patterns for JSON copy
 //   watch                — use esbuild.context().watch() instead of one-shot build (default: false)
-//   declarations         — emit .d.ts files with tsc after the build (default: true, never in watch mode).
+//   declarations         — emit .d.ts files with tsc after the build (default: true, except in
+//                          Enterprise packages; never in watch mode).
 //                          `true` emits `outbase` into `outdir`; `{ roots: [{ dir, outDir }] }` emits several
 //                          source roots in one tsc run; `false` skips (for extra builds of the same package).
 //   beforeBuild({packageDir, outdir})         — optional async hook run before build
@@ -116,7 +121,7 @@ export async function buildPackage(packageDir, userOptions = {}) {
     copyJson = false,
     copyJsonIgnore = [],
     watch = false,
-    declarations = true,
+    declarations = !isEnterprisePackage(packageDir),
     beforeBuild,
     afterBuild,
   } = userOptions

@@ -3,7 +3,8 @@
 import * as React from 'react'
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden'
 import { ChartColumnIncreasing, Clock3, Medal, Trophy } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 
@@ -11,7 +12,9 @@ type DealStatsPayload = {
   dealValue: number | null
   dealCurrency: string | null
   closureOutcome: 'won' | 'lost'
+  /** @deprecated Use actualClosedAt when present. earliest-removal=0.14.0 */
   closedAt: string
+  actualClosedAt?: string | null
   pipelineName: string | null
   dealsClosedThisPeriod: number
   salesCycleDays: number | null
@@ -39,10 +42,8 @@ function formatCurrency(value: number | null, currency: string | null): string {
   }
 }
 
-function formatClosedDate(value: string, t: ReturnType<typeof useT>): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return t('customers.deals.detail.won.closed', 'Closed')
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+function formatClosedDate(value: string, t: ReturnType<typeof useT>, locale: string): string {
+  return formatDisplayDate(value, locale) ?? t('customers.deals.detail.won.closed', 'Closed')
 }
 
 function formatSalesCycle(value: number | null): string {
@@ -84,6 +85,8 @@ export function DealWonPopup({
   backActionLabel,
 }: DealWonPopupProps) {
   const t = useT()
+  const locale = useLocale()
+  const closedAt = stats?.actualClosedAt === undefined ? stats?.closedAt : stats.actualClosedAt
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
@@ -114,7 +117,7 @@ export function DealWonPopup({
                 {stats ? formatCurrency(stats.dealValue, stats.dealCurrency) : '—'}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                {t('customers.deals.detail.won.closed', 'Won')} {stats ? formatClosedDate(stats.closedAt, t) : '—'}
+                {t('customers.deals.detail.won.closed', 'Won')} {closedAt ? formatClosedDate(closedAt, t, locale) : '—'}
               </p>
             </div>
 

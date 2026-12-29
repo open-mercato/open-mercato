@@ -7,6 +7,7 @@ import { FormVersionCompiler } from '../services/form-version-compiler'
 import { defaultFieldTypeRegistry } from '../schema/field-type-registry'
 import { FormsEncryptionService, DevDeterministicKmsAdapter } from '../services/encryption-service'
 import {
+  FormAccessAudit,
   FormAttachment,
   FormInvitation,
   FormSubmission,
@@ -318,5 +319,69 @@ describe('AnonymizeService', () => {
       const decoded = JSON.parse((await harness.encryption.decrypt(ORG_ID, rev.data)).toString('utf-8'))
       expect(decoded.ssn).not.toBe(ANONYMIZED_FIELD_TOKEN)
     }
+  })
+
+  it('full erasure mode tombstones every answer, clears changeSummary/access-audit/invitation tokens, and stamps erasedAt', async () => {
+    const harness = await buildHarness()
+    harness.revisions[0].changeSummary = 'Initial patient intake'
+    harness.revisions[1].changeSummary = 'Updated SSN'
+    harness.invitation.tokenHash = 'hash-secret-1'
+    harness.invitation.lastError = '550 user person@example.com rejected'
+
+    const audit = harness.em.create(FormAccessAudit, {
+      id: 'audit-1',
+      organizationId: ORG_ID,
+      submissionId: SUBMISSION_ID,
+      accessedBy: '00000000-0000-0000-0000-000000000099',
+      accessPurpose: 'view',
+      ip: '198.51.100.20',
+      ua: 'Mozilla/5.0',
+    })
+    harness.em.rows.set(FormAccessAudit, [audit])
+
+    const service = new AnonymizeService({
+      em: harness.em as never,
+      compiler: harness.compiler,
+      encryption: harness.encryption,
+    })
+
+    // First run legacy sensitive-only anonymization (non-sensitive nickname survives, erasedAt stays null)
+    const sensitiveResult = await service.anonymize(SUBMISSION_ID, SCOPE)
+    expect(sensitiveResult.revisionsAnonymized).toBe(2)
+    expect(harness.submission.erasedAt).toBeFalsy()
+    const afterSensitive = JSON.parse(
+      (await harness.encryption.decrypt(ORG_ID, harness.revisions[0].data)).toString('utf-8'),
+    )
+    expect(afterSensitive.nickname).toBe('Lou')
+
+    // Now run full-erasure mode: MUST re-process previously sensitive-only revisions and set erasedAt
+    const erasureResult = await service.anonymize(SUBMISSION_ID, SCOPE, { mode: 'erasure' })
+    expect(erasureResult.revisionsAnonymized).toBe(2)
+    expect(erasureResult.submissionErasedAt).toBeInstanceOf(Date)
+    expect(harness.submission.erasedAt).toEqual(erasureResult.submissionErasedAt)
+    expect(harness.submission.submitMetadata).toEqual({
+      anonymized_at: expect.any(String),
+      erasure_mode: 'erasure',
+    })
+    for (const rev of harness.revisions) {
+      const decoded = JSON.parse((await harness.encryption.decrypt(ORG_ID, rev.data)).toString('utf-8'))
+      expect(decoded).toEqual({
+        ssn: ANONYMIZED_FIELD_TOKEN,
+        nickname: ANONYMIZED_FIELD_TOKEN,
+      })
+      expect(rev.changeSummary).toBeNull()
+    }
+    expect(audit.ip).toBeNull()
+    expect(audit.ua).toBeNull()
+    expect(harness.invitation.recipientEmail).toBeNull()
+    expect(harness.invitation.recipientName).toBeNull()
+    expect(harness.invitation.recipientRef).toBeNull()
+    expect(harness.invitation.lastError).toBeNull()
+    expect(harness.invitation.tokenHash).toBeNull()
+
+    // Second full-erasure call is idempotent (revisions already erased)
+    const secondErasure = await service.anonymize(SUBMISSION_ID, SCOPE, { mode: 'erasure' })
+    expect(secondErasure.revisionsAnonymized).toBe(0)
+    expect(secondErasure.submissionErasedAt).toEqual(erasureResult.submissionErasedAt)
   })
 })

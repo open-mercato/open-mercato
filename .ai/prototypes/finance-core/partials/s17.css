@@ -1,0 +1,17 @@
+/* 17 Obieg akceptacji — rules grid with inline selects and the approval path */
+.s17-filters { gap: 1.5rem; }
+.s17-rules .c-doc { width: 29.5%; }
+.s17-rules .c-limit { width: 17%; }
+.s17-rules .c-who { width: 33.5%; }
+.s17-rules .c-state { width: 20%; }
+.s17-rules th.right .sort { justify-content: flex-end; }
+.s17-rules td { padding: 0.5rem; border-bottom: 0; }
+.s17-rules td:first-child { padding-left: 0.75rem; }
+.s17-rules tbody tr:first-child td { padding-top: 0.875rem; }
+.s17-rules tbody tr:last-child td { padding-bottom: 0.25rem; }
+.s17-foot .fin-note i { font-style: normal; margin: 0 0.375rem; }
+.s17-path > div { padding-right: 1.5rem; }
+.s17-path > div:not(:last-child)::after {
+  content: ""; position: absolute; right: 0; top: 0.625rem; width: 1.25rem; height: 1px;
+  background: var(--border);
+}

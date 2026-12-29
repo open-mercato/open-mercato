@@ -55,8 +55,9 @@ import {
  *   3. A write queued through an API key fails approval with
  *      `403 requester_revoked` once that API key is deleted.
  *
- * Mode gating: runs only when the app server was started with
- * `OM_MCP_MUTATION_MODE=approval` (`OM_MCP_MUTATION_MODE=approval yarn test:integration:ephemeral`).
+ * Mode gating: runs when the app server resolves `OM_MCP_MUTATION_MODE` to
+ * `approval` — which is the default in the ephemeral runner (`NODE_ENV=production`).
+ * Skipped only when `OM_MCP_MUTATION_MODE` is explicitly set to `direct` or `deny`.
  */
 
 const mutationMode = resolveIntegrationMcpMutationMode();

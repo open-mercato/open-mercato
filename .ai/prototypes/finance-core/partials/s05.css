@@ -1,0 +1,17 @@
+/* Period close pages (s05, s21) — scoped under .s05-close */
+.s05-close .s05-progress { padding: 1.5rem; display: flex; flex-direction: column; gap: 1.25rem; }
+.s05-close .s05-progress h2 { font-size: 1.25rem; font-weight: 400; letter-spacing: -0.01em; }
+.s05-close .s05-progress p { font-size: 0.875rem; }
+.s05-close .s05-progress p.accent { color: var(--fin-accent-text); }
+.s05-close .fin-checklist > div { padding: 1rem 0; }
+.s05-close .fin-checklist > div:first-child { padding-top: 0.5rem; }
+.s05-close .fin-checklist .tx b { font-size: 0.9375rem; }
+.s05-close .fin-checklist .btn-wide { min-width: 10.75rem; }
+.s05-close .big { font-size: 1.75rem; font-weight: 400; letter-spacing: -0.02em; line-height: 1.2; color: var(--fin-accent-text); }
+.s05-close .s05-result > div > p { margin-top: 0.75rem; font-size: 0.9375rem; }
+.s05-close .s05-bars { display: flex; flex-direction: column; gap: 1.5rem; }
+.s05-close .s05-bars .s05-row { display: flex; flex-direction: column; gap: 0.5rem; }
+.s05-close .s05-bars small { font-size: 0.75rem; color: var(--muted-foreground); }
+.s05-close .s05-bars b { font-size: 0.875rem; font-weight: 400; }
+.s05-close .s05-note { margin-top: 0.5rem; font-size: 0.9375rem; color: var(--muted-foreground); }
+.s05-close .s05-cta { align-self: flex-start; min-width: 13.75rem; }

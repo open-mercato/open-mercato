@@ -6,6 +6,7 @@ export const CUSTOMER_INTERACTION_TASK_TYPE = 'task'
 export const CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE = 'adapter:activity'
 export const CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE = 'adapter:todo'
 export const EXAMPLE_TODO_SOURCE = 'example:todo'
+export const LEGACY_ACTIVITY_WRITE = Symbol.for('@open-mercato/core/customers/legacy-activity-write')
 
 export type InteractionRecord = InteractionSummary & {
   authorName?: string | null
@@ -36,6 +37,7 @@ export function mapInteractionRecordToActivitySummary(interaction: InteractionRe
     bodyFormat: interaction.bodyFormat ?? null,
     occurredAt: interaction.occurredAt ?? interaction.scheduledAt ?? null,
     createdAt: interaction.createdAt,
+    updatedAt: interaction.updatedAt,
     appearanceIcon: interaction.appearanceIcon ?? null,
     appearanceColor: interaction.appearanceColor ?? null,
     entityId: interaction.entityId ?? null,

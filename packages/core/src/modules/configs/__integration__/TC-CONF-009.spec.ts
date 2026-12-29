@@ -22,7 +22,9 @@ test.describe('TC-CONF-009: Modules settings', () => {
     expect((await inventory).status()).toBe(200)
     await expect(page.getByRole('heading', { name: 'Modules', exact: true })).toBeVisible()
     await expect(page.getByRole('columnheader', { name: 'Required by' })).toBeVisible()
-    await expect(page.getByRole('row').filter({ has: page.getByText('configs', { exact: true }) })).toBeVisible()
+    await expect(
+      page.getByRole('row').filter({ has: page.locator('code').filter({ hasText: /^configs$/ }) }),
+    ).toBeVisible()
   })
 
   test('filters inactive integrations, expands their details, and copies the doctor command', async ({ page }) => {
@@ -67,6 +69,9 @@ test.describe('TC-CONF-009: Modules settings', () => {
     await communicationRow.getByRole('button', { name: 'Expand row' }).click()
     await expect(page.getByText(/Automatic mailbox polling and Gmail watch renewal|This capability requires scheduler\./)).toBeVisible()
     await expect(page.getByText('yarn mercato module doctor')).toBeVisible()
+    await page.getByRole('checkbox', { name: 'Only modules with inactive integrations' }).click()
+    await expect(configsRow).toBeVisible()
+    await expect(communicationRow.getByRole('button', { name: 'Collapse row' })).toBeVisible()
     await page.getByRole('button', { name: 'Copy module doctor command' }).click()
     await expect.poll(() => page.evaluate(() => window.sessionStorage.getItem('module-doctor-command')))
       .toBe('yarn mercato module doctor')

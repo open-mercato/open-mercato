@@ -34,6 +34,7 @@ import {
   onBreachToDraft,
   remindersToOffsets,
   resolveTaskAssigneeKindPersistence,
+  readTaskDeadlineDraft,
   resolveTaskDeadlinePersistence,
   type TaskAssignmentMode,
   type TaskDecisionDraft,
@@ -65,6 +66,7 @@ const USER_TASK_STRUCTURED_CONFIG_KEYS = [
   'entityBindings',
   'priority',
   'deadline',
+  'deadlineAt',
   'reminders',
   'onBreach',
   'decisions',
@@ -84,6 +86,7 @@ const USER_TASK_INSPECTOR_NODE_KEYS = [
   'entityBindings',
   'priority',
   'deadline',
+  'deadlineAt',
   'reminders',
   'onBreach',
   'decisions',
@@ -389,9 +392,9 @@ export function nodeToFormValues(node: Node): NodeFormValues {
 
     // Task inspector sections (spec §6.1). The deadline control edits whichever
     // key carries the duration, so it seeds from `deadline` first and falls back
-    // to the legacy bare `slaDuration`.
+    // to the legacy bare `slaDuration`. An absolute `deadlineAt` seeds it empty.
     const inspectorConfig = readUserTaskInspectorConfig(node)
-    if (inspectorConfig.deadline?.duration) values.slaDuration = inspectorConfig.deadline.duration
+    if (inspectorConfig.deadline || inspectorConfig.deadlineAt) values.slaDuration = readTaskDeadlineDraft(inspectorConfig)
     // The audience gates which assignment tabs the engine can honour, so the tab
     // a stored config opens on is derived against it rather than on its own.
     values.taskAssigneeKind = deriveTaskAssigneeKind(inspectorConfig)
@@ -507,7 +510,7 @@ export function nodeToFormValues(node: Node): NodeFormValues {
               key,
               value: typeof value === 'string' ? value : JSON.stringify(value),
             }))
-          : [{ key: 'dealId', value: '{{deal.id}}' }],
+          : [],
       resultMode: onResult && 'alwaysAsk' in onResult ? 'alwaysAsk' : 'autoApprove',
       autoApproveThreshold:
         onResult && 'autoApproveThreshold' in onResult ? String(onResult.autoApproveThreshold) : '0.8',
@@ -613,10 +616,14 @@ export function formValuesToNodeUpdates(
     // Mirror onto `node.data` so a CLEARED value cannot be resurrected by the
     // copy `definitionToGraph` left at the top level (`graphToDefinition` reads
     // the top-level key first).
+    updates.formSchema = values.formFields?.length ? { fields: values.formFields } : undefined
+    updates.assignmentRule = values.assignmentRule || undefined
+    updates.escalationRules = values.escalationRules?.length ? values.escalationRules : undefined
     updates.instructions = instructions
     updates.entityBindings = entityBindings
     updates.priority = priority
     updates.deadline = deadline.deadline
+    updates.deadlineAt = deadline.deadlineAt
     updates.slaDuration = deadline.slaDuration
     updates.reminders = reminders
     updates.onBreach = onBreach
@@ -631,9 +638,7 @@ export function formValuesToNodeUpdates(
     updates.activityId = values.activityId || undefined
 
     // Step activities
-    if (values.stepActivities && values.stepActivities.length > 0) {
-      updates.activities = values.stepActivities
-    }
+    updates.activities = values.stepActivities ?? []
   }
 
   // SubWorkflow specific fields
@@ -665,9 +670,7 @@ export function formValuesToNodeUpdates(
         .reduce((acc, m) => ({ ...acc, [m.key]: m.value }), {})
     }
 
-    if (Object.keys(config).length > 0) {
-      updates.config = config
-    }
+    updates.config = Object.keys(config).length > 0 ? config : undefined
   }
 
   // WaitForSignal specific fields
@@ -682,9 +685,7 @@ export function formValuesToNodeUpdates(
       config.timeout = values.signalTimeout
     }
 
-    if (Object.keys(config).length > 0) {
-      updates.signalConfig = config
-    }
+    updates.signalConfig = Object.keys(config).length > 0 ? config : undefined
   }
 
   // WaitForTimer specific fields (duration XOR until)
@@ -763,11 +764,19 @@ export function formValuesToNodeUpdates(
     const existingConfig = existingActivity?.config || {}
     const outputMapping = mappingsToRecord(agent?.outputs)
 
+    const rawThreshold = agent?.autoApproveThreshold?.trim() ?? ''
+    const threshold = Number(rawThreshold)
+    if (agent?.resultMode !== 'alwaysAsk' && (
+      !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(rawThreshold)
+      || !Number.isFinite(threshold) || threshold < 0 || threshold > 1
+    )) {
+      throw new Error('workflows.validation.invalidAutoApproveThreshold')
+    }
     const onResult: InvokeAgentConfig['onResult'] =
       agent?.resultMode === 'alwaysAsk'
         ? { alwaysAsk: true }
         : {
-            autoApproveThreshold: Number.parseFloat(agent?.autoApproveThreshold ?? '') || 0,
+            autoApproveThreshold: threshold,
             // No control exposes the near-tie margin yet, so an authored value is
             // carried through rather than reset to the schema default by a save.
             autoApproveMargin: readAutoApproveMargin(existingConfig.onResult),
@@ -798,13 +807,17 @@ export function formValuesToNodeUpdates(
     updates.agentId = config.agentId || undefined
     updates.activities = [
       {
+        ...existingActivity,
         activityId: existingActivity?.activityId || 'invoke_agent',
         activityName: existingActivity?.activityName || 'Invoke Agent',
         activityType: 'INVOKE_AGENT',
         config,
       },
     ]
-    updates.signalConfig = { signalName: INVOKE_AGENT_SIGNAL_NAME }
+    updates.signalConfig = {
+      ...(isPlainRecord(node.data.signalConfig) ? node.data.signalConfig : {}),
+      signalName: INVOKE_AGENT_SIGNAL_NAME,
+    }
   }
 
   // Merge the advanced config (object from JsonBuilder, or legacy JSON string).
@@ -828,6 +841,7 @@ export function formValuesToNodeUpdates(
 
   // For user tasks the structured fields are authoritative: the advanced blob
   // only contributes keys the dialog does not handle structurally.
+  if (node.data.retryPolicy !== undefined) updates.retryPolicy = undefined
   const advanced = parseAdvancedConfigValue(values.advancedConfig)
   if (advanced) {
     const structuredUserTaskConfig =

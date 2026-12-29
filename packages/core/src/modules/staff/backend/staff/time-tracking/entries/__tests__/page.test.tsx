@@ -7,7 +7,7 @@ import { apiCall, readApiResultOrThrow, apiCallOrThrow } from '@open-mercato/ui/
 import { deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import TimeTrackingEntriesPage from '../page'
 
@@ -129,6 +129,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     filters = [],
     activeFilterChips,
     showActiveFilterChips,
+    filterAwareEmptyState,
     injectionContext,
   }: {
     data?: Array<Record<string, unknown>>
@@ -138,12 +139,16 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     filters?: Array<Record<string, unknown>>
     activeFilterChips?: React.ReactNode
     showActiveFilterChips?: boolean
+    filterAwareEmptyState?: { active?: boolean; entityNamePlural?: string }
     injectionContext?: Record<string, unknown>
   }) => {
     const FooterWidget = jest.requireActual('../../../../../widgets/injection/time-entries-summary-footer/widget').default.Widget
     const columnKey = (column: Record<string, unknown>) => String(column.id ?? column.accessorKey ?? 'column')
     return (
-      <div data-testid="data-table">
+      <div
+        data-testid="data-table"
+        data-empty-entity-plural={filterAwareEmptyState?.entityNamePlural ?? ''}
+      >
         <div data-testid="table-actions">{actions}</div>
         <div data-testid="table-filters">
           {filters.map((filter) => (
@@ -296,6 +301,7 @@ async function renderPage() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
   clearAllOperations()
   mockSearch = ''
   entryRows = [entryRow()]
@@ -686,5 +692,14 @@ describe('time entries list — deep links from the drawer and the dialog', () =
     const chips = await screen.findByTestId('entry-filter-chips')
     expect(chips.textContent).toContain('Entry')
     expect(screen.getByTestId('entry-filter-chip-remove-ids')).toBeTruthy()
+  })
+
+  it('passes lowercase genitive-compatible entityPlural rather than page title to filterAwareEmptyState', async () => {
+    installVocabularyRouter()
+    await renderPage()
+
+    const table = await screen.findByTestId('data-table')
+    expect(table.getAttribute('data-empty-entity-plural')).toBe('time entries')
+    expect(table.getAttribute('data-empty-entity-plural')).not.toBe('Time entries')
   })
 })

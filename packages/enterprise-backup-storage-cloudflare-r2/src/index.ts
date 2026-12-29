@@ -108,6 +108,35 @@ export function computeCloudflareR2Fingerprint(settings: CloudflareR2Settings): 
   ])
 }
 
+function resolveCloudflareR2Descriptor(settings: CloudflareR2Settings) {
+  const normalizedPrefix = normalizeStoragePrefix(settings.prefix, 'backups')
+  const endpoint = resolveCloudflareR2Endpoint(settings)
+  const endpointHost = extractEndpointHost(endpoint)
+  const timeoutMs = settings.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS
+  const fingerprint = computeCloudflareR2Fingerprint(settings)
+
+  return {
+    providerId: CLOUDFLARE_R2_PROVIDER_ID,
+    kind: 'cloudflare-r2',
+    mode: 'remote',
+    label: `Cloudflare R2 · ${settings.bucket}`,
+    fingerprint,
+    timeoutMs,
+    capabilities: {
+      multipartUpload: true,
+      chunkVerification: true,
+      orphanedUploadCleanup: true,
+      atomicManifestPublish: true,
+    },
+    destination: {
+      bucket: settings.bucket,
+      region: settings.jurisdiction ? `auto (${settings.jurisdiction})` : 'auto',
+      prefix: normalizedPrefix,
+      endpointHost,
+    },
+  } satisfies BackupStorageTargetDescriptor
+}
+
 export const cloudflareR2BackupStorageDriver = defineBackupStorageDriver<CloudflareR2Settings>({
   contractVersion: BACKUP_STORAGE_DRIVER_CONTRACT_VERSION,
   id: CLOUDFLARE_R2_PROVIDER_ID,
@@ -115,13 +144,12 @@ export const cloudflareR2BackupStorageDriver = defineBackupStorageDriver<Cloudfl
   mode: 'remote',
   edition: 'enterprise',
   settingsSchema: cloudflareR2SettingsSchema,
+  resolveStaticDescriptor: resolveCloudflareR2Descriptor,
   create(settings): BackupStorageDriverInstance {
     requireEnterpriseBackupStorageEnabled()
-    const normalizedPrefix = normalizeStoragePrefix(settings.prefix, 'backups')
     const endpoint = resolveCloudflareR2Endpoint(settings)
-    const endpointHost = extractEndpointHost(endpoint)
-    const timeoutMs = settings.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS
-    const fingerprint = computeCloudflareR2Fingerprint(settings)
+    const descriptor = resolveCloudflareR2Descriptor(settings)
+    const { timeoutMs, destination: { prefix: normalizedPrefix } } = descriptor
 
     const client = new SigV4ObjectStorageClient({
       bucket: settings.bucket,
@@ -133,27 +161,6 @@ export const cloudflareR2BackupStorageDriver = defineBackupStorageDriver<Cloudfl
       forcePathStyle: true,
       timeoutMs,
     })
-
-    const descriptor: BackupStorageTargetDescriptor = {
-      providerId: CLOUDFLARE_R2_PROVIDER_ID,
-      kind: 'cloudflare-r2',
-      mode: 'remote',
-      label: `Cloudflare R2 · ${settings.bucket}`,
-      fingerprint,
-      timeoutMs,
-      capabilities: {
-        multipartUpload: true,
-        chunkVerification: true,
-        orphanedUploadCleanup: true,
-        atomicManifestPublish: true,
-      },
-      destination: {
-        bucket: settings.bucket,
-        region: settings.jurisdiction ? `auto (${settings.jurisdiction})` : 'auto',
-        prefix: normalizedPrefix,
-        endpointHost,
-      },
-    }
 
     return {
       descriptor,

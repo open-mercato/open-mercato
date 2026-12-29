@@ -154,4 +154,40 @@ describe('eval set YAML', () => {
     const withDate = text.replace('input: just a string', 'input: 2026-01-01')
     expect(parseEvalSetText(withDate).cases[1].input).toBe('2026-01-01')
   })
+
+  it('preserves case mocks in deterministic key order when serializing to YAML and JSON', () => {
+    const raw = sampleFile()
+    ;(raw.cases as Array<Record<string, unknown>>)[0].mocks = {
+      tools: [
+        {
+          required: true,
+          output: { z: 2, a: 1 },
+          args: { second: 'b', first: 'a' },
+          tool: 'customers.search_companies',
+          id: 'search-acme',
+        },
+        {
+          error: 'upstream timeout',
+          match: 'any',
+          tool: 'catalog.get_stock',
+        },
+      ],
+      match: 'strict',
+    }
+    const file = parseEvalSetFile(raw)
+    const yamlText = stringifyEvalSetFile(file, 'yaml')
+    expect(yamlText).toContain('mocks:')
+    expect(yamlText.indexOf('fixtures:')).toBeLessThan(yamlText.indexOf('mocks:'))
+    expect(yamlText.indexOf('first: a')).toBeLessThan(yamlText.indexOf('second: b'))
+    expect(yamlText.indexOf('a: 1')).toBeLessThan(yamlText.indexOf('z: 2'))
+
+    const fromYaml = parseEvalSetText(yamlText, { format: 'yaml' })
+    expect(fromYaml).toEqual(file)
+    expect(manifestFromFile(fromYaml).version).toBe(manifestFromFile(file).version)
+
+    const jsonText = stringifyEvalSetFile(file, 'json')
+    const fromJson = parseEvalSetText(jsonText, { format: 'json' })
+    expect(fromJson).toEqual(file)
+    expect(manifestFromFile(fromJson).version).toBe(manifestFromFile(file).version)
+  })
 })

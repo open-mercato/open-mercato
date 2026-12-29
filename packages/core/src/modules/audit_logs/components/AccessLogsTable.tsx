@@ -1,13 +1,15 @@
 'use client'
 
-import { formatResource } from '../lib/display-helpers'
+import { formatResource, formatResourceKind } from '../lib/display-helpers'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/audit_logs/extension-points'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { DataTable, type PaginationProps } from '@open-mercato/ui/backend/DataTable'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { AccessLogDetailsDialog } from './AccessLogDetailsDialog'
 import {
   ACCESS_LOG_OUTCOME_VARIANTS,
@@ -31,10 +33,17 @@ export type AccessLogItem = {
   createdAt: string
 }
 
+export type AccessLogRetentionPolicy = {
+  coreRetentionDays: number
+  nonCoreRetentionHours: number
+  coreResourceKinds: string[]
+}
+
 export type AccessLogsTableProps = {
   items: AccessLogItem[] | undefined
   isLoading?: boolean
   actions?: React.ReactNode
+  retention?: AccessLogRetentionPolicy | null
   pagination?: PaginationProps
   filters?: FilterDef[]
   filterValues?: FilterValues
@@ -42,11 +51,18 @@ export type AccessLogsTableProps = {
   onFiltersClear?: () => void
 }
 
-export function AccessLogsTable({ items, isLoading, actions, pagination, filters, filterValues, onFiltersApply, onFiltersClear }: AccessLogsTableProps) {
+export function AccessLogsTable({ items, isLoading, actions, retention, pagination, filters, filterValues, onFiltersApply, onFiltersClear }: AccessLogsTableProps) {
   const t = useT()
+  const locale = useLocale()
   const accessItems = Array.isArray(items) ? items : []
   const noneLabel = t('audit_logs.common.none')
   const [selected, setSelected] = React.useState<AccessLogItem | null>(null)
+  const formattedCoreKinds = React.useMemo(() => {
+    if (!retention?.coreResourceKinds?.length) return ''
+    return retention.coreResourceKinds
+      .map((kind) => formatResourceKind(kind, t) ?? kind)
+      .join(', ')
+  }, [retention?.coreResourceKinds, t])
 
   const columns = React.useMemo<ColumnDef<AccessLogItem, any>[]>(() => [
     {
@@ -109,12 +125,28 @@ export function AccessLogsTable({ items, isLoading, actions, pagination, filters
     {
       accessorKey: 'createdAt',
       header: t('audit_logs.access.columns.when'),
-      cell: (info) => formatDate(info.getValue() as string),
+      cell: (info) => formatDate(info.getValue() as string, locale),
     },
-  ], [t, noneLabel])
+  ], [t, noneLabel, locale])
 
   return (
     <>
+      {retention ? (
+        <Alert status="information" style="lighter" size="xs" className="mb-4">
+          <AlertDescription className="text-xs leading-5">
+            {formattedCoreKinds
+              ? t('audit_logs.access.retention.notice', {
+                  coreDays: retention.coreRetentionDays,
+                  coreKinds: formattedCoreKinds,
+                  nonCoreHours: retention.nonCoreRetentionHours,
+                })
+              : t('audit_logs.access.retention.notice_no_kinds', {
+                  coreDays: retention.coreRetentionDays,
+                  nonCoreHours: retention.nonCoreRetentionHours,
+                })}
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <DataTable<AccessLogItem>
         title={t('audit_logs.access.title')}
         titleHeadingLevel={2}
@@ -135,11 +167,6 @@ export function AccessLogsTable({ items, isLoading, actions, pagination, filters
   )
 }
 
-function formatDate(value: string) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date)
+function formatDate(value: string, locale?: string) {
+  return formatDisplayDateTime(value, locale) ?? value
 }

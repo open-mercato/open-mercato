@@ -758,8 +758,8 @@ function readNonEmptyEnvValue(key) {
 
 function resolveWarmupCredentials() {
   return {
-    email: readNonEmptyEnvValue('OM_INIT_SUPERADMIN_EMAIL') ?? 'superadmin@acme.com',
-    password: readNonEmptyEnvValue('OM_INIT_SUPERADMIN_PASSWORD') ?? 'secret',
+    email: readNonEmptyEnvValue('OM_INIT_SUPERADMIN_EMAIL') ?? readNonEmptyEnvValue('OM_INIT_DEV_FALLBACK_EMAIL') ?? 'superadmin@acme.com',
+    password: readNonEmptyEnvValue('OM_INIT_SUPERADMIN_PASSWORD') ?? readNonEmptyEnvValue('OM_INIT_DEV_FALLBACK_PASSWORD') ?? 'secret',
   }
 }
 

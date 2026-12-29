@@ -3,8 +3,8 @@
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { PieChart, type PieChartDataItem } from '@open-mercato/ui/backend/charts'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { BreakdownList, PieChart, type PieChartDataItem } from '@open-mercato/ui/backend/charts'
 import {
   DateRangeSelect,
   InlineDateRangeSelect,
@@ -19,11 +19,16 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { DEFAULT_SETTINGS, hydrateSettings, type OrdersByStatusSettings } from './config'
 import type { WidgetDataResponse } from '@open-mercato/core/modules/dashboards/services/widgetDataService'
+import { formatGroupValueLabel } from '@open-mercato/core/modules/dashboards/lib/groupValueLabel'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'orders-by-status' })
 
-async function fetchOrdersByStatusData(settings: OrdersByStatusSettings, fetchWidgetData: WidgetDataFetcher): Promise<WidgetDataResponse> {
+async function fetchOrdersByStatusData(
+  settings: OrdersByStatusSettings,
+  context: DashboardWidgetComponentProps<OrdersByStatusSettings>['context'],
+  fetchWidgetData: WidgetDataFetcher,
+): Promise<WidgetDataResponse> {
   const body = {
     entityType: 'sales:orders',
     metric: {
@@ -33,10 +38,9 @@ async function fetchOrdersByStatusData(settings: OrdersByStatusSettings, fetchWi
     groupBy: {
       field: 'status',
     },
-    dateRange: {
-      field: 'placedAt',
-      preset: settings.dateRange,
-    },
+    dateRange: settings.dateRangeMode === 'global' && context.dateRange
+      ? { field: 'placedAt', from: context.dateRange.from, to: context.dateRange.to }
+      : { field: 'placedAt', preset: settings.dateRange },
   }
 
   return fetchWidgetData<WidgetDataResponse>(body)
@@ -58,29 +62,32 @@ function formatStatusLabel(status: string | null, t: (key: string, fallback: str
   if (key) {
     return t(key, status.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()))
   }
-  return status.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())
+  return formatGroupValueLabel(status, t, t('dashboards.analytics.labels.unknown', 'Unknown'))
 }
 
 const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatusSettings>> = ({
   mode,
   settings = DEFAULT_SETTINGS,
+  context,
   onSettingsChange,
   refreshToken,
   onRefreshStateChange,
 }) => {
   const t = useT()
+  const locale = useLocale()
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const [data, setData] = React.useState<PieChartDataItem[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
 
   const fetchWidgetData = useWidgetData()
+  const showDateRangeControls = hydrated.dateRangeMode === 'custom' || !context.dateRange
   const refresh = React.useCallback(async () => {
     onRefreshStateChange?.(true)
     setLoading(true)
     setError(null)
     try {
-      const result = await fetchOrdersByStatusData(hydrated, fetchWidgetData)
+      const result = await fetchOrdersByStatusData(hydrated, context, fetchWidgetData)
       const chartData = result.data.map((item) => ({
         name: formatStatusLabel(item.groupKey as string | null, t),
         value: item.value ?? 0,
@@ -93,7 +100,7 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
       setLoading(false)
       onRefreshStateChange?.(false)
     }
-  }, [hydrated, fetchWidgetData, onRefreshStateChange, t])
+  }, [context, hydrated, fetchWidgetData, onRefreshStateChange, t])
 
   React.useEffect(() => {
     refresh().catch(() => {})
@@ -102,12 +109,31 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
   if (mode === 'settings') {
     return (
       <div className="space-y-4 text-sm">
-        <DateRangeSelect
-          id="orders-by-status-date-range"
-          label={t('dashboards.analytics.settings.dateRange', 'Date Range')}
-          value={hydrated.dateRange}
-          onChange={(dateRange: DateRangePreset) => onSettingsChange({ ...hydrated, dateRange })}
-        />
+        <div className="space-y-1.5">
+          <label htmlFor="orders-by-status-date-range-mode" className="text-xs font-semibold uppercase text-muted-foreground">
+            {t('dashboards.widgets.dateRange.mode.label', 'Date range source')}
+          </label>
+          <Select
+            value={hydrated.dateRangeMode}
+            onValueChange={(dateRangeMode) => onSettingsChange({ ...hydrated, dateRangeMode: dateRangeMode as 'global' | 'custom' })}
+          >
+            <SelectTrigger id="orders-by-status-date-range-mode" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="global">{t('dashboards.widgets.dateRange.mode.global', 'Dashboard range')}</SelectItem>
+              <SelectItem value="custom">{t('dashboards.widgets.dateRange.mode.custom', 'Custom range')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {showDateRangeControls && (
+          <DateRangeSelect
+            id="orders-by-status-date-range"
+            label={t('dashboards.analytics.settings.dateRange', 'Date Range')}
+            value={hydrated.dateRange}
+            onChange={(dateRange: DateRangePreset) => onSettingsChange({ ...hydrated, dateRange })}
+          />
+        )}
         <div className="space-y-1.5">
           <label
             htmlFor="orders-by-status-variant"
@@ -117,12 +143,13 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
           </label>
           <Select
             value={hydrated.variant}
-            onValueChange={(value) => onSettingsChange({ ...hydrated, variant: value as 'pie' | 'donut' })}
+            onValueChange={(value) => onSettingsChange({ ...hydrated, variant: value as OrdersByStatusSettings['variant'] })}
           >
             <SelectTrigger id="orders-by-status-variant" size="sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="bars">{t('dashboards.analytics.chartVariant.bars', 'Bars')}</SelectItem>
               <SelectItem value="donut">{t('dashboards.analytics.chartVariant.donut', 'Donut')}</SelectItem>
               <SelectItem value="pie">{t('dashboards.analytics.chartVariant.pie', 'Pie')}</SelectItem>
             </SelectContent>
@@ -134,21 +161,27 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex justify-end mb-2">
-        <InlineDateRangeSelect
-          value={hydrated.dateRange}
-          onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange })}
-        />
-      </div>
+      {showDateRangeControls && (
+        <div className="flex justify-end mb-2">
+          <InlineDateRangeSelect
+            value={hydrated.dateRange}
+            onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange })}
+          />
+        </div>
+      )}
       <div className="flex-1 min-h-0">
-        <PieChart
-          data={data}
-          loading={loading}
-          error={error}
-          variant={hydrated.variant}
-          colors={['blue', 'emerald', 'amber', 'rose', 'violet', 'cyan']}
-          emptyMessage={t('dashboards.analytics.widgets.ordersByStatus.empty', 'No orders for this period')}
-        />
+        {hydrated.variant === 'bars' && !loading && !error && data.length > 0 ? (
+          <BreakdownList rows={data.map((item) => ({ label: item.name, value: item.value }))} locale={locale} />
+        ) : (
+          <PieChart
+            data={data}
+            loading={loading}
+            error={error}
+            variant={hydrated.variant === 'pie' ? 'pie' : 'donut'}
+            colors={['indigo', 'teal', 'orange', 'cyan', 'rose', 'violet']}
+            emptyMessage={t('dashboards.analytics.widgets.ordersByStatus.empty', 'No orders for this period')}
+          />
+        )}
       </div>
     </div>
   )

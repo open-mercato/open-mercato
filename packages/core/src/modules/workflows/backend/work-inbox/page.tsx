@@ -20,6 +20,8 @@
  *   dark mode or a colour-blind reader.
  */
 
+import { getWorkflowListPageBounds } from '../../data/pagination'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -32,7 +34,7 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { WORK_INBOX_PRIORITIES } from '../../lib/work-inbox/provider'
@@ -49,6 +51,7 @@ import {
 import { StatusChip } from '../../components/work-inbox/StatusChip'
 import { WorkInboxEmptyState } from '../../components/work-inbox/WorkInboxEmptyState'
 import { extensionPoints } from '@open-mercato/core/modules/workflows/extension-points'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 /**
  * `data-table:workflows.tasks.list:*` is a FROZEN widget spot id — the
@@ -75,6 +78,11 @@ type WorkInboxResponse = {
 }
 
 export default function WorkInboxPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkInboxPage key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedWorkInboxPage({ scopeVersion }: { scopeVersion: number }) {
   const [page, setPage] = React.useState(1)
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
@@ -83,13 +91,14 @@ export default function WorkInboxPage() {
   const [entityHiddenCount, setEntityHiddenCount] = React.useState(0)
   const [degradedKinds, setDegradedKinds] = React.useState<string[]>([])
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const queryClient = useQueryClient()
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({ myWork: 'true' })
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['workflow-work-inbox', 'list', filterValues, page],
+    queryKey: ['workflow-work-inbox', 'list', filterValues, page, scopeVersion],
     queryFn: async () => {
       const params = buildWorkInboxListQueryParams(filterValues, {
         limit: PAGE_SIZE,
@@ -103,9 +112,10 @@ export default function WorkInboxPage() {
 
       const response = result.result
       if (response?.pagination) {
-        setTotal(response.pagination.total || 0)
-        setTotalPages(Math.ceil((response.pagination.total || 0) / PAGE_SIZE) || 1)
-        setTotalIsCapped(response.pagination.totalIsCapped === true)
+        const bounds = getWorkflowListPageBounds(response.pagination.total, PAGE_SIZE)
+        setTotal(bounds.reachableTotal)
+        setTotalPages(Math.max(1, bounds.totalPages))
+        setTotalIsCapped(response.pagination.totalIsCapped === true || bounds.reachableTotal < response.pagination.total)
       }
       setEntityHiddenCount(response?.diagnostics?.entityHiddenCount ?? 0)
       if (response?.meta) {
@@ -399,7 +409,7 @@ export default function WorkInboxPage() {
           }
           const tone = row.original.overdue ? WORK_INBOX_OVERDUE_TONE.text : 'text-foreground'
           return (
-            <div className={`text-sm ${tone}`}>{new Date(row.original.dueDate).toLocaleString()}</div>
+            <div className={`text-sm ${tone}`}>{formatDisplayDateTime(row.original.dueDate, locale)}</div>
           )
         },
       },
@@ -409,69 +419,60 @@ export default function WorkInboxPage() {
         accessorKey: 'createdAt',
         cell: ({ row }) => (
           <span className="text-sm text-muted-foreground">
-            {new Date(row.original.createdAt).toLocaleString()}
+            {formatDisplayDateTime(row.original.createdAt, locale)}
           </span>
         ),
       },
-      {
-        id: 'actions',
-        header: '',
-        cell: ({ row }) => {
-          const item = row.original
-          const items: Array<{ id: string; label: string; href?: string; onSelect?: () => void }> = []
-
-          if (item.detailHref) {
-            items.push({
-              id: 'view',
-              label: t('workflows.tasks.actions.viewDetails'),
-              href: item.detailHref,
-            })
-          }
-
-          const claimable =
-            item.status === 'PENDING' &&
-            !item.assignedTo &&
-            !item.claimedBy &&
-            (item.assignedToRoles?.length ?? 0) > 0
-
-          if (claimable) {
-            items.push({
-              id: 'claim',
-              label: t('workflows.tasks.actions.claim'),
-              onSelect: () => void handleClaim(item),
-            })
-          }
-
-          if (item.status === 'IN_PROGRESS' && item.claimedBy) {
-            items.push({
-              id: 'unclaim',
-              label: t('workflows.tasks.actions.unclaim'),
-              onSelect: () => void handleRelease(item),
-            })
-          }
-
-          // A host-owned task (issue #7179) is finished in its host's flow, which
-          // `view` already links to; offering "Complete" would promise core's form.
-          if (
-            item.detailHref &&
-            (item.status === 'PENDING' || item.status === 'IN_PROGRESS') &&
-            !isHostCompletedTask(item.completion)
-          ) {
-            items.push({
-              id: 'complete',
-              label: t('workflows.tasks.actions.complete'),
-              href: item.detailHref,
-            })
-          }
-
-          return (
-            <div data-testid="work-inbox-task-actions">
-              <RowActions items={items} />
-            </div>
-          )
-        },
-      },
     ],
+    [t, locale],
+  )
+
+  const rowActions = React.useCallback(
+    (item: WorkInboxWireRow) => {
+      const items: Array<{ id: string; label: string; href?: string; onSelect?: () => void }> = []
+
+      if (item.detailHref) {
+        items.push({
+          id: 'view',
+          label: t('workflows.tasks.actions.viewDetails'),
+          href: item.detailHref,
+        })
+      }
+
+      if (item.kind === 'user_task' && item.canClaim === true) {
+        items.push({
+          id: 'claim',
+          label: t('workflows.tasks.actions.claim'),
+          onSelect: () => void handleClaim(item),
+        })
+      }
+
+      if (item.kind === 'user_task' && item.canRelease === true) {
+        items.push({
+          id: 'unclaim',
+          label: t('workflows.tasks.actions.unclaim'),
+          onSelect: () => void handleRelease(item),
+        })
+      }
+
+      // A host-owned task (issue #7179) is finished in its host's flow, which
+      // `view` already links to; offering "Complete" would promise core's form.
+      // Label as navigation ("Open to complete", #7892) since this link opens
+      // the task detail page instead of completing directly from the list.
+      if (
+        item.detailHref &&
+        (item.status === 'PENDING' || item.status === 'IN_PROGRESS') &&
+        !isHostCompletedTask(item.completion)
+      ) {
+        items.push({
+          id: 'complete',
+          label: t('workflows.tasks.actions.openToComplete'),
+          href: item.detailHref,
+        })
+      }
+
+      return <RowActions items={items} />
+    },
     [handleClaim, handleRelease, t],
   )
 
@@ -525,8 +526,9 @@ export default function WorkInboxPage() {
               {t('workflows.workInbox.actions.claimNext')}
             </Button>
           }
+          rowActions={rowActions}
           perspective={{ tableId: WORK_INBOX_TABLE_ID }}
-          pagination={{ page, pageSize: PAGE_SIZE, total, totalPages, totalIsCapped, onPageChange: setPage }}
+          pagination={{ page, pageSize: PAGE_SIZE, total, totalPages, totalIsCapped, onPageChange: (next) => setPage(Math.min(next, totalPages)) }}
         />
       </PageBody>
       {ConfirmDialogElement}

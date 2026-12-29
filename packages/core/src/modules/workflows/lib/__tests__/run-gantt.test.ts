@@ -76,7 +76,7 @@ describe('buildRunGantt — collapsed waits', () => {
     expect(model.collapsedDurationMs).toBe(0)
   })
 
-  test('a three-day approval no longer flattens the second-scale work around it', () => {
+  test('a three-day approval keeps the second-scale steps visible as equal ticks', () => {
     const threeDays = 3 * 24 * 60 * 60
     const model = buildRunGantt({
       stepInstances: [
@@ -87,19 +87,18 @@ describe('buildRunGantt — collapsed waits', () => {
     })
 
     expect(model.totalDurationMs).toBe((2 + threeDays) * 1000)
-    expect(model.collapsedSegments.length).toBeGreaterThan(0)
-    // Without compression the two 1s steps render at 0.0004% of the axis.
-    // With it they are visible.
     const validate = model.bars.find((bar) => bar.stepId === 'validate')!
     const ship = model.bars.find((bar) => bar.stepId === 'ship')!
-    expect(validate.widthRatio).toBeGreaterThan(0.05)
-    expect(ship.widthRatio).toBeGreaterThan(0.05)
+    const approve = model.bars.find((bar) => bar.stepId === 'approve')!
+    expect(validate.widthRatio).toBeGreaterThan(0)
+    expect(validate.widthRatio).toBeCloseTo(ship.widthRatio, 10)
+    expect(approve.widthRatio).toBeGreaterThan(validate.widthRatio * 50)
   })
 
   test('the compressed bar still reports its real elapsed time', () => {
     const threeDays = 3 * 24 * 60 * 60
     const model = buildRunGantt({
-      stepInstances: [step('validate', 0, 1), step('approve', 1, threeDays), step('ship', 1 + threeDays, 1)],
+      stepInstances: [step('validate', 0, 10), step('check', 10, 20), step('approve', 30, threeDays)],
     })
     const approve = model.bars.find((bar) => bar.stepId === 'approve')!
     expect(approve.durationMs).toBe(threeDays * 1000)
@@ -109,7 +108,7 @@ describe('buildRunGantt — collapsed waits', () => {
   test('collapsedDurationMs reports what the chart is hiding', () => {
     const oneHour = 3600
     const model = buildRunGantt({
-      stepInstances: [step('a', 0, 1), step('wait', 1, oneHour), step('b', 1 + oneHour, 1)],
+      stepInstances: [step('a', 0, 10), step('b', 10, 20), step('wait', 30, oneHour)],
     })
     expect(model.collapsedDurationMs).toBeGreaterThan(0)
     expect(model.collapsedDurationMs).toBeLessThan(oneHour * 1000)
@@ -147,6 +146,47 @@ describe('buildRunGantt — collapsed waits', () => {
       stepInstances: [step('a', 0, 10), step('b', 10, 10), step('c', 20, 10)],
     })
     expect(model.collapsedSegments).toEqual([])
+  })
+})
+
+describe('buildRunGantt — proportional widths', () => {
+  const ms = (value: number) => value / 1000
+
+  test('every sub-second step is the same thin tick in a run that also has long steps', () => {
+    const model = buildRunGantt({
+      stepInstances: [
+        step('detect', 0, ms(43)),
+        step('research', ms(43), 95),
+        step('execute', ms(43) + 95, ms(895)),
+        step('done', ms(43) + 95 + ms(895), ms(9)),
+      ],
+    })
+    const width = (stepId: string) => model.bars.find((bar) => bar.stepId === stepId)!.widthRatio
+    expect(width('detect')).toBeCloseTo(width('execute'), 10)
+    expect(width('done')).toBeCloseTo(width('execute'), 10)
+    expect(width('research')).toBeGreaterThan(width('execute') * 20)
+  })
+
+  test('minute-scale steps stay proportional to each other and are not marked as cut', () => {
+    const model = buildRunGantt({
+      stepInstances: [step('summary', 0, 95), step('actions', 95, 62), step('decision', 157, 194)],
+    })
+    const bar = (stepId: string) => model.bars.find((item) => item.stepId === stepId)!
+    expect(bar('decision').widthRatio / bar('actions').widthRatio).toBeCloseTo(194 / 62, 5)
+    expect(model.bars.some((item) => item.spansCollapsedWait)).toBe(false)
+  })
+
+  test('a two-hour step is compressed and cut but stays the longest bar', () => {
+    const twoHours = 2 * 60 * 60
+    const model = buildRunGantt({
+      stepInstances: [step('summary', 0, 95), step('actions', 95, 62), step('decision', 157, 194), step('wait', 351, twoHours)],
+    })
+    const bar = (stepId: string) => model.bars.find((item) => item.stepId === stepId)!
+    expect(bar('wait').spansCollapsedWait).toBe(true)
+    expect(bar('decision').spansCollapsedWait).toBe(false)
+    const others = ['summary', 'actions', 'decision'].map((stepId) => bar(stepId).widthRatio)
+    expect(bar('wait').widthRatio).toBeGreaterThan(Math.max(...others))
+    expect(bar('wait').widthRatio / bar('decision').widthRatio).toBeLessThan(twoHours / 194)
   })
 })
 

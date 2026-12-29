@@ -15,6 +15,18 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'source' },
     ],
   },
+  {
+    entityId: 'auth:consent_event',
+    fields: [
+      { field: 'ip_address' },
+    ],
+  },
+  {
+    entityId: 'auth:consent_subject',
+    fields: [
+      { field: 'subject_salt' },
+    ],
+  },
 ]
 
 export default defaultEncryptionMaps

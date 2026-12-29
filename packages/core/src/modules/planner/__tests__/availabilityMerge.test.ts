@@ -77,7 +77,7 @@ describe('getMergedAvailabilityWindows', () => {
     expect(windows).toEqual([])
   })
 
-  it('creates a full-day window for once availability overrides', () => {
+  it('keeps a once availability override to its own window', () => {
     const range: AvailabilityRange = {
       start: new Date('2024-01-02T00:00:00Z'),
       end: new Date('2024-01-03T00:00:00Z'),
@@ -93,7 +93,7 @@ describe('getMergedAvailabilityWindows', () => {
     const windows = getMergedAvailabilityWindows({ rules, range }).map(toIsoWindow)
 
     expect(windows).toEqual([
-      { start: '2024-01-02T00:00:00.000Z', end: '2024-01-03T00:00:00.000Z' },
+      { start: '2024-01-02T09:00:00.000Z', end: '2024-01-02T10:00:00.000Z' },
     ])
   })
 
@@ -129,12 +129,12 @@ describe('getMergedAvailabilityWindows', () => {
     expect(windows).toEqual([{ start: '2026-03-29T08:00:00.000Z', end: '2026-03-29T10:00:00.000Z' }])
   })
 
-  it('preserves UTC full-day overrides unless timezone handling is requested', () => {
+  it('preserves UTC once overrides unless timezone handling is requested', () => {
     const windows = getMergedAvailabilityWindows({
       rules: [{ rrule: 'DTSTART:20260329T080000Z;DURATION:PT2H;FREQ=DAILY;COUNT=1', timezone: 'Europe/Warsaw' }],
       range: { start: new Date('2026-03-28T00:00:00Z'), end: new Date('2026-03-30T00:00:00Z') },
     }).map(toIsoWindow)
-    expect(windows).toEqual([{ start: '2026-03-29T00:00:00.000Z', end: '2026-03-30T00:00:00.000Z' }])
+    expect(windows).toEqual([{ start: '2026-03-29T08:00:00.000Z', end: '2026-03-29T10:00:00.000Z' }])
   })
 
   it('skips decades of zoned recurrence before the requested range and reuses its formatter', () => {

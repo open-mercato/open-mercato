@@ -48,16 +48,15 @@ test.describe('TC-INT-002: Customer to Deal to Quote to Order Flow', () => {
       await page.locator('form').getByRole('textbox').nth(1).fill(personLast);
       await page.getByPlaceholder('name@example.com').fill(`qa-int-002-${stamp}@example.com`);
       await page.getByPlaceholder('+00 000 000 000').fill('+1 555 010 0020');
-      // Radix Select via CrudForm: target by data-crud-field-id then click option from portal
       const selectByFieldId = async (fieldId: string, label: string | RegExp, exact = true) => {
         const trigger = page.locator(`[data-crud-field-id="${fieldId}"] [role="combobox"]`).first();
         await expect(trigger).toBeEnabled({ timeout: 30_000 });
-        await trigger.click();
-        const opt = typeof label === 'string'
-          ? page.getByRole('option', { name: label, exact })
-          : page.getByRole('option', { name: label });
-        await expect(opt.first()).toBeVisible({ timeout: 30_000 });
-        await opt.first().click();
+        await trigger.press('Enter');
+        const listbox = page.getByRole('listbox');
+        const option = listbox.getByRole('option', { name: label, exact }).first();
+        await expect(option).toBeVisible({ timeout: 10_000 });
+        await option.press('Enter');
+        await expect(trigger).toContainText(label);
       }
       await selectByFieldId('companyEntityId', companyName)
       await page.getByRole('button', { name: 'Create Person' }).first().click();
@@ -70,8 +69,10 @@ test.describe('TC-INT-002: Customer to Deal to Quote to Order Flow', () => {
       // open it first so the fields below are visible and interactable.
       const moreDetailsToggle = page.getByRole('button', { name: 'More details', exact: true });
       await expect(moreDetailsToggle).toBeVisible({ timeout: 30_000 });
-      if ((await moreDetailsToggle.getAttribute('aria-expanded')) !== 'true') await moreDetailsToggle.click();
-      await expect(moreDetailsToggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(async () => {
+        if ((await moreDetailsToggle.getAttribute('aria-expanded')) !== 'true') await moreDetailsToggle.click();
+        await expect(moreDetailsToggle).toHaveAttribute('aria-expanded', 'true', { timeout: 2_000 });
+      }).toPass({ timeout: 20_000 });
 
       // Wait for dictionary-driven dropdowns to finish loading before any user
       // input. Race avoidance: a late dictionary load can re-trigger

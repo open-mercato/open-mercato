@@ -109,4 +109,29 @@ describe('staff availability windows', () => {
       { kind: 'leave', start: '2026-03-09T00:00:00.000Z', end: '2026-03-10T00:00:00.000Z' },
     ])
   })
+
+  it('blocks the hours outside a timed date-specific availability in the member zone', () => {
+    const timezone = 'Pacific/Auckland'
+    const range = { start: utc('2026-12-23T11:00:00Z'), end: utc('2026-12-24T11:00:00Z') }
+    const memberRules = [
+      { id: 'thursday-hours', kind: 'availability' as const, timezone, exdates: [],
+        rrule: 'DTSTART:20261216T190000Z\nDURATION:PT10H\nRRULE:FREQ=WEEKLY' },
+      { id: 'christmas-eve', kind: 'availability' as const, timezone, exdates: [],
+        rrule: 'DTSTART:20261223T200000Z\nDURATION:PT3H\nRRULE:FREQ=DAILY;COUNT=1' },
+    ]
+    expect(build({ range, memberRules })).toEqual([
+      { kind: 'unavailable', start: '2026-12-23T11:00:00.000Z', end: '2026-12-23T20:00:00.000Z' },
+      { kind: 'unavailable', start: '2026-12-23T23:00:00.000Z', end: '2026-12-24T11:00:00.000Z' },
+    ])
+  })
+
+  it('reports a timed date-specific unavailability for its own hours only', () => {
+    const timezone = 'Pacific/Auckland'
+    const range = { start: utc('2026-12-23T11:00:00Z'), end: utc('2026-12-24T11:00:00Z') }
+    const memberRules = [{ id: 'dentist', kind: 'unavailability' as const, timezone, exdates: [],
+      rrule: 'DTSTART:20261224T000000Z\nDURATION:PT1H\nRRULE:FREQ=DAILY;COUNT=1' }]
+    expect(build({ range, memberRules })).toEqual([
+      { kind: 'unavailable', start: '2026-12-24T00:00:00.000Z', end: '2026-12-24T01:00:00.000Z' },
+    ])
+  })
 })

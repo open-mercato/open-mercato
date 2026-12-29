@@ -73,7 +73,8 @@ function ticketRow(id: string, taskId: string, deletedAt: Date | null = null): R
   return { id, taskId, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: new Date(0), deletedAt }
 }
 
-function makeWorld(tickets: Row[]) {
+function makeWorld(tickets: Row[], options: { canManageProjects?: boolean } = {}) {
+  const canManageProjects = options.canManageProjects ?? true
   const tasks = [taskRow(PARENT_ID, null), taskRow(CHILD_ID, PARENT_ID)]
   const projects: Row[] = [{ id: 'project-1', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }]
   const lockModes: unknown[] = []
@@ -88,6 +89,15 @@ function makeWorld(tickets: Row[]) {
     }),
   }
   em.fork = () => em
+  const rbacService = {
+    userHasAllFeatures: jest.fn(async (_userId: string, required: string[], scope: { tenantId: string | null; organizationId: string | null }) =>
+      canManageProjects
+      && scope.tenantId === TENANT_ID
+      && scope.organizationId === ORG_ID
+      && required.includes('staff.timesheets.projects.manage'),
+    ),
+    getGrantedFeatures: jest.fn(async () => (canManageProjects ? ['staff.timesheets.projects.manage'] : [])),
+  }
   const ctx = {
     auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: [], isSuperAdmin: false },
     selectedOrganizationId: ORG_ID,
@@ -95,6 +105,7 @@ function makeWorld(tickets: Row[]) {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return {}
+        if (name === 'rbacService') return rbacService
         throw new Error(`[internal] unexpected resolve ${name}`)
       },
     } as unknown as AwilixContainer,
@@ -182,5 +193,15 @@ describe('task delete cascade of support tickets', () => {
     expect(lockModes).toEqual([LockMode.PESSIMISTIC_READ])
     expect(tasks.every((task) => task.deletedAt instanceof Date)).toBe(true)
     expect(tickets[0].deletedAt).toBeInstanceOf(Date)
+  })
+
+  it('denies task delete and leaves support tickets untouched when caller lacks project write access', async () => {
+    const tickets = [ticketRow('ticket-parent', PARENT_ID), ticketRow('ticket-child', CHILD_ID)]
+    const { tasks, ctx } = makeWorld(tickets, { canManageProjects: false })
+    const command = await loadDeleteCommand()
+
+    await expect(command.execute({ id: PARENT_ID }, ctx)).rejects.toMatchObject({ status: 404 })
+    expect(tasks.every((task) => task.deletedAt === null)).toBe(true)
+    expect(tickets.every((ticket) => ticket.deletedAt === null)).toBe(true)
   })
 })

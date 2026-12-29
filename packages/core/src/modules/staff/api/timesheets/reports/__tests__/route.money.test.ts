@@ -9,6 +9,7 @@ import { enrichers } from '../../../../data/enrichers'
 import { StaffTimeReport } from '../../../../data/entities'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess } from '../../../../lib/time-tracking/access'
 import { RATES_FEATURE } from '../../../../lib/time-tracking/moneyVisibility'
+import { isReportMoneyField } from '../../../../lib/timesheets-reports/reportListVisibility'
 import { interceptors } from '../../../interceptors'
 import { GET } from '../route'
 import { POST as closeReport } from '../[id]/close/route'
@@ -290,13 +291,41 @@ describe('time report list money visibility', () => {
     })
   })
 
-  it('keeps the money sort unavailable if the sort interceptor is absent', async () => {
+  it.each(['totalAmount', 'cf_total_amount', 'cf:currencyCode'])('keeps the %s sort unavailable if the sort interceptor is absent', async (field) => {
     registerApiInterceptors([])
     const url = new URL('http://localhost/api/staff/timesheets/reports')
-    url.searchParams.set('sortField', 'totalAmount')
+    url.searchParams.set('sortField', field)
     expect((await GET(new Request(url))).status).toBe(403)
     expect(query).not.toHaveBeenCalled()
 
     expect((await list()).items[0]).toMatchObject({ id: reportId })
+  })
+
+  it.each(['cf_total_amount', 'cf:total_amount', 'cf_currency_code', 'cf:currencyCode'])('drops the %s custom-field alias from advanced filters', async (field) => {
+    await list({
+      'filter[conditions][0][field]': field,
+      'filter[conditions][0][op]': 'is',
+      'filter[conditions][0][value]': '25',
+    })
+    const filters = query.mock.calls[0]?.[1]?.filters
+    expect(JSON.stringify(filters)).not.toMatch(/total_amount|currency_code|currencyCode|totalAmount/u)
+    expect(filters).toEqual({ tenant_id: tenantId, organization_id: organizationId, id: { $in: [reportId] } })
+  })
+
+  it('refuses the legacy cf_ money filter parameter without querying', async () => {
+    const url = new URL('http://localhost/api/staff/timesheets/reports')
+    url.searchParams.set('cf_total_amount', '25')
+    const response = await GET(new Request(url))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'CRUD_FILTER_FIELD_UNAVAILABLE' })
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it.each(['total_amount', 'cf_total_amount', 'cf:currencyCode', 'l10n:de:cf_total_amount'])('classifies %s as a report money field', (field) => {
+    expect(isReportMoneyField(field)).toBe(true)
+  })
+
+  it.each(['status', 'cf_reference', 'cf:title'])('does not classify %s as a report money field', (field) => {
+    expect(isReportMoneyField(field)).toBe(false)
   })
 })

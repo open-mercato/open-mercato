@@ -11,6 +11,11 @@
  * survive the crossing.
  */
 import { POST } from '../api/agents/[id]/run/route'
+import { AttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ resolveTranslations: async () => ({
+  t: (key: string, fallback?: string) => key === 'attachments.errors.storageConfigurationInvalid' ? 'Localized storage unavailable' : fallback ?? key,
+}) }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -110,6 +115,16 @@ describe('POST /api/agent_orchestrator/agents/:id/run — a deployment that cann
     const res = await POST(makeRequest(), { params })
     expect(res.status).toBe(503)
     expect(await res.json()).toMatchObject({ code: 'api_key_missing' })
+  })
+
+  it.each(['partition_missing', 'invalid_config', 'validator_rejected'] as const)('maps typed storage %s to a redacted localized 503', async (reason) => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(new AttachmentStorageConfigurationError(reason))
+    const response = await POST(makeRequest(), { params })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: 'Localized storage unavailable', code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID', reason,
+    })
   })
 
   it('still reports an unrelated failure as an unclassified 500 that names itself', async () => {
@@ -213,5 +228,47 @@ describe('POST /api/agent_orchestrator/agents/:id/run — agent declares allowRu
     const res = await POST(makeRequest(), { params })
     expect(res.status).toBe(500)
     expect((await res.json()).code).toBe('agent_run_failed')
+  })
+})
+
+describe('POST /api/agent_orchestrator/agents/:id/run — client abort', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('passes the request signal to the run as ctx.abortSignal', async () => {
+    await mockAuthAndScope()
+    let receivedSignal: AbortSignal | undefined
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (token: string) => {
+        if (token === 'agentRuntime') {
+          return {
+            run: async (_id: string, _input: unknown, ctx: { abortSignal?: AbortSignal }) => {
+              receivedSignal = ctx.abortSignal
+              throw new Error('stop after capture')
+            },
+          }
+        }
+        if (token === 'em') return { fork: () => ({ find: async () => [] }) }
+        return null
+      },
+    })
+
+    const request = makeRequest()
+    await POST(request, { params })
+    expect(receivedSignal).toBe(request.signal)
+  })
+
+  it('answers 499 agent_run_cancelled for a cancelled run, prototype or not', async () => {
+    await mockAuthAndScope()
+    const error = new Error('[internal] agent "deals.health_check" run cancelled')
+    error.name = 'AgentRunCancelledError'
+    ;(error as Error & { code?: string }).code = 'agent_run_cancelled'
+    await setupContainerThrowing(error)
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(499)
+    expect(await res.json()).toMatchObject({ code: 'agent_run_cancelled' })
   })
 })

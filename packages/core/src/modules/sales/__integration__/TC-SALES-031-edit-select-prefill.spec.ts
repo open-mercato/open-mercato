@@ -15,6 +15,10 @@ import {
   deleteSalesEntityIfExists,
 } from '@open-mercato/core/helpers/integration/salesFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 type FixtureOption = {
   id: string
   name: string

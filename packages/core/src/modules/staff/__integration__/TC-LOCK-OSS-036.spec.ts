@@ -1,4 +1,9 @@
-import { test, expect, type APIRequestContext } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
+import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
+import { withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
+import { getTokenScope, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
 import { getAuthToken, apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import {
@@ -116,77 +121,104 @@ async function readJobHistoryUpdatedAt(
   return new Date(Date.parse(raw as string)).toISOString()
 }
 
+async function withPersonalLeaveMember(page: Page, adminToken: string, run: (memberId: string) => Promise<void>) {
+  await withCredentialIsolatedRequest(async (provisionRequest) => {
+    const superadminToken = await getAuthToken(provisionRequest, 'superadmin')
+    const { tenantId, organizationId } = getTokenScope(adminToken)
+    const suffix = randomUUID()
+    const email = `qa-lock-leave-${suffix}@example.com`
+    const password = `Qa-${suffix}!`
+    let roleId: string | null = null
+    let userId: string | null = null
+    let memberId: string | null = null
+    try {
+      roleId = await createRoleFixture(provisionRequest, superadminToken, { tenantId, name: `qa-lock-leave-${suffix}` })
+      await setRoleAclFeatures(provisionRequest, superadminToken, {
+        roleId,
+        features: ['staff.leave_requests.manage', 'staff.my_leave_requests.view'],
+        organizations: [organizationId],
+      })
+      userId = await createUserFixture(provisionRequest, superadminToken, { email, password, organizationId, roles: [roleId] })
+      const response = await apiRequest(provisionRequest, 'POST', TEAM_MEMBERS_API, {
+        token: adminToken,
+        data: { displayName: `QA Lock leave ${suffix}`, userId },
+      })
+      expect(response.status()).toBe(201)
+      memberId = expectId((await readJsonSafe<{ id?: string }>(response))?.id, 'linked staff member')
+      const actorToken = await getAuthToken(provisionRequest, email, password)
+      await setAuthSessionCookies(page, actorToken, { locale: 'en' })
+      await run(memberId)
+    } finally {
+      await deleteStaffEntityIfExists(provisionRequest, adminToken, TEAM_MEMBERS_API, memberId)
+      await deleteUserIfExists(provisionRequest, superadminToken, userId)
+      await deleteRoleIfExists(provisionRequest, superadminToken, roleId)
+    }
+  })
+}
+
 test.describe('TC-LOCK-OSS-036: staff leave-request edit optimistic-lock conflict bar (STF-04/05)', () => {
   test('stale leave-request edit shows the conflict bar', async ({ page }) => {
     const token = await getAuthToken(page.request, 'admin')
     const stamp = Date.now()
-    let memberId: string | null = null
     let requestId: string | null = null
-    try {
-      memberId = await createStaffTeamMemberFixture(page.request, token, {
-        displayName: `QA Lock 036 member ${stamp}`,
-      })
-      requestId = await createLeaveRequestFixture(page.request, token, memberId, `QA Lock 036 note ${stamp}`)
+    await withPersonalLeaveMember(page, token, async (memberId) => {
+      try {
+        requestId = await createLeaveRequestFixture(page.request, token, memberId, `QA Lock 036 note ${stamp}`)
 
-      await login(page, 'admin')
-      await page.goto(`/backend/staff/my-leave-requests/${requestId}`)
+        await page.goto(`/backend/staff/my-leave-requests/${requestId}`)
 
-      // The editable LeaveRequestForm is loaded → its optimistic-lock token is
-      // captured at load time. The `note` field renders as a textarea wrapped
-      // in `[data-crud-field-id="note"]`.
-      const noteInput = page.locator('[data-crud-field-id="note"] textarea').first()
-      await expect(noteInput).toBeVisible({ timeout: 15_000 })
+        // The editable LeaveRequestForm is loaded → its optimistic-lock token is
+        // captured at load time. The `note` field renders as a textarea wrapped
+        // in `[data-crud-field-id="note"]`.
+        const noteInput = page.locator('[data-crud-field-id="note"] textarea').first()
+        await expect(noteInput).toBeVisible({ timeout: 15_000 })
 
-      // Advance updated_at out-of-band → the browser form now holds a stale token.
-      await bumpRecordViaApi(page.request, token, LEAVE_REQUESTS_API, {
-        id: requestId,
-        note: `QA Lock 036 bumped ${stamp}`,
-      })
+        // Advance updated_at out-of-band → the browser form now holds a stale token.
+        await bumpRecordViaApi(page.request, token, LEAVE_REQUESTS_API, {
+          id: requestId,
+          note: `QA Lock 036 bumped ${stamp}`,
+        })
 
-      // Edit + save in the browser → stale header → 409 → conflict bar.
-      // The form is submitted via the footer "Save" button (submitLabel); a
-      // textarea swallows Control+Enter, so the button click is the reliable
-      // submit trigger.
-      await fillControlledInput(noteInput, `QA Lock 036 stale ${stamp}`)
-      await page.getByRole('button', { name: /^save$/i }).first().click()
+        // Edit + save in the browser → stale header → 409 → conflict bar.
+        // The form is submitted via the footer "Save" button (submitLabel); a
+        // textarea swallows Control+Enter, so the button click is the reliable
+        // submit trigger.
+        await fillControlledInput(noteInput, `QA Lock 036 stale ${stamp}`)
+        await page.getByRole('button', { name: /^save$/i }).first().click()
 
-      await expectConflictBanner(page)
-    } finally {
-      await deleteStaffEntityIfExists(page.request, token, LEAVE_REQUESTS_API, requestId)
-      await deleteStaffEntityIfExists(page.request, token, TEAM_MEMBERS_API, memberId)
-    }
+        await expectConflictBanner(page)
+      } finally {
+        await deleteStaffEntityIfExists(page.request, token, LEAVE_REQUESTS_API, requestId)
+      }
+    })
   })
 
   test('clean single-tab leave-request save does not raise a false-positive conflict bar', async ({ page }) => {
     const token = await getAuthToken(page.request, 'admin')
     const stamp = Date.now()
-    let memberId: string | null = null
     let requestId: string | null = null
-    try {
-      memberId = await createStaffTeamMemberFixture(page.request, token, {
-        displayName: `QA Lock 036b member ${stamp}`,
-      })
-      requestId = await createLeaveRequestFixture(page.request, token, memberId, `QA Lock 036b note ${stamp}`)
+    await withPersonalLeaveMember(page, token, async (memberId) => {
+      try {
+        requestId = await createLeaveRequestFixture(page.request, token, memberId, `QA Lock 036b note ${stamp}`)
 
-      await login(page, 'admin')
-      await page.goto(`/backend/staff/my-leave-requests/${requestId}`)
+        await page.goto(`/backend/staff/my-leave-requests/${requestId}`)
 
-      const noteInput = page.locator('[data-crud-field-id="note"] textarea').first()
-      await expect(noteInput).toBeVisible({ timeout: 15_000 })
+        const noteInput = page.locator('[data-crud-field-id="note"] textarea').first()
+        await expect(noteInput).toBeVisible({ timeout: 15_000 })
 
-      const putPromise = page.waitForResponse(
-        (r) => r.request().method() === 'PUT' && r.url().includes(LEAVE_REQUESTS_API),
-        { timeout: 15_000 },
-      )
-      await fillControlledInput(noteInput, `QA Lock 036b saved ${stamp}`)
-      await page.getByRole('button', { name: /^save$/i }).first().click()
-      const settled = await putPromise
-      expect(settled.status(), 'clean save should not 409').toBeLessThan(400)
-      await expectNoConflictBanner(page)
-    } finally {
-      await deleteStaffEntityIfExists(page.request, token, LEAVE_REQUESTS_API, requestId)
-      await deleteStaffEntityIfExists(page.request, token, TEAM_MEMBERS_API, memberId)
-    }
+        const putPromise = page.waitForResponse(
+          (r) => r.request().method() === 'PUT' && r.url().includes(LEAVE_REQUESTS_API),
+          { timeout: 15_000 },
+        )
+        await fillControlledInput(noteInput, `QA Lock 036b saved ${stamp}`)
+        await page.getByRole('button', { name: /^save$/i }).first().click()
+        const settled = await putPromise
+        expect(settled.status(), 'clean save should not 409').toBeLessThan(400)
+        await expectNoConflictBanner(page)
+      } finally {
+        await deleteStaffEntityIfExists(page.request, token, LEAVE_REQUESTS_API, requestId)
+      }
+    })
   })
 })
 

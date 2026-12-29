@@ -20,6 +20,11 @@ test('the meeting start-time picker scrolls without handing wheel or touch movem
 
     const meeting = page.getByRole('dialog', { name: 'New meeting' })
     const startTime = meeting.locator('button[aria-haspopup="dialog"]').nth(1)
+    await expect(meeting).toBeVisible()
+    await page.evaluate(() => {
+      document.documentElement.style.overflowAnchor = 'none'
+      window.scrollTo({ top: (document.documentElement.scrollHeight - window.innerHeight) / 2, behavior: 'instant' })
+    })
     await startTime.click()
     const slots = page.locator('[data-slot="time-picker-slots"]')
     await expect(slots).toBeVisible()

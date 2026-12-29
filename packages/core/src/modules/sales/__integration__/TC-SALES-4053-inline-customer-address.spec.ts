@@ -2,6 +2,10 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 type JsonRecord = Record<string, unknown>
 
 function readId(payload: unknown): string | null {

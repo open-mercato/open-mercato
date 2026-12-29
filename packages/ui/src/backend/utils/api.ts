@@ -4,7 +4,7 @@
 import { flash } from '../FlashMessages'
 import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { pushOperation } from '../operations/store'
+import { getOperationStorageKey, pushOperation } from '../operations/store'
 import { pushPartialIndexWarning } from '../indexes/store'
 import { createScopedHeaderStack } from './scopedHeaderStack'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -35,6 +35,58 @@ function translateAuthNotice(key: string, fallback: string, params?: TranslatePa
 
 const scopedHeaders = createScopedHeaderStack()
 
+export type ApiRequestHeaderProviderContext = {
+  input: RequestInfo | URL
+  init?: RequestInit
+}
+
+export type ApiRequestHeaderProvider = (context: ApiRequestHeaderProviderContext) => Record<string, string> | null | undefined
+
+const apiRequestHeaderProviders = new Map<string, ApiRequestHeaderProvider>()
+
+/**
+ * Register a module-level provider of extra request headers for every `apiFetch` call
+ * (for example the explicit effective organization of the current page). Providers are
+ * composed after the scoped header stack, so scoped headers and explicit request headers
+ * win on conflict. Returns a cleanup that unregisters it unless another provider replaced
+ * the same id meanwhile.
+ */
+export function registerApiRequestHeaderProvider(id: string, provider: ApiRequestHeaderProvider): () => void {
+  apiRequestHeaderProviders.set(id, provider)
+  return () => {
+    if (apiRequestHeaderProviders.get(id) === provider) apiRequestHeaderProviders.delete(id)
+  }
+}
+
+function resolveProvidedHeaders(context: ApiRequestHeaderProviderContext): Record<string, string> {
+  if (apiRequestHeaderProviders.size === 0) return {}
+  const provided: Record<string, string> = {}
+  for (const provider of apiRequestHeaderProviders.values()) {
+    let headers: Record<string, string> | null | undefined = null
+    try {
+      headers = provider(context)
+    } catch (error) {
+      logger.warn('Request header provider failed', { err: error })
+      continue
+    }
+    if (!headers) continue
+    for (const [key, value] of Object.entries(headers)) {
+      if (typeof value === 'string') provided[key.toLowerCase()] = value
+    }
+  }
+  return provided
+}
+
+function composeRequestHeaders(
+  scoped: Record<string, string>,
+  provided: Record<string, string>,
+): Record<string, string> {
+  if (Object.keys(provided).length === 0) return scoped
+  const composed: Record<string, string> = { ...provided }
+  for (const [key, value] of Object.entries(scoped)) composed[key.toLowerCase()] = value
+  return composed
+}
+
 function mergeHeaders(base: HeadersInit | undefined, scoped: Record<string, string>): Headers {
   const headers = new Headers(base ?? {})
   for (const [key, value] of Object.entries(scoped)) {
@@ -46,6 +98,10 @@ function mergeHeaders(base: HeadersInit | undefined, scoped: Record<string, stri
 
 function readRedirectOverride(headers: Headers, headerName: string): boolean {
   return headers.get(headerName) === '0'
+}
+
+function isBrowserWithHost(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.location?.host)
 }
 
 function isSameOriginRequest(input: RequestInfo | URL): boolean {
@@ -226,7 +282,11 @@ export async function apiFetch(
       { status: 503, headers: { 'content-type': 'application/json' } },
     )
   }
-  const scoped = options?.inheritScopedHeaders === false ? {} : scopedHeaders.resolveScopedHeaders()
+  const sameOrigin = isSameOriginRequest(input)
+  const scoped = composeRequestHeaders(
+    options?.inheritScopedHeaders === false ? {} : scopedHeaders.resolveScopedHeaders(),
+    sameOrigin ? resolveProvidedHeaders({ input, init }) : {},
+  )
   const baseInit: RequestInit = Object.keys(scoped).length
     ? { ...(init ?? {}), headers: mergeHeaders(init?.headers, scoped) }
     : init ?? {}
@@ -235,7 +295,7 @@ export async function apiFetch(
   // without leaking session cookies to third-party hosts.
   const mergedInit: RequestInit = baseInit.credentials
     ? baseInit
-    : isSameOriginRequest(input)
+    : sameOrigin
       ? { ...baseInit, credentials: 'include' }
       : baseInit
   const requestHeaders = new Headers(mergedInit?.headers)
@@ -247,7 +307,12 @@ export async function apiFetch(
   // pre-auth 401 raises a bogus "Session expired" banner right after signing in.
   const requestPathname = readPathname()
   const requestScopeVersion = getCurrentOrganizationScopeVersion()
+  const operationOwner = getOperationStorageKey()
   const res = await baseFetch(input, mergedInit)
+  // The session cookie is bound to this host, so a cross-origin 401/403 says
+  // nothing about the staff session. Global `window.fetch` is routed through
+  // here (QueryProvider), so hand third-party responses back untouched.
+  if (!sameOrigin && isBrowserWithHost()) return res
   const responsePathname = readPathname()
   const onLoginPage = isLoginPathname(requestPathname) || isLoginPathname(responsePathname)
   const onPortalRoute = isPortalPathname(requestPathname) || isPortalPathname(responsePathname)
@@ -320,7 +385,7 @@ export async function apiFetch(
   try {
     const header = res.headers.get('x-om-operation')
     const metadata = deserializeOperationMetadata(header)
-    if (metadata) pushOperation(metadata)
+    if (metadata && operationOwner && operationOwner === getOperationStorageKey()) pushOperation(metadata)
   } catch {
     // ignore malformed headers
   }

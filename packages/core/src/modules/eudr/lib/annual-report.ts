@@ -22,6 +22,12 @@ const commodityReportSchema = z.object({
 export const annualReportSchema = z.object({
   year: z.number().int(),
   generatedAt: z.string().datetime(),
+  disclosure: z.object({
+    kind: z.literal('summary'),
+    omittedBlocks: z.array(z.enum(['countries', 'risk', 'mitigation'])),
+    narrativeRequiredWhereApplicable: z.array(z.string()),
+    legacyStatements: nonNegativeIntegerSchema,
+  }).optional(),
   statements: z.object({
     total: nonNegativeIntegerSchema,
     byStatus: z.record(z.string(), nonNegativeIntegerSchema),
@@ -99,10 +105,11 @@ export function buildAnnualReportCsv(report: AnnualReport): { content: string; c
       ? commodity.supplementaryQuantities
       : [null]
 
-    return supplementaryQuantities.map((supplementaryQuantity) => ({
+    // Count each commodity once even when it spans several supplementary units.
+    return supplementaryQuantities.map((supplementaryQuantity, index) => ({
       commodity: commodity.commodity,
-      count: commodity.count,
-      quantityKg: commodity.quantityKg,
+      count: index === 0 ? commodity.count : '',
+      quantityKg: index === 0 ? commodity.quantityKg : '',
       supplementaryUnit: supplementaryQuantity?.unit ?? '',
       supplementaryQuantity: supplementaryQuantity?.quantity ?? '',
     }))

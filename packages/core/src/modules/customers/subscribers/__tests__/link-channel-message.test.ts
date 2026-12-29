@@ -5,10 +5,20 @@ jest.mock('../../lib/findPeopleByAddresses', () => ({
   normalizeAddresses: jest.requireActual('../../lib/findPeopleByAddresses').normalizeAddresses,
 }))
 
+jest.mock('../../events', () => ({
+  ...jest.requireActual('../../events'),
+  emitCustomersEvent: jest.fn(),
+}))
+
+import { projectClientEventPayload } from '@open-mercato/events/client-event-payload'
 import handler from '../../lib/link-channel-message-handler'
+import { emitCustomersEvent, eventsConfig } from '../../events'
+import { CustomerEmailConversationShare } from '../../data/entities'
 import { metadata as receivedMetadata } from '../link-channel-message-received'
 import { metadata as sentMetadata } from '../link-channel-message-sent'
 import { findPeopleByAddresses } from '../../lib/findPeopleByAddresses'
+import { CRM_OUTREACH_POLICY_ID } from '../../lib/outreachSuppression'
+import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '@open-mercato/core/modules/messages/lib/messageSourceEntityTypes'
 
 const mockFindPeople = findPeopleByAddresses as jest.MockedFunction<typeof findPeopleByAddresses>
 
@@ -56,10 +66,11 @@ function makeEm(overrides: Partial<{
   return em
 }
 
-function makeCtx(em: any) {
+function makeCtx(em: ReturnType<typeof makeEm>, userHasAllFeatures?: jest.Mock) {
   return {
     resolve: <T = unknown>(name: string): T => {
       if (name === 'em') return { fork: () => em } as unknown as T
+      if (name === 'rbacService') return (userHasAllFeatures ? { userHasAllFeatures } : undefined) as T
       throw new Error(`unexpected resolve: ${name}`)
     },
   }
@@ -67,6 +78,145 @@ function makeCtx(em: any) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+})
+
+describe('CRM email link refresh audience', () => {
+  it.each([
+    { name: 'personal mailbox', owner: 'user-1', channelVisibility: 'private', recipient: 'user-1' },
+    { name: 'shared mailbox', owner: 'user-1', channelVisibility: 'shared' },
+    { name: 'shared conversation', owner: 'user-1', channelVisibility: 'private', share: { id: 'share-1', personEntity: { id: 'person-1' } } },
+    { name: 'organization mailbox', owner: null, channelVisibility: 'private' },
+    {
+      name: 'organization mailbox with an unauthorized private hint', owner: null, channelVisibility: 'private',
+      composeVisibility: 'private',
+    },
+    {
+      name: 'private outbound email with whitespace owner', owner: '   ', channelVisibility: 'private',
+      composeVisibility: 'private', recipient: '00000000-0000-0000-0000-000000000000',
+    },
+  ])('delivers the refresh for $name to its permitted audience', async ({
+    owner, channelVisibility, share, recipient, composeVisibility,
+  }) => {
+    mockFindPeople.mockResolvedValueOnce([{ id: 'person-1', email: 'person@example.com' }])
+    const em = makeEm({
+      findOneResults: [
+        {
+          id: 'link-1',
+          direction: 'outbound',
+          createdAt: new Date(),
+          channelMetadata: { to: ['person@example.com'], crmVisibility: composeVisibility },
+        },
+        { id: 'channel-1', userId: owner, visibility: channelVisibility },
+      ],
+      findResults: share ? [[share]] : [[]],
+    })
+    em.create.mockImplementationOnce((_entity: unknown, data: Record<string, unknown>) => ({
+      ...data,
+      id: 'interaction-1',
+    }))
+
+    await handler({
+      channelLinkId: 'link-1', channelId: 'channel-1', tenantId: 'tenant-1', organizationId: 'org-1',
+    }, makeCtx(em))
+
+    if (share) {
+      expect(em.find).toHaveBeenCalledWith(CustomerEmailConversationShare, {
+        tenantId: 'tenant-1', organizationId: 'org-1', ownerUserId: owner, personEntity: { $in: ['person-1'] }, deletedAt: null,
+      })
+    }
+    const [[eventId, payload]] = jest.mocked(emitCustomersEvent).mock.calls
+    expect(eventId).toBe('customers.email.linked')
+    expect(payload).toEqual({
+      personId: 'person-1',
+      interactionId: 'interaction-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      refreshId: expect.any(String),
+      ...(recipient ? { recipientUserId: recipient } : {}),
+    })
+    const event = eventsConfig.events.find((definition) => definition.id === eventId)
+    expect(event?.clientBroadcast).toBe(true)
+    expect(projectClientEventPayload(payload, event?.clientPayloadFields ?? [])).toEqual({
+      tenantId: 'tenant-1', organizationId: 'org-1', refreshId: payload.refreshId,
+    })
+  })
+
+  it('batches conversation share lookups across multiple linked people and issues distinct refresh IDs', async () => {
+    mockFindPeople.mockResolvedValueOnce([
+      { id: 'person-shared', email: 'shared@example.com' },
+      { id: 'person-private', email: 'private@example.com' },
+    ])
+    const em = makeEm({
+      findOneResults: [
+        {
+          id: 'link-multi-audience',
+          direction: 'outbound',
+          createdAt: new Date(),
+          channelMetadata: { to: ['shared@example.com', 'private@example.com'] },
+        },
+        { id: 'channel-1', userId: 'user-1', visibility: 'private' },
+      ],
+      findResults: [[{ id: 'share-1', personEntity: { id: 'person-shared' } }]],
+    })
+    let seq = 0
+    em.create.mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({
+      ...data,
+      id: `interaction-${++seq}`,
+    }))
+
+    await handler({
+      channelLinkId: 'link-multi-audience', channelId: 'channel-1', tenantId: 'tenant-1', organizationId: 'org-1',
+    }, makeCtx(em))
+
+    expect(em.find).toHaveBeenCalledTimes(1)
+    expect(em.find).toHaveBeenCalledWith(CustomerEmailConversationShare, {
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      ownerUserId: 'user-1',
+      personEntity: { $in: ['person-shared', 'person-private'] },
+      deletedAt: null,
+    })
+
+    const calls = jest.mocked(emitCustomersEvent).mock.calls
+    expect(calls).toHaveLength(2)
+    const [, sharedPayload] = calls[0]
+    const [, privatePayload] = calls[1]
+    expect(sharedPayload).not.toHaveProperty('recipientUserId')
+    expect(privatePayload).toMatchObject({ personId: 'person-private', recipientUserId: 'user-1' })
+    expect(sharedPayload.refreshId).not.toBe(privatePayload.refreshId)
+  })
+
+  it('fails closed to owner-only refresh when conversation share lookup throws', async () => {
+    mockFindPeople.mockResolvedValueOnce([{ id: 'person-1', email: 'person@example.com' }])
+    const em = makeEm({
+      findOneResults: [
+        {
+          id: 'link-share-err',
+          direction: 'outbound',
+          createdAt: new Date(),
+          channelMetadata: { to: ['person@example.com'] },
+        },
+        { id: 'channel-1', userId: 'user-1', visibility: 'private' },
+      ],
+    })
+    em.find.mockRejectedValueOnce(new Error('db unavailable'))
+    em.create.mockImplementationOnce((_entity: unknown, data: Record<string, unknown>) => ({
+      ...data,
+      id: 'interaction-err',
+    }))
+
+    await handler({
+      channelLinkId: 'link-share-err', channelId: 'channel-1', tenantId: 'tenant-1', organizationId: 'org-1',
+    }, makeCtx(em))
+
+    const [[eventId, payload]] = jest.mocked(emitCustomersEvent).mock.calls
+    expect(eventId).toBe('customers.email.linked')
+    expect(payload).toMatchObject({
+      personId: 'person-1',
+      interactionId: 'interaction-err',
+      recipientUserId: 'user-1',
+    })
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -557,184 +707,142 @@ describe('link-channel-message subscriber — interaction timestamp (#6095)', ()
 })
 
 describe('link-channel-message subscriber — outbound', () => {
-  it('crmVisibility="shared" in channelMetadata → interaction.visibility="shared"', async () => {
-    const linkRow = {
-      id: 'mcl-2',
-      providerKey: 'gmail',
-      direction: 'outbound',
-      createdAt: new Date(),
-      channelMetadata: {
-        from: 'sales@example.com',
-        to: ['bob@example.com'],
-        cc: [],
-        crmVisibility: 'shared',
-        crmPersonId: 'person-bob',
-        subject: 'Your quote',
-      },
-    }
-    mockFindPeople.mockResolvedValueOnce([{ id: 'person-bob', email: 'bob@example.com' }])
-    const personRef = { id: 'person-bob' }
-    // channel lookup returns user-scoped channel, but crmVisibility overrides
-    const em = makeEm({ findOneResults: [linkRow, { id: 'ch-sales', userId: 'user-sales' }] })
-    em.getReference.mockReturnValue(personRef)
+  const personId = 'c0aa1ec4-8a09-4a2d-b1ab-a497253189df'
+  const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+  const payload = {
+    eventType: 'communication_channels.message.sent',
+    channelLinkId: 'mcl-compose',
+    channelId: 'ch-sales',
+    ...scope,
+  }
+  const channel = { userId: 'user-sales' }
+  const message = {
+    senderUserId: channel.userId,
+    sourceEntityType: SEND_AS_USER_SOURCE_ENTITY_TYPE,
+    sourceEntityId: payload.channelId,
+  }
+  const composeMetadata = {
+    to: ['recipient@example.com'],
+    subject: 'Your quote',
+    crmPersonId: personId,
+    crmVisibility: 'shared',
+    outboundRequiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+    outboundPolicyContext: { version: 1, channel: 'email', personId },
+  }
+  const composeLink = {
+    messageId: 'msg-compose',
+    direction: 'outbound',
+    providerKey: 'gmail',
+    channelMetadata: composeMetadata,
+  }
 
-    await handler(
-      {
-        eventType: 'communication_channels.message.sent',
-        channelLinkId: 'mcl-2',
-        channelId: 'ch-sales',
-        tenantId: 'tenant-1',
-        organizationId: 'org-1',
-      } as any,
-      makeCtx(em),
+  it.each(['shared', 'private'])('honors an authorized compose anchor and %s visibility', async (crmVisibility) => {
+    const link = { ...composeLink, channelMetadata: { ...composeMetadata, crmVisibility } }
+    const em = makeEm({ findOneResults: [link, channel, message, { id: personId }] })
+    const userHasAllFeatures = jest.fn().mockResolvedValue(true)
+    mockFindPeople.mockResolvedValueOnce([])
+
+    await handler(payload, makeCtx(em, userHasAllFeatures))
+
+    expect(userHasAllFeatures).toHaveBeenCalledWith(channel.userId, ['customers.email.compose'], scope)
+    expect(em.findOne).toHaveBeenLastCalledWith(
+      expect.any(Function),
+      { id: personId, kind: 'person', ...scope, deletedAt: null },
+      undefined,
     )
-
-    expect(em.flush).toHaveBeenCalledTimes(1)
-    const [, data] = em.create.mock.calls[0] as [unknown, Record<string, unknown>]
-    expect(data.visibility).toBe('shared') // explicit override wins
-    expect(data.title).toBe('Your quote')
-    expect(data.authorUserId).toBe('user-sales')
+    expect(em.create).toHaveBeenCalledTimes(1)
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      authorUserId: channel.userId,
+      entity: { id: personId },
+      title: 'Your quote',
+      visibility: crmVisibility,
+    }))
   })
 
-  it('crmPersonId hint creates interaction even when address matching returns zero', async () => {
-    const linkRow = {
-      id: 'mcl-3',
-      providerKey: 'gmail',
-      direction: 'outbound',
-      createdAt: new Date(),
-      channelMetadata: {
-        from: 'sales@example.com',
-        to: ['typo@exmaple.com'], // typo — no Person match
-        cc: [],
-        crmPersonId: 'person-target',
+  it.each([
+    { name: 'inbound direction', link: { ...composeLink, direction: 'inbound' } },
+    { name: 'missing message', storedMessage: null },
+    { name: 'different sender', storedMessage: { ...message, senderUserId: 'other-user' } },
+    { name: 'different source type', storedMessage: { ...message, sourceEntityType: null } },
+    { name: 'different source channel', storedMessage: { ...message, sourceEntityId: 'other-channel' } },
+    { name: 'missing compose policy', link: { ...composeLink, channelMetadata: { ...composeMetadata, outboundRequiredPolicyIds: [] } } },
+    {
+      name: 'different policy person',
+      link: {
+        ...composeLink,
+        channelMetadata: {
+          ...composeMetadata,
+          outboundPolicyContext: { ...composeMetadata.outboundPolicyContext, personId: 'another-person' },
+        },
       },
-    }
-    mockFindPeople.mockResolvedValueOnce([]) // address lookup empty
-    const personRef = { id: 'person-target' }
-    // findOne[2] satisfies the M4 crmPersonId tenant-ownership re-validation.
-    const em = makeEm({ findOneResults: [linkRow, null, { id: 'person-target' }] })
-    em.getReference.mockReturnValue(personRef)
+    },
+    { name: 'invalid person ID', link: { ...composeLink, channelMetadata: { ...composeMetadata, crmPersonId: 'invalid' } } },
+    { name: 'unavailable RBAC', rbacAvailable: false },
+    { name: 'denied compose permission in this scope', allowed: false },
+    { name: 'missing person in this scope', person: null },
+  ])('uses matching and channel defaults for $name', async ({
+    link = composeLink,
+    storedMessage = message,
+    rbacAvailable = true,
+    allowed = true,
+    person = { id: personId },
+  }) => {
+    const em = makeEm({ findOneResults: [link, channel, storedMessage, person] })
+    const userHasAllFeatures = rbacAvailable ? jest.fn().mockResolvedValue(allowed) : undefined
+    const matched = { id: 'address-match', email: 'recipient@example.com' }
+    mockFindPeople.mockResolvedValueOnce([matched])
 
-    await handler(
-      {
-        eventType: 'communication_channels.message.sent',
-        channelLinkId: 'mcl-3',
-        channelId: 'ch-sales',
-        tenantId: 'tenant-1',
-        organizationId: 'org-1',
-      } as any,
-      makeCtx(em),
-    )
+    await handler(payload, makeCtx(em, userHasAllFeatures))
 
-    expect(em.flush).toHaveBeenCalledTimes(1)
-    const [, data] = em.create.mock.calls[0] as [unknown, Record<string, unknown>]
-    expect(data.entity).toBe(personRef)
+    expect(em.create).toHaveBeenCalledTimes(1)
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      authorUserId: channel.userId,
+      entity: { id: matched.id },
+      visibility: 'private',
+    }))
   })
 
-  it('rejects a foreign-tenant crmPersonId hint — no interaction created (cross-tenant link prevention)', async () => {
-    const linkRow = {
-      id: 'mcl-xtenant',
-      providerKey: 'gmail',
-      direction: 'outbound',
-      createdAt: new Date(),
-      channelMetadata: {
-        from: 'sales@example.com',
-        to: ['nomatch@example.com'], // no Person match
-        cc: [],
-        crmPersonId: 'person-in-other-tenant',
-      },
-    }
-    mockFindPeople.mockResolvedValueOnce([]) // address lookup empty
-    // findOne sequence: [link row, channel row, crmPersonId tenant re-validation].
-    // The hint points at a person owned by a DIFFERENT tenant, so the
-    // tenant-scoped re-validation returns null and the hint MUST be dropped.
-    const em = makeEm({ findOneResults: [linkRow, null, null] })
+  it('uses private visibility when an authorized compose omits crmVisibility on a personal channel', async () => {
+    const { crmVisibility: _omitted, ...metadataWithoutVisibility } = composeMetadata
+    const link = { ...composeLink, channelMetadata: metadataWithoutVisibility }
+    const em = makeEm({ findOneResults: [link, channel, message, { id: personId }] })
+    const userHasAllFeatures = jest.fn().mockResolvedValue(true)
+    mockFindPeople.mockResolvedValueOnce([])
 
-    await handler(
-      {
-        eventType: 'communication_channels.message.sent',
-        channelLinkId: 'mcl-xtenant',
-        channelId: 'ch-sales',
-        tenantId: 'tenant-1',
-        organizationId: 'org-1',
-      } as any,
-      makeCtx(em),
-    )
+    await handler(payload, makeCtx(em, userHasAllFeatures))
 
-    // No address match, no same-tenant person hint, no threading refs → nothing
-    // to link → no interaction row is created or flushed.
+    expect(em.create).toHaveBeenCalledTimes(1)
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      authorUserId: channel.userId,
+      entity: { id: personId },
+      visibility: 'private',
+    }))
+  })
+
+  it('creates no interaction when a crmPersonId hint is unauthorized and no address matches', async () => {
+    const em = makeEm({ findOneResults: [composeLink, channel, message, { id: personId }] })
+    const userHasAllFeatures = jest.fn().mockResolvedValue(false)
+    mockFindPeople.mockResolvedValueOnce([])
+
+    await handler(payload, makeCtx(em, userHasAllFeatures))
+
     expect(em.create).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
 
-  it('user-scoped channel → authorUserId set + visibility=private (no crmVisibility override)', async () => {
-    const linkRow = {
-      id: 'mcl-4',
-      providerKey: 'gmail',
-      direction: 'outbound',
-      createdAt: new Date(),
-      channelMetadata: {
-        to: ['target@example.com'],
-        crmPersonId: 'person-xyz',
-        // No crmVisibility
-      },
-    }
-    mockFindPeople.mockResolvedValueOnce([])
-    const personRef = { id: 'person-xyz' }
-    const em = makeEm({
-      findOneResults: [linkRow, { id: 'ch-user', userId: 'user-abc' }, { id: 'person-xyz' }],
-    })
-    em.getReference.mockReturnValue(personRef)
+  it('uses shared visibility for ordinary matching on a tenant-scoped channel', async () => {
+    const link = { ...composeLink, channelMetadata: { to: composeMetadata.to } }
+    const em = makeEm({ findOneResults: [link, { userId: null }, message] })
+    mockFindPeople.mockResolvedValueOnce([{ id: personId, email: 'recipient@example.com' }])
 
-    await handler(
-      {
-        eventType: 'communication_channels.message.sent',
-        channelLinkId: 'mcl-4',
-        channelId: 'ch-user',
-        tenantId: 'tenant-1',
-        organizationId: 'org-1',
-      } as any,
-      makeCtx(em),
-    )
+    await handler(payload, makeCtx(em))
 
-    expect(em.flush).toHaveBeenCalledTimes(1)
-    const [, data] = em.create.mock.calls[0] as [unknown, Record<string, unknown>]
-    expect(data.authorUserId).toBe('user-abc')
-    expect(data.visibility).toBe('private')
-  })
-
-  it('tenant-scoped channel (userId=null) → visibility=shared', async () => {
-    const linkRow = {
-      id: 'mcl-5',
-      providerKey: 'gmail',
-      direction: 'outbound',
-      createdAt: new Date(),
-      channelMetadata: {
-        to: ['target@example.com'],
-        crmPersonId: 'person-xyz',
-      },
-    }
-    mockFindPeople.mockResolvedValueOnce([])
-    const personRef = { id: 'person-xyz' }
-    const em = makeEm({
-      findOneResults: [linkRow, { id: 'ch-tenant', userId: null }, { id: 'person-xyz' }],
-    })
-    em.getReference.mockReturnValue(personRef)
-
-    await handler(
-      {
-        eventType: 'communication_channels.message.sent',
-        channelLinkId: 'mcl-5',
-        channelId: 'ch-tenant',
-        tenantId: 'tenant-1',
-        organizationId: 'org-1',
-      } as any,
-      makeCtx(em),
-    )
-
-    expect(em.flush).toHaveBeenCalledTimes(1)
-    const [, data] = em.create.mock.calls[0] as [unknown, Record<string, unknown>]
-    expect(data.visibility).toBe('shared')
+    expect(em.create).toHaveBeenCalledTimes(1)
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      authorUserId: null,
+      entity: { id: personId },
+      visibility: 'shared',
+    }))
   })
 })
 

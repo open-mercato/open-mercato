@@ -164,15 +164,28 @@ export function createPostgresWriteService(
     withStorageModeRetry: <T>(
       db: SearchTokenProbeExecutor,
       operation: (mode: SearchTokenStorageMode) => Promise<T>,
+      options?: { inCallerTx?: boolean },
     ) => Promise<T>
     lookupEntityTypeId: (
       db: SearchTokenDbExecutor,
       entityType: string,
-      options?: { bypassNegativeCache?: boolean },
+      options?: { bypassNegativeCache?: boolean; inCallerTx?: boolean },
     ) => Promise<number | null>
-    lookupFieldIds: (db: SearchTokenDbExecutor, fields: Iterable<string>) => Promise<Map<string, number>>
-    ensureEntityTypeId: (db: SearchTokenDbExecutor, entityType: string) => Promise<number>
-    ensureFieldIds: (db: SearchTokenDbExecutor, fields: Iterable<string>) => Promise<Map<string, number>>
+    lookupFieldIds: (
+      db: SearchTokenDbExecutor,
+      fields: Iterable<string>,
+      options?: { inCallerTx?: boolean },
+    ) => Promise<Map<string, number>>
+    ensureEntityTypeId: (
+      db: SearchTokenDbExecutor,
+      entityType: string,
+      options?: { inCallerTx?: boolean },
+    ) => Promise<number>
+    ensureFieldIds: (
+      db: SearchTokenDbExecutor,
+      fields: Iterable<string>,
+      options?: { inCallerTx?: boolean },
+    ) => Promise<Map<string, number>>
   },
 ) {
   const debug = (event: string, payload: Record<string, unknown>): void => {
@@ -188,6 +201,7 @@ export function createPostgresWriteService(
     executor: SearchTokenDbExecutor,
     candidateFields: readonly string[],
     knownFieldIds?: ReadonlyMap<string, number>,
+    options?: { inCallerTx?: boolean },
   ): Promise<number[]> => {
     if (!candidateFields.length) return []
     const ids = new Set<number>()
@@ -201,7 +215,7 @@ export function createPostgresWriteService(
       toLookup.push(field)
     }
     if (toLookup.length) {
-      const lookedUp = await deps.lookupFieldIds(executor, toLookup)
+      const lookedUp = await deps.lookupFieldIds(executor, toLookup, options)
       for (const id of lookedUp.values()) ids.add(id)
     }
     return Array.from(ids)
@@ -223,6 +237,7 @@ export function createPostgresWriteService(
     const organizationId = input.organizationId ?? null
     const tenantId = input.tenantId ?? null
     const reader = input.trx ?? db
+    const inCallerTx = Boolean(input.trx) || isTransactionalExecutor(reader)
     const scopeDeleteToDocFields = input.scopeDeleteToDocFields === true
 
     if (!input.tokens.length) {
@@ -233,16 +248,19 @@ export function createPostgresWriteService(
         await acquireShadowLock(executor, input.entityType, recordId)
         const entityTypeId = await deps.lookupEntityTypeId(executor, input.entityType, {
           bypassNegativeCache: true,
+          inCallerTx: true,
         })
         if (entityTypeId === null) return
         let includeFieldIds: number[] | null = null
         let excludeFieldIds: number[] | null = null
         if (scopeDeleteToDocFields) {
           if (!input.docFields.length) return
-          includeFieldIds = await resolveCompactDeleteFieldIds(executor, input.compactDeleteCandidateFields)
+          includeFieldIds = await resolveCompactDeleteFieldIds(executor, input.compactDeleteCandidateFields, undefined, {
+            inCallerTx: true,
+          })
           if (!includeFieldIds.length) return
         } else if (input.preservedFields.length > 0) {
-          const preservedMap = await deps.lookupFieldIds(executor, input.preservedFields)
+          const preservedMap = await deps.lookupFieldIds(executor, input.preservedFields, { inCallerTx: true })
           if (preservedMap.size > 0) {
             excludeFieldIds = Array.from(new Set(preservedMap.values()))
           }
@@ -278,9 +296,9 @@ export function createPostgresWriteService(
       { entityType: input.entityType },
     )
 
-    const entityTypeId = await deps.ensureEntityTypeId(reader, input.entityType)
+    const entityTypeId = await deps.ensureEntityTypeId(reader, input.entityType, { inCallerTx })
     const fieldsNeeded = Array.from(new Set(input.tokens.map((item) => item.field)))
-    const fieldIds = await deps.ensureFieldIds(reader, fieldsNeeded)
+    const fieldIds = await deps.ensureFieldIds(reader, fieldsNeeded, { inCallerTx })
 
     const rows: CompactSearchTokenRow[] = []
     const seen = new Set<string>()
@@ -312,9 +330,10 @@ export function createPostgresWriteService(
           executor,
           input.compactDeleteCandidateFields,
           fieldIds,
+          { inCallerTx: true },
         )
       } else if (input.preservedFields.length > 0) {
-        const preservedMap = await deps.lookupFieldIds(executor, input.preservedFields)
+        const preservedMap = await deps.lookupFieldIds(executor, input.preservedFields, { inCallerTx: true })
         if (preservedMap.size > 0) {
           excludeFieldIds = Array.from(new Set(preservedMap.values()))
         }
@@ -487,7 +506,9 @@ export function createPostgresWriteService(
     db: SearchTokenDbExecutor,
     input: LogicalRecordWriteInput,
   ): Promise<void> => {
-    await deps.withStorageModeRetry((input.trx ?? db) as unknown as SearchTokenProbeExecutor, async (mode) => {
+    const executor = input.trx ?? db
+    const inCallerTx = Boolean(input.trx) || isTransactionalExecutor(executor)
+    await deps.withStorageModeRetry(executor as unknown as SearchTokenProbeExecutor, async (mode) => {
       if (mode === 'compact_v2') {
         await writeCompactRecordToTable(db, 'search_tokens', input, {
           skipUnchangedCompare: false,
@@ -502,7 +523,7 @@ export function createPostgresWriteService(
           skipUnchangedCompare: true,
         })
       }
-    })
+    }, { inCallerTx })
   }
 
   const deleteCompactRecordFromTable = async (
@@ -510,6 +531,7 @@ export function createPostgresWriteService(
     targetTable: 'search_tokens' | 'search_tokens_v2',
     input: LogicalRecordDeleteInput,
     useShadowLock: boolean,
+    inCallerTx = true,
   ): Promise<void> => {
     const rawRecordId = String(input.recordId)
     if (!isSearchTokenUuid(rawRecordId)) {
@@ -522,6 +544,7 @@ export function createPostgresWriteService(
     }
     const entityTypeId = await deps.lookupEntityTypeId(executor, input.entityType, {
       bypassNegativeCache: true,
+      inCallerTx,
     })
     if (entityTypeId === null) return
     const organizationId = input.organizationId ?? null
@@ -544,6 +567,7 @@ export function createPostgresWriteService(
     const organizationId = input.organizationId ?? null
     const tenantId = input.tenantId ?? null
     const executor = input.trx ?? db
+    const inCallerTx = Boolean(input.trx) || isTransactionalExecutor(executor)
 
     await deps.withStorageModeRetry(executor as unknown as SearchTokenProbeExecutor, async (mode) => {
       if (mode === 'compact_v2') {
@@ -552,7 +576,7 @@ export function createPostgresWriteService(
           return
         }
         const remove = (trx: SearchTokenDbExecutor) =>
-          deleteCompactRecordFromTable(trx, 'search_tokens', input, true)
+          deleteCompactRecordFromTable(trx, 'search_tokens', input, true, true)
         if (input.trx) await remove(input.trx)
         else await runReadCommittedTransaction(db, remove)
         return
@@ -575,11 +599,11 @@ export function createPostgresWriteService(
           return
         }
         const remove = (trx: SearchTokenDbExecutor) =>
-          deleteCompactRecordFromTable(trx, 'search_tokens_v2', input, true)
+          deleteCompactRecordFromTable(trx, 'search_tokens_v2', input, true, true)
         if (input.trx) await remove(input.trx)
         else await runReadCommittedTransaction(db, remove)
       }
-    })
+    }, { inCallerTx })
   }
 
   const writeCompactBatchToTable = async (
@@ -592,6 +616,8 @@ export function createPostgresWriteService(
       skipUnchangedCompare: boolean
       scopeDeleteToDocFields: boolean
       inCallerTx: boolean
+      policyChecked?: boolean
+      preResolvedKeySets?: ReadonlyMap<string, SearchTokenKeySet>
       onNonUuidSkip?: (entityType: string) => void
     },
   ): Promise<void> => {
@@ -607,8 +633,10 @@ export function createPostgresWriteService(
     })
     if (!validEntries.length) return
 
-    for (const entry of validEntries) {
-      entry.assertCompactPolicy?.()
+    if (!options.policyChecked) {
+      for (const entry of validEntries) {
+        entry.assertCompactPolicy?.()
+      }
     }
 
     const entityType = validEntries[0]!.entityType
@@ -677,6 +705,7 @@ export function createPostgresWriteService(
       executor: SearchTokenDbExecutor,
       buckets: ReadonlyMap<string, CompactScopeBucket>,
       knownFieldIds?: ReadonlyMap<string, number>,
+      resolveOptions?: { inCallerTx?: boolean },
     ): Promise<Map<string, number[]>> => {
       const result = new Map<string, number[]>()
       if (!options.scopeDeleteToDocFields) return result
@@ -687,7 +716,7 @@ export function createPostgresWriteService(
         }
       }
       const lookedUp = toLookup.size > 0
-        ? await deps.lookupFieldIds(executor, Array.from(toLookup))
+        ? await deps.lookupFieldIds(executor, Array.from(toLookup), resolveOptions)
         : new Map<string, number>()
       for (const [bucketKey, bucket] of buckets.entries()) {
         const ids = new Set<number>()
@@ -717,14 +746,18 @@ export function createPostgresWriteService(
         ? Array.from(emptyBuckets.values()).flatMap((bucket) => (bucket.docFields?.length ? Array.from(bucket.ids) : []))
         : Array.from(allIds)
       const runEmptyDelete = async (executor: SearchTokenDbExecutor): Promise<void> => {
+        const emptyDeleteInTx = options.useShadowLock || options.inCallerTx
         if (options.useShadowLock) {
           await acquireShadowLocks(executor, entityType, lockIds)
         }
         const entityTypeId = await deps.lookupEntityTypeId(executor, entityType, {
           bypassNegativeCache: true,
+          inCallerTx: emptyDeleteInTx,
         })
         if (entityTypeId === null) return
-        const includeFieldIdsByBucket = await resolveBucketIncludeFieldIds(executor, emptyBuckets)
+        const includeFieldIdsByBucket = await resolveBucketIncludeFieldIds(executor, emptyBuckets, undefined, {
+          inCallerTx: emptyDeleteInTx,
+        })
         for (const [bucketKey, bucket] of emptyBuckets.entries()) {
           const ids = Array.from(bucket.ids)
           if (!ids.length) continue
@@ -760,25 +793,25 @@ export function createPostgresWriteService(
       if (!entry.tokens.length) continue
       const tenantId = entry.tenantId ?? null
       const tenantKeyCacheKey = tenantId ?? '__null__'
-      let writeKeySet = tenantKeySets.get(tenantKeyCacheKey)
+      let writeKeySet = tenantKeySets.get(tenantKeyCacheKey) ?? options.preResolvedKeySets?.get(`${entityType}|${tenantKeyCacheKey}`)
       if (!writeKeySet) {
         writeKeySet = await host.resolveWriteKeySet(
           { tenantId },
           entry.keyDeps,
           { entityType },
         )
-        tenantKeySets.set(tenantKeyCacheKey, writeKeySet)
       }
+      tenantKeySets.set(tenantKeyCacheKey, writeKeySet)
       activeEntries.push({ entry, writeKeySet })
     }
     if (!activeEntries.length) return
 
-    const entityTypeId = await deps.ensureEntityTypeId(db, entityType)
+    const entityTypeId = await deps.ensureEntityTypeId(db, entityType, { inCallerTx: options.inCallerTx })
     const allFields = new Set<string>()
     for (const { entry } of activeEntries) {
       for (const tokenEntry of entry.tokens) allFields.add(tokenEntry.field)
     }
-    const fieldIds = await deps.ensureFieldIds(db, allFields)
+    const fieldIds = await deps.ensureFieldIds(db, allFields, { inCallerTx: options.inCallerTx })
 
     const rows: CompactSearchTokenRow[] = []
     for (const { entry, writeKeySet } of activeEntries) {
@@ -819,7 +852,9 @@ export function createPostgresWriteService(
         await acquireShadowLocks(trx, entityType, allEntityIds)
       }
 
-      const includeFieldIdsByBucket = await resolveBucketIncludeFieldIds(trx, scopeBuckets, fieldIds)
+      const includeFieldIdsByBucket = await resolveBucketIncludeFieldIds(trx, scopeBuckets, fieldIds, {
+        inCallerTx: true,
+      })
 
       const changedIdsByBucket = new Map<string, Set<string>>()
       if (options.skipUnchangedCompare) {
@@ -1213,11 +1248,37 @@ export function createPostgresWriteService(
       .map(([, group]) => group)
 
     await deps.withStorageModeRetry(executor as unknown as SearchTokenProbeExecutor, async (mode) => {
-      // When running inside a caller-owned transaction, acquire every shadow lock across
+      // When running inside a caller-owned transaction, validate compact policies and
+      // pre-resolve write key sets first, then acquire every shadow lock across
       // excludedRecords and all entityType groups in one hash-sorted call so concurrent
-      // multi-entity batches with reversed entity orders cannot deadlock on advisory locks.
+      // multi-entity batches with reversed entity orders cannot deadlock on advisory locks
+      // and cold KMS/policy failures never leave advisory locks held across a SAVEPOINT.
       const preLocked = inCallerTx && (mode === 'compact_v2' || mode === 'legacy_v1_with_shadow')
+      const preResolvedKeySets = new Map<string, SearchTokenKeySet>()
       if (preLocked) {
+        for (const group of orderedEntityGroups) {
+          for (const entry of group) {
+            if (!isSearchTokenUuid(String(entry.recordId))) continue
+            if (scopeDeleteToDocFields && entry.docFields.length === 0) continue
+            entry.assertCompactPolicy?.()
+          }
+        }
+        for (const group of orderedEntityGroups) {
+          for (const entry of group) {
+            if (!isSearchTokenUuid(String(entry.recordId))) continue
+            if (scopeDeleteToDocFields && entry.docFields.length === 0) continue
+            if (!entry.tokens.length) continue
+            const tenantId = entry.tenantId ?? null
+            const cacheKey = `${entry.entityType}|${tenantId ?? '__null__'}`
+            if (preResolvedKeySets.has(cacheKey)) continue
+            const writeKeySet = await host.resolveWriteKeySet(
+              { tenantId },
+              entry.keyDeps,
+              { entityType: entry.entityType },
+            )
+            preResolvedKeySets.set(cacheKey, writeKeySet)
+          }
+        }
         const allLockKeys = collectBatchShadowLockKeys(excludedBuckets, byEntity, scopeDeleteToDocFields)
         if (allLockKeys.length > 0) {
           await acquireShadowLockKeys(executor, allLockKeys)
@@ -1291,6 +1352,7 @@ export function createPostgresWriteService(
             for (const entry of orderedEntries) {
               const entityTypeId = await deps.lookupEntityTypeId(trx, entry.entityType, {
                 bypassNegativeCache: true,
+                inCallerTx: true,
               })
               if (entityTypeId === null) continue
               for (const bucket of entry.buckets) {
@@ -1323,6 +1385,8 @@ export function createPostgresWriteService(
             skipUnchangedCompare: false,
             scopeDeleteToDocFields,
             inCallerTx,
+            policyChecked: preLocked,
+            preResolvedKeySets: preLocked ? preResolvedKeySets : undefined,
             onNonUuidSkip: input.onNonUuidSkip,
           })
         }
@@ -1341,11 +1405,13 @@ export function createPostgresWriteService(
             skipUnchangedCompare: true,
             scopeDeleteToDocFields,
             inCallerTx,
+            policyChecked: preLocked,
+            preResolvedKeySets: preLocked ? preResolvedKeySets : undefined,
             onNonUuidSkip: input.onNonUuidSkip,
           })
         }
       }
-    })
+    }, { inCallerTx })
   }
 
   return {

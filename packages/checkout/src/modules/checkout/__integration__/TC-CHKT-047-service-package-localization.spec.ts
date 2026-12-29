@@ -98,7 +98,7 @@ for (const editor of editors) {
         { name: 'locale', value: 'pl', url: baseURL! },
       ])
       await page.goto(editor.path)
-      const fieldsetSelector = page.getByRole('combobox').filter({ hasText: 'Donation campaign' })
+      const fieldsetSelector = page.getByRole('combobox').filter({ hasText: 'Kampania darowizn' })
       await fieldsetSelector.click()
       await page.getByRole('option', { name: 'Pakiet usług', exact: true }).click()
       await expect(page.getByRole('combobox').filter({ hasText: 'Pakiet usług' })).toBeVisible()
@@ -123,7 +123,7 @@ for (const editor of editors) {
       })
       expect(response.ok(), 'Set tenant-authored label through the definitions API').toBeTruthy()
       await page.reload()
-      await page.getByRole('combobox').filter({ hasText: 'Donation campaign' }).click()
+      await page.getByRole('combobox').filter({ hasText: 'Kampania darowizn' }).click()
       await page.getByRole('option', { name: 'Pakiet usług', exact: true }).click()
       await expect(page.getByText(literalLabel, { exact: true })).toBeVisible()
       await expect(page.getByText('Termin realizacji', { exact: true })).toHaveCount(0)

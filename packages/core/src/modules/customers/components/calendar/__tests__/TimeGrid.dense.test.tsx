@@ -94,6 +94,22 @@ describe('TimeGrid dense overlaps (#7500)', () => {
     expect(document.activeElement).toBe(overflow)
   })
 
+  it('opens a redacted external meeting as Busy in the overflow list even for editors', async () => {
+    installColumnWidth(170)
+    const items = denseItems()
+    items[2].external = {
+      key: 'external', id: 'external', sourceId: 'fixture', kind: 'busy', redacted: true, busy: true,
+      ownerUserId: null, startsAt: at(10).toISOString(), endsAt: at(11).toISOString(), allDay: false,
+    }
+    const { onItemClick } = renderGrid(items)
+    fireEvent.click(screen.getByRole('button', { name: /^5 more events, / }))
+    const list = screen.getByRole('list')
+    expect(within(list).queryByText('Charlie demo')).not.toBeInTheDocument()
+    fireEvent.click(within(list).getByRole('button', { name: /^Busy, / }))
+    await waitFor(() => expect(screen.getAllByText('Busy').length).toBeGreaterThan(1))
+    expect(onItemClick).not.toHaveBeenCalled()
+  })
+
   it('lists every hidden meeting with its full title and time range and opens the editor from a row', () => {
     installColumnWidth(170)
     const { onItemClick } = renderGrid(denseItems())
@@ -275,11 +291,13 @@ describe('TimeGrid dense overlaps (#7500)', () => {
     expect(screen.queryByRole('button', { name: /more events/ })).not.toBeInTheDocument()
   })
 
-  it('keeps one meeting beside the overflow when a dense cluster lands in a narrow column', () => {
+  it('keeps one meeting beside the overflow and uses the short count label in a narrow column (#8878)', () => {
     installColumnWidth(126)
     renderGrid(denseItems())
     expect(gridBlock('Alpha sync')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^5 more events, / })).toHaveTextContent('+5 more')
+    const overflow = screen.getByRole('button', { name: /^5 more events, / })
+    expect(overflow.querySelector('span')).toHaveTextContent(/^\+5$/)
+    expect(overflow.getAttribute('title')).toMatch(/^5 more events, /)
   })
 
   it('tones the overflow per row and keeps the header neutral when the first hidden meeting is canceled', () => {
@@ -345,5 +363,89 @@ describe('TimeGrid dense overlaps (#7500)', () => {
     )
     expect(screen.getByText('2 conflicts')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^5 more events, / }).className).toContain('ring-status-warning-icon')
+  })
+
+  it('gives overflow tiles on different days distinct accessible names including the day (#8878)', () => {
+    installColumnWidth(170)
+    const weekAnchor = new Date(2026, 9, 12) // Monday Oct 12, 2026
+    const makeDayBurst = (day: number, prefix: string) =>
+      Array.from({ length: 5 }, (_, index) =>
+        buildCalendarItem({
+          id: `${prefix}-${index}`,
+          title: `${prefix} ${index}`,
+          start: new Date(2026, 9, day, 10, 0, 0, 0),
+          end: new Date(2026, 9, day, 11, 0, 0, 0),
+        }),
+      )
+    renderWithProviders(
+      <TimeGrid
+        anchor={weekAnchor}
+        days={7}
+        items={[...makeDayBurst(15, 'Thu'), ...makeDayBurst(16, 'Fri')]}
+        showWeekends={false}
+        showConflicts={false}
+        aiSummaries={false}
+        conflictIds={new Set()}
+        onItemClick={() => {}}
+        onJoin={() => {}}
+        onNavigate={() => {}}
+      />,
+      { dict },
+    )
+    const thuOverflow = screen.getByRole('button', { name: /^4 more events, .*Thursday/ })
+    const friOverflow = screen.getByRole('button', { name: /^4 more events, .*Friday/ })
+    expect(thuOverflow.getAttribute('aria-label')).not.toBe(friOverflow.getAttribute('aria-label'))
+    expect(thuOverflow.className).toContain('focus-visible:shadow-none')
+    expect(thuOverflow.className).toContain('focus-visible:ring-2')
+    expect(thuOverflow.className).toContain('focus-visible:ring-primary')
+    fireEvent.click(thuOverflow)
+    expect(screen.getByText(/Thursday.*10:00/)).toBeInTheDocument()
+  })
+
+  it.each([
+    { count: 1, expected: '1 konflikt' },
+    { count: 2, expected: '2 konflikty' },
+    { count: 3, expected: '3 konflikty' },
+    { count: 4, expected: '4 konflikty' },
+    { count: 5, expected: '5 konfliktów' },
+    { count: 22, expected: '22 konflikty' },
+    { count: 25, expected: '25 konfliktów' },
+  ])('formats Polish conflict badge plural for $count as "$expected" (#8878)', ({ count, expected }) => {
+    installColumnWidth(170)
+    const items = Array.from({ length: count }, (_, index) =>
+      buildCalendarItem({
+        id: `pl-conflict-${index}`,
+        title: `Meeting ${index}`,
+        start: at(10),
+        end: at(11),
+      }),
+    )
+    renderWithProviders(
+      <TimeGrid
+        anchor={anchor}
+        days={1}
+        items={items}
+        showWeekends
+        showConflicts
+        aiSummaries={false}
+        conflictIds={new Set(items.map((item) => item.id))}
+        onItemClick={() => {}}
+        onJoin={() => {}}
+        onNavigate={() => {}}
+      />,
+      {
+        locale: 'pl',
+        dict: {
+          ...dict,
+          'customers.calendar.grid.conflictCount': '1 konflikt',
+          'customers.calendar.grid.conflictsCount': '{count} konfliktów',
+          'customers.calendar.grid.conflictsCount.one': '{count} konflikt',
+          'customers.calendar.grid.conflictsCount.few': '{count} konflikty',
+          'customers.calendar.grid.conflictsCount.many': '{count} konfliktów',
+          'customers.calendar.grid.conflictsCount.other': '{count} konfliktu',
+        },
+      },
+    )
+    expect(screen.getByText(expected)).toBeInTheDocument()
   })
 })

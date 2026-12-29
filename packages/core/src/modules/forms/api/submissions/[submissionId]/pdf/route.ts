@@ -18,6 +18,7 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedFormsScope } from '../../../authorized-scope'
 import { FormSubmission } from '../../../../data/entities'
 import { resolveAccessAuditActorId, type AccessAuditLogger } from '../../../../services/access-audit-logger'
 import {
@@ -37,25 +38,36 @@ export async function GET(
   if (!auth) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 403 })
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.submissionId)
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
   const em = container.resolve('em') as EntityManager
   const auditor = container.resolve('formsAccessAuditLogger') as AccessAuditLogger
   const snapshots = container.resolve('formsPdfSnapshotService') as PdfSnapshotService
 
   const submission = await em.findOne(FormSubmission, {
     id: submissionId,
-    organizationId: auth.orgId,
-    tenantId: auth.tenantId,
+    organizationId: resolvedScope.organizationId,
+    tenantId: resolvedScope.tenantId,
     deletedAt: null,
   })
   if (!submission) {
     return NextResponse.json({ error: 'forms.errors.submission_not_found' }, { status: 404 })
+  }
+  if (submission.erasedAt) {
+    return NextResponse.json(
+      {
+        error: 'SUBMISSION_ERASED',
+        message: 'Submission has been erased and its PDF snapshot cannot be regenerated.',
+      },
+      { status: 409 },
+    )
   }
   if (submission.status !== 'submitted') {
     return NextResponse.json(
@@ -70,19 +82,22 @@ export async function GET(
   let snapshot
   try {
     snapshot = await snapshots.ensureSnapshot({
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
       submissionId,
     })
   } catch (error) {
     if (isPdfSnapshotServiceError(error)) {
+      if (error.code === 'SUBMISSION_ERASED') {
+        return NextResponse.json({ error: error.code, message: error.message }, { status: error.httpStatus })
+      }
       return NextResponse.json({ error: 'forms.errors.snapshot_pending', message: error.message }, { status: 404 })
     }
     throw error
   }
 
   await auditor.log(em, {
-    organizationId: auth.orgId,
+    organizationId: resolvedScope.organizationId,
     submissionId,
     accessedBy: resolveAccessAuditActorId(auth),
     accessPurpose: 'export',

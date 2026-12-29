@@ -1,4 +1,5 @@
-import type { DataMapping, FieldMapping } from '../../data_sync/lib/adapter'
+import type { SyncExcelDataMapping, SyncExcelFieldMapping } from './source-mapping'
+import { normalizeCsvHeaderLabel } from './source-mapping'
 
 const PERSON_FIELD_ALIASES: Record<string, string[]> = {
   'person.externalId': ['record id', 'external id', 'lead id'],
@@ -36,10 +37,15 @@ function normalizeLabel(value: string): string {
     .trim()
 }
 
-function buildFieldMapping(externalField: string, localField: string): FieldMapping {
+function buildFieldMapping(
+  externalField: string,
+  externalColumnIndex: number,
+  localField: string,
+): SyncExcelFieldMapping {
   if (localField === 'person.externalId') {
     return {
       externalField,
+      externalColumnIndex,
       localField,
       mappingKind: 'external_id',
       dedupeRole: 'primary',
@@ -49,6 +55,7 @@ function buildFieldMapping(externalField: string, localField: string): FieldMapp
   if (localField === 'person.primaryEmail') {
     return {
       externalField,
+      externalColumnIndex,
       localField,
       mappingKind: 'core',
       dedupeRole: 'secondary',
@@ -57,26 +64,34 @@ function buildFieldMapping(externalField: string, localField: string): FieldMapp
 
   return {
     externalField,
+    externalColumnIndex,
     localField,
     mappingKind: 'core',
   }
 }
 
-export function detectCustomersPersonMapping(columns: string[]): DataMapping & { unmappedColumns: string[] } {
-  const fields: FieldMapping[] = []
+export function detectCustomersPersonMapping(
+  columns: string[],
+): SyncExcelDataMapping & { unmappedColumns: string[]; unmappedColumnIndices: number[] } {
+  const fields: SyncExcelFieldMapping[] = []
   const unmappedColumns: string[] = []
+  const unmappedColumnIndices: number[] = []
+  const usedTargetFields = new Set<string>()
 
-  for (const column of columns) {
-    const normalizedColumn = normalizeLabel(column)
+  columns.forEach((column, columnIndex) => {
+    const label = normalizeCsvHeaderLabel(column, columnIndex)
+    const normalizedColumn = normalizeLabel(label)
     const matchingField = Object.entries(PERSON_FIELD_ALIASES).find(([, aliases]) => aliases.includes(normalizedColumn))
 
-    if (!matchingField) {
-      unmappedColumns.push(column)
-      continue
+    if (!matchingField || usedTargetFields.has(matchingField[0])) {
+      unmappedColumns.push(label)
+      unmappedColumnIndices.push(columnIndex)
+      return
     }
 
-    fields.push(buildFieldMapping(column, matchingField[0]))
-  }
+    usedTargetFields.add(matchingField[0])
+    fields.push(buildFieldMapping(label, columnIndex, matchingField[0]))
+  })
 
   const hasExternalId = fields.some((field) => field.localField === 'person.externalId')
   const hasEmail = fields.some((field) => field.localField === 'person.primaryEmail')
@@ -87,5 +102,6 @@ export function detectCustomersPersonMapping(columns: string[]): DataMapping & {
     matchField: hasExternalId ? 'person.externalId' : hasEmail ? 'person.primaryEmail' : undefined,
     fields,
     unmappedColumns,
+    unmappedColumnIndices,
   }
 }

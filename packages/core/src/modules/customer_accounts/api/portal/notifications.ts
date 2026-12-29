@@ -10,7 +10,7 @@ import { toNotificationDto } from '@open-mercato/core/modules/notifications/lib/
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
 export async function GET(req: Request) {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }

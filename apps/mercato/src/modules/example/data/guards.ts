@@ -1,3 +1,4 @@
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 
 /**
@@ -27,4 +28,27 @@ const todoLimitGuard: MutationGuard = {
   },
 }
 
+function createTestDenialGuard(targetEntity: string): MutationGuard {
+  const guardId = `example.test-guard-deny.${targetEntity}`
+  return {
+    id: guardId,
+    targetEntity,
+    operations: ['create', 'update', 'delete'],
+    async validate(input) {
+      if (input.requestHeaders.get('x-om-test-guard-deny') === input.operation) {
+        return { ok: false, status: 422, body: { error: 'example test guard denied', guardId } }
+      }
+      return { ok: true }
+    },
+  }
+}
+
 export const guards: MutationGuard[] = [todoLimitGuard]
+
+if (parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) {
+  guards.push(
+    createTestDenialGuard('customers.dictionary_entry'),
+    createTestDenialGuard('dictionaries.dictionary'),
+    createTestDenialGuard('customers.deal'),
+  )
+}

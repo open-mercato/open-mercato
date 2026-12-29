@@ -44,7 +44,7 @@ export async function runSignInRevocationRace(input: {
       const secondRequest = input.first === 'deactivation' ? input.signIn() : input.deactivate()
       pending.push(secondRequest)
       void secondRequest.catch(() => undefined)
-      await waitForBlockedStatement(firstPid, input.first === 'deactivation' ? 'update' : 'select', 'users')
+      await waitForBlockedStatement(firstPid, 'select', 'users')
       await blocker.query('commit')
       committed = true
       const [firstResponse, secondResponse] = await Promise.all(pending)

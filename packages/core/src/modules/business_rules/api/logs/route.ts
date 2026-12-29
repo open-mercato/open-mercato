@@ -1,19 +1,24 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RuleExecutionLog } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { executionResultSchema } from '../../data/validators'
 import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { extractLogEventType, serializeLogRule } from '../../lib/execution-log'
+import {
+  resolveBusinessRulesListScope,
+  resolveRequestAuth,
+  type BusinessRulesRouteContext,
+} from '../scope'
 
 const querySchema = z.looseObject({
   id: z.coerce.bigint().optional(),
   page: z.coerce.number().min(1).default(1),
   pageSize: z.coerce.number().min(1).max(100).default(50),
   ruleId: z.string().uuid().optional(),
-  entityId: z.string().uuid().optional(),
+  entityId: z.string().min(1).max(255).optional(),
   entityType: z.string().optional(),
   executionResult: executionResultSchema.optional(),
   executedBy: z.string().optional(),
@@ -23,13 +28,23 @@ const querySchema = z.looseObject({
   sortDir: z.enum(['asc', 'desc']).optional().default('desc'),
 })
 
+const logRuleSummarySchema = z.object({
+  id: z.string().uuid(),
+  ruleId: z.string(),
+  ruleName: z.string(),
+  ruleType: z.string(),
+  entityType: z.string(),
+})
+
 const logListItemSchema = z.object({
   id: z.string(),
   ruleId: z.string(),
   ruleName: z.string(),
   ruleType: z.string(),
-  entityId: z.string().uuid(),
+  rule: logRuleSummarySchema.nullable().optional(),
+  entityId: z.string().min(1).max(255),
   entityType: z.string(),
+  eventType: z.string().nullable().optional(),
   executionResult: executionResultSchema,
   inputContext: z.any().nullable(),
   outputContext: z.any().nullable(),
@@ -57,8 +72,8 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, ctx?: BusinessRulesRouteContext) {
+  const auth = await resolveRequestAuth(req, ctx)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -84,17 +99,19 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveBusinessRulesListScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
+
   const em = container.resolve('em') as EntityManager
 
   const { id, page, pageSize, ruleId, entityId, entityType, executionResult, executedBy, executedAtFrom, executedAtTo, sortField, sortDir } = parsed.data
 
   const filters: Record<string, any> = {
-    tenantId: auth.tenantId,
+    tenantId: resolvedScope.tenantId,
   }
 
-  // Organization filter is optional for logs (can be null)
-  if (auth.orgId) {
-    filters.organizationId = auth.orgId
+  if (resolvedScope.organizationFilter !== undefined) {
+    filters.organizationId = resolvedScope.organizationFilter
   }
 
   if (id) filters.id = id.toString()
@@ -133,26 +150,31 @@ export async function GET(req: Request) {
       orderBy,
       populate: ['rule'],
     },
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.decryptOrganizationId },
   )
 
-  const items = rows.map((log) => ({
-    id: String(log.id),
-    ruleId: log.rule.id,
-    ruleName: log.rule.ruleName,
-    ruleType: log.rule.ruleType,
-    entityId: log.entityId,
-    entityType: log.entityType,
-    executionResult: log.executionResult,
-    inputContext: log.inputContext ?? null,
-    outputContext: log.outputContext ?? null,
-    errorMessage: log.errorMessage ?? null,
-    executionTimeMs: log.executionTimeMs,
-    executedAt: log.executedAt.toISOString(),
-    tenantId: log.tenantId,
-    organizationId: log.organizationId ?? null,
-    executedBy: log.executedBy ?? null,
-  }))
+  const items = rows.map((log) => {
+    const rule = serializeLogRule(log.rule)
+    return {
+      id: String(log.id),
+      ruleId: rule?.id ?? '',
+      ruleName: rule?.ruleName ?? '',
+      ruleType: rule?.ruleType ?? '',
+      rule,
+      entityId: log.entityId,
+      entityType: log.entityType,
+      eventType: extractLogEventType(log.inputContext),
+      executionResult: log.executionResult,
+      inputContext: log.inputContext ?? null,
+      outputContext: log.outputContext ?? null,
+      errorMessage: log.errorMessage ?? null,
+      executionTimeMs: log.executionTimeMs,
+      executedAt: log.executedAt.toISOString(),
+      tenantId: log.tenantId,
+      organizationId: log.organizationId ?? null,
+      executedBy: log.executedBy ?? null,
+    }
+  })
 
   const totalPages = Math.max(1, Math.ceil(count / pageSize))
 

@@ -19,6 +19,7 @@ const container = {
   resolve: (token: string) => {
     if (token === 'commandBus') return { execute: mockCommandExecute }
     if (token === 'em') return { findOne: jest.fn(), find: jest.fn() }
+    if (token === 'accessScopeQueryHook' || token === 'accessScopeFieldHook') return undefined
     throw new Error(`[internal] ${token} is not registered in this test container`)
   },
 }

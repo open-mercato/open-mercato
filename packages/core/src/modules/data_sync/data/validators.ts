@@ -1,20 +1,26 @@
 import { z } from 'zod'
-import { isValidScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
+import { isValidBoundedScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
 import { SCHEDULE_VALUE_FIELD, SCHEDULE_VALUE_FORMAT_MESSAGES } from '../lib/schedule-value'
 
-export const runSyncSchema = z.object({
+/**
+ * The shape the run route parses. An omitted `batchSize` stays omitted so the
+ * route can tell "the operator asked for 100" from "nobody named a page size",
+ * allowing `startDataSyncRun` to answer the second case with the adapter's
+ * declared `defaultBatchSize(entityType)`.
+ */
+export const runSyncRequestSchema = z.object({
   integrationId: z.string().min(1),
   entityType: z.string().min(1),
   direction: z.enum(['import', 'export']),
   fullSync: z.boolean().default(false),
-  batchSize: z.number().int().min(1).max(1000).default(100),
   triggeredBy: z.string().optional(),
   // Adapter-declared run parameters. Validated/coerced against the adapter's
   // `runParameters` declaration in the run route; here we only accept a record.
   parameters: z.record(z.string(), z.unknown()).optional(),
+  batchSize: z.number().int().min(1).max(1000).optional(),
 })
 
-export type RunSyncInput = z.infer<typeof runSyncSchema>
+export type RunSyncRequestInput = z.infer<typeof runSyncRequestSchema>
 
 export const retrySyncSchema = z.object({
   fromBeginning: z.boolean().default(false),
@@ -62,7 +68,7 @@ function refineScheduleValueFormat(
   ctx: z.RefinementCtx,
 ): void {
   if (value.scheduleType !== 'interval' || typeof value.scheduleValue !== 'string') return
-  if (isValidScheduleInterval(value.scheduleValue)) return
+  if (isValidBoundedScheduleInterval(value.scheduleValue)) return
   ctx.addIssue({
     code: 'custom',
     path: [SCHEDULE_VALUE_FIELD],

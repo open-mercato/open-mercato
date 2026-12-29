@@ -4,7 +4,7 @@ import { runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/d
 
 export const databaseDeclarations: DatabaseModuleDeclarations = {
   jobProviders: [{
-    matches: (input) => ['communication-channels-inbound', 'communication-channels-outbound', 'communication-channels-reactions', 'communication-channels-poll', 'communication-channels-import-history', 'communication-channels-gmail-history-sync'].includes(input.queue),
+    matches: (input) => ['communication-channels-inbound', 'communication-channels-outbound', 'communication-channels-reactions', 'communication-channels-poll', 'communication-channels-import-history', 'communication-channels-gmail-history-sync', 'communication-channels-gmail-renew-watch'].includes(input.queue),
     resolve: async (input) => {
       const payload = z.object({
         tenantId: z.string().uuid().nullish(),

@@ -66,7 +66,7 @@ export function NotificationBell({ className, t, customRenderers }: Notification
         size="sm"
         type="button"
         className={cn('relative', className)}
-        onClick={() => setPanelOpen(true)}
+        onClick={() => React.startTransition(() => setPanelOpen(true))}
         aria-label={ariaLabel}
       >
         <Bell className={cn('h-5 w-5', pulse && 'animate-pulse')} />

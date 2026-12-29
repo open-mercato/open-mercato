@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -14,6 +15,7 @@ import { AgentRun, AgentEvalCase } from '../data/entities'
 import { correctionAction } from '../data/validators'
 import { draftEvalCase, recordCorrection } from '../lib/trace/correctionService'
 import { canonicalInputKey } from '../lib/eval/canonicalInputKey'
+import { reconstructRunInputWithFiles } from '../lib/runtime/fileInput'
 import { emitAgentOrchestratorEvent } from '../events'
 import {
   AGENT_CORRELATION_KEY,
@@ -86,7 +88,7 @@ const createCorrectionCommand: CommandHandler<CreateCorrectionCommandInput, Crea
         undefined,
         { tenantId: input.tenantId, organizationId: input.organizationId },
       )
-      evalInput = run?.input ?? null
+      evalInput = run ? reconstructRunInputWithFiles(run.input, run.inputAttachments) : null
     }
 
     const result = await recordCorrection(em, {
@@ -117,7 +119,7 @@ const createCorrectionCommand: CommandHandler<CreateCorrectionCommandInput, Crea
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(input) },
     )
     await emitAgentOrchestratorEvent(
       'agent_orchestrator.eval_case.created',
@@ -129,7 +131,7 @@ const createCorrectionCommand: CommandHandler<CreateCorrectionCommandInput, Crea
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(input) },
     )
 
     return result
@@ -191,7 +193,7 @@ const createEvalCaseFromRunCommand: CommandHandler<
       sourceType: 'golden_run',
       sourceId: run.id,
       agentDefinitionId: run.agentId,
-      input: run.input ?? {},
+      input: reconstructRunInputWithFiles(run.input ?? {}, run.inputAttachments),
       expected: run.output ?? null,
     })
 
@@ -205,7 +207,7 @@ const createEvalCaseFromRunCommand: CommandHandler<
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(input) },
     )
 
     return { evalCaseId: evalCase.id, status: evalCase.status, created: true }
@@ -230,10 +232,10 @@ const approveEvalCaseCommand: CommandHandler<ApproveEvalCaseCommandInput, Approv
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     // Decrypt the input so the match key is recomputed over PLAINTEXT — the same
-    // basis `evaluateRun` uses to golden-match a live run. Legacy/pre-feature
-    // rows carry a null `input_key` (and an edited input can drift), so an
-    // "Approved" case could silently be unmatchable; recomputing on approve
-    // guarantees an approved case is always match-eligible against its input.
+    // basis `evaluateRun` uses to golden-match a live run. Every write path now
+    // stamps `input_key`, but rows written before it did carry a null key that no
+    // migration can compute (the input is encrypted), so approve still recomputes
+    // it to guarantee an approved case is always match-eligible against its input.
     const evalCase = await findOneWithDecryption(
       em,
       AgentEvalCase,
@@ -301,7 +303,7 @@ const approveEvalCaseCommand: CommandHandler<ApproveEvalCaseCommandInput, Approv
         tenantId: evalCase.tenantId,
         organizationId: evalCase.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(evalCase) },
     )
 
     return { evalCaseId: evalCase.id, status: evalCase.status, updatedAt: evalCase.updatedAt.toISOString() }

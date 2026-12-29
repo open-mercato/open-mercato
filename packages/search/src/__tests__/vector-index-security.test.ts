@@ -104,12 +104,14 @@ function createService(args: {
   moduleConfigs: VectorModuleConfig[]
   encryptionService?: TenantDataEncryptionService | null
   encryptedCustomFieldKeysResolver?: EncryptedCustomFieldKeysResolver | null
+  resolveExcludedIndexFields?: (entityId: string, tenantId: string) => Promise<string[]>
 }): VectorIndexService {
   return new VectorIndexService({
     drivers: [args.driver],
     embeddingService: args.embeddingService,
     queryEngine: args.queryEngine,
     moduleConfigs: args.moduleConfigs,
+    ...(args.resolveExcludedIndexFields ? { resolveExcludedIndexFields: args.resolveExcludedIndexFields } : {}),
     ...(args.encryptedCustomFieldKeysResolver === null
       ? {}
       : { encryptedCustomFieldKeysResolver: args.encryptedCustomFieldKeysResolver ?? (async () => new Set()) }),
@@ -156,6 +158,36 @@ describe('VectorIndexService default source field protection (issue #2716)', () 
     expect(lines).not.toContain('organization_id')
     expect(lines).not.toContain('created_at')
     expect(lines).not.toContain('updated_at')
+  })
+
+  it('keeps access-excluded index fields out of the default embedding source and presenter', async () => {
+    const captured: CapturedEmbeddingInput = { value: null }
+    const driver = createDriver()
+    const record = {
+      id: 'rec-3',
+      name: 'Visible Name',
+      salary: 'secret-salary',
+      'cf:ssn': 'secret-ssn',
+      'cf:nickname': 'Visible Nick',
+    }
+    const resolveExcludedIndexFields = jest.fn(async () => ['salary', 'ssn'])
+    const service = createService({
+      driver,
+      embeddingService: createEmbeddingService(captured),
+      queryEngine: createQueryEngine(record),
+      moduleConfigs: [{ entities: [{ entityId: 'demo:item' }] }],
+      resolveExcludedIndexFields,
+    })
+
+    await service.indexRecord({ entityId: 'demo:item', recordId: 'rec-3', tenantId: 'tenant-1' })
+
+    const lines = Array.isArray(captured.value) ? captured.value.join('\n') : String(captured.value)
+    expect(resolveExcludedIndexFields).toHaveBeenCalledWith('demo:item', 'tenant-1')
+    expect(lines).toContain('Visible Name')
+    expect(lines).toContain('Visible Nick')
+    expect(lines).not.toContain('secret-salary')
+    expect(lines).not.toContain('secret-ssn')
+    expect(JSON.stringify(driver.upsertCalls)).not.toContain('secret-')
   })
 
   it('honors fieldPolicy.excluded/hashOnly and the searchable allowlist for record and custom fields', async () => {
@@ -964,5 +996,43 @@ describe('Vector entry write without a tenant key (KMS-unavailable policy)', () 
 
     await service.indexRecord({ entityId: 'demo:item', recordId: 'rec-1', tenantId: 'tenant-cold' })
     expect(driver.upsertCalls).toHaveLength(1)
+  })
+})
+
+describe('Legacy vector fallback metadata alias normalization (#8136)', () => {
+  it('preserves permitted camelCase fallback title under snake_case fieldPolicy.searchable while blocking hashOnly/excluded aliases', async () => {
+    const driver = createDriver()
+    const service = createService({
+      driver,
+      embeddingService: createEmbeddingService({ value: null }),
+      queryEngine: createQueryEngine({
+        id: 'rec-alias-1',
+        displayName: 'Acme Industrial Supply',
+        primaryEmail: 'secret@acme.test',
+        passwordHash: 'hashed-secret',
+        'cf:publicNote': 'Permitted custom note',
+        cf_private_note: 'Blocked custom note',
+      }),
+      moduleConfigs: [{
+        entities: [{
+          entityId: 'demo:alias_entity',
+          fieldPolicy: {
+            searchable: ['display_name', 'primary_email', 'password_hash', 'cf:public_note', 'cf:private_note'],
+            hashOnly: ['primary_email'],
+            excluded: ['password_hash', 'cf_private_note'],
+          },
+        }],
+      }],
+    })
+
+    await service.indexRecord({ entityId: 'demo:alias_entity', recordId: 'rec-alias-1', tenantId: 'tenant-1' })
+
+    expect(driver.upsertCalls).toHaveLength(1)
+    const stored = driver.upsertCalls[0]
+    expect(stored.resultTitle).toBe('Acme Industrial Supply')
+    const serialized = JSON.stringify(stored)
+    expect(serialized).not.toContain('secret@acme.test')
+    expect(serialized).not.toContain('hashed-secret')
+    expect(serialized).not.toContain('Blocked custom note')
   })
 })

@@ -36,6 +36,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   CustomerDealPersonLink,
   CustomerEntity,
+  CustomerEntityRole,
   CustomerLabelAssignment,
   CustomerPersonCompanyRole,
 } from '../../data/entities'
@@ -217,6 +218,133 @@ describe('customers.people.delete — dependent guard', () => {
         roles: [{ id: role.id, personId: PERSON_ID, companyId: 'company-1', roleValue: 'buyer', createdAt }],
       },
     })
+  })
+
+  it('removes both company roles and entity roles before deleting a person and captures them for undo', async () => {
+    const entity = makePersonEntity()
+    const em = makeEm(entity, 0)
+    const handler = commandRegistry.get('customers.people.delete') as CommandHandler
+    const createdAt = new Date('2026-01-01T00:00:00.000Z')
+    const updatedAt = new Date('2026-01-02T00:00:00.000Z')
+    const companyRole = { id: 'role-1', personEntity: entity, companyEntity: { id: 'company-1' }, roleValue: 'buyer', createdAt }
+    const entityRole = {
+      id: 'entity-role-1',
+      entityType: 'person',
+      entityId: PERSON_ID,
+      userId: 'staff-1',
+      roleType: 'account_owner',
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      createdAt,
+      updatedAt,
+      deletedAt: null,
+    }
+    mockFindWithDecryption.mockImplementation((async (_em: unknown, ctor: unknown) => {
+      if (ctor === CustomerPersonCompanyRole) return [companyRole]
+      if (ctor === CustomerEntityRole) return [entityRole]
+      return []
+    }) as unknown as () => Promise<never[]>)
+
+    const result = await handler.execute({ body: { id: PERSON_ID } }, makeCtx(em))
+
+    expect(em.nativeDelete).toHaveBeenCalledWith(CustomerPersonCompanyRole, {
+      id: { $in: [companyRole.id] },
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+    })
+    expect(em.nativeDelete).toHaveBeenCalledWith(CustomerEntityRole, {
+      id: { $in: [entityRole.id] },
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+    })
+    expect(result).toMatchObject({
+      dependencies: {
+        roles: [{ id: companyRole.id, personId: PERSON_ID, companyId: 'company-1', roleValue: 'buyer', createdAt }],
+        entityRoles: [{
+          id: entityRole.id,
+          entityType: 'person',
+          entityId: PERSON_ID,
+          userId: 'staff-1',
+          roleType: 'account_owner',
+          createdAt,
+          updatedAt,
+          deletedAt: null,
+        }],
+      },
+    })
+  })
+
+  it('writes a non-replayable audit log when deleting an already-anonymized person and blocks undo over anonymized records', async () => {
+    const entity = makePersonEntity()
+    entity.anonymizedAt = new Date('2026-05-01T00:00:00.000Z')
+    const em = makeEm(entity, 0)
+    const ctx = makeCtx(em)
+    const handler = commandRegistry.get('customers.people.delete') as CommandHandler
+
+    const result = await handler.execute({ body: { id: PERSON_ID } }, ctx)
+    expect(result).toMatchObject({ entityId: PERSON_ID, anonymized: true })
+
+    const log = await handler.buildLog!({
+      input: { body: { id: PERSON_ID } },
+      result,
+      ctx,
+      snapshots: {
+        before: {
+          entity: { id: PERSON_ID, tenantId: TENANT_ID, organizationId: ORG_ID, displayName: 'Anonymized person' },
+        },
+      },
+    })
+    expect(log).toMatchObject({
+      replayable: false,
+      resourceKind: 'customers.person',
+      resourceId: PERSON_ID,
+    })
+    expect(log).not.toHaveProperty('payload')
+    expect(log).not.toHaveProperty('snapshotBefore')
+
+    await expect(
+      handler.undo!({
+        input: undefined,
+        ctx,
+        logEntry: {
+          commandPayload: {
+            undo: {
+              before: {
+                entity: {
+                  id: PERSON_ID,
+                  organizationId: ORG_ID,
+                  tenantId: TENANT_ID,
+                  displayName: 'Original Name',
+                  description: null,
+                  ownerUserId: null,
+                  createdByUserId: null,
+                  primaryEmail: 'original@example.com',
+                  primaryPhone: null,
+                  status: null,
+                  lifecycleStage: null,
+                  source: null,
+                  nextInteractionAt: null,
+                  nextInteractionName: null,
+                  nextInteractionRefId: null,
+                  nextInteractionIcon: null,
+                  nextInteractionColor: null,
+                  isActive: true,
+                },
+                profile: { id: 'profile-1' },
+                companies: [],
+                addresses: [],
+                comments: [],
+                deals: [],
+                activities: [],
+                todos: [],
+                interactions: [],
+                tagIds: [],
+              },
+            },
+          },
+        } as any,
+      }),
+    ).rejects.toMatchObject({ status: 409 })
   })
 })
 

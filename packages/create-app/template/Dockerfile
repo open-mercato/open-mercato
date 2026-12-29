@@ -33,8 +33,10 @@ FROM recovery-tools AS module-build
 # Module registration is generated at build time; keep OSS defaults disabled.
 ARG OM_ENABLE_ENTERPRISE_MODULES=false
 ARG OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=false
+ARG OM_ENABLE_ENTERPRISE_MODULES_APM=false
 ENV OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES} \
-    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS}
+    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS} \
+    OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM}
 
 ENV NEXT_TELEMETRY_DISABLED=1 \
     PATH=/app/node_modules/.bin:$PATH
@@ -74,8 +76,10 @@ FROM recovery-tools AS dev
 # Module registration is generated at build time; keep OSS defaults disabled.
 ARG OM_ENABLE_ENTERPRISE_MODULES=false
 ARG OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=false
+ARG OM_ENABLE_ENTERPRISE_MODULES_APM=false
 ENV OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES} \
-    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS}
+    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS} \
+    OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM}
 
 ENV NODE_ENV=development \
     NEXT_TELEMETRY_DISABLED=1 \
@@ -137,7 +141,8 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PATH=/app/node_modules/.bin:$PATH \
     PORT=${CONTAINER_PORT} \
-    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
+    UV_THREADPOOL_SIZE=16
 
 WORKDIR /app
 
@@ -179,16 +184,22 @@ COPY --chown=omuser:omuser --from=builder /app/tsconfig.json ./tsconfig.json
 COPY --chown=omuser:omuser --from=builder /app/scripts ./scripts
 COPY docker/scripts/init-or-migrate.sh /app/docker/scripts/init-or-migrate.sh
 COPY scripts/dev-encryption-preflight.mjs /app/docker/scripts/encryption-preflight.mjs
-# Used by the optional `mcp` service (compose profile `agents`).
+# Used by the `mcp` sidecar service.
 COPY docker/scripts/mcp-entrypoint.sh /app/docker/scripts/mcp-entrypoint.sh
 RUN chmod +x /app/docker/scripts/init-or-migrate.sh /app/docker/scripts/mcp-entrypoint.sh
 
 # Runtime write targets, owned without recursion: /app itself, the local
-# attachment storage (`storage/attachments`, usually a volume) and the CLI /
+# attachment storage (`storage/attachments`, usually a volume), named-volume
+# mount points (`/tmp/init-marker`, `/run/mcp-shared`), and the CLI /
 # bootstrap cache in node_modules/.cache (`init` fails with EACCES without
 # it). The Next and queue data under .mercato is owned by the COPY above.
-RUN mkdir -p /app/storage /app/node_modules/.cache \
- && chown omuser:omuser /app /app/storage /app/node_modules/.cache
+RUN mkdir -p /app/storage /app/node_modules/.cache /tmp/init-marker /run/mcp-shared \
+ && mkdir -p /app/docker/opencode/agents /app/docker/opencode/skills \
+ && chown omuser:omuser /app /app/storage /app/node_modules/.cache /tmp/init-marker \
+ && chown omuser:omuser /app/docker/opencode/agents /app/docker/opencode/skills \
+ && chmod 0750 /tmp/init-marker \
+ && chown 1001:54817 /run/mcp-shared \
+ && chmod 0750 /run/mcp-shared
 
 USER omuser
 

@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { verifyServiceConnections, ServiceConnectionError } from '../service-connections.mjs'
+import { redisKeyInUse, verifyServiceConnections, ServiceConnectionError } from '../service-connections.mjs'
 import { serviceConnectionsStep, runSteps } from '../steps.mjs'
 
 const databaseUrl = 'postgres://fixture:db-secret@127.0.0.1:5432/fixture?application_name=query-secret'
@@ -58,6 +58,16 @@ test('verifies PostgreSQL query, every configured Redis consumer and a protected
     '🔌 Redis connection verified for QUEUE_REDIS_URL at redis://127.0.0.1:6380.',
     '🔌 Meilisearch authenticated API connection verified at http://127.0.0.1:7700.',
   ])
+})
+
+test('Documents Redis preflight respects runtime endpoints and explicit opt-out', () => {
+  const key = 'DOCUMENTS_COLLAB_REDIS_URL'
+  const settings = { DOCUMENTS_COLLAB_URL: 'wss://app.example.test/documents-collab' }
+  assert.equal(redisKeyInUse(key, settings), true)
+  assert.equal(redisKeyInUse(key, { ...settings, DOCUMENTS_COLLAB_MODE: 'off' }), false)
+  assert.equal(redisKeyInUse(key, { DOCUMENTS_COLLAB_MODE: ' MANAGED ' }), true)
+  assert.equal(redisKeyInUse(key, { DOCUMENTS_COLLAB_DEV_AUTO: 'true' }), false)
+  assert.equal(redisKeyInUse('QUEUE_REDIS_URL', { DOCUMENTS_COLLAB_MODE: 'off' }), true)
 })
 
 test('the documents collaboration Redis is only verified when collaboration is enabled', async () => {

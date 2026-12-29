@@ -5,7 +5,11 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { upsertEncryptionMapSchema } from '@open-mercato/core/modules/entities/data/validators'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+  organizationScopeRequiredResponse,
+} from '@open-mercato/shared/lib/auth/organizationScope'
 import {
   buildOptimisticLockConflictBody,
   enforceCommandOptimisticLock,
@@ -123,6 +127,11 @@ export async function POST(req: Request) {
     }
     const tenantId = scope.tenantId ?? auth.tenantId
     const organizationId = scope.selectedId
+    const writesTenantWideMap = organizationId === null
+    const callerIsOrganizationRestricted = scope.allowedIds !== null
+    if (writesTenantWideMap && callerIsOrganizationRestricted) {
+      return organizationScopeRequiredResponse()
+    }
     const em = container.resolve('em') as any
     const repo = em.getRepository(EncryptionMap)
     const existingRecords = await repo.find(
@@ -232,6 +241,16 @@ const organizationSelectionInvalidResponseSchema = z.object({
   code: z.literal('organization_selection_invalid'),
 })
 
+const organizationScopeRequiredResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal(ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE),
+})
+
+const invalidPayloadResponseSchema = z.object({
+  error: z.string(),
+  details: z.unknown().optional(),
+})
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'Entities',
   summary: 'Manage encryption maps',
@@ -247,10 +266,15 @@ export const openApi: OpenApiRouteDoc = {
     },
     POST: {
       summary: 'Upsert encryption map',
-      description: 'Creates or updates the encryption map for the current tenant/organization scope. Enforces optimistic locking when the caller sends the expected version header.',
+      description: 'Creates or updates the encryption map for the current tenant/organization scope. The tenant-wide map (no selected organization) can only be written by a caller whose organization scope is unrestricted. Enforces optimistic locking when the caller sends the expected version header.',
       requestBody: { contentType: 'application/json', schema: upsertEncryptionMapSchema },
       responses: [
         { status: 200, description: 'Saved', schema: z.object({ ok: z.boolean(), updatedAt: z.string().nullable().optional() }) },
+        {
+          status: 400,
+          description: 'Invalid payload, or an organization-restricted caller has no selected organization (`organization_scope_required`)',
+          schema: z.union([organizationScopeRequiredResponseSchema, invalidPayloadResponseSchema]),
+        },
         { status: 403, description: 'Caller can see no organization', schema: forbiddenResponseSchema },
         { status: 409, description: 'Optimistic-lock conflict (stale write)', schema: conflictResponseSchema },
         { status: 422, description: 'Selected organization is unavailable', schema: organizationSelectionInvalidResponseSchema },

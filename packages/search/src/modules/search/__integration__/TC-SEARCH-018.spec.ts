@@ -16,7 +16,7 @@ type SearchSettingsResponse = {
 }
 
 type SearchResponse = {
-  results?: Array<{ entityId?: unknown; recordId?: unknown; presenter?: { title?: unknown } | null }>
+  results?: Array<{ entityId?: unknown; recordId?: unknown; url?: string }>
 }
 
 const COMPANY_ENTITY = 'customers:customer_company_profile'
@@ -30,14 +30,14 @@ async function countFulltextHits(
   request: APIRequestContext,
   token: string,
   entityId: string,
-  name: string,
+  customerId: string,
 ): Promise<number> {
-  const params = new URLSearchParams({ q: name, limit: '10', strategies: 'fulltext', entityTypes: entityId })
+  const params = new URLSearchParams({ q: customerId, limit: '10', strategies: 'fulltext', entityTypes: entityId })
   const response = await apiRequest(request, 'GET', `/api/search/search?${params.toString()}`, { token })
   if (!response.ok()) return -1
   const body = await readJson<SearchResponse>(response)
   const results = Array.isArray(body.results) ? body.results : []
-  return results.filter((result) => result.entityId === entityId && result.presenter?.title === name).length
+  return results.filter((result) => result.entityId === entityId && result.url?.endsWith(`/${customerId}`)).length
 }
 
 /**
@@ -75,12 +75,15 @@ test.describe('TC-SEARCH-018: entity-scoped fulltext reindex keeps other entity 
 
       await apiRequest(request, 'POST', '/api/search/reindex/cancel', { token: authToken }).catch(() => undefined)
 
-      companyId = await createCompanyFixture(request, authToken, companyName)
-      personId = await createPersonFixture(request, authToken, {
+      const company = await createCompanyFixture(request, authToken, companyName)
+      companyId = company
+      const person = await createPersonFixture(request, authToken, {
         firstName: 'QA',
         lastName: personName,
         displayName: personName,
       })
+
+      personId = person
 
       const companyReindex = await apiRequest(request, 'POST', '/api/search/reindex', {
         token: authToken,
@@ -89,7 +92,7 @@ test.describe('TC-SEARCH-018: entity-scoped fulltext reindex keeps other entity 
       expect(companyReindex.status(), 'company reindex must succeed').toBe(200)
 
       await expect
-        .poll(() => countFulltextHits(request, authToken, COMPANY_ENTITY, companyName), { timeout: 30_000 })
+        .poll(() => countFulltextHits(request, authToken, COMPANY_ENTITY, company), { timeout: 30_000 })
         .toBe(1)
 
       const personReindex = await apiRequest(request, 'POST', '/api/search/reindex', {
@@ -99,10 +102,10 @@ test.describe('TC-SEARCH-018: entity-scoped fulltext reindex keeps other entity 
       expect(personReindex.status(), 'entity-scoped reindex must succeed').toBe(200)
 
       await expect
-        .poll(() => countFulltextHits(request, authToken, PERSON_ENTITY, personName), { timeout: 30_000 })
+        .poll(() => countFulltextHits(request, authToken, PERSON_ENTITY, person), { timeout: 30_000 })
         .toBe(1)
       expect(
-        await countFulltextHits(request, authToken, COMPANY_ENTITY, companyName),
+        await countFulltextHits(request, authToken, COMPANY_ENTITY, company),
         `company must stay searchable after reindexing ${PERSON_ENTITY}`,
       ).toBe(1)
     } finally {

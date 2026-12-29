@@ -15,6 +15,7 @@ const apiCallOrThrowMock = jest.fn()
 const confirmMock = jest.fn()
 const groupSetValueMock = jest.fn()
 const fetchCalendarCandidatesMock = jest.fn()
+const afterSaveMock = jest.fn(async (_id: string) => {})
 let renderGroups = false
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -22,6 +23,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  InjectionSpot: ({ context }: { context: { registerAfterSave: (handler: typeof afterSaveMock) => () => void } }) => {
+    React.useEffect(() => context.registerAfterSave(afterSaveMock), [context])
+    return null
+  },
   useInjectionWidgets: () => ({ widgets: [], loading: false, error: null }),
 }))
 
@@ -178,6 +183,51 @@ describe('CalendarEventEditor catalog host', () => {
     })
   })
 
+  it('submits a meeting with no related record', async () => {
+    renderGroups = true
+    afterSaveMock.mockClear()
+    apiCallOrThrowMock.mockResolvedValueOnce({ result: { id: 'saved-meeting-id' } })
+    catalogState = { status: 'ready', items: [meetingType] }
+    renderWithProviders(<CalendarEventEditor open mode="create" onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await act(async () => {
+      await submit({ ...(props.initialValues as Record<string, unknown>), title: 'Internal standup' })
+    })
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({ method: 'POST' }))
+    expect(afterSaveMock).toHaveBeenCalledWith('saved-meeting-id')
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body)).toMatchObject({
+      title: 'Internal standup',
+      entityId: null,
+      dealId: null,
+    })
+  })
+
+  it('still requires a related record for email', async () => {
+    const email = calendarEventTypes.find((type) => type.key === 'email')!
+    catalogState = { status: 'ready', items: [{ ...meetingType, ...email }] }
+    renderWithProviders(<CalendarEventEditor open mode="create" onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await expect(submit({ ...(props.initialValues as Record<string, unknown>), title: 'Customer email' })).rejects.toMatchObject({
+      fieldErrors: { relatedTo: 'Select a person or company to link this event' },
+    })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+
+  it('clears a deal from a meeting without a primary CRM record', async () => {
+    renderGroups = true
+    catalogState = { status: 'ready', items: [meetingType] }
+    const item = buildCalendarItem({ dealId: 'deal-1' })
+    renderWithProviders(<CalendarEventEditor open mode="edit" item={item} onOpenChange={() => {}} onSaved={() => {}} />)
+    const clear = await screen.findByRole('button', { name: 'Clear related record' })
+    fireEvent.click(clear)
+    expect(groupSetValueMock).toHaveBeenCalledWith('dealId', null)
+    expect(clear).not.toBeInTheDocument()
+  })
+
   it('uses configured behavior for a mixed-case stored key and preserves that key on save', async () => {
     const note = calendarEventTypes.find((type) => type.key === 'note')!
     catalogState = { status: 'ready', items: [{ ...visitType, key: 'site visit', behavior: { ...note.behavior, customFieldsetIds: ['visit_details'] } }] }
@@ -191,7 +241,7 @@ describe('CalendarEventEditor catalog host', () => {
     const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body) as Record<string, unknown>
     expect(payload.interactionType).toBe('Site Visit')
     expect(payload.enforceSelectableType).toBe(true)
-    expect(payload.durationMinutes).toBeNull()
+    expect(payload).not.toHaveProperty('durationMinutes')
     expect(payload.location).toBeNull()
   })
 
@@ -311,6 +361,61 @@ describe('CalendarEventEditor catalog host', () => {
       expect(props.fields).toEqual([expect.objectContaining({ id: 'cf_visit_notes' })])
     })
     expect(screen.queryByText('customers.calendar.editor.catalogLoading')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { scenario: 'preserves untouched legacy scheduling fields on a location-only edit', editSchedule: false },
+    { scenario: 'saves explicitly edited scheduling fields on a legacy event', editSchedule: true },
+  ])('$scenario', async ({ editSchedule }) => {
+    catalogState = { status: 'ready', items: [meetingType] }
+    const item = buildCalendarItem({
+      raw: { id: 'item-1', interactionType: 'meeting', status: 'planned', timezone: null, allDay: null },
+    })
+    renderWithProviders(<CalendarEventEditor open mode="edit" item={item} onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const initialValues = props.initialValues as Record<string, unknown>
+    const timezone = initialValues.timezone === 'UTC' ? 'Europe/Warsaw' : 'UTC'
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await act(async () => {
+      await submit({
+        ...initialValues,
+        relatedTo: { id: 'person-1', kind: 'person', label: 'Person' },
+        location: 'Conference room',
+        ...(editSchedule ? { timezone, allDay: true } : {}),
+      })
+    })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body) as Record<string, unknown>
+    expect(apiCallOrThrowMock.mock.calls[0]?.[1].method).toBe('PUT')
+    expect(payload).toMatchObject({ id: item.id, location: 'Conference room' })
+    if (editSchedule) {
+      expect(payload).toMatchObject({ timezone, allDay: true, time: '00:00' })
+    } else {
+      expect(payload).not.toHaveProperty('timezone')
+      expect(payload).not.toHaveProperty('allDay')
+    }
+  })
+
+  it('submits a title-only series edit without a schedule or attendee response reset', async () => {
+    catalogState = { status: 'ready', items: [meetingType] }
+    const master = mapInteractionToCalendarItem({
+      id: 'series', title: 'Review', interactionType: 'meeting', status: 'completed',
+      scheduledAt: '2026-03-23T09:00:00.000Z', durationMinutes: 60, timezone: 'Europe/Warsaw',
+      recurrenceRule: 'FREQ=WEEKLY;COUNT=3', participants: [{ email: 'guest@example.org', status: 'accepted' }],
+    }, {})!
+    const item = { ...master, isRecurringOccurrence: true, start: new Date('2026-03-30T08:00:00Z'), end: new Date('2026-03-30T09:00:00Z') }
+    renderWithProviders(<CalendarEventEditor open mode="edit" item={item} onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const initialValues = props.initialValues as Record<string, unknown>
+    expect(initialValues).toMatchObject({ date: '2026-03-23', startTime: '10:00', endTime: '11:00' })
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await act(async () => { await submit({ ...initialValues, title: 'Renamed' }) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body) as Record<string, unknown>
+    expect(payload).toMatchObject({ title: 'Renamed', id: 'series' })
+    for (const key of ['date', 'time', 'timezone', 'scheduledAt', 'allDay', 'durationMinutes', 'recurrenceRule', 'recurrenceEnd', 'status', 'participants']) {
+      expect(payload).not.toHaveProperty(key)
+    }
   })
 
   it('saves the chosen timezone and rejects a DST gap without sending a write', async () => {

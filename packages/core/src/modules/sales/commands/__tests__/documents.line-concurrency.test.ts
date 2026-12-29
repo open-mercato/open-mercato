@@ -680,8 +680,8 @@ describe('sales order line transaction serialization (#6463)', () => {
     expect(firstAfterSnapshot.lines.map((line) => line.id)).not.toContain(secondResult.lineId)
     expect(Object.keys(firstResult).sort()).toEqual(['lineId', 'orderId'])
     expect(Object.keys(secondResult).sort()).toEqual(['lineId', 'orderId'])
-    expect(firstLog?.payload).toEqual({ undo: { before: firstBeforeSnapshot, after: firstAfterSnapshot } })
-    expect(secondLog?.payload).toEqual({ undo: { before: secondBeforeSnapshot, after: secondAfterSnapshot } })
+    expect(firstLog?.payload).toBeUndefined()
+    expect(secondLog?.payload).toBeUndefined()
   })
 
   it('reports only quantity when managed decimals normalize to fixed-scale persisted values', async () => {

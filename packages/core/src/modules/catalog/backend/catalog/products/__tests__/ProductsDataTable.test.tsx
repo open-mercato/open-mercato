@@ -140,16 +140,29 @@ HTMLDialogElement.prototype.close = jest.fn(function(this: HTMLDialogElement) {
 })
 
 describe('ProductsDataTable', () => {
+  let pricingViewGranted = true
+
   beforeEach(() => {
     jest.clearAllMocks()
-    ;(apiCall as jest.Mock).mockResolvedValue({
-      ok: true,
-      cacheStatus: 'hit',
-      result: {
-        items: [{ id: 'prod-1', title: 'Mock product', sku: 'SKU-001' }],
-        total: 1,
-        totalPages: 1,
-      },
+    pricingViewGranted = true
+    ;(apiCall as jest.Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/auth/feature-check') {
+        return {
+          ok: true,
+          result: pricingViewGranted
+            ? { ok: true, granted: ['catalog.pricing.view'] }
+            : { ok: false, granted: [] },
+        }
+      }
+      return {
+        ok: true,
+        cacheStatus: 'hit',
+        result: {
+          items: [{ id: 'prod-1', title: 'Mock product', sku: 'SKU-001' }],
+          total: 1,
+          totalPages: 1,
+        },
+      }
     })
     ;(readApiResultOrThrow as jest.Mock).mockResolvedValue({ items: [{ id: 'channel-1', name: 'Retail' }] })
     ;(withScopedApiRequestHeaders as jest.Mock).mockImplementation((_headers: Record<string, string>, run: () => Promise<unknown>) => run())
@@ -188,13 +201,67 @@ describe('ProductsDataTable', () => {
   })
 
   it('refreshes data when refresh button is clicked', async () => {
+    const productCalls = () => (apiCall as jest.Mock).mock.calls.filter(([url]) => String(url).startsWith('/api/catalog/products')).length
     render(<ProductsDataTable />)
-    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(productCalls()).toBe(1))
 
     const refreshButton = screen.getByText('Refresh')
     fireEvent.click(refreshButton)
 
-    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(productCalls()).toBe(2))
+  })
+
+  it('shows the price column only when catalog.pricing.view is granted', async () => {
+    pricingViewGranted = true
+    const { unmount } = render(<ProductsDataTable />)
+    await waitFor(() => {
+      expect(mockLatestColumns.some((col) => col.accessorKey === 'pricing')).toBe(true)
+    })
+    unmount()
+
+    let resolveFeatureCheck!: (value: unknown) => void
+    const deferredFeatureCheck = new Promise((resolve) => {
+      resolveFeatureCheck = resolve
+    })
+    ;(apiCall as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/api/auth/feature-check') return deferredFeatureCheck
+      return Promise.resolve({
+        ok: true,
+        cacheStatus: 'hit',
+        result: {
+          items: [{ id: 'prod-1', title: 'Mock product', sku: 'SKU-001' }],
+          total: 1,
+          totalPages: 1,
+        },
+      })
+    })
+    render(<ProductsDataTable />)
+    await waitFor(() => {
+      expect(apiCall).toHaveBeenCalledWith('/api/auth/feature-check', expect.anything())
+    })
+    expect(mockLatestColumns.some((col) => col.accessorKey === 'pricing')).toBe(false)
+    resolveFeatureCheck({ ok: true, result: { ok: false, granted: [] } })
+    await Promise.resolve()
+    await waitFor(() => {
+      expect(mockLatestColumns.some((col) => col.accessorKey === 'pricing')).toBe(false)
+    })
+  })
+
+  it('re-checks catalog.pricing.view when organization scope changes', async () => {
+    const featureChecks = () =>
+      (apiCall as jest.Mock).mock.calls.filter(([url]) => url === '/api/auth/feature-check').length
+    ;(useOrganizationScopeVersion as jest.Mock).mockReturnValue(1)
+    const { rerender } = render(<ProductsDataTable />)
+    await waitFor(() => expect(featureChecks()).toBe(1))
+    expect(mockLatestColumns.some((col) => col.accessorKey === 'pricing')).toBe(true)
+
+    pricingViewGranted = false
+    ;(useOrganizationScopeVersion as jest.Mock).mockReturnValue(2)
+    rerender(<ProductsDataTable />)
+    await waitFor(() => expect(featureChecks()).toBe(2))
+    await waitFor(() => {
+      expect(mockLatestColumns.some((col) => col.accessorKey === 'pricing')).toBe(false)
+    })
   })
 
   it('strips markdown formatting from the product description cell', async () => {

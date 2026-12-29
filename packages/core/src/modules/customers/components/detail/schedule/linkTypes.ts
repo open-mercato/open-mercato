@@ -12,8 +12,12 @@ export type ScheduleLinkTypeDefinition = {
   resolveLabel: (item: Record<string, unknown>) => string
 }
 
+export type ScheduleLinkHrefBuilder = (entity: { id: string }) => string
+
 export type ScheduleLinkTypeWidget = InjectionWidgetModule & {
   linkTypes: readonly ScheduleLinkTypeDefinition[]
+  /** Addresses of linked records of the types this module owns, keyed by the linked entity type. */
+  linkHrefs?: Readonly<Record<string, ScheduleLinkHrefBuilder>>
 }
 
 function readLabel(item: Record<string, unknown>, keys: readonly string[]): string {
@@ -57,13 +61,24 @@ function isLinkTypeDefinition(value: unknown): value is ScheduleLinkTypeDefiniti
 
 export function resolveScheduleLinkTypes(modules: readonly InjectionWidgetModule[]): ScheduleLinkTypeDefinition[] {
   const types = new Map(builtInLinkTypes.map((definition) => [definition.id, definition]))
-  for (const module of modules) {
-    if (!('linkTypes' in module) || !Array.isArray(module.linkTypes)) continue
-    for (const definition of module.linkTypes) {
+  for (const moduleEntry of modules) {
+    if (!('linkTypes' in moduleEntry) || !Array.isArray(moduleEntry.linkTypes)) continue
+    for (const definition of moduleEntry.linkTypes) {
       if (isLinkTypeDefinition(definition) && !types.has(definition.id)) {
         types.set(definition.id, definition)
       }
     }
   }
   return Array.from(types.values())
+}
+
+export function resolveScheduleLinkHrefs(modules: readonly InjectionWidgetModule[]): Record<string, ScheduleLinkHrefBuilder> {
+  const builders: Record<string, ScheduleLinkHrefBuilder> = {}
+  for (const widgetModule of modules) {
+    if (!('linkHrefs' in widgetModule) || !widgetModule.linkHrefs || typeof widgetModule.linkHrefs !== 'object') continue
+    for (const [type, builder] of Object.entries(widgetModule.linkHrefs)) {
+      if (typeof builder === 'function' && !(type in builders)) builders[type] = builder as ScheduleLinkHrefBuilder
+    }
+  }
+  return builders
 }

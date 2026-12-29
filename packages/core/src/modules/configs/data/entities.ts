@@ -37,6 +37,10 @@ export class ModuleConfig {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  @Property({
+    name: 'updated_at',
+    type: Date,
+    onUpdate: (config: ModuleConfig) => new Date(Math.max(Date.now(), config.updatedAt?.getTime() ?? 0)),
+  })
   updatedAt: Date = new Date()
 }

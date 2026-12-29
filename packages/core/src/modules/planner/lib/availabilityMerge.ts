@@ -48,10 +48,6 @@ function zonedParts(instant: Date, timezone: string): { year: number; month: num
   return { year: number('year'), month: number('month'), day: number('day'), hour: number('hour'), minute: number('minute'), second: number('second') }
 }
 
-function zonedStartOfDay(dayKey: string, timezone: string): Date | null {
-  return zonedWallDateToInstant(new Date(`${dayKey}T00:00:00Z`), timezone)
-}
-
 function dayKeyForRule(instant: Date, timezone?: string): string {
   if (!timezone || timezone === 'UTC' || timezone === 'Etc/UTC' || timezone === 'Etc/GMT') return toDayKey(instant)
   const parts = zonedParts(instant, timezone)
@@ -117,10 +113,6 @@ function toDayKey(value: Date): string {
   return value.toISOString().slice(0, 10)
 }
 
-function startOfDay(value: Date): Date {
-  return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()))
-}
-
 function expandZonedRule(rule: AvailabilityRuleLike, parsed: ParsedRule, range: AvailabilityRange, weeklyScheduleTemplate: boolean): AvailabilityWindow[] {
   const timezone = rule.timezone!
   const anchor = zonedParts(parsed.startAt, timezone)
@@ -150,14 +142,9 @@ function expandRule(rule: AvailabilityRuleLike, parsed: ParsedRule, range: Avail
   const { startAt, durationMinutes, freq, count, repeat } = parsed
   if (repeat === 'once') {
     if (shouldExcludeOccurrence(startAt, rule.exdates, rule.timezone)) return []
-    const dayKey = dayKeyForRule(startAt, rule.timezone)
-    const start = rule.timezone ? zonedStartOfDay(dayKey, rule.timezone) : startOfDay(startAt)
-    if (!start) return []
-    const nextDay = new Date(new Date(`${dayKey}T00:00:00Z`).getTime() + DAY_MS).toISOString().slice(0, 10)
-    const end = rule.timezone ? zonedStartOfDay(nextDay, rule.timezone) : new Date(start.getTime() + DAY_MS)
-    if (!end) return []
-    if (end <= range.start || start >= range.end) return []
-    return [{ start, end, ruleId: rule.id }]
+    const end = new Date(startAt.getTime() + durationMinutes * 60000)
+    if (end <= range.start || startAt >= range.end) return []
+    return [{ start: startAt, end, ruleId: rule.id }]
   }
   if (rule.timezone && !['UTC', 'Etc/UTC', 'Etc/GMT'].includes(rule.timezone)) {
     return expandZonedRule(rule, parsed, range, weeklyScheduleTemplate)
@@ -234,17 +221,17 @@ export function getMergedAvailabilityWindows(params: {
     })
     .filter((entry): entry is { rule: AvailabilityRuleLike; parsed: ParsedRule } => entry !== null)
 
-  const overrideDays = new Map<string, { kind: AvailabilityKind; dayKey: string; timezone?: string }>()
+  const overrideDays = new Map<string, { kind: AvailabilityKind }>()
   parsedRules
-    .filter(({ parsed }) => parsed.repeat === 'once')
+    .filter(({ parsed, rule }) => parsed.repeat === 'once' && !shouldExcludeOccurrence(parsed.startAt, rule.exdates, rule.timezone))
     .forEach(({ rule, parsed }) => {
       const dayKey = dayKeyForRule(parsed.startAt, rule.timezone)
       const overrideKey = `${rule.timezone ?? 'UTC'}|${dayKey}`
       const kind = rule.kind === 'unavailability' ? 'unavailability' : 'availability'
       if (kind === 'unavailability') {
-        overrideDays.set(overrideKey, { kind, dayKey, timezone: rule.timezone })
+        overrideDays.set(overrideKey, { kind })
       } else if (!overrideDays.has(overrideKey)) {
-        overrideDays.set(overrideKey, { kind, dayKey, timezone: rule.timezone })
+        overrideDays.set(overrideKey, { kind })
       }
     })
 
@@ -264,18 +251,10 @@ export function getMergedAvailabilityWindows(params: {
     ? availabilityWindows
     : availabilityWindows.flatMap((window) => subtractWindow(window, unavailabilityWindows))
 
-  const overrideWindows: AvailabilityWindow[] = []
-  overrideDays.forEach(({ kind, dayKey, timezone }) => {
-    if (kind !== 'availability') return
-    const start = timezone ? zonedStartOfDay(dayKey, timezone) : new Date(`${dayKey}T00:00:00Z`)
-    if (!start) return
-    if (Number.isNaN(start.getTime())) return
-    const nextDay = new Date(new Date(`${dayKey}T00:00:00Z`).getTime() + DAY_MS).toISOString().slice(0, 10)
-    const end = timezone ? zonedStartOfDay(nextDay, timezone) : new Date(start.getTime() + DAY_MS)
-    if (!end) return
-    if (end <= params.range.start || start >= params.range.end) return
-    overrideWindows.push({ start, end })
-  })
+  const overrideWindows = parsedRules
+    .filter(({ parsed, rule }) => parsed.repeat === 'once' && rule.kind !== 'unavailability')
+    .filter(({ parsed, rule }) => overrideDays.get(`${rule.timezone ?? 'UTC'}|${dayKeyForRule(parsed.startAt, rule.timezone)}`)?.kind === 'availability')
+    .flatMap(({ rule, parsed }) => expandRule(rule, parsed, params.range, false))
 
   return [...merged, ...overrideWindows].sort((a, b) => a.start.getTime() - b.start.getTime())
 }

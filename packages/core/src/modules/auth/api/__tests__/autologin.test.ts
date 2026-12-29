@@ -114,6 +114,12 @@ describe('GET /api/auth/autologin', () => {
     expect(authServiceMock.findUsersByEmail).toHaveBeenCalledWith('superadmin@acme.com')
     expect(authServiceMock.findUserByEmailAndTenant).not.toHaveBeenCalled()
     expect(authServiceMock.createSession).toHaveBeenCalledTimes(1)
+    const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.success',
+      { id: '1', email: 'superadmin@acme.com', tenantId, organizationId: orgId },
+      { tenantId, organizationId: orgId },
+    )
   })
 
   test('scopes the lookup by tenant when OM_AUTOLOGIN_TENANT is set', async () => {
@@ -143,7 +149,7 @@ describe('GET /api/auth/autologin', () => {
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
   })
 
-  test('falls back to /login without a cookie when the email resolves to no single user', async () => {
+  test('falls back to /login without a cookie when the email resolves to no single user and still runs the tenant lookup (#13969)', async () => {
     setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'ghost@acme.com', OM_AUTOLOGIN_PASSWORD: 'secret' })
     authServiceMock.findUsersByEmail.mockResolvedValueOnce([])
 
@@ -153,6 +159,57 @@ describe('GET /api/auth/autologin', () => {
     expect(res.headers.get('location')).toContain('/login')
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+    expect(mockTenantLookup).toHaveBeenCalledTimes(1)
+    expect(mockTenantLookup).toHaveBeenCalledWith(
+      null,
+      expect.anything(),
+      { id: '00000000-0000-0000-0000-000000000000', isActive: true, deletedAt: null },
+      { fields: ['id'], refresh: true },
+    )
+  })
+
+  test('runs the same tenant lookup count for unknown, ambiguous, and wrong-password autologin failures (#13969)', async () => {
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'superadmin@acme.com', OM_AUTOLOGIN_PASSWORD: 'wrong' })
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+    const wrongPasswordRes = await GET(autologinRequest())
+    const wrongPasswordLookups = mockTenantLookup.mock.calls.length
+
+    mockTenantLookup.mockClear()
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'ghost@acme.com', OM_AUTOLOGIN_PASSWORD: 'wrong', OM_AUTOLOGIN_TENANT: tenantId })
+    authServiceMock.findUserByEmailAndTenant.mockResolvedValueOnce(null as never)
+    const unknownScopedRes = await GET(autologinRequest())
+    const unknownScopedLookups = mockTenantLookup.mock.calls.length
+
+    mockTenantLookup.mockClear()
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'multi@acme.com', OM_AUTOLOGIN_PASSWORD: 'wrong' })
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 1, email: 'multi@acme.com', passwordHash: 'hash', tenantId, organizationId: orgId },
+      { id: 2, email: 'multi@acme.com', passwordHash: 'hash', tenantId: randomUUID(), organizationId: orgId },
+    ])
+    const ambiguousRes = await GET(autologinRequest())
+    const ambiguousLookups = mockTenantLookup.mock.calls.length
+
+    expect(wrongPasswordRes.headers.get('location')).toContain('/login')
+    expect(unknownScopedRes.headers.get('location')).toContain('/login')
+    expect(ambiguousRes.headers.get('location')).toContain('/login')
+    expect(wrongPasswordLookups).toBe(1)
+    expect(unknownScopedLookups).toBe(wrongPasswordLookups)
+    expect(ambiguousLookups).toBe(wrongPasswordLookups)
+  })
+
+  test('preserves tenantless autologin when the sentinel tenant lookup returns null (#13969)', async () => {
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'root@acme.com', OM_AUTOLOGIN_PASSWORD: 'secret' })
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 1, email: 'root@acme.com', passwordHash: 'hash', tenantId: null as never, organizationId: null as never },
+    ])
+    mockTenantLookup.mockResolvedValueOnce(null as never)
+
+    const res = await GET(autologinRequest())
+
+    expect(res.status).toBe(307)
+    expect(res.headers.get('location')).toContain('/backend')
+    expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=jwt-token')
+    expect(mockTenantLookup).toHaveBeenCalledTimes(1)
   })
 
   test('falls back to /login when the password does not verify', async () => {

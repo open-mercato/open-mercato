@@ -23,7 +23,7 @@ import {
  * Source: spec .ai/specs/enterprise/agent-orchestrator/2026-07-12-ux-caseload-operator-throughput.md
  * (Phase 4 — content correctness).
  *
- * A canonical `{actions:[{type:'set_stage',…}]}` payload renders "Set stage"
+ * A canonical `{options:[{actions:[{type:'set_stage',…}]}]}` payload renders "Set stage"
  * (the humanized action type) in the inbox headline, the list "Proposes"
  * column, and the decisions filter options — the rationale sentence must
  * never leak into any of them (the pre-spec-4 failure mode).
@@ -33,11 +33,17 @@ const AGENT_ID = 'deals.health_check'
 const RATIONALE_SENTINEL = 'RATIONALE-SENTINEL prose that must never render as a summary.'
 
 const CANONICAL_PAYLOAD = {
-  actions: [
-    { type: 'set_stage', payload: { stage: 'negotiation', dealId: 'D-1' } },
-    { type: 'notify_owner', payload: { channel: 'email' } },
+  options: [
+    {
+      id: 'primary',
+      label: 'Move to negotiation',
+      actions: [
+        { type: 'set_stage', payload: { stage: 'negotiation', dealId: 'D-1' } },
+        { type: 'notify_owner', payload: { channel: 'email' } },
+      ],
+      confidence: 0.82,
+    },
   ],
-  confidence: 0.82,
   rationale: RATIONALE_SENTINEL,
 }
 
@@ -132,9 +138,11 @@ test.describe('TC-AGENT-CASELOAD-014: summary correctness', () => {
 
       // Decisions filter options are the bounded humanized action vocabulary.
       await page.getByRole('button', { name: /All decisions/ }).click()
-      const filterOption = page.getByRole('button', { name: 'Set stage' })
+      const filterPopover = page.getByRole('dialog')
+      const filterOption = filterPopover.getByRole('checkbox', { name: 'Set stage', exact: true })
       await expect(filterOption).toBeVisible()
-      await expect(page.getByRole('button', { name: /RATIONALE-SENTINEL/ })).toHaveCount(0)
+      await expect(filterPopover.getByRole('checkbox', { name: /RATIONALE-SENTINEL/ })).toHaveCount(0)
+      await expect(filterPopover).not.toContainText('RATIONALE-SENTINEL')
       await page.keyboard.press('Escape')
 
       // List view: the Proposes column renders the same bounded summary.

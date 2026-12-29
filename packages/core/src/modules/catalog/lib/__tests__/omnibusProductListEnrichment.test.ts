@@ -257,4 +257,120 @@ describe('attachProductListOmnibusBlocks', () => {
     expect('omnibus' in entries[0].item).toBe(false)
     expect(reportErrorMock).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['bulk quantity tier', { minQuantity: 10 }, { quantity: 10 }],
+    ['customer', { customerId: '66666666-6666-4666-8666-666666666666' }, { customerId: '66666666-6666-4666-8666-666666666666' }],
+    ['customer group', { customerGroupId: '66666666-6666-4666-8666-666666666667' }, { customerGroupId: '66666666-6666-4666-8666-666666666667' }],
+    ['user', { userId: '66666666-6666-4666-8666-666666666668' }, { userId: '66666666-6666-4666-8666-666666666668' }],
+    ['user group', { userGroupId: '66666666-6666-4666-8666-666666666669' }, { userGroupId: '66666666-6666-4666-8666-666666666669' }],
+  ])('keeps the public promotion when best price is a %s price (#6418)', async (_label, bestOverride, ctxOverride) => {
+    const service = makeService(makeConfig({ defaultPresentedPriceKindId: regularKindId }))
+    const startsAt = new Date('2026-06-01T00:00:00.000Z')
+    const publicPromo = makePrice('price-public-promo', {
+      unitPriceGross: '199.0000',
+      startsAt,
+    })
+    const scopedBest = makePrice('price-scoped-best', {
+      unitPriceGross: '150.0000',
+      startsAt: null,
+      variant: 'variant-scoped',
+      channelId,
+      ...bestOverride,
+    })
+    const entry: OmnibusProductListEntry = {
+      item: {},
+      productId: 'prod-1',
+      best: scopedBest,
+      candidates: [publicPromo, scopedBest],
+      context: makeContext(ctxOverride),
+    }
+
+    await attachProductListOmnibusBlocks({ em, container: makeContainer(service), tenantId, entries: [entry] })
+
+    const [request] = service.resolveOmnibusBlocks.mock.calls[0][1]
+    expect(presentedEntriesMock).toHaveBeenCalledWith(em, [publicPromo])
+    expect(request).toMatchObject({
+      context: {
+        priceKindId: regularKindId,
+        variantId: null,
+        channelId: null,
+        currencyCode: 'PLN',
+      },
+      presentedEntry: { priceId: 'price-public-promo' },
+      priceKindIsPromotion: false,
+    })
+  })
+
+  it('re-selects a public quantity-1 promotion when a bulk query picked an undated public row', async () => {
+    const service = makeService(makeConfig({ defaultPresentedPriceKindId: regularKindId }))
+    const undated = makePrice('price-undated', { unitPriceGross: '248.0000', maxQuantity: null, startsAt: null })
+    const qtyOnePromo = makePrice('price-qty-one', {
+      unitPriceGross: '199.0000',
+      minQuantity: 1,
+      maxQuantity: 5,
+      startsAt: new Date('2026-06-01T00:00:00.000Z'),
+    })
+    const entry: OmnibusProductListEntry = {
+      item: {},
+      productId: 'prod-1',
+      best: undated,
+      candidates: [undated, qtyOnePromo],
+      context: makeContext({ quantity: 10 }),
+    }
+
+    await attachProductListOmnibusBlocks({ em, container: makeContainer(service), tenantId, entries: [entry] })
+
+    const [request] = service.resolveOmnibusBlocks.mock.calls[0][1]
+    expect(request.presentedEntry).toMatchObject({ priceId: 'price-qty-one' })
+  })
+
+  it('excludes promotional-kind overlays when a non-promotion price kind is configured (#6417/#6418)', async () => {
+    const service = makeService(makeConfig({ defaultPresentedPriceKindId: regularKindId }))
+    const regular = makePrice('price-regular', { unitPriceGross: '199.0000', startsAt: null })
+    const promo = makePrice('price-promo', {
+      priceKind: { id: promoKindId, code: 'promo', isPromotion: true },
+      unitPriceGross: '138.0000',
+      startsAt: new Date('2026-06-01T00:00:00.000Z'),
+    })
+    const entry = makeEntry('prod-1', promo, [regular, promo])
+
+    await attachProductListOmnibusBlocks({ em, container: makeContainer(service), tenantId, entries: [entry] })
+
+    const [request] = service.resolveOmnibusBlocks.mock.calls[0][1]
+    expect(presentedEntriesMock).toHaveBeenCalledWith(em, [regular])
+    expect(request).toMatchObject({
+      context: { priceKindId: regularKindId },
+      presentedEntry: { priceId: 'price-regular' },
+      priceKindIsPromotion: false,
+    })
+  })
+
+  it('passes no presented entry when only a bulk or different-currency public price exists', async () => {
+    const service = makeService(makeConfig({ defaultPresentedPriceKindId: regularKindId }))
+    const bulkOnly = makePrice('price-bulk-only', { minQuantity: 10, currencyCode: 'USD', variant: 'variant-1', channelId })
+    const plnPublic = makePrice('price-public-pln', { currencyCode: 'PLN' })
+    const entry: OmnibusProductListEntry = {
+      item: {},
+      productId: 'prod-1',
+      best: bulkOnly,
+      candidates: [bulkOnly, plnPublic],
+      context: makeContext({ quantity: 10 }),
+    }
+
+    await attachProductListOmnibusBlocks({ em, container: makeContainer(service), tenantId, entries: [entry] })
+
+    const [request] = service.resolveOmnibusBlocks.mock.calls[0][1]
+    expect(presentedEntriesMock).toHaveBeenCalledWith(em, [])
+    expect(request).toMatchObject({
+      context: {
+        priceKindId: regularKindId,
+        variantId: null,
+        channelId: null,
+        currencyCode: 'USD',
+      },
+      presentedEntry: null,
+      priceKindIsPromotion: false,
+    })
+  })
 })

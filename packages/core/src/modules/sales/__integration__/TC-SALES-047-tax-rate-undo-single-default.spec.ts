@@ -1,9 +1,12 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { login } from '@open-mercato/core/helpers/integration/auth'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   expectOperation,
+  listUndoable,
+  redoOk,
   skipIfUndoTestsDisabled,
   undoByToken,
   undoOk,
@@ -146,8 +149,11 @@ test.describe('TC-SALES-047: tax-rate undo keeps a single default', () => {
       await updateTaxRate(request, token, { id: rateB, isDefault: true })
       await expectSingleDefault(request, token, rateB, [rateA])
 
-      await undoOk(request, token, clearA.undoToken, 'undo clear default A')
+      const logId = await undoOk(request, token, clearA.undoToken, 'undo clear default A')
       await expectSingleDefault(request, token, rateA, [rateB])
+
+      await redoOk(request, token, logId, 'redo clear default A')
+      await expectSingleDefault(request, token, rateB, [rateA])
     })
   })
 
@@ -168,8 +174,12 @@ test.describe('TC-SALES-047: tax-rate undo keeps a single default', () => {
       expect(beforeUndo.some((row) => row.id === rateA), 'A is deleted').toBe(false)
       expect(beforeUndo.find((row) => row.id === rateB)?.isDefault, 'B is the default').toBe(true)
 
-      await undoOk(request, token, deleteA.undoToken, 'undo delete A')
+      const logId = await undoOk(request, token, deleteA.undoToken, 'undo delete A')
       await expectSingleDefault(request, token, rateA, [rateB])
+
+      await redoOk(request, token, logId, 'redo delete A')
+      await expectSingleDefault(request, token, rateB, [])
+      expect((await listTaxRates(request, token)).some((row) => row.id === rateA), 'A is deleted again').toBe(false)
     })
   })
 
@@ -183,16 +193,113 @@ test.describe('TC-SALES-047: tax-rate undo keeps a single default', () => {
       created.push(rateB)
 
       const renameA = expectOperation(
-        await updateTaxRate(request, token, { id: rateA, name: `QA Default Undo renamed ${stamp}` }),
+        await updateTaxRate(request, token, { id: rateA, name: `QA Default Undo renamed ${stamp}`, isDefault: true }),
         'rename A',
       )
       await updateTaxRate(request, token, { id: rateB, isDefault: true })
       await expectSingleDefault(request, token, rateB, [rateA])
 
-      await undoOk(request, token, renameA.undoToken, 'undo rename A')
+      const logId = await undoOk(request, token, renameA.undoToken, 'undo rename A')
       const rows = await listTaxRates(request, token)
       expect(rows.find((row) => row.id === rateA)?.name, 'rename undone').toBe(`QA Default Undo a ${stamp}`)
       await expectSingleDefault(request, token, rateB, [rateA])
+
+      await redoOk(request, token, logId, 'redo rename A')
+      expect((await listTaxRates(request, token)).find((row) => row.id === rateA)?.name).toBe(`QA Default Undo renamed ${stamp}`)
+      await expectSingleDefault(request, token, rateB, [rateA])
+    })
+  })
+
+  test('redo clearing an old default preserves a third rate selected after undo', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = `${Date.now()}`
+    await withDefaultRestored(request, token, async (created) => {
+      const rateA = await createTaxRate(request, token, stamp, 'a', true)
+      created.push(rateA)
+      const rateB = await createTaxRate(request, token, stamp, 'b', false)
+      created.push(rateB)
+      const rateC = await createTaxRate(request, token, stamp, 'c', false)
+      created.push(rateC)
+      const clearA = expectOperation(await updateTaxRate(request, token, { id: rateA, isDefault: false }), 'clear default A')
+      await updateTaxRate(request, token, { id: rateB, isDefault: true })
+      const logId = await undoOk(request, token, clearA.undoToken, 'undo clear A')
+      await updateTaxRate(request, token, { id: rateC, isDefault: true })
+
+      await redoOk(request, token, logId, 'redo clear A')
+      await expectSingleDefault(request, token, rateC, [rateA, rateB])
+    })
+  })
+
+  for (const action of ['clear', 'delete'] as const) {
+    test(`redo ${action} preserves an intentionally empty default after a later selection`, async ({ request }) => {
+      const token = await getAuthToken(request, 'admin')
+      const stamp = `${Date.now()}`
+      await withDefaultRestored(request, token, async (created) => {
+        const rateA = await createTaxRate(request, token, stamp, 'a', true)
+        created.push(rateA)
+        const rateB = await createTaxRate(request, token, stamp, 'b', false)
+        created.push(rateB)
+        const rateC = await createTaxRate(request, token, stamp, 'c', false)
+        created.push(rateC)
+        const removal = action === 'clear'
+          ? await updateTaxRate(request, token, { id: rateA, isDefault: false })
+          : await apiRequest(request, 'DELETE', `${COLLECTION}?id=${encodeURIComponent(rateA)}`, { token })
+        expect(removal.status(), `${action} A`).toBe(200)
+        await updateTaxRate(request, token, { id: rateB, isDefault: true })
+        const logId = await undoOk(request, token, expectOperation(removal, `${action} A`).undoToken, `undo ${action} A`)
+        await updateTaxRate(request, token, { id: rateC, isDefault: true })
+        await updateTaxRate(request, token, { id: rateC, isDefault: false })
+
+        await redoOk(request, token, logId, `redo ${action} A`)
+        const rows = await listTaxRates(request, token)
+        const scope = rows.find((row) => row.id === rateC)?.organizationId
+        expect(scope).toBeTruthy()
+        expect(rows.filter((row) => row.organizationId === scope && row.isDefault)).toEqual([])
+        expect(rows.some((row) => row.id === rateA)).toBe(action === 'clear')
+      })
+    })
+  }
+
+  test('moving the default records an audit row for the demoted tax rate', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = `${Date.now()}`
+    await withDefaultRestored(request, token, async (created) => {
+      const rateA = await createTaxRate(request, token, stamp, 'a', true)
+      created.push(rateA)
+      const rateB = await createTaxRate(request, token, stamp, 'b', false)
+      created.push(rateB)
+      await updateTaxRate(request, token, { id: rateB, isDefault: true })
+
+      const result = await listUndoable(request, token, {
+        resourceKind: 'sales.tax-rate', resourceId: rateA, includeRelated: 'false', undoableOnly: 'false',
+      }) as { items: Array<Record<string, unknown>> } | null
+      expect(result?.items).toContainEqual(expect.objectContaining({
+        commandId: 'sales.tax-rates.default.update',
+        resourceId: rateA,
+        undoToken: null,
+        changes: { isDefault: { from: true, to: false } },
+      }))
+    })
+  })
+
+  test('deleting the default warns how new sales lines are affected', async ({ page, request }, testInfo) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = `${Date.now()}`
+    await withDefaultRestored(request, token, async (created) => {
+      const rate = await createTaxRate(request, token, stamp, 'warning', true)
+      created.push(rate)
+
+      await login(page, 'admin')
+      await page.goto('/backend/config/sales?section=tax-rates')
+      const row = page.getByRole('row').filter({ hasText: `QA Default Undo warning ${stamp}` })
+      await row.getByRole('button', { name: 'Open actions' }).click()
+      await page.getByRole('menu').getByRole('menuitem', { name: 'Delete', exact: true }).click()
+
+      const dialog = page.getByRole('alertdialog', { name: /Delete tax rate/ })
+      await expect(dialog.getByText('New quote and order lines will have no default tax rate until you select another one.')).toBeVisible()
+      await testInfo.attach('default-tax-rate-delete-warning', { body: await dialog.screenshot(), contentType: 'image/png' })
+      await dialog.getByRole('button', { name: 'Cancel' }).click()
+      await expectSingleDefault(request, token, rate, [])
     })
   })
 

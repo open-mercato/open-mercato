@@ -5,7 +5,7 @@ description: Migrate downstream Open Mercato user code from 0.6.6 to 0.6.7. Appl
 
 # Auto upgrade 0.6.6 to 0.6.7
 
-Apply the mechanical parts of the Open Mercato `0.6.6 → 0.6.7` upgrade to a downstream app. Treat the matching section of `UPGRADE_NOTES.md` as the source of truth.
+Apply the mechanical parts of the Open Mercato `0.6.6 → 0.6.7` upgrade to a downstream app. Treat `upgrade-notes/versions/0.6.6-to-0.6.7.md` as the source of truth.
 
 ## Scope
 
@@ -85,7 +85,7 @@ Report:
 - validation commands and outcomes;
 - a reminder that reindex jobs may now fail where `0.6.6` silently lost records.
 
-If no code changes were required, still report that all four detection categories ran. Recommend reviewing the `0.6.6 → 0.6.7` section of `UPGRADE_NOTES.md` before deployment.
+If no code changes were required, still report that all four detection categories ran. Recommend reviewing `upgrade-notes/versions/0.6.6-to-0.6.7.md` before deployment.
 
 ## Rules
 

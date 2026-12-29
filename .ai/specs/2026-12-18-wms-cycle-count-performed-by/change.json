@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-18-wms-cycle-count-performed-by",
+  "title": "Cycle count records a caller-chosen performedBy instead of the authenticated actor",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/wms-cycle-count-performed-by",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T22:44:46.841Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/wms/api/inventory/__tests__/cycle-count.route.test.ts",
+    "red": {
+      "state": "98a8e8d58da3",
+      "code": 1,
+      "at": "2026-12-18T22:43:59.045Z"
+    },
+    "green": {
+      "state": "c3c7a6a40034",
+      "at": "2026-12-18T22:50:38.188Z"
+    }
+  },
+  "gate": {
+    "state": "c3c7a6a40034",
+    "at": "2026-12-18T22:46:58.838Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 10
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 13
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 33
+      }
+    ],
+    "complete": false
+  }
+}

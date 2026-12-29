@@ -71,4 +71,20 @@ describe('attachContactEmails', () => {
     expect(calls).toHaveLength(0)
     expect(payload.items[0].contactEmail).toBe('accounting@example.test')
   })
+
+  it('skips querying when a non-super-admin caller has no tenantId (#2825)', async () => {
+    const calls: Array<{ where: Record<string, unknown>; options: Record<string, unknown> }> = []
+    const ctx = {
+      ...makeCtx([], calls),
+      auth: { tenantId: null, orgId: null, isSuperAdmin: false },
+    } as unknown as CrudCtx
+    const payload: { items: Array<Record<string, unknown>> } = {
+      items: [{ id: 'doc-1', metadata: null, customerSnapshot: snapshot('record@example.test') }],
+    }
+
+    await attachContactEmails(SalesQuote, payload, ctx)
+
+    expect(calls).toHaveLength(0)
+    expect(payload.items[0].contactEmail).toBe('record@example.test')
+  })
 })

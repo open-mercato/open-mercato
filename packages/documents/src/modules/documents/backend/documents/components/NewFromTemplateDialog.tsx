@@ -52,6 +52,10 @@ export function NewFromTemplateDialog(props: NewFromTemplateDialogProps) {
           <DialogTitle>{t('documents.templates.instantiate.title')}</DialogTitle>
           <DialogDescription>{t('documents.templates.instantiate.description')}</DialogDescription>
         </DialogHeader>
+        <div className="space-y-2">
+          <Label htmlFor={templateSearchId}>{t('documents.templates.search.label')}</Label>
+          <Input id={templateSearchId} value={flow.templateSearch} onChange={(event) => flow.setTemplateSearch(event.target.value)} leftIcon={<Search />} placeholder={t('documents.templates.list.searchPlaceholder')} />
+        </div>
         {flow.isLoading ? <LoadingMessage label={t('documents.templates.instantiate.loading')} /> : null}
         {flow.loadError ? (
           <ErrorMessage
@@ -62,10 +66,6 @@ export function NewFromTemplateDialog(props: NewFromTemplateDialogProps) {
         {!flow.isLoading && !flow.loadError ? (
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="space-y-5">
-              <div className="space-y-2">
-                <Label htmlFor={templateSearchId}>{t('documents.templates.search.label')}</Label>
-                <Input id={templateSearchId} value={flow.templateSearch} onChange={(event) => flow.setTemplateSearch(event.target.value)} leftIcon={<Search />} placeholder={t('documents.templates.list.searchPlaceholder')} />
-              </div>
               <RadioGroup
                 className="max-h-48 overflow-y-auto"
                 value={flow.selectedTemplateId ?? ''}

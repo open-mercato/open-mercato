@@ -3,6 +3,7 @@ import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import type { EnqueueOptions } from '@open-mercato/queue'
 import type { OtelExportJobPayload } from '../../queue'
 import type { OtelExportSettings } from '../../../data/validators'
+import { AGENT_RUN_ACTIVE_STATUSES, type AgentRunStatus } from '../../../data/entities'
 import {
   OTEL_EXPORT_DEFAULT_SERVICE_NAME,
   isExportEnabledFor,
@@ -91,7 +92,7 @@ export function parseOtelExportBackfillArgs(rest: readonly string[]): ParseOtelE
 
 export type OtelExportBackfillFilter = {
   deletedAt: null
-  status: { $ne: 'running' }
+  status: { $nin: AgentRunStatus[] }
   id?: string
   tenantId?: string
   createdAt?: { $gte: Date; $lt?: Date }
@@ -99,7 +100,7 @@ export type OtelExportBackfillFilter = {
 
 /** Terminal, non-deleted runs: one run by id, or a `[since, until)` createdAt window; optionally one tenant. */
 export function buildOtelExportBackfillFilter(args: OtelExportBackfillArgs): OtelExportBackfillFilter {
-  const filter: OtelExportBackfillFilter = { deletedAt: null, status: { $ne: 'running' } }
+  const filter: OtelExportBackfillFilter = { deletedAt: null, status: { $nin: [...AGENT_RUN_ACTIVE_STATUSES] } }
   if (args.run) filter.id = args.run
   if (args.tenant) filter.tenantId = args.tenant
   if (args.since) {

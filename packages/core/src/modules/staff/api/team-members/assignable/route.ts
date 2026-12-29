@@ -1,16 +1,21 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createPagedListResponseSchema as createSharedPagedListResponseSchema } from '@open-mercato/shared/lib/openapi/crud'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   resolveAuthActorId,
   resolveCustomersRequestContext,
+  type CustomersRequestContext,
 } from '@open-mercato/core/modules/customers/lib/interactionRequestContext'
 import { StaffTeam, StaffTeamMember } from '../../../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -55,36 +60,87 @@ const pagedListSchema = createSharedPagedListResponseSchema(itemSchema, {
 })
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['customers.roles.view'] },
+  GET: { requireAuth: true },
 }
 
-async function canAccessAssignableStaff(
-  rbac: RbacService | undefined,
-  userId: string,
-  scope: { tenantId: string; organizationId: string | null },
-): Promise<boolean> {
-  if (!rbac) return false
-  if (
-    await rbac.userHasAllFeatures(userId, ['customers.roles.manage'], scope)
-  ) {
-    return true
+const assignableStaffFeatureAlternatives = [
+  ['customers.roles.view', 'customers.roles.manage'],
+  ['customers.roles.view', 'customers.activities.manage'],
+  ['customers.interactions.manage'],
+]
+
+async function resolveAssignableStaffFilter(
+  context: CustomersRequestContext,
+  request: Request,
+): Promise<ReturnType<typeof resolveOrganizationScopeFilter>['where'] | null> {
+  const { auth, container, em, scope } = context
+  const rbac = container.resolve<RbacService | undefined>('rbacService')
+  if (!rbac || isExplicitlyEmptyOrganizationScope(scope)) return null
+  const actorId = resolveAuthActorId(auth)
+  const orgFilter = resolveOrganizationScopeFilter(scope, auth)
+  const tenantId = auth.tenantId
+
+  if (scope.selectedId) {
+    for (const features of assignableStaffFeatureAlternatives) {
+      if (await rbac.userHasAllFeatures(actorId, features, { tenantId, organizationId: scope.selectedId })) {
+        return orgFilter.where
+      }
+    }
+    return null
   }
-  return rbac.userHasAllFeatures(userId, ['customers.activities.manage'], scope)
+
+  const calendarAccess = await rbac.resolveFeatureOrganizationAccess(actorId, ['customers.interactions.manage'], { tenantId })
+  if (calendarAccess.unrestricted) return orgFilter.where
+
+  const legacyView = await resolveFeatureCheckContext({
+    container, auth, request, requiredFeatures: ['customers.roles.view'],
+  })
+  const legacyFilter = resolveOrganizationScopeFilter(legacyView.scope, auth)
+  const canViewRoles = !isExplicitlyEmptyOrganizationScope(legacyView.scope) && await rbac.userHasAllFeatures(actorId, ['customers.roles.view'], {
+    tenantId: legacyView.scope.tenantId ?? tenantId,
+    organizationId: legacyView.organizationId,
+  })
+  const legacyScope = { tenantId, organizationId: legacyFilter.rbacOrganizationId }
+  const canUseLegacyRoster = canViewRoles && (
+    await rbac.userHasAllFeatures(actorId, ['customers.roles.manage'], legacyScope)
+    || await rbac.userHasAllFeatures(actorId, ['customers.activities.manage'], legacyScope)
+  )
+  if (canUseLegacyRoster && !legacyFilter.organizationIds) {
+    return orgFilter.where
+  }
+
+  const organizations = await findWithDecryption(
+    em,
+    Organization,
+    { tenant: tenantId, deletedAt: null, ...(orgFilter.organizationIds ? { id: { $in: orgFilter.organizationIds } } : {}) },
+    { fields: ['id', 'ancestorIds'] },
+    { tenantId, organizationId: null },
+  )
+  const permittedIds = new Set(calendarAccess.filterOrganizationIds(organizations))
+  if (canUseLegacyRoster) {
+    for (const organizationId of legacyFilter.organizationIds ?? []) permittedIds.add(organizationId)
+  }
+  const organizationIds = organizations.map(({ id }) => id).filter((id) => permittedIds.has(id))
+  return organizationIds.length > 0 ? { organizationId: { $in: organizationIds } } : null
 }
 
 export async function GET(request: Request) {
   const { translate } = await resolveTranslations()
   try {
-    const query = querySchema.parse(Object.fromEntries(new URL(request.url).searchParams))
-    const { container, em, auth, scope: organizationScope } = await resolveCustomersRequestContext(request)
-
-    const orgFilter = resolveOrganizationScopeFilter(organizationScope, auth)
-
-    const actorId = resolveAuthActorId(auth)
-    const rbacService = container.resolve('rbacService') as RbacService | undefined
-    const scope = { tenantId: auth.tenantId, organizationId: orgFilter.rbacOrganizationId }
-    const hasAccess = await canAccessAssignableStaff(rbacService, actorId, scope)
-    if (!hasAccess) {
+    let context: CustomersRequestContext
+    let organizationFilter: Awaited<ReturnType<typeof resolveAssignableStaffFilter>>
+    try {
+      context = await resolveCustomersRequestContext(request)
+      organizationFilter = await resolveAssignableStaffFilter(context, request)
+    } catch (error) {
+      if (isCrudHttpError(error) && error.status < 500) throw error
+      getTelemetryRuntime()?.reportError(error, { module: 'api', code: 'api.organization_scope_resolution_failed' })
+      return NextResponse.json(
+        { error: translate('api.errors.serviceUnavailable', 'Service temporarily unavailable'), code: 'organization_scope_unavailable' },
+        { status: 503, headers: { 'Retry-After': '2' } },
+      )
+    }
+    if (!organizationFilter) {
       throw new CrudHttpError(
         403,
         {
@@ -96,6 +152,9 @@ export async function GET(request: Request) {
       )
     }
 
+    const query = querySchema.parse(Object.fromEntries(new URL(request.url).searchParams))
+    const { auth, em } = context
+    const scope = { tenantId: auth.tenantId, organizationId: resolveOrganizationScopeFilter(context.scope, auth).rbacOrganizationId }
     const normalizedSearch = query.search?.trim().toLowerCase() ?? ''
 
     const members = await findWithDecryption(
@@ -103,7 +162,7 @@ export async function GET(request: Request) {
       StaffTeamMember,
       {
         tenantId: auth.tenantId,
-        ...orgFilter.where,
+        ...organizationFilter,
         deletedAt: null,
         isActive: true,
       },
@@ -135,7 +194,7 @@ export async function GET(request: Request) {
               id: { $in: userIds },
               deletedAt: null,
               tenantId: auth.tenantId,
-              ...orgFilter.where,
+              ...organizationFilter,
             },
             undefined,
             scope,
@@ -149,7 +208,7 @@ export async function GET(request: Request) {
               id: { $in: teamIds },
               deletedAt: null,
               tenantId: auth.tenantId,
-              ...orgFilter.where,
+              ...organizationFilter,
             },
             undefined,
             scope,
@@ -220,12 +279,13 @@ export async function GET(request: Request) {
     })
   } catch (error) {
     if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status })
+      return NextResponse.json(error.body, { status: error.status, headers: error.headers })
     }
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: translate('customers.errors.validationFailed', 'Validation failed') }, { status: 400 })
     }
     logger.error('staff.assignable-team-members.get failed', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'staff', code: 'staff.assignable_team_members_load_failed' })
     return NextResponse.json({ error: translate('customers.errors.assignable_staff_load_failed', 'Failed to load assignable staff') }, { status: 500 })
   }
 }
@@ -238,7 +298,7 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'List staff members that can be assigned from customer flows',
       query: querySchema,
       description:
-        'Returns active staff members linked to auth users. Access requires either customers.roles.manage or customers.activities.manage. Owned by the staff module; consumed from customer flows via this canonical URL. Replaces the deprecated /api/customers/assignable-staff route.',
+        'Returns active staff members linked to auth users in authorized organizations. Requires customers.interactions.manage, or customers.roles.view with either customers.roles.manage or customers.activities.manage. Owned by the staff module and replaces the deprecated /api/customers/assignable-staff route.',
       responses: [
         {
           status: 200,
@@ -250,6 +310,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid request', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        {
+          status: 503,
+          description: 'Authentication or organization scope temporarily unavailable',
+          schema: errorSchema.extend({ code: z.literal('organization_scope_unavailable').optional() }),
+        },
       ],
     },
   },

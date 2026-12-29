@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { EntitySchema, MikroORM, type EventSubscriber } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
-import { withAdvisoryXactLock } from '../advisoryLock'
+import {
+  AdvisoryLockUnavailableError,
+  acquireAdvisoryXactLock,
+  tryAcquireAdvisoryXactLock,
+  withAdvisoryXactLock,
+} from '../advisoryLock'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -48,7 +53,7 @@ function createDeferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve }
 }
 
-describeWithPostgres('withAdvisoryXactLock against real PostgreSQL', () => {
+describeWithPostgres('advisory transaction locks against real PostgreSQL', () => {
   let postgres: StartedTestContainer | null = null
   let connection: { host: string; port: number } | null = null
   const startedOrms = new Set<TestOrm>()
@@ -339,5 +344,121 @@ describeWithPostgres('withAdvisoryXactLock against real PostgreSQL', () => {
     })
 
     expect(calls).toEqual([{ label, insideFn: true }])
+  }, CASE_TIMEOUT_MS)
+
+  async function tryAcquireIndependently(orm: TestOrm, key: string): Promise<boolean> {
+    return forkRoot(orm).transactional((contenderEm) => tryAcquireAdvisoryXactLock(contenderEm, key))
+  }
+
+  it('acquireAdvisoryXactLock keeps an independent manager out until the caller transaction commits', async () => {
+    const holderOrm = await startOrm({ poolMax: 4 })
+    const contenderOrm = await startOrm({ poolMax: 4 })
+    const key = `lock_suite:${randomUUID()}`
+    const whileHeld: boolean[] = []
+    const probes: LockProbe[] = []
+    let holderPid = 0
+
+    await forkRoot(holderOrm).transactional(async (txEm) => {
+      await acquireAdvisoryXactLock(txEm, key)
+      holderPid = await readBackendPid(txEm)
+      whileHeld.push(await tryAcquireIndependently(contenderOrm, key))
+      probes.push(await probeLock(contenderOrm, key))
+      await sleep(PROBE_INTERVAL_MS)
+      whileHeld.push(await tryAcquireIndependently(contenderOrm, key))
+      probes.push(await probeLock(contenderOrm, key))
+      whileHeld.push(await tryAcquireAdvisoryXactLock(txEm, key))
+    })
+
+    expect(whileHeld).toEqual([false, false, true])
+    expect(probes.map((probe) => probe.locked)).toEqual([false, false])
+    expect(probes.every((probe) => probe.pid !== holderPid)).toBe(true)
+    expect(await tryAcquireIndependently(contenderOrm, key)).toBe(true)
+  }, CASE_TIMEOUT_MS)
+
+  it('acquireAdvisoryXactLock blocks an independent caller until the holder transaction commits', async () => {
+    const holderOrm = await startOrm({ poolMax: 4 })
+    const contenderOrm = await startOrm({ poolMax: 4 })
+    const key = `lock_suite:${randomUUID()}`
+    const held = createDeferred()
+    const timeline: string[] = []
+
+    const holder = forkRoot(holderOrm).transactional(async (txEm) => {
+      await acquireAdvisoryXactLock(txEm, key)
+      held.resolve()
+      await sleep(PROBE_INTERVAL_MS * 2)
+      timeline.push('holder:fn-end')
+    })
+    await held.promise
+    const contender = forkRoot(contenderOrm).transactional(async (txEm) => {
+      await acquireAdvisoryXactLock(txEm, key)
+      timeline.push('contender:acquired')
+    })
+
+    await Promise.all([holder, contender])
+    expect(timeline).toEqual(['holder:fn-end', 'contender:acquired'])
+  }, CASE_TIMEOUT_MS)
+
+  it('acquireAdvisoryXactLock releases the key when the caller transaction rolls back', async () => {
+    const holderOrm = await startOrm({ poolMax: 4 })
+    const contenderOrm = await startOrm({ poolMax: 4 })
+    const key = `lock_suite:${randomUUID()}`
+    const tag = randomUUID()
+    const failure = new Error('[internal] roll back the lock transaction')
+    const whileHeld: boolean[] = []
+
+    await expect(
+      forkRoot(holderOrm).transactional(async (txEm) => {
+        await acquireAdvisoryXactLock(txEm, key)
+        await insertProbeRow(txEm, `${tag}:rolled-back`)
+        whileHeld.push(await tryAcquireIndependently(contenderOrm, key))
+        throw failure
+      }),
+    ).rejects.toBe(failure)
+
+    expect(whileHeld).toEqual([false])
+    expect(await readLabels(contenderOrm, tag)).toEqual([])
+    expect(await tryAcquireIndependently(contenderOrm, key)).toBe(true)
+  }, CASE_TIMEOUT_MS)
+
+  it('withAdvisoryXactLock and the in-transaction helpers exclude each other on the same key', async () => {
+    const holderOrm = await startOrm({ poolMax: 4 })
+    const contenderOrm = await startOrm({ poolMax: 4 })
+    const key = `lock_suite:${randomUUID()}`
+    let wrapperFnRan = false
+    let wrapperError: unknown = null
+
+    await forkRoot(holderOrm).transactional(async (txEm) => {
+      await acquireAdvisoryXactLock(txEm, key)
+      wrapperError = await withAdvisoryXactLock(
+        createRequestEm(contenderOrm),
+        key,
+        async () => {
+          wrapperFnRan = true
+        },
+        { waitDeadlineMs: PROBE_INTERVAL_MS },
+      ).catch((error: unknown) => error)
+    })
+
+    expect(wrapperFnRan).toBe(false)
+    expect(wrapperError).toBeInstanceOf(AdvisoryLockUnavailableError)
+    expect(wrapperError).toMatchObject({ reason: 'deadline', key })
+
+    const insideWrapper: boolean[] = []
+    await withAdvisoryXactLock(createRequestEm(holderOrm), key, async (txEm) => {
+      insideWrapper.push(await tryAcquireAdvisoryXactLock(txEm, key))
+      insideWrapper.push(await tryAcquireIndependently(contenderOrm, key))
+    })
+
+    expect(insideWrapper).toEqual([true, false])
+    expect(await tryAcquireIndependently(contenderOrm, key)).toBe(true)
+  }, CASE_TIMEOUT_MS)
+
+  it('acquireAdvisoryXactLock refuses a real EntityManager that is not inside a transaction', async () => {
+    const orm = await startOrm({ poolMax: 4 })
+    const key = `lock_suite:${randomUUID()}`
+
+    await expect(acquireAdvisoryXactLock(forkRoot(orm), key)).rejects.toThrow(/inside a transaction/)
+    await expect(tryAcquireAdvisoryXactLock(forkRoot(orm), key)).rejects.toThrow(/inside a transaction/)
+    expect(await tryAcquireIndependently(orm, key)).toBe(true)
   }, CASE_TIMEOUT_MS)
 })

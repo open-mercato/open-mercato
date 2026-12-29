@@ -2,6 +2,9 @@
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 
+const scopeTenantId = 'a0000000-0000-4000-8000-000000000001'
+const scopeOrganizationId = 'b0000000-0000-4000-8000-000000000001'
+
 registerEntityIds({
   onboarding: {
     onboarding_request: 'onboarding:onboarding_request',
@@ -107,8 +110,8 @@ describe('entities CLI system-scope guards', () => {
       if (entity === EncryptionMap) {
         return [{
           entityId: 'onboarding:onboarding_request',
-          tenantId: 'tenant-1',
-          organizationId: 'org-1',
+          tenantId: scopeTenantId,
+          organizationId: scopeOrganizationId,
           fieldsJson: [{ field: 'email', hashField: 'email_hash' }],
           deletedAt: null,
         }]
@@ -116,7 +119,7 @@ describe('entities CLI system-scope guards', () => {
       return []
     })
 
-    await loadCommand('rotate-encryption-key').run(['--acknowledge-unprotected-key-rotation', '--old-key', 'old-secret', '--allow-unsafe-old-key', '--tenant', 'tenant-1'])
+    await loadCommand('rotate-encryption-key').run(['--acknowledge-unprotected-key-rotation', '--old-key', 'old-secret', '--allow-unsafe-old-key', '--tenant', scopeTenantId])
 
     expect(execute.mock.calls).toEqual([
       ['SELECT to_regclass(?)::text AS relation', ['public.custom_field_values']],
@@ -129,8 +132,8 @@ describe('entities CLI system-scope guards', () => {
 
   it('passes the frozen CLI-only system registry to protected verification and reuses it for filtering', async () => {
     protectionService = { protect: jest.fn(async (_context, operation) => operation({ kms: {}, previousKms: null })) }
-    find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [{ entityId: 'onboarding:onboarding_request', tenantId: 'tenant-1', organizationId: null, fieldsJson: [{ field: 'email' }], isActive: true, deletedAt: null }] : [])
-    await loadCommand('rotate-encryption-key').run(['--old-key', 'old-secret', '--allow-unsafe-old-key', '--tenant', 'tenant-1'])
+    find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [{ entityId: 'onboarding:onboarding_request', tenantId: scopeTenantId, organizationId: null, fieldsJson: [{ field: 'email' }], isActive: true, deletedAt: null }] : [])
+    await loadCommand('rotate-encryption-key').run(['--old-key', 'old-secret', '--allow-unsafe-old-key', '--tenant', scopeTenantId])
     expect(protectionService.protect.mock.calls[0]![0]).toMatchObject({
       systemScopedEntityIds: ['onboarding:onboarding_request'],
       systemRotationMaps: [],
@@ -158,10 +161,10 @@ describe('entities CLI system-scope guards', () => {
 
   it('rejects --include-system when combined with --tenant or --org', async () => {
     await expect(
-      loadCommand('rotate-encryption-key').run(['--acknowledge-unprotected-key-rotation', '--include-system', '--tenant', 'tenant-1']),
+      loadCommand('rotate-encryption-key').run(['--acknowledge-unprotected-key-rotation', '--include-system', '--tenant', scopeTenantId]),
     ).rejects.toThrow('--include-system cannot be combined with --tenant or --org')
     await expect(
-      loadCommand('rotate-encryption-key').run(['--acknowledge-unprotected-key-rotation', '--include-system', '--org', 'org-1']),
+      loadCommand('rotate-encryption-key').run(['--acknowledge-unprotected-key-rotation', '--include-system', '--org', scopeOrganizationId]),
     ).rejects.toThrow('--include-system cannot be combined with --tenant or --org')
     expect(execute).not.toHaveBeenCalled()
   })
@@ -209,7 +212,7 @@ describe('entities CLI system-scope guards', () => {
       if (entity === EncryptionMap) {
         return [{
           entityId: 'onboarding:onboarding_request',
-          tenantId: 'tenant-1',
+          tenantId: scopeTenantId,
           organizationId: null,
           fieldsJson: [{ field: 'email', hashField: 'email_hash' }],
           isActive: true,
@@ -219,7 +222,7 @@ describe('entities CLI system-scope guards', () => {
       return []
     })
 
-    await loadCommand('decrypt-database').run(['--tenant', 'tenant-1', '--confirm', 'tenant-1'])
+    await loadCommand('decrypt-database').run(['--tenant', scopeTenantId, '--confirm', scopeTenantId])
 
     expect(execute).not.toHaveBeenCalled()
     expect(warnSpy.mock.calls.flat().join('\n')).toContain('Skipping onboarding:onboarding_request: system-scoped entity')
@@ -229,13 +232,13 @@ describe('entities CLI system-scope guards', () => {
   it('seed-encryption persists tenant-scoped maps only', async () => {
     execute.mockResolvedValue([{ id: 'map-1', updated_at: new Date('2020-01-01T00:00:00.000Z') }])
 
-    await loadCommand('seed-encryption').run(['--tenant', 'tenant-1'])
+    await loadCommand('seed-encryption').run(['--tenant', scopeTenantId])
 
     const seedCalls = execute.mock.calls.filter(([sql]) => String(sql).includes('insert into "encryption_maps"'))
     expect(seedCalls).toHaveLength(1)
     expect(seedCalls[0]?.[1]?.[0]).toBe('customers:person')
     expect(String(seedCalls[0]?.[0])).toContain('on conflict ("entity_id", "tenant_id", "organization_id")')
-    expect(invalidateMap).toHaveBeenCalledWith('customers:person', 'tenant-1', null)
+    expect(invalidateMap).toHaveBeenCalledWith('customers:person', scopeTenantId, null)
     expect(logSpy.mock.calls.flat().join('\n')).toContain('Skipping onboarding:onboarding_request: system-scoped map')
   })
 
@@ -254,7 +257,7 @@ describe('entities CLI system-scope guards', () => {
     })
 
     try {
-      await expect(loadCommand('seed-encryption').run(['--tenant', 'tenant-1']))
+      await expect(loadCommand('seed-encryption').run(['--tenant', scopeTenantId]))
         .rejects.toThrow('second map failed')
     } finally {
       declaredMaps.pop()
@@ -264,7 +267,7 @@ describe('entities CLI system-scope guards', () => {
     expect(statements.filter((sql) => sql.includes('insert into "encryption_maps"'))).toHaveLength(2)
     expect(statements.filter((sql) => sql.includes('update "encryption_maps"'))).toHaveLength(1)
     expect(invalidateMap.mock.calls).toEqual([
-      ['customers:person', 'tenant-1', null],
+      ['customers:person', scopeTenantId, null],
     ])
     expect(logSpy.mock.calls.flat().join('\n')).toContain('Seeded encryption map for customers:person')
     expect(logSpy.mock.calls.flat().join('\n')).not.toContain('Seeded encryption map for customers:company')

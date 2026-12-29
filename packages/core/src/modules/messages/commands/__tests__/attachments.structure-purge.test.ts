@@ -1,3 +1,6 @@
+import { LockMode } from '@mikro-orm/core'
+import { linkAttachmentsToMessage } from '../../lib/attachments'
+
 type RegisteredCommand = {
   id: string
   execute: (input: unknown, ctx: unknown) => Promise<unknown>
@@ -40,6 +43,7 @@ function createCtx() {
     find: jest.fn(async () => []),
     flush: jest.fn(async () => {}),
     nativeDelete: jest.fn(),
+    transactional: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(em)),
   }
   return { em, ctx: { container: { resolve: () => ({ fork: () => em }) } } }
 }
@@ -60,6 +64,12 @@ describe('message draft attachment commands purge document structure', () => {
 
     await command.execute({ messageId, tenantId, organizationId, userId, attachmentIds: [attachmentId] }, ctx)
 
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: messageId, tenantId, organizationId, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
     expect(em.nativeDelete).not.toHaveBeenCalled()
     expect(deleteMessageAttachmentRowsMock).toHaveBeenCalledWith(em, {
       messageId,
@@ -69,6 +79,27 @@ describe('message draft attachment commands purge document structure', () => {
     })
     expect(enqueueMessageAttachmentSectionCleanupMock).toHaveBeenCalledWith(deleted)
   })
+
+  it.each(['messages.attachments.link_to_draft', 'messages.attachments.unlink_from_draft'])(
+    'checks current draft status under the mutation lock for %s',
+    async (commandId) => {
+      const { em, ctx } = createCtx()
+      const current = await em.findOne()
+      em.findOne.mockResolvedValueOnce({ ...current, isDraft: false })
+      const command = mockRegisteredCommands.get(commandId)!
+
+      await expect(command.execute({ messageId, tenantId, organizationId, userId, attachmentIds: [attachmentId] }, ctx))
+        .rejects.toMatchObject({ status: 409 })
+
+      expect(em.findOne).toHaveBeenLastCalledWith(
+        expect.anything(),
+        { id: messageId, tenantId, organizationId, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      expect(linkAttachmentsToMessage).not.toHaveBeenCalled()
+      expect(deleteMessageAttachmentRowsMock).not.toHaveBeenCalled()
+    },
+  )
 
   it.each(['messages.attachments.link_to_draft', 'messages.attachments.unlink_from_draft'])(
     'undo of %s purges the attachments it drops and queues cleanup after the flush',
@@ -92,6 +123,16 @@ describe('message draft attachment commands purge document structure', () => {
         excludeIds: [keptAttachmentId],
       })
       expect(enqueueMessageAttachmentSectionCleanupMock).toHaveBeenCalledWith(deleted)
+      expect(em.find).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          id: { $in: [keptAttachmentId] },
+          entityId: 'messages:message',
+          recordId: messageId,
+          tenantId,
+          organizationId,
+        },
+      )
       expect(em.flush.mock.invocationCallOrder[0]).toBeLessThan(
         enqueueMessageAttachmentSectionCleanupMock.mock.invocationCallOrder[0],
       )

@@ -1,3 +1,4 @@
+import { describeOptionsSchema } from '@open-mercato/web-research'
 import { createStubHttpClient, createTestContext, describeAdapterContract } from '@open-mercato/web-research/testing'
 import { createTavilyAdapter, tavilyAdapterModule } from '../adapter'
 
@@ -52,6 +53,16 @@ describe('tavily adapter', () => {
     expect(outcome).toMatchObject({ status: 'error' })
   })
 
+  it('reports a truncated response explicitly instead of unrecognized shape', async () => {
+    const http = createStubHttpClient(() => ({ body: '{"results":[', truncated: true }))
+    const outcome = await createTavilyAdapter({ apiKey: 'k' }).search(
+      { query: 'x', limit: 5 },
+      createTestContext({ http }),
+    )
+    expect(outcome).toMatchObject({ status: 'error', retriable: false })
+    if (outcome.status === 'error') expect(outcome.reason).toMatch(/truncated/i)
+  })
+
   it('returns empty when the vendor found nothing and offered no answer', async () => {
     const http = createStubHttpClient(() => ({ body: JSON.stringify({ results: [] }) }))
     const outcome = await createTavilyAdapter({ apiKey: 'k' }).search(
@@ -71,3 +82,12 @@ describeAdapterContract(
   },
   { describe, it, expect: expect as never },
 )
+
+describe('tavily settings defaults', () => {
+  it('declares the default each unset boolean and enum option resolves to', () => {
+    const declared = describeOptionsSchema(tavilyAdapterModule as never)
+      .filter((field) => field.kind === 'boolean' || field.kind === 'enum')
+      .map((field) => [field.name, field.default])
+    expect(declared).toEqual([['searchDepth', 'basic'], ['includeContent', false]])
+  })
+})

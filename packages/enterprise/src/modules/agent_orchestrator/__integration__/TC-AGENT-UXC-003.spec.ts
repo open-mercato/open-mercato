@@ -90,9 +90,7 @@ test.describe('TC-AGENT-UXC-003: semantic cron validation + next-run preview', (
     // just "Next runs:". Read the paragraph that holds both.
     const preview = page.locator('p').filter({ hasText: /next runs:/i }).first()
     await expect(preview).toBeVisible({ timeout: 5_000 })
-    // Three occurrences joined by the " · " separator → exactly two separators.
-    const previewText = (await preview.textContent()) ?? ''
-    expect(previewText.split('·')).toHaveLength(3)
+    await expect(preview.locator('time')).toHaveText([/\S/, /\S/, /\S/])
 
     await cronInput.fill('foo bar baz qux quux')
     await expect(page.getByText(/schedule inactive/i)).toBeVisible({ timeout: 5_000 })

@@ -65,7 +65,7 @@ describe('feature_toggles.overrides commands', () => {
                 }),
             }
 
-            const ctx: any = { container }
+            const ctx: any = { container, systemActor: true }
 
             const input = {
                 toggleId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
@@ -121,7 +121,7 @@ describe('feature_toggles.overrides commands', () => {
                 }),
             }
 
-            const ctx: any = { container }
+            const ctx: any = { container, systemActor: true }
 
             const input = {
                 toggleId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
@@ -174,7 +174,7 @@ describe('feature_toggles.overrides commands', () => {
                 }),
             }
 
-            const ctx: any = { container }
+            const ctx: any = { container, systemActor: true }
 
             const input = {
                 toggleId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
@@ -449,6 +449,7 @@ describe('feature_toggles.overrides commands', () => {
                         return undefined
                     }),
                 },
+                systemActor: true,
             } as unknown as CommandRuntimeContext
             return { em, ctx, state }
         }
@@ -714,7 +715,7 @@ describe('feature_toggles.overrides commands', () => {
             const container = {
                 resolve: jest.fn((token: string) => (token === 'em' ? em : undefined)),
             }
-            const ctx: any = { container }
+            const ctx: any = { container, systemActor: true }
             // No prior override existed, so `prepare` captured a null-id snapshot.
             const before = { id: null, toggleId, tenantId, value: undefined, updatedAt: null }
 

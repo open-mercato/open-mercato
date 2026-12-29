@@ -17,10 +17,12 @@ import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { useSalesChannelsEnabled } from '../../../components/useSalesChannelsEnabled'
 import { SalesChannelsDisabledNotice } from '../../../components/SalesChannelsDisabledNotice'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -47,6 +49,7 @@ const SAVE_CONTEXT_ID = 'sales-channels-list'
 
 export default function SalesChannelsPage() {
   const t = useT()
+  const locale = useLocale()
   const { enabled: channelsEnabled, isLoading: channelsEnabledLoading } = useSalesChannelsEnabled()
   const router = useRouter()
   const { runMutation, retryLastMutation } = useGuardedMutation<{
@@ -73,6 +76,7 @@ export default function SalesChannelsPage() {
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [sorting, setSorting] = React.useState<SortingState>([])
   const [search, setSearch] = useUrlSearchState()
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [isLoading, setLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
 
@@ -116,12 +120,12 @@ export default function SalesChannelsPage() {
       header: t('sales.channels.table.updated', 'Updated'),
       cell: ({ row }) =>
         row.original.updatedAt
-          ? <span className="text-xs text-muted-foreground">{new Date(row.original.updatedAt).toLocaleDateString()}</span>
+          ? <span className="text-xs text-muted-foreground">{formatDisplayDate(row.original.updatedAt, locale) ?? '—'}</span>
           : <span className="text-xs text-muted-foreground">—</span>,
     },
-  ], [t])
+  ], [locale, t])
 
-  const loadChannels = React.useCallback(async () => {
+  const loadChannels = React.useCallback(async (signal: AbortSignal) => {
     setLoading(true)
     try {
       const params = new URLSearchParams({
@@ -138,24 +142,32 @@ export default function SalesChannelsPage() {
       }
       const payload = await readApiResultOrThrow<ChannelsResponse>(
         `/api/sales/channels?${params.toString()}`,
-        undefined,
+        { signal },
         { errorMessage: t('sales.channels.table.errors.load', 'Failed to load channels.') },
       )
+      if (signal.aborted) return
+      setLoadError(null)
       const items = Array.isArray(payload.items) ? payload.items : []
       setRows(items.map(mapApiChannel))
       setTotal(typeof payload.total === 'number' ? payload.total : items.length)
       setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : Math.max(1, Math.ceil(items.length / PAGE_SIZE)))
       setTotalIsCapped(payload?.totalIsCapped === true)
     } catch (err) {
+      if (signal.aborted) return
       logger.error('sales.channels.list', { err })
-      flash(t('sales.channels.table.errors.load', 'Failed to load channels.'), 'error')
+      reportTelemetryError(err, { module: 'sales', code: 'sales.channels_list_failed' })
+      const message = t('sales.channels.table.errors.load', 'Failed to load channels.')
+      setLoadError(message)
+      flash(message, 'error')
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
   }, [page, search, sorting, t])
 
   React.useEffect(() => {
-    void loadChannels()
+    const controller = new AbortController()
+    void loadChannels(controller.signal)
+    return () => controller.abort()
   }, [loadChannels, scopeVersion, reloadToken])
 
   const handleSearchChange = React.useCallback((value: string) => {
@@ -207,14 +219,13 @@ export default function SalesChannelsPage() {
       <PageBody>
         <DataTable<ChannelRow>
           title={(
-            <span className="flex flex-col">
-              <span>{t('sales.channels.nav.title', 'Sales channels')}</span>
-              <span className="text-sm font-normal text-muted-foreground">
+            <div className="flex flex-col">
+              <h1 className="text-base font-semibold">{t('sales.channels.nav.title', 'Sales channels')}</h1>
+              <p className="text-sm font-normal text-muted-foreground">
                 {t('sales.channels.table.subtitle', 'Organize catalog offers per marketplace or storefront.')}
-              </span>
-            </span>
+              </p>
+            </div>
           )}
-          titleHeadingLevel={1}
           actions={(
             <Button asChild>
               <Link href="/backend/sales/channels/create">
@@ -227,6 +238,7 @@ export default function SalesChannelsPage() {
           sorting={sorting}
           onSortingChange={setSorting}
           isLoading={isLoading}
+          error={loadError}
           searchValue={search}
           onSearchChange={handleSearchChange}
           searchPlaceholder={t('sales.channels.table.search', 'Search channels…')}

@@ -59,13 +59,9 @@ describe('FormHeader', () => {
     )
   })
 
-  it('renders edit titles as section headings by default with an explicit page-heading option', () => {
-    renderWithProviders(
-      <FormHeader title="Edit Person" />,
-      { dict: {} },
-    )
+  it('passes the current route to the edit injection spot', () => {
+    renderWithProviders(<FormHeader title="Edit Person" />, { dict: {} })
 
-    expect(screen.getByRole('heading', { level: 2, name: 'Edit Person' })).toBeInTheDocument()
     expect(screen.getByTestId('injection-spot:form-header:edit')).toBeInTheDocument()
     expect(mockInjectionSpot).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -76,6 +72,15 @@ describe('FormHeader', () => {
         },
       }),
     )
+  })
+
+  it('renders edit titles as section headings by default with an explicit page-heading option', () => {
+    renderWithProviders(
+      <FormHeader title="Edit Person" />,
+      { dict: {} },
+    )
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Edit Person' })).toBeInTheDocument()
 
     renderWithProviders(
       <FormHeader title="Edit Company" titleHeadingLevel={1} />,

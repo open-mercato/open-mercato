@@ -2,7 +2,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { calendarInteractionPayloadSchema, type CalendarInteractionPayload } from './interactionPayload'
 import { projectCalendarInteractionTiming } from './interactionTiming'
 import { expandOccurrencesWithLimit, type CalendarRange } from './recurrence'
-import { calendarDayEndInstant, calendarInstantToWallTime, defaultCalendarTimezone, isCalendarTimezone } from './timezone'
+import { defaultCalendarTimezone } from './timezone'
 
 const PAGE_LIMIT = 100
 export const MAX_WINDOW_ITEMS = 500
@@ -21,6 +21,7 @@ type ScopedInteractionFilter = {
 type FetchInteractionWindowOptions = {
   recurrenceMasters?: boolean
   scope?: ScopedInteractionFilter
+  maxItems?: number
 }
 
 type CandidatePage = { payloads: CalendarInteractionPayload[]; truncated: boolean }
@@ -30,7 +31,8 @@ export async function fetchInteractionWindow(
   signal?: AbortSignal,
   options: FetchInteractionWindowOptions = {},
 ): Promise<CandidatePage> {
-  const { scope, recurrenceMasters } = options
+  const { scope, recurrenceMasters, maxItems = MAX_WINDOW_ITEMS } = options
+  const itemLimit = scope ? MAX_WINDOW_ITEMS : maxItems
   const collected: CalendarInteractionPayload[] = []
   const cursors = new Set<string>()
   let cursor: string | undefined
@@ -39,14 +41,14 @@ export async function fetchInteractionWindow(
     const params = new URLSearchParams({
       from: window.from.toISOString(),
       to: window.to.toISOString(),
+      overlap: 'true',
+      overlapTimezone: scope?.timezone ?? defaultCalendarTimezone(),
       limit: String(PAGE_LIMIT),
     })
     if (recurrenceMasters) params.set('recurrenceMasters', 'true')
     if (scope) {
       params.set('organizationId', scope.organizationId)
       params.set('actorUserId', scope.userId)
-      params.set('overlap', 'true')
-      params.set('overlapTimezone', scope.timezone)
       params.set('excludeStatus', 'canceled')
     }
     if (cursor) params.set('cursor', cursor)
@@ -66,18 +68,19 @@ export async function fetchInteractionWindow(
     pageCount += 1
     cursor = typeof call.result?.nextCursor === 'string' ? call.result.nextCursor : undefined
     if (cursor) {
-      if (collected.length >= MAX_WINDOW_ITEMS || cursors.has(cursor) || (scope && pageCount >= MAX_SCOPED_PAGES)) {
-        return { payloads: collected.slice(0, MAX_WINDOW_ITEMS), truncated: true }
+      if (collected.length >= itemLimit || cursors.has(cursor) || (scope && pageCount >= MAX_SCOPED_PAGES)) {
+        return { payloads: collected.slice(0, itemLimit), truncated: true }
       }
       cursors.add(cursor)
     }
   } while (cursor)
-  return { payloads: collected.slice(0, MAX_WINDOW_ITEMS), truncated: collected.length > MAX_WINDOW_ITEMS }
+  return { payloads: collected.slice(0, itemLimit), truncated: collected.length > itemLimit }
 }
 
 export function mergeInteractionPayloads(
   windowPayloads: CalendarInteractionPayload[],
   recurringPayloads: CalendarInteractionPayload[],
+  maxItems = MAX_WINDOW_ITEMS,
 ): CandidatePage {
   const windowById = new Map(windowPayloads.map((payload) => [payload.id, payload]))
   const byId = new Map<string, CalendarInteractionPayload>()
@@ -89,21 +92,23 @@ export function mergeInteractionPayloads(
   }
   const payloads = Array.from(byId.values())
   return {
-    payloads: payloads.slice(0, MAX_WINDOW_ITEMS),
-    truncated: payloads.length > MAX_WINDOW_ITEMS,
+    payloads: payloads.slice(0, maxItems),
+    truncated: payloads.length > maxItems,
   }
 }
 
 export async function fetchCalendarCandidates(
   window: CalendarRange,
   signal?: AbortSignal,
-  scope?: ScopedInteractionFilter,
+  scopeOrMaxItems?: ScopedInteractionFilter | number,
 ): Promise<CandidatePage> {
+  const scope = typeof scopeOrMaxItems === 'number' ? undefined : scopeOrMaxItems
+  const maxItems = typeof scopeOrMaxItems === 'number' ? scopeOrMaxItems : MAX_WINDOW_ITEMS
   const [windowResult, recurringResult] = await Promise.all([
-    fetchInteractionWindow(window, signal, { scope }),
-    fetchInteractionWindow(window, signal, { scope, recurrenceMasters: true }),
+    fetchInteractionWindow(window, signal, { scope, maxItems }),
+    fetchInteractionWindow(window, signal, { scope, maxItems, recurrenceMasters: true }),
   ])
-  const merged = mergeInteractionPayloads(windowResult.payloads, recurringResult.payloads)
+  const merged = mergeInteractionPayloads(windowResult.payloads, recurringResult.payloads, maxItems)
   return {
     payloads: merged.payloads,
     truncated: windowResult.truncated || recurringResult.truncated || merged.truncated,
@@ -151,16 +156,11 @@ export async function fetchScopedCalendarAppointments({
         const timing = projectCalendarInteractionTiming(payload)
         if (!timing || timing.start >= timing.end) continue
 
-        const legacyAllDay = timing.allDay && !isCalendarTimezone(payload.timezone)
-        // All-day Calendar ends are inclusive, and legacy series reuse the anchor day's length.
-        const expansionFrom = timing.allDay ? new Date(chunkStart - (legacyAllDay ? DAY_MS : 1)) : range.from
+        const expansionFrom = timing.allDay ? new Date(chunkStart - 1) : range.from
         const expansion = expandOccurrencesWithLimit({ ...timing, id: payload.id, raw: payload }, { from: expansionFrom, to: range.to })
         truncated ||= expansion.truncated
         for (const occurrence of expansion.items) {
-          const legacyEnd = legacyAllDay
-            ? calendarDayEndInstant(calendarInstantToWallTime(occurrence.start, timezone).date, timezone)
-            : null
-          const end = occurrence.allDay ? new Date((legacyEnd ?? occurrence.end).getTime() + 1) : occurrence.end
+          const end = occurrence.allDay ? new Date(occurrence.end.getTime() + 1) : occurrence.end
           if (occurrence.start >= range.to || end <= range.from || items.has(occurrence.id)) continue
           if (items.size >= MAX_APPOINTMENT_OCCURRENCES) return { items: chronologicalAppointments(items), truncated: true }
           items.set(occurrence.id, {

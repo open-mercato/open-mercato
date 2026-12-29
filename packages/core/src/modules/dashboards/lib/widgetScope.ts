@@ -1,8 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 
@@ -12,6 +14,7 @@ export type WidgetScopeContext = {
   tenantId: string
   organizationIds: string[] | null
   isUnrestrictedOrganizationScope?: boolean
+  auth?: AuthContext
 }
 
 function normalizeScopeId(value: string | null | undefined): string | null {
@@ -75,6 +78,25 @@ export async function resolveWidgetScope(
     throw forbiddenScope()
   }
 
+  const routeFeatures = getRouteFeatureContext(req)?.requireFeatures ?? []
+  if (requestedOrganizationId && routeFeatures.length > 0 && !isSuperAdmin && auth.sub) {
+    let rbac: Partial<RbacService> | null = null
+    try {
+      rbac = container.resolve<Partial<RbacService>>('rbacService')
+    } catch {
+      rbac = null
+    }
+    if (rbac && typeof rbac.userHasAllFeatures === 'function') {
+      const allowed = await rbac.userHasAllFeatures(auth.sub, routeFeatures, {
+        tenantId,
+        organizationId: requestedOrganizationId,
+      })
+      if (!allowed) {
+        throw forbiddenScope()
+      }
+    }
+  }
+
   const organizationIds = resolveOrganizationScopeFilter(scope, auth).organizationIds ?? null
 
   if (organizationIds !== null && organizationIds.length === 0) {
@@ -88,6 +110,7 @@ export async function resolveWidgetScope(
     em,
     tenantId,
     organizationIds,
+    auth,
     isUnrestrictedOrganizationScope: isUnrestrictedOrganizationScope({
       isSuperAdmin,
       allowedOrganizationIds: scope?.allowedIds,

@@ -1,5 +1,7 @@
-import type { DataExitMode, DataExitScope } from '@open-mercato/shared/modules/data-exit'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { DataExitGdprReturnEntityPolicy, DataExitMode, DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import { isRotationCiphertextShape } from '@open-mercato/shared/lib/encryption/aes'
+import { parseDecryptedGdprNestedPaths, projectGdprReturnRow, sanitizeDynamicGdprNestedPaths } from './gdprReturn'
 import { buildScopeFilter, buildTenantSharedFilter, quoteIdentifier, type ResolvedScopeRule, type TableDescriptor } from './scope'
 
 export type SqlExecutorOptions = { statementTimeoutMs?: number }
@@ -18,12 +20,17 @@ export type TableExportPlan = {
   exportedColumns: string[]
   omittedColumns: string[]
   includeTenantSharedRows: boolean
+  internalReadColumns?: string[]
+  gdprReturnPolicy?: DataExitGdprReturnEntityPolicy | null
 }
 
 export type TableBatch = {
   rows: Record<string, unknown>[]
   cursor: unknown[] | null
   done: boolean
+  omittedFields?: string[]
+  omittedNestedPaths?: string[]
+  unresolvedSources?: Array<{ target: string; reason: 'missing_projection' | 'unclassified_custom_entity_doc' }>
 }
 
 export class DataExitError extends Error {
@@ -48,7 +55,7 @@ export function buildBatchQuery(
 ): { sql: string; params: unknown[] } {
   const filter = buildScopeFilter(ROW_ALIAS, plan.rule, scope, { includeTenantSharedRows: plan.includeTenantSharedRows })
   const keys = keyColumns(plan)
-  const selected = Array.from(new Set([...keys, ...plan.exportedColumns]))
+  const selected = Array.from(new Set([...keys, ...plan.exportedColumns, ...(plan.internalReadColumns ?? [])]))
   const columnList = selected.map((column) => `${quoteIdentifier(ROW_ALIAS)}.${quoteIdentifier(column)}`).join(', ')
   const conditions = [...filter.conditions]
   const params = [...filter.params]
@@ -147,12 +154,17 @@ export async function readTableBatch(input: {
   after: unknown[] | null
   limit: number
   decrypt?: RowDecryptor
+  em?: EntityManager | null
 }): Promise<TableBatch> {
-  const { exec, plan, scope, mode, after, limit, decrypt } = input
+  const { exec, plan, scope, mode, after, limit, decrypt, em } = input
   const query = buildBatchQuery(plan, scope, after, limit)
   const rawRows = await exec(query.sql, query.params)
   const keys = keyColumns(plan)
   const rows: Record<string, unknown>[] = []
+  const omittedFieldsSet = new Set<string>()
+  const omittedNestedPathsSet = new Set<string>()
+  const unresolvedMap = new Map<string, { target: string; reason: 'missing_projection' | 'unclassified_custom_entity_doc' }>()
+  const policy = plan.gdprReturnPolicy ?? null
   for (const raw of rawRows) {
     let row = raw
     if (mode === 'plain') {
@@ -160,11 +172,61 @@ export async function readTableBatch(input: {
       if (plan.table.entityId) {
         row = await decrypt(plan.table.entityId, raw, resolveRowScope(raw, scope))
       }
-      assertNoCiphertext(row)
+      if (!policy) {
+        assertNoCiphertext(row)
+      }
     }
-    rows.push(serializeRow(row, plan.exportedColumns))
+    if (policy) {
+      let effectivePolicy: DataExitGdprReturnEntityPolicy = policy
+      if (policy.resolveDynamicNestedPaths) {
+        const dynamic = await policy.resolveDynamicNestedPaths({
+          em: em ?? null,
+          scope,
+          row,
+        })
+        if (dynamic?.unresolved) {
+          unresolvedMap.set(`${dynamic.unresolved.target}\0${dynamic.unresolved.reason}`, dynamic.unresolved)
+        } else if (dynamic?.allowNestedPaths) {
+          const safeDynamicPaths = sanitizeDynamicGdprNestedPaths(
+            dynamic.allowNestedPaths,
+            policy.dynamicNestedColumns,
+          )
+          if (Object.keys(safeDynamicPaths).length > 0) {
+            effectivePolicy = {
+              ...policy,
+              allowNestedPaths: {
+                ...(policy.allowNestedPaths ?? {}),
+                ...safeDynamicPaths,
+              },
+            }
+          }
+        }
+      }
+      const prepared = mode === 'plain' ? parseDecryptedGdprNestedPaths(raw, row, effectivePolicy, assertNoCiphertext) : row
+      const projection = projectGdprReturnRow(prepared, effectivePolicy)
+      if (mode === 'plain') {
+        assertNoCiphertext(projection.projected)
+      }
+      for (const field of projection.omittedFields) omittedFieldsSet.add(field)
+      for (const nestedPath of projection.omittedNestedPaths) omittedNestedPathsSet.add(nestedPath)
+      rows.push(toJsonValue(projection.projected) as Record<string, unknown>)
+    } else {
+      rows.push(serializeRow(row, plan.exportedColumns))
+    }
   }
   const last = rawRows[rawRows.length - 1]
   const cursor = last ? keys.map((column) => toJsonValue(last[column])) : after
-  return { rows, cursor, done: rawRows.length < limit }
+  const unresolvedSources = Array.from(unresolvedMap.values())
+  return {
+    rows,
+    cursor,
+    done: rawRows.length < limit,
+    ...(policy
+      ? {
+          omittedFields: Array.from(omittedFieldsSet).sort((left, right) => left.localeCompare(right)),
+          omittedNestedPaths: Array.from(omittedNestedPathsSet).sort((left, right) => left.localeCompare(right)),
+          ...(unresolvedSources.length > 0 ? { unresolvedSources } : {}),
+        }
+      : {}),
+  }
 }

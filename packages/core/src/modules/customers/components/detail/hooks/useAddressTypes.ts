@@ -1,13 +1,9 @@
 import * as React from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import {
-  customerDictionaryQueryOptions,
-  ensureCustomerDictionary,
-  invalidateCustomerDictionary,
-} from './useCustomerDictionary'
+import { invalidateCustomerDictionary, useCustomerDictionary } from './useCustomerDictionary'
 
 export type AddressTypeOption = { value: string; label: string }
 
@@ -22,32 +18,35 @@ type UseAddressTypesResult = {
   refresh: () => Promise<void>
 }
 
-export function useAddressTypes(t: Translator): UseAddressTypesResult {
+const EMPTY_OPTIONS: AddressTypeOption[] = []
+const EMPTY_MAP = new Map<string, string>()
+
+export function useAddressTypes(t: Translator, enabled = true): UseAddressTypesResult {
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
   const [creating, setCreating] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
-  const { data, isLoading, isFetching, refetch } = useQuery(
-    customerDictionaryQueryOptions('address-types', scopeVersion),
-  )
+  const { data, isLoading, isFetching, error: loadError } = useCustomerDictionary('address-types', scopeVersion, undefined, enabled)
 
   const options = React.useMemo<AddressTypeOption[]>(() => {
-    if (!data?.entries) return []
+    if (!enabled || !data?.entries) return EMPTY_OPTIONS
     return data.entries
       .map((entry) => ({ value: entry.value, label: entry.label }))
       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
-  }, [data])
+  }, [data, enabled])
 
   const map = React.useMemo(() => {
+    if (!enabled || options.length === 0) return EMPTY_MAP
     return options.reduce((acc, entry) => {
       acc.set(entry.value, entry.label)
       return acc
     }, new Map<string, string>())
-  }, [options])
+  }, [enabled, options])
 
   const createType = React.useCallback(
     async (value: string) => {
+      if (!enabled) return
       const trimmed = value.trim()
       if (!trimmed.length || creating) return
       setCreating(true)
@@ -69,8 +68,6 @@ export function useAddressTypes(t: Translator): UseAddressTypesResult {
           return
         }
         await invalidateCustomerDictionary(queryClient, 'address-types')
-        await ensureCustomerDictionary(queryClient, 'address-types', scopeVersion)
-        await refetch()
       } catch (err) {
         const message =
           err instanceof Error && err.message
@@ -82,26 +79,29 @@ export function useAddressTypes(t: Translator): UseAddressTypesResult {
         setCreating(false)
       }
     },
-    [creating, queryClient, refetch, scopeVersion, t],
+    [creating, enabled, queryClient, t],
   )
 
   const refresh = React.useCallback(async () => {
+    if (!enabled) return
     setError(null)
     await invalidateCustomerDictionary(queryClient, 'address-types')
-    await ensureCustomerDictionary(queryClient, 'address-types', scopeVersion)
-    await refetch()
-  }, [queryClient, refetch, scopeVersion])
+  }, [enabled, queryClient])
 
   React.useEffect(() => {
+    if (!enabled) {
+      setError(null)
+      return
+    }
     if (!data?.entries || data.entries.length) return
     setError(null)
-  }, [data])
+  }, [data, enabled])
 
   return {
     options,
     map,
-    loading: isLoading || isFetching || creating,
-    error,
+    loading: enabled && (isLoading || isFetching || creating),
+    error: enabled ? error ?? loadError?.message ?? null : null,
     createType,
     refresh,
   }

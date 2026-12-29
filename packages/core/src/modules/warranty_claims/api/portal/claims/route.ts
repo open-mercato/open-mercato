@@ -1,3 +1,4 @@
+import { decimalToString, sumDecimals } from '@open-mercato/shared/lib/decimal'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -13,7 +14,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
-import { resolveLinkedCustomerAuth } from '../../../lib/portalAuthGuard'
+import { resolveAuthorizedLinkedCustomerAuth } from '../../../lib/portalAuthGuard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { WarrantyClaim, WarrantyClaimLine } from '../../../data/entities'
 import {
@@ -103,38 +104,14 @@ function relationId(value: unknown): string | null {
   return typeof record.id === 'string' ? record.id : null
 }
 
-const CREDIT_SCALE = 10_000n
-
-function decimalUnits(value: unknown): bigint {
-  const normalized = typeof value === 'number'
-    ? (Number.isFinite(value) ? value.toFixed(4) : '')
-    : typeof value === 'string' ? value.trim() : ''
-  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(normalized)
-  if (!match) return 0n
-  const [, sign, whole, fraction = ''] = match
-  let units = BigInt(whole) * CREDIT_SCALE + BigInt(fraction.slice(0, 4).padEnd(4, '0'))
-  if (fraction.length > 4 && fraction[4] >= '5') units += 1n
-  return sign === '-' ? -units : units
-}
-
-function decimalString(value: bigint): string {
-  const sign = value < 0n ? '-' : ''
-  const absolute = value < 0n ? -value : value
-  const whole = absolute / CREDIT_SCALE
-  const fraction = String(absolute % CREDIT_SCALE).padStart(4, '0').replace(/0+$/, '')
-  return `${sign}${whole}${fraction ? `.${fraction}` : ''}`
-}
-
 function summarizeLines(lines: WarrantyClaimLine[]): LineSummary {
-  let creditTotal = 0n
   const statuses: Record<string, number> = {}
   for (const line of lines) {
-    creditTotal += decimalUnits(line.creditAmount)
     statuses[line.lineStatus] = (statuses[line.lineStatus] ?? 0) + 1
   }
   return {
     count: lines.length,
-    creditTotal: decimalString(creditTotal),
+    creditTotal: decimalToString(sumDecimals(lines.map((line) => line.creditAmount ?? 0))),
     statuses,
   }
 }
@@ -155,11 +132,11 @@ function serializePortalClaim(claim: WarrantyClaim, lines: WarrantyClaimLine[]) 
   }
 }
 
-async function resolvePortalContext(req: Request): Promise<PortalContext | Response> {
-  const authOrResponse = await resolveLinkedCustomerAuth(req)
+async function resolvePortalContext(req: Request, requiredFeature: string | string[]): Promise<PortalContext | Response> {
+  const container = await createRequestContainer()
+  const authOrResponse = await resolveAuthorizedLinkedCustomerAuth(req, requiredFeature, container)
   if (authOrResponse instanceof Response) return authOrResponse
   const auth = authOrResponse
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const commandAuth: NonNullable<AuthContext> = {
     sub: auth.sub,
@@ -323,7 +300,7 @@ async function runPortalCreateGuard(
 }
 
 export async function GET(req: Request) {
-  const contextOrResponse = await resolvePortalContext(req)
+  const contextOrResponse = await resolvePortalContext(req, 'portal.warranty_claims.view')
   if (contextOrResponse instanceof Response) return contextOrResponse
   const context = contextOrResponse
   return await runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: context.tenantId, source: 'portal', operation: 'portal-request' }, async () => {
@@ -379,7 +356,7 @@ export async function GET(req: Request) {
       WarrantyClaim,
       where,
       {
-        orderBy: { createdAt: 'DESC' },
+        orderBy: { createdAt: 'DESC', id: 'DESC' },
         limit: pageSize,
         offset: (page - 1) * pageSize,
       },
@@ -414,7 +391,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const contextOrResponse = await resolvePortalContext(req)
+  const contextOrResponse = await resolvePortalContext(req, ['portal.warranty_claims.view', 'portal.warranty_claims.manage'])
   if (contextOrResponse instanceof Response) return contextOrResponse
   const context = contextOrResponse
   return await runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: context.tenantId, source: 'portal', operation: 'portal-request' }, async () => {
@@ -516,7 +493,7 @@ export async function POST(req: Request) {
         throw submitError
       }
 
-      await guarded.runAfterSuccess()
+      await guarded.runAfterSuccess(claimId)
 
       return NextResponse.json({ ok: true, claimId }, { status: 201 })
     } catch (err) {

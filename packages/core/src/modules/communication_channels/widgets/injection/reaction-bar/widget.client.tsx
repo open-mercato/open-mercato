@@ -101,7 +101,7 @@ export default function ReactionBarWidget({
         return
       }
       const response = await runMutation({
-        operation: () => apiCall<{ id: string; messageId: string; emoji: string }>(
+        operation: () => apiCall<{ id: string; messageId: string; emoji: string; replaced?: number }>(
           `/api/communication_channels/messages/${messageId}/reactions`,
           {
             method: 'POST',
@@ -126,18 +126,30 @@ export default function ReactionBarWidget({
         )
         return
       }
-      const created = response.result as { id?: string } | null
+      const created = response.result as { id?: string; replaced?: number } | null
+      const didReplace = (created?.replaced ?? 0) > 0
       setGroups((prev) =>
-        prev.map((g) =>
-          g.emoji === group.emoji
-            ? {
+        prev
+          .map((g) => {
+            if (g.emoji === group.emoji) {
+              return {
                 ...g,
                 count: g.count + 1,
                 reactedByMe: true,
                 myReactionId: created?.id ?? g.myReactionId,
               }
-            : g,
-        ),
+            }
+            if (didReplace && g.reactedByMe) {
+              return {
+                ...g,
+                count: Math.max(0, g.count - 1),
+                reactedByMe: false,
+                myReactionId: null,
+              }
+            }
+            return g
+          })
+          .filter((g) => g.count > 0),
       )
     } catch (err) {
       flash(
@@ -153,6 +165,7 @@ export default function ReactionBarWidget({
 
   return (
     <div
+      role="group"
       className="mt-2 flex flex-wrap gap-1"
       aria-label={t('communication_channels.reaction.bar.aria', 'Reactions')}
     >
@@ -164,6 +177,7 @@ export default function ReactionBarWidget({
           size="sm"
           disabled={busyEmoji === group.emoji}
           onClick={() => void onToggle(group)}
+          aria-pressed={group.reactedByMe}
           aria-label={t('communication_channels.reaction.toggleAria', 'Toggle {emoji} reaction', {
             emoji: group.emoji,
           })}

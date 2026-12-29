@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -29,6 +31,7 @@ import {
   withActiveCustomerPersonCompanyLinkFilter,
 } from '../../../../../lib/personCompanyLinkTable'
 import { isOpenDealStatus, isWonDealStatus } from '../../../../../lib/dealStatus'
+import { resolveDealStatusVocabulary } from '../../../../../lib/dealStatusVocabulary'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -192,6 +195,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     })
 
     const container = await createRequestContainer()
+    const { vocabulary } = await resolveDealStatusVocabulary(container, auth.tenantId)
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const em = (container.resolve('em') as EntityManager).fork()
 
@@ -205,6 +209,11 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     // the parent-not-found above — so it cannot reveal that a person exists in an
     // organization the caller cannot see.
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: person.organizationId })) {
+      throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+    }
+
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_entity, person.id))) {
       throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
     }
 
@@ -233,7 +242,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       ),
     )
 
-    const rows: PersonCompanyRow[] = links.map((link) => ({
+    let rows: PersonCompanyRow[] = links.map((link) => ({
       linkId: link.id,
       company: link.company as CustomerEntity,
       isPrimary: Boolean(link.isPrimary),
@@ -255,6 +264,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       })
     }
 
+    rows = await recordAccess.filterRows(E.customers.customer_entity, rows, (row) => row.company.id)
     const companyIds = rows.map((row) => row.company.id)
 
     if (companyIds.length === 0) {
@@ -309,7 +319,12 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     }
 
     const dealLinksByCompany = new Map<string, typeof allDealLinks>()
-    for (const dcl of allDealLinks) {
+    const readableDealLinks = await recordAccess.filterRows(
+      E.customers.customer_deal,
+      allDealLinks,
+      (dcl) => (dcl.deal as { id: string } | null)?.id ?? null,
+    )
+    for (const dcl of readableDealLinks) {
       const entityId = (dcl.company as { id: string }).id
       const existing = dealLinksByCompany.get(entityId) ?? []
       existing.push(dcl)
@@ -317,7 +332,12 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     }
 
     const lastInteractionByCompany = new Map<string, CustomerInteraction>()
-    for (const interaction of allInteractions) {
+    const readableInteractions = await recordAccess.filterRows(
+      E.customers.customer_interaction,
+      allInteractions,
+      (interaction) => interaction.id,
+    )
+    for (const interaction of readableInteractions) {
       const entityId = (interaction.entity as { id: string }).id
       if (!lastInteractionByCompany.has(entityId)) {
         lastInteractionByCompany.set(entityId, interaction)
@@ -337,13 +357,13 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
 
       const activeDeals = companyDealLinks
         .map((dcl) => dcl.deal as CustomerDeal)
-        .filter((deal) => isOpenDealStatus(deal.status) && !deal.deletedAt)
+        .filter((deal) => isOpenDealStatus(deal.status, vocabulary) && !deal.deletedAt)
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       const activeDeal = activeDeals.length > 0 ? activeDeals[0] : null
 
       const wonDeals = companyDealLinks
         .map((dcl) => dcl.deal as CustomerDeal)
-        .filter((deal) => isWonDealStatus(deal.status) && !deal.deletedAt)
+        .filter((deal) => isWonDealStatus(deal.status, vocabulary) && !deal.deletedAt)
       let clv: { amount: number; currency: string } | null = null
       if (wonDeals.length > 0) {
         const currencies = new Map<string, number>()

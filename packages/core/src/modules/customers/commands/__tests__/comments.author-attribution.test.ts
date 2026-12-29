@@ -114,7 +114,7 @@ describe('customer comment author attribution (#8759)', () => {
   it.each(['tenantId', 'organizationId'])('retains the comment %s denial', async field => {
     const { ctx, comment, em } = harness()
     Object.assign(comment, { [field]: targetId })
-    await expect(commentUpdateHandler().execute({ id: commentId, body: 'Denied' }, ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(commentUpdateHandler().execute({ id: commentId, body: 'Denied' }, ctx)).rejects.toMatchObject({ status: field === 'tenantId' ? 404 : 403 })
     expect(em.flush).not.toHaveBeenCalled()
   })
 

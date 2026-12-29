@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { attachmentStorageErrorSchema } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -12,14 +13,16 @@ import { agentRunRequestSchema } from '../../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../../lib/runtime/agentRuntime'
 import { invokeDeniedBody, invokeDeniedErrorSchema } from '../../../../../lib/access/invokeDenial'
 import { enforcePublicEndpointRateLimit } from '../../../../../lib/guardrails/publicEndpointRateLimit'
-import { verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
+import { readVerifiedAgentTokenClaims, verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
 import {
+  agentAttachmentErrorSchema,
   agentRunErrorResponse,
   agentRunErrorSchema,
   agentRunSuccessResponse,
   agentRunSuccessResponseSchema,
   createRunIdObserver,
   callSettingsUnsupportedErrorSchema,
+  runtimeUnsupportedErrorSchema,
   guardrailBlockedErrorSchema,
   runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
@@ -79,10 +82,16 @@ export async function POST(req: Request, ctx: RouteContext) {
   if (!isAgentApiEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   const container = await createRequestContainer()
-  const rateLimited = await enforcePublicEndpointRateLimit(container, req, agentApiRunRateLimitConfig)
+  const token = readBearerToken(req)
+  const rateLimited = await enforcePublicEndpointRateLimit(container, req, agentApiRunRateLimitConfig, {
+    resolveFallbackKey: () => {
+      if (!token || token.length > 8192) return null
+      const claims = readVerifiedAgentTokenClaims(token)
+      return claims ? `principal:${claims.tenantId}:${claims.organizationId}:${claims.sub}` : null
+    },
+  })
   if (rateLimited) return rateLimited
 
-  const token = readBearerToken(req)
   if (!token) return unauthorized()
   const verified = await verifyAgentToken(container, token)
   if (!verified) return unauthorized()
@@ -130,10 +139,15 @@ export async function POST(req: Request, ctx: RouteContext) {
       onBehalfOfUserId: claims.obo ?? null,
       grantId: claims.grantId,
     },
-    runAs: { agentUserId: claims.sub, onBehalfOfUserId: claims.obo ?? null },
+    runAs: {
+      agentPrincipalId: verified.agentPrincipalId,
+      agentUserId: claims.sub,
+      onBehalfOfUserId: claims.obo ?? null,
+    },
     entryPoint: 'agent_api',
     correlationId: resolveCorrelationId(req.headers.get(CORRELATION_ID_HEADER)),
     onRunPersisted: runIdObserver.onRunPersisted,
+    abortSignal: req.signal,
     ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 
@@ -184,15 +198,19 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 403,
           description:
-            'The token scope does not cover this agent, or the agent principal may not invoke it (`code: "agent_invoke_denied"`; required features are never echoed)',
-          schema: z.union([agentRunErrorSchema, invokeDeniedErrorSchema]),
+            'The token scope does not cover this agent, the agent principal may not invoke it (`code: "agent_invoke_denied"`), or attachment access is denied (`code: "agent_attachment_access_denied"`)',
+          schema: z.union([agentRunErrorSchema, invokeDeniedErrorSchema, agentAttachmentErrorSchema]),
         },
-        { status: 404, description: 'The agent API is disabled, or the agent id is unknown', schema: agentRunErrorSchema },
+        {
+          status: 404,
+          description: 'The agent API is disabled, the agent id is unknown, or an attachment was not found',
+          schema: z.union([agentRunErrorSchema, agentAttachmentErrorSchema]),
+        },
         {
           status: 422,
           description:
-            'Invalid input or `callSettings`, invalid model output, run wall-clock timeout, `callSettings` the agent\'s runtime cannot apply (`code: "agent_call_settings_unsupported"`), or a runtime guardrail block (`code: "guardrail_blocked"`, with `kind`/`phase`/`guardrailSetVersion` and the blocking integrity `ruleId` or null)',
-          schema: z.union([agentRunErrorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema]),
+            'Invalid input or `callSettings`, invalid model output, run wall-clock timeout, `callSettings` the agent\'s runtime cannot apply (`code: "agent_call_settings_unsupported"`), an unsupported runtime contract (`code: "agent_runtime_unsupported"`), a native attachment validation/capability failure (`code: "agent_attachment_*"`), or a runtime guardrail block (`code: "guardrail_blocked"`)',
+          schema: z.union([agentRunErrorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema, runtimeUnsupportedErrorSchema, agentAttachmentErrorSchema]),
         },
         {
           status: 429,
@@ -207,8 +225,14 @@ export const openApi: OpenApiRouteDoc = {
         },
         {
           status: 503,
-          description: 'No usable LLM provider, or the rate limiter is unavailable',
-          schema: z.union([modelUnavailableErrorSchema, rateLimitErrorSchema]),
+          description:
+            'No usable LLM provider, the rate limiter is unavailable, attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment streaming / service is unavailable',
+          schema: z.union([modelUnavailableErrorSchema, rateLimitErrorSchema, attachmentStorageErrorSchema, agentAttachmentErrorSchema]),
+        },
+        {
+          status: 504,
+          description: 'Attachment access verification timed out (`code: "agent_attachment_access_timeout"`)',
+          schema: agentAttachmentErrorSchema,
         },
       ],
     },

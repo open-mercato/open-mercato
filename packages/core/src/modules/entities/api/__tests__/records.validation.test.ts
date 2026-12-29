@@ -1,6 +1,13 @@
 /** @jest-environment node */
 import { POST, PUT } from '@open-mercato/core/modules/entities/api/records'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomEntity, CustomFieldDef } from '../../data/entities'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback: string) => fallback,
+  })),
+}))
 
 const mockEm = {
   find: jest.fn(async () => [] as Array<Record<string, unknown>>),
@@ -136,5 +143,43 @@ describe('Records API validation (custom fields)', () => {
     expect(res.status).toBe(400)
     const json = await res.json()
     expect(json?.error).toBe('Validation failed')
+  })
+
+  it('translates the PUT validation banner and preserves field errors', async () => {
+    const translate = jest.fn(() => 'Walidacja nie powiodła się')
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({ ...translations, translate })
+    mockEm.find.mockResolvedValue([])
+    const response = await PUT(new Request('http://x/api/entities/records', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        entityId: 'example:todo',
+        recordId: '123e4567-e89b-12d3-a456-426614174000',
+        values: { totally_unknown_field: 'x' },
+      }),
+    }))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      error: 'Walidacja nie powiodła się',
+      fields: { cf_totally_unknown_field: expect.any(String) },
+    })
+    expect(translate).toHaveBeenCalledWith('entities.userEntities.edit.errors.validationFailed', 'Validation failed')
+  })
+
+  it('does not write invalid values if loading translations fails', async () => {
+    jest.mocked(resolveTranslations).mockRejectedValueOnce(new Error('[internal] Translation load failed'))
+    mockEm.find.mockResolvedValue([])
+    const response = await PUT(new Request('http://x/api/entities/records', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        entityId: 'example:todo',
+        recordId: '123e4567-e89b-12d3-a456-426614174000',
+        values: { totally_unknown_field: 'x' },
+      }),
+    }))
+    expect(response.status).toBe(500)
+    expect(mockDataEngine.updateCustomEntityRecord).not.toHaveBeenCalled()
   })
 })

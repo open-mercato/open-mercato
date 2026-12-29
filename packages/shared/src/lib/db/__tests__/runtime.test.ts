@@ -3,7 +3,9 @@ import {
   beginDatabaseInitialization,
   beforeDatabaseMigrate,
   configureDatabasePool,
+  currentDatabaseReadVisibilityKey,
   registerDatabaseExecutionContextResolver,
+  registerDatabasePoolExecutor,
   registerDatabaseRuntimeAdapter,
   resolveDatabaseConnectionUrl,
   resolveDatabaseExecutionContext,
@@ -84,6 +86,34 @@ it('configures a physical pool once and rejects identity confusion', async () =>
   first.dispose()
   expect(dispose).toHaveBeenCalledTimes(1)
   await expect(first.ready()).rejects.toThrow('disposed')
+})
+
+it('shares reads only for known runtime pool executors with an available visibility key', () => {
+  const executor = {}
+  const runtimePool = {}
+  const maintenancePool = {}
+  expect(currentDatabaseReadVisibilityKey(executor)).toBeUndefined()
+  expect(() => registerDatabasePoolExecutor(runtimePool, executor)).toThrow('configured pool')
+
+  const runtime = configureDatabasePool(runtimePool, descriptor)
+  configureDatabasePool(maintenancePool, { ...descriptor, purpose: 'maintenance' })
+  registerDatabasePoolExecutor(runtimePool, executor)
+  expect(currentDatabaseReadVisibilityKey(executor)).toBe('')
+  expect(() => registerDatabasePoolExecutor(maintenancePool, executor)).toThrow('conflicting pools')
+  const maintenanceExecutor = {}
+  registerDatabasePoolExecutor(maintenancePool, maintenanceExecutor)
+  expect(currentDatabaseReadVisibilityKey(maintenanceExecutor)).toBeUndefined()
+  runtime.dispose()
+  expect(currentDatabaseReadVisibilityKey(executor)).toBeUndefined()
+})
+
+it('keeps a known executor independent when an adapter does not supply a visibility key', () => {
+  registerDatabaseRuntimeAdapter(adapter({ currentContext: () => ({ kind: 'tenant', tenantId: 'tenant-a', source: 'api' }) }))
+  const pool = {}
+  const executor = {}
+  configureDatabasePool(pool, descriptor)
+  registerDatabasePoolExecutor(pool, executor)
+  expect(currentDatabaseReadVisibilityKey(executor)).toBeUndefined()
 })
 
 it('propagates readiness failure rather than allowing an unvalidated pool', async () => {
@@ -168,4 +198,29 @@ it('tracks transport initialization, rejects conflicting descriptors and drains 
   await expect(lifecycle.ready()).rejects.toThrow('disposed')
   registerDatabaseRuntimeAdapter(adapter())
   expect(() => configureDatabaseTransport({}, descriptor)).toThrow('does not support transport')
+})
+
+describe('runDetachedFromDatabaseExecutionContext', () => {
+  const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+  const globals = globalThis as unknown as Record<symbol, unknown>
+
+  test('runs the callback through the adapter when it supports detaching, directly otherwise', async () => {
+    const saved = globals[runtimeKey]
+    globals[runtimeKey] = undefined
+    try {
+      const runtime = await import('../runtime')
+      expect(runtime.runDetachedFromDatabaseExecutionContext(() => 'direct')).toBe('direct')
+      const runDetached = jest.fn(<Result>(callback: () => Result) => callback())
+      runtime.registerDatabaseRuntimeAdapter({
+        id: 'detach-test', version: '1', configurationKey: 'k',
+        configurePool: () => ({ ready: async () => undefined, dispose: () => undefined }),
+        run: (_context, callback) => callback(),
+        runDetached,
+      })
+      expect(runtime.runDetachedFromDatabaseExecutionContext(() => 'detached')).toBe('detached')
+      expect(runDetached).toHaveBeenCalledTimes(1)
+    } finally {
+      globals[runtimeKey] = saved
+    }
+  })
 })

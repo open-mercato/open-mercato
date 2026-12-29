@@ -27,7 +27,7 @@ describe('Catalog examples with Sales disabled', () => {
     expect(findOne).not.toHaveBeenCalled()
     expect(persist).not.toHaveBeenCalled()
     expect(flush).not.toHaveBeenCalled()
-    expect(resolve).not.toHaveBeenCalled()
+    expect(resolve).toHaveBeenCalledWith('catalogCommerceLookup')
   })
 
   it('skips the commerce dataset when the module registry reports sales as disabled', async () => {

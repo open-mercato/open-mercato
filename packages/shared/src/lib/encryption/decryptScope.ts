@@ -117,3 +117,25 @@ export class DecryptRefusalTally {
     }
   }
 }
+
+const readRowId = (value: unknown): string | null => (value ?? null) as string | null
+
+/**
+ * Resolves the decrypt scope of a query-engine row ({@link resolveDecryptScope}) and records a
+ * refusal in `tally`. Both query engines use it for the per-row decrypt and for the sort-candidate
+ * scan, so the two paths cannot disagree on which rows may be opened.
+ */
+export function resolveRowDecryptScope(
+  row: Record<string, unknown>,
+  caller: { tenantId?: string | null; organizationId?: string | null },
+  tally: DecryptRefusalTally,
+): DecryptScopeDecision {
+  const decision = resolveDecryptScope({
+    rowTenantId: readRowId(row.tenant_id ?? row.tenantId),
+    rowOrganizationId: readRowId(row.organization_id ?? row.organizationId),
+    callerTenantId: caller.tenantId ?? null,
+    callerOrganizationId: caller.organizationId ?? null,
+  })
+  if (!decision.decrypt) tally.record(decision, row.id == null ? null : String(row.id))
+  return decision
+}

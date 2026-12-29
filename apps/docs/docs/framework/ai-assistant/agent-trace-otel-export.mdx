@@ -73,7 +73,7 @@ Each LLM span carries `om.content.export_status`:
 | `over_budget` | The 4 MiB run budget was exhausted. |
 | `not_captured` | The span has no stored content. |
 
-Every artifact read for export is recorded in the content access log, like a manual read through the run page, including reads dropped for budget. Tool call arguments and results are exported only for tool spans that carry a `gen_ai.tool.call.id` matching the LLM content. Native runs record that id on every tool span; OpenCode runs do not record it yet, so their tool spans export no content. The `otel:export --dry-run` backfill maps runs without content and never prints it.
+Every artifact read for export is recorded in the content access log, like a manual read through the run page, including reads dropped for budget. Tool call arguments and results are exported for tool spans that carry a `gen_ai.tool.call.id` matching the LLM content (native runs record that id on every tool span). The `otel:export --dry-run` backfill maps runs without content and never prints it.
 
 ## Protobuf
 
@@ -127,7 +127,7 @@ Each re-export sends the whole run again with the same ids (see [Delivery guaran
 
 ## Health and test span
 
-The settings page shows the last success and last error code for the tenant, and the system health panel has an OTel export line (down when the deployment is off, unknown before the first attempt, degraded after an error, ok otherwise).
+Every export outcome (a run's export finishing or giving up, and every test span) is appended to the `agent_trace_exports` table with its status, error code, attempt number and destination kind, never the endpoint or headers. The settings page shows the last success and last error code from that table for the selected organization, and the system health panel has an OTel export line (down when the deployment is off, unknown before the first attempt, degraded after an error, ok otherwise).
 
 Use **Send test span** (`POST /api/agent_orchestrator/otel-export/test`) to send one synthetic `om.export.test` span. A backend rejection returns `ok: false` with a normal response; a disabled deployment returns `409`, and exceeding the rate limit returns `429`.
 
@@ -230,4 +230,4 @@ yarn test:integration:ephemeral:start
 
 ## Not included yet
 
-Live streaming, tool call content for OpenCode runs (no call id is recorded yet), and export of chat or copilot runs are not part of this release.
+Live streaming and export of chat or copilot runs are not part of this release.

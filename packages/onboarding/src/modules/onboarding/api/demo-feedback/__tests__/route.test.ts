@@ -1,3 +1,5 @@
+import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
+
 const mockSendEmail = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 const mockCheckAuthRateLimit = jest.fn()
@@ -10,6 +12,11 @@ const mockLogger = {
   child: jest.fn(),
 }
 mockLogger.child.mockReturnValue(mockLogger)
+
+jest.mock('@open-mercato/shared/lib/webhooks/body', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/webhooks/body'),
+  readBoundedRequestBytes: jest.fn(jest.requireActual('@open-mercato/shared/lib/webhooks/body').readBoundedRequestBytes),
+}))
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
   sendEmail: (...args: unknown[]) => mockSendEmail(...args),
@@ -74,6 +81,17 @@ describe('POST /api/onboarding/demo-feedback', () => {
     })
     expect(mockCheckAuthRateLimit).not.toHaveBeenCalled()
     expect(mockCreateRequestContainer).not.toHaveBeenCalled()
+    expect(mockSendEmail).not.toHaveBeenCalled()
+  })
+
+  it('returns 413 before sending feedback when the admitted request exceeds the byte limit', async () => {
+    jest.mocked(readBoundedRequestBytes).mockRejectedValueOnce(new WebhookBodyTooLargeError(16))
+    const { POST } = await import('../route')
+
+    expect((await POST(feedbackRequest())).status).toBe(413)
+    expect(mockCheckAuthRateLimit.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(readBoundedRequestBytes).mock.invocationCallOrder[0],
+    )
     expect(mockSendEmail).not.toHaveBeenCalled()
   })
 

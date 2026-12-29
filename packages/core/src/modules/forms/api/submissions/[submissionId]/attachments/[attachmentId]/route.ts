@@ -12,9 +12,10 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedFormsScope } from '../../../../authorized-scope'
 import type { AttachmentService } from '../../../../../services/attachment-service'
 import { resolveAccessAuditActorId, type AccessAuditLogger } from '../../../../../services/access-audit-logger'
-import { mapAttachmentError, SANDBOXED_DOWNLOAD_HEADERS } from '../../../../attachment-helpers'
+import { buildAttachmentDownloadResponse, mapAttachmentError } from '../../../../attachment-helpers'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['forms.view'] },
@@ -28,7 +29,7 @@ export async function GET(
   if (!auth) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 403 })
   }
   const params = await Promise.resolve(context.params)
@@ -36,41 +37,31 @@ export async function GET(
   const attachmentId = String(params.attachmentId)
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
   const em = container.resolve('em') as EntityManager
   const service = container.resolve('formsAttachmentService') as AttachmentService
   const auditor = container.resolve('formsAccessAuditLogger') as AccessAuditLogger
 
   try {
     const result = await service.readUpload({
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
       submissionId,
       attachmentId,
     })
     await auditor.log(em, {
-      organizationId: auth.orgId,
+      organizationId: resolvedScope.organizationId,
       submissionId,
       accessedBy: resolveAccessAuditActorId(auth),
       accessPurpose: 'export',
       ip: req.headers.get('x-forwarded-for') ?? null,
       ua: req.headers.get('user-agent') ?? null,
     })
-    return streamAttachment(result)
+    return buildAttachmentDownloadResponse(result)
   } catch (error) {
     return mapAttachmentError(error)
   }
-}
-
-function streamAttachment(result: { filename: string; contentType: string; bytes: Buffer }): NextResponse {
-  const safeName = result.filename.replace(/["\\\r\n]/g, '_') || 'attachment'
-  return new NextResponse(result.bytes as unknown as BodyInit, {
-    status: 200,
-    headers: {
-      'content-type': result.contentType || 'application/octet-stream',
-      'content-disposition': `attachment; filename="${safeName}"`,
-      ...SANDBOXED_DOWNLOAD_HEADERS,
-    },
-  })
 }
 
 const getMethodDoc: OpenApiMethodDoc = {

@@ -61,6 +61,7 @@ function report(error: unknown, code: string): void {
 export const FINAL_EVENTS: Record<FinalStatus, DataExitEventId> = {
   completed: 'data_exit.run.completed',
   incomplete: 'data_exit.run.completed',
+  refused: 'data_exit.run.failed',
   failed: 'data_exit.run.failed',
   cancelled: 'data_exit.run.cancelled',
 }
@@ -141,7 +142,7 @@ export function createRunHooks(deps: RunHookDeps): RunWorkerHooks {
         try {
           await deps.progress.updateProgress(jobId, { processedCount: summary.records, meta: { files: summary.files, parts: summary.parts } }, ctx)
           if (status === 'cancelled') await deps.progress.markCancelled(jobId, ctx)
-          else if (status === 'failed') await deps.progress.failJob(jobId, { errorMessage: errorCode ?? 'internal_error', resultSummary: summary }, ctx)
+          else if (status === 'failed' || status === 'refused') await deps.progress.failJob(jobId, { errorMessage: errorCode ?? 'internal_error', resultSummary: summary }, ctx)
           else await deps.progress.completeJob(jobId, { resultSummary: summary }, ctx)
         } catch (error) {
           report(error, 'data_exit.progress_finish_failed')

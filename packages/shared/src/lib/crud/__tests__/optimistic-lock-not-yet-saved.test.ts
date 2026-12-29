@@ -12,6 +12,11 @@ import {
   OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
   isNotYetSavedVersion,
 } from '../optimistic-lock-headers'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '../../telemetry/runtime'
 
 const REAL_VERSION = '2026-12-05T10:00:00.000Z'
 const CONSTRAINT = 'feature_toggle_overrides_toggle_tenant_unique'
@@ -185,5 +190,61 @@ describe('optimisticLockConflictFromUniqueViolation', () => {
     expect(
       optimisticLockConflictFromUniqueViolation(uniqueViolation(CONSTRAINT), { expected: null }),
     ).toBeNull()
+  })
+
+  it('emits om.crud.conflict omitting resource.kind when not provided and including it when provided', () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      const noResource = optimisticLockConflictFromUniqueViolation(uniqueViolation(CONSTRAINT), {
+        expected: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+        constraintName: CONSTRAINT,
+      })
+      expect(noResource?.status).toBe(409)
+
+      const withResource = optimisticLockConflictFromUniqueViolation(uniqueViolation(CONSTRAINT), {
+        expected: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+        constraintName: CONSTRAINT,
+        resourceKind: 'feature_toggles.feature_toggle_override',
+      })
+      expect(withResource?.status).toBe(409)
+
+      // Non-matching constraint emits zero counters.
+      expect(
+        optimisticLockConflictFromUniqueViolation(uniqueViolation('other_constraint'), {
+          expected: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+          constraintName: CONSTRAINT,
+        }),
+      ).toBeNull()
+
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'command' },
+        },
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'command', 'resource.kind': 'feature_toggles.feature_toggle_override' },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
+    }
   })
 })

@@ -1,6 +1,8 @@
 import { IsolationLevel } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { z } from 'zod'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isExplicitlyEmptyOrganizationScope, resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
@@ -73,17 +75,29 @@ export async function GET(request: Request, context: { params?: { id?: string };
     if (!company) return NextResponse.json({ error: notFoundMessage }, { status: 404 })
     const denied = denyCustomerDetailReadAsNotFound({ scope, auth, organizationId: company.organizationId }, notFoundMessage)
     if (denied) return denied
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_entity, company.id))) {
+      return NextResponse.json({ error: notFoundMessage }, { status: 404 })
+    }
 
     const companyScope = { tenantId: company.tenantId, organizationId: company.organizationId }
     const target = { ...companyScope, companyId: company.id }
     const ancestorIds = await loadCompanyAncestorIds(tx, target)
     const { ids, total } = await listCompanyChildren(tx, { ...target, ...query.data })
-    const [companyRef, ...ancestors] = await hydrateCompanyRefs(tx, [company.id, ...ancestorIds], companyScope)
+    const [companyRef, ...hydratedAncestors] = await hydrateCompanyRefs(tx, [company.id, ...ancestorIds], companyScope)
     if (companyRef?.id !== company.id) return NextResponse.json({ error: notFoundMessage }, { status: 404 })
-    const children = await hydrateCompanyRefs(tx, ids, companyScope)
+    const ancestors = await recordAccess.filterRows(E.customers.customer_entity, hydratedAncestors, (ref) => ref.id)
+    const directParentId = hydratedAncestors.at(-1)?.id ?? null
+    const readableParent = ancestors.at(-1)
+    const parent = readableParent && readableParent.id === directParentId ? readableParent : null
+    const children = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      await hydrateCompanyRefs(tx, ids, companyScope),
+      (ref) => ref.id,
+    )
     return NextResponse.json({
       company: companyRef,
-      parent: ancestors.at(-1) ?? null,
+      parent,
       ancestors,
       children,
       ...query.data,

@@ -4,7 +4,7 @@ import type { Readable } from 'stream'
 import { pipeline } from 'stream/promises'
 import { randomUUID } from 'crypto'
 import { resolvePartitionRoot } from '../storage'
-import { resolveContainedPath } from '../pathContainment'
+import { assertContainedRealPath, resolveContainedPath } from '../pathContainment'
 import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileStreamPayload, StoredFile, ReadFileResult } from './types'
 
 function sanitizeFileName(fileName: string): string {
@@ -22,6 +22,14 @@ function resolveTenantSegment(tenantId: string | null | undefined): string {
   return 'tenant_shared'
 }
 
+/**
+ * Compatibility bridge for the extracted local filesystem storage driver.
+ *
+ * @deprecated Import `LocalStorageDriver` (or the default driver definition) from
+ * `@open-mercato/storage-provider-local`, or resolve `storageProviderService` from DI
+ * (`@open-mercato/shared/lib/storage/storage-service`) instead.
+ * earliest-removal=0.13.0
+ */
 export class LocalStorageDriver implements StorageDriver {
   readonly key = 'local'
 
@@ -37,8 +45,10 @@ export class LocalStorageDriver implements StorageDriver {
   async store(payload: StoreFilePayload): Promise<StoredFile> {
     const root = resolvePartitionRoot(payload.partitionCode)
     const relativePath = payload.storagePath ?? this.prepareStoragePath(payload)
-    const absolutePath = path.join(root, relativePath)
+    const absolutePath = resolveContainedPath(root, relativePath)
+    await assertContainedRealPath(root, absolutePath)
     await fs.mkdir(path.dirname(absolutePath), { recursive: true })
+    await assertContainedRealPath(root, absolutePath)
     await fs.writeFile(absolutePath, payload.buffer, { flag: 'wx' })
     return {
       storagePath: relativePath.replace(/\\/g, '/'),
@@ -49,7 +59,9 @@ export class LocalStorageDriver implements StorageDriver {
     const root = resolvePartitionRoot(payload.partitionCode)
     const relativePath = payload.storagePath ?? this.prepareStoragePath(payload)
     const absolutePath = resolveContainedPath(root, relativePath)
+    await assertContainedRealPath(root, absolutePath)
     await fs.mkdir(path.dirname(absolutePath), { recursive: true })
+    await assertContainedRealPath(root, absolutePath)
     const handle = await fs.open(absolutePath, 'wx')
     try {
       await pipeline(payload.stream, createWriteStream('', { fd: handle.fd, autoClose: false }))
@@ -65,13 +77,17 @@ export class LocalStorageDriver implements StorageDriver {
   }
 
   async readStream(partitionCode: string, storagePath: string): Promise<Readable> {
+    const root = resolvePartitionRoot(partitionCode)
     const absolutePath = this.resolveAbsolutePath(partitionCode, storagePath)
+    await assertContainedRealPath(root, absolutePath)
     const handle = await fs.open(absolutePath, 'r')
     return handle.createReadStream()
   }
 
   async read(partitionCode: string, storagePath: string): Promise<ReadFileResult> {
+    const root = resolvePartitionRoot(partitionCode)
     const absolutePath = this.resolveAbsolutePath(partitionCode, storagePath)
+    await assertContainedRealPath(root, absolutePath)
     const buffer = await fs.readFile(absolutePath)
     return { buffer }
   }
@@ -85,7 +101,9 @@ export class LocalStorageDriver implements StorageDriver {
   }
 
   async deleteStrict(partitionCode: string, storagePath: string): Promise<void> {
+    const root = resolvePartitionRoot(partitionCode)
     const absolutePath = this.resolveAbsolutePath(partitionCode, storagePath)
+    await assertContainedRealPath(root, absolutePath)
     try {
       if (typeof fs.rm === 'function') await fs.rm(absolutePath, { force: true })
       else await fs.unlink(absolutePath)
@@ -100,7 +118,9 @@ export class LocalStorageDriver implements StorageDriver {
     partitionCode: string,
     storagePath: string,
   ): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
+    const root = resolvePartitionRoot(partitionCode)
     const filePath = this.resolveAbsolutePath(partitionCode, storagePath)
+    await assertContainedRealPath(root, filePath)
     return {
       filePath,
       cleanup: async () => {

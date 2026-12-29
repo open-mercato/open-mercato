@@ -7,7 +7,12 @@ import type {
   AiAgentModelCallUsage,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 import { computeManifestSha256 } from '../trace/runManifest'
-import type { ContentRedaction, LlmRequestCallInput, LlmResponseCallInput } from '../trace/contentCapture'
+import {
+  sanitizeFilePartsForRecorder,
+  type ContentRedaction,
+  type LlmRequestCallInput,
+  type LlmResponseCallInput,
+} from '../trace/contentCapture'
 import type { ContentStatus } from '../trace/genAiAttributes'
 
 export type NativeModelCallFidelity = 'exact' | 'reconstructed'
@@ -100,12 +105,15 @@ function stripProviderOptions(settings: AiAgentCallSettings): Omit<AiAgentCallSe
   return Object.fromEntries(entries) as Omit<AiAgentCallSettings, 'providerOptions'>
 }
 
-function buildRequestContent(event: AiAgentModelCallStartEvent): LlmRequestCallInput {
+function buildRequestContent(
+  event: AiAgentModelCallStartEvent,
+  sanitizedMessages: unknown[],
+): LlmRequestCallInput {
   return {
     provider: event.provider,
     modelId: event.modelId,
     system: event.system,
-    messages: Array.isArray(event.messages) ? [...event.messages] : [],
+    messages: [...sanitizedMessages],
     tools: event.tools ? [...event.tools] : undefined,
     responseFormat: event.responseFormat,
     callSettings: event.callSettings,
@@ -123,9 +131,12 @@ function buildResponseContent(event: AiAgentModelCallEndEvent): LlmResponseCallI
 
 function buildPendingCall(event: AiAgentModelCallStartEvent, retainContent: boolean): PendingModelCall {
   const callSettings = event.callSettings ?? {}
+  const sanitizedMessages = Array.isArray(event.messages)
+    ? sanitizeFilePartsForRecorder(event.messages)
+    : []
   const request = hashCanonical({
     system: event.system,
-    messages: event.messages,
+    messages: sanitizedMessages,
     tools: event.tools,
     responseFormat: event.responseFormat,
     callSettings,
@@ -144,8 +155,8 @@ function buildPendingCall(event: AiAgentModelCallStartEvent, retainContent: bool
     systemSha256: typeof event.system === 'string' ? computeManifestSha256(event.system) : null,
     toolsSha256: hashTools(event.tools),
     toolCount: event.tools?.length ?? 0,
-    messageCount: Array.isArray(event.messages) ? event.messages.length : 0,
-    ...(retainContent ? { requestContent: buildRequestContent(event) } : {}),
+    messageCount: sanitizedMessages.length,
+    ...(retainContent ? { requestContent: buildRequestContent(event, sanitizedMessages) } : {}),
   }
 }
 
@@ -205,16 +216,26 @@ function pairCallsWithSteps(stepCount: number, calls: NativeModelCallRecord[]): 
   })
 }
 
-export function attachModelCallsToSteps<TStep extends object>(
+export function attachModelCallsToSteps<TStep extends { call?: NativeModelCallRecord }>(
   steps: TStep[],
   calls: NativeModelCallRecord[],
 ): { steps: Array<TStep & { call?: NativeModelCallRecord }>; fallbackCall: NativeModelCallRecord | null } {
-  const pairing = pairCallsWithSteps(steps.length, calls)
+  const unattachedStepIndexes: number[] = []
+  for (let index = 0; index < steps.length; index += 1) {
+    if (steps[index].call === undefined) unattachedStepIndexes.push(index)
+  }
+  const pairing = pairCallsWithSteps(unattachedStepIndexes.length, calls)
   const attachedIndexes = new Set(pairing.filter((callIndex): callIndex is number => callIndex !== null))
+  const callByStepIndex = new Map<number, NativeModelCallRecord>()
+  for (let position = 0; position < unattachedStepIndexes.length; position += 1) {
+    const callIndex = pairing[position]
+    if (callIndex !== null) callByStepIndex.set(unattachedStepIndexes[position], calls[callIndex])
+  }
   return {
     steps: steps.map((step, index) => {
-      const callIndex = pairing[index]
-      return callIndex === null ? step : { ...step, call: calls[callIndex] }
+      if (step.call !== undefined) return step
+      const paired = callByStepIndex.get(index)
+      return paired === undefined ? step : { ...step, call: paired }
     }),
     fallbackCall: calls.find((_call, index) => !attachedIndexes.has(index)) ?? null,
   }

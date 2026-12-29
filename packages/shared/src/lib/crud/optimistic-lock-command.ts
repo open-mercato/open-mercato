@@ -29,6 +29,7 @@
  */
 import type { AwilixContainer } from 'awilix'
 import { CrudHttpError, isCrudHttpError } from './errors'
+import { recordCrudConflict } from './conflict-metrics'
 import {
   OPTIMISTIC_LOCK_CONFLICT_CODE,
   OPTIMISTIC_LOCK_CONFLICT_ERROR,
@@ -127,6 +128,7 @@ export function assertOptimisticLock(input: AssertOptimisticLockInput): void {
 
   if (currentIso === expectedIso) return
 
+  recordCrudConflict('optimistic_lock', input.resourceKind, 'command')
   throw new CrudHttpError(409, buildOptimisticLockConflictBody(currentIso, expectedIso))
 }
 
@@ -220,6 +222,7 @@ export function enforceRecordGoneIsConflict(input: EnforceRecordGoneIsConflictIn
   const expectedIso = toIsoOrNull(clientSupplied)
   if (expectedIso == null) return
   if (isNotYetSavedVersion(expectedIso)) return
+  recordCrudConflict('optimistic_lock', input.resourceKind, 'command')
   throw new CrudHttpError(409, buildOptimisticLockConflictBody(expectedIso, expectedIso))
 }
 
@@ -233,6 +236,8 @@ export type OptimisticLockConflictFromUniqueViolationInput = {
   current?: string | Date | null
   /** Only a violation of this constraint maps to the conflict. */
   constraintName?: string
+  /** Optional resource kind for `om.crud.conflict` metric attribution. */
+  resourceKind?: string
 }
 
 /**
@@ -241,6 +246,11 @@ export type OptimisticLockConflictFromUniqueViolationInput = {
  * first. Returns `null` (the caller rethrows) when the error is not a unique
  * violation, when it violates a different constraint than `constraintName`, or
  * when no expected version was sent.
+ *
+ * **Side-effect contract:** Returning a non-null `CrudHttpError` immediately
+ * emits one `om.crud.conflict` counter increment (`kind: 'optimistic_lock'`,
+ * `path: 'command'`). Callers MUST throw or return the conflict error rather
+ * than calling this helper speculatively or discarding a non-null result.
  *
  * ```ts
  * try {
@@ -267,6 +277,7 @@ export function optimisticLockConflictFromUniqueViolation(
   const expectedIso = toIsoOrNull(input.expected)
   if (expectedIso == null) return null
   const currentIso = toIsoOrNull(input.current) ?? expectedIso
+  recordCrudConflict('optimistic_lock', input.resourceKind, 'command')
   return new CrudHttpError(409, buildOptimisticLockConflictBody(currentIso, expectedIso))
 }
 

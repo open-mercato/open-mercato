@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import { deleteAttachmentIfExists } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 import { setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
@@ -27,6 +28,14 @@ async function countRepliesInDb(parentMessageId: string): Promise<number> {
   })
 }
 
+async function expectDocumentCopy(messageId: string, documentId: string, sourceId: string, token: string) {
+  expect(await readAttachmentRowInDb(sourceId)).toMatchObject({ entity_id: 'documents:document', record_id: documentId })
+  const attached = await ownerPolicyRequest<MessageAttachments>('GET', `/api/messages/${messageId}/attachments`, token)
+  expect(attached.status).toBe(200)
+  expect(attached.body?.attachments).toHaveLength(1)
+  expect(attached.body?.attachments?.[0]?.id).not.toBe(sourceId)
+}
+
 /**
  * TC-API-MSG-ATTACH-OWNER-004: composing with `attachmentIds`, replying (with
  * `attachmentIds` or a library `attachmentRecordId`) and updating a draft apply
@@ -35,7 +44,7 @@ async function countRepliesInDb(parentMessageId: string): Promise<number> {
  * message or reply is created, a refused draft update leaves the draft's
  * subject and already linked files as they were, and the protected file stays
  * where it was, unchanged. A document editor attaches the same kind of file
- * through each path and it moves to the new message, the reply or the draft.
+ * through each path using a copy that leaves the document's file untouched.
  */
 test.describe('TC-API-MSG-ATTACH-OWNER-004: compose, reply and draft update honor attachment owner policies', () => {
   test('refuses a message composed with a file of a document the caller cannot open', async ({ request }) => {
@@ -83,7 +92,7 @@ test.describe('TC-API-MSG-ATTACH-OWNER-004: compose, reply and draft update hono
         const messageId = allowed.body?.id
         expect(typeof messageId).toBe('string')
         messages.push({ id: messageId!, token: recipientToken })
-        expect(await readAttachmentRowInDb(allowedFile)).toMatchObject({ entity_id: 'messages:message', record_id: messageId })
+        await expectDocumentCopy(messageId!, editable, allowedFile, recipientToken)
       } finally {
         for (const message of messages) await deleteMessageIfExists(request, message.token, message.id)
       }
@@ -105,12 +114,13 @@ test.describe('TC-API-MSG-ATTACH-OWNER-004: compose, reply and draft update hono
         assignments: [{ type: 'documents:document', id: editable }],
       })
       const allowedRecordId = randomUUID()
+      const recipientToken = await fixture.recipient.refreshToken()
       const allowedFile = await fixture.upload(allowedRecordId, 'reply-record-allowed', {
         entityId: 'attachments:library',
         assignments: [{ type: 'documents:document', id: editable }],
+        token: recipientToken,
       })
       const refusedBefore = await readAttachmentRowInDb(refusedFile)
-      const recipientToken = await fixture.recipient.refreshToken()
       const unsharedToken = await fixture.unshared.refreshToken()
       const messages: Array<{ id: string; token: string }> = []
 
@@ -145,6 +155,7 @@ test.describe('TC-API-MSG-ATTACH-OWNER-004: compose, reply and draft update hono
         messages.push({ id: replyId!, token: recipientToken })
         expect(await readAttachmentRowInDb(allowedFile)).toMatchObject({ entity_id: 'messages:message', record_id: replyId })
       } finally {
+        await deleteAttachmentIfExists(request, recipientToken, allowedFile)
         for (const message of messages.reverse()) await deleteMessageIfExists(request, message.token, message.id)
       }
     })
@@ -195,7 +206,7 @@ test.describe('TC-API-MSG-ATTACH-OWNER-004: compose, reply and draft update hono
         const replyId = allowed.body?.id
         expect(typeof replyId).toBe('string')
         messages.push({ id: replyId!, token: recipientToken })
-        expect(await readAttachmentRowInDb(allowedFile)).toMatchObject({ entity_id: 'messages:message', record_id: replyId })
+        await expectDocumentCopy(replyId!, editable, allowedFile, recipientToken)
       } finally {
         for (const message of messages.reverse()) await deleteMessageIfExists(request, message.token, message.id)
       }
@@ -213,10 +224,12 @@ test.describe('TC-API-MSG-ATTACH-OWNER-004: compose, reply and draft update hono
       await fixture.share(editable, 'editor')
       const refusedFile = await fixture.upload(editable, 'draft-update-refused')
       const allowedFile = await fixture.upload(editable, 'draft-update-allowed')
-      const keptFile = await fixture.upload(randomUUID(), 'draft-update-kept', { entityId: 'attachments:library' })
       const refusedBefore = await readAttachmentRowInDb(refusedFile)
       const recipientToken = await fixture.recipient.refreshToken()
       const unsharedToken = await fixture.unshared.refreshToken()
+      const keptFile = await fixture.upload(randomUUID(), 'draft-update-kept', {
+        entityId: 'attachments:library', token: unsharedToken,
+      })
       const drafts: Array<{ id: string; token: string }> = []
 
       try {
@@ -257,10 +270,11 @@ test.describe('TC-API-MSG-ATTACH-OWNER-004: compose, reply and draft update hono
           attachmentIds: [allowedFile],
         })
         expect(allowed.status, 'the document editor attaches its file through a draft update').toBe(200)
-        expect(await readAttachmentRowInDb(allowedFile)).toMatchObject({ entity_id: 'messages:message', record_id: allowedDraft })
+        await expectDocumentCopy(allowedDraft, editable, allowedFile, recipientToken)
         const allowedDetail = await ownerPolicyRequest<{ subject?: string }>('GET', `/api/messages/${allowedDraft}`, recipientToken)
         expect(allowedDetail.body?.subject, 'the allowed update saves the new subject').toBe(`${fixture.prefix}-draft-update-allowed-edited`)
       } finally {
+        await deleteAttachmentIfExists(request, unsharedToken, keptFile)
         for (const draft of drafts) await deleteMessageIfExists(request, draft.token, draft.id)
       }
     })

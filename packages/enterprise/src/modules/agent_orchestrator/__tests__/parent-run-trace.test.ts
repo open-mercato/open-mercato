@@ -23,7 +23,7 @@ function registerParentAgent(): void {
     label: 'Lead',
     description: 'Parent that delegates to the worker.',
     instructions: 'delegate',
-    runtime: 'in-process',
+    runtime: 'native',
   })
 }
 
@@ -41,7 +41,7 @@ function registerResearcherSubAgent(): AgentRegistryEntry {
     label: 'Worker',
     description: 'Researcher worker.',
     instructions: 'inform',
-    runtime: 'in-process',
+    runtime: 'native',
   }
   registerFileAgent(entry)
   return entry

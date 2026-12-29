@@ -40,6 +40,7 @@ jest.mock('../../lib/conversationShares', () => ({
 
 jest.mock('../shared', () => ({
   ensureTenantScope: jest.fn(),
+  ensureOrganizationBelongsToTenant: jest.fn(async () => {}),
   ensureOrganizationScope: jest.fn(),
 }))
 
@@ -126,6 +127,7 @@ describe('sharing', () => {
     expect(emitEventMock).toHaveBeenCalledWith(
       'customers.email.conversation_visibility_changed',
       expect.objectContaining({ shared: true, ownerUserId: OWNER }),
+      { tenantId: TENANT, organizationId: ORG },
     )
   })
 
@@ -176,6 +178,7 @@ describe('un-sharing', () => {
     expect(emitEventMock).toHaveBeenCalledWith(
       'customers.email.conversation_visibility_changed',
       expect.objectContaining({ shared: false }),
+      { tenantId: TENANT, organizationId: ORG },
     )
   })
 

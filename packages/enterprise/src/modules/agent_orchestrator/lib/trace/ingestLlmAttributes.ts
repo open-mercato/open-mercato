@@ -10,11 +10,15 @@ import type {
   NativeModelCallContent,
   NativeModelCallContentOutcome,
 } from '../runtime/nativeModelCallRecorder'
-import { computeCostMicros } from '../runtime/modelPricing'
+import { computeCost } from '../pricing/costCalculator'
+import { normalizeAiSdkUsage } from '../pricing/usageNormalizer'
+import { resolveStaticPriceSchedule } from '../pricing/priceResolver'
+import type { PriceSchedule } from '../pricing/types'
+import { resolveCostCurrency } from '../runtime/modelPricing'
 import {
   GEN_AI_ATTRIBUTES,
   GEN_AI_OPERATIONS,
-  LEGACY_LLM_ATTRIBUTES,
+  LLM_USAGE_ATTRIBUTE_KEYS,
   OM_LLM_ATTRIBUTES,
   STOP_SEQUENCES_MAX_COUNT,
   STOP_SEQUENCE_MAX_CHARS,
@@ -26,17 +30,9 @@ import {
   runManifestExternalSpanId,
   type RunManifestCapture,
   type RunManifestCaptureLevel,
-  type RunManifestInvoker,
 } from './runManifest'
 
 type SpanAttributes = Record<string, unknown>
-
-export const INGEST_MANIFEST_INVOKER: RunManifestInvoker = {
-  kind: 'integration',
-  userId: null,
-  apiKeyId: null,
-  ownerUserId: null,
-}
 
 const SERVER_CONTENT_KEYS: readonly string[] = [
   OM_LLM_ATTRIBUTES.contentRequestKey,
@@ -54,8 +50,6 @@ const CONTENT_REFERENCE_KEYS: readonly string[] = [
   OM_LLM_ATTRIBUTES.contentResponseBytes,
   OM_LLM_ATTRIBUTES.contentStatus,
 ]
-
-const LEGACY_KEYS: readonly string[] = Object.values(LEGACY_LLM_ATTRIBUTES)
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -100,7 +94,10 @@ export function hasIngestLlmBody(llm: TraceLlmIngest): boolean {
  * The `gen_ai.*` / `om.*` metadata keys of one ingested llm span. Bodies are
  * never copied onto the span; only their hash and size as sent are kept.
  */
-export function buildIngestLlmMetadataAttributes(llm: TraceLlmIngest): SpanAttributes {
+export function buildIngestLlmMetadataAttributes(
+  llm: TraceLlmIngest,
+  priceSchedule: PriceSchedule | null = null,
+): SpanAttributes {
   const attributes: SpanAttributes = {
     [GEN_AI_ATTRIBUTES.operationName]: GEN_AI_OPERATIONS.chat,
     [OM_LLM_ATTRIBUTES.captureFidelity]: 'reported',
@@ -115,11 +112,23 @@ export function buildIngestLlmMetadataAttributes(llm: TraceLlmIngest): SpanAttri
     assign(attributes, GEN_AI_ATTRIBUTES.usageOutputTokens, usage.outputTokens)
     assign(attributes, GEN_AI_ATTRIBUTES.usageCacheReadInputTokens, usage.cachedInputTokens)
     assign(attributes, GEN_AI_ATTRIBUTES.usageReasoningOutputTokens, usage.reasoningTokens)
-    const cost = computeCostMicros(llm.responseModel ?? llm.requestModel, usage)
+    const schedule =
+      priceSchedule ??
+      resolveStaticPriceSchedule({ model: llm.responseModel ?? llm.requestModel, provider: llm.provider })
+    const callUsage = normalizeAiSdkUsage({
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cachedInputTokens: usage.cachedInputTokens,
+      reasoningTokens: usage.reasoningTokens,
+    })
+    const cost = schedule && callUsage ? computeCost(callUsage, schedule) : null
     if (cost) {
-      attributes[OM_LLM_ATTRIBUTES.costMicros] = cost.micros
-      attributes[OM_LLM_ATTRIBUTES.costCurrency] = cost.currency
-      attributes[OM_LLM_ATTRIBUTES.costPricingSource] = cost.pricingSource
+      attributes[OM_LLM_ATTRIBUTES.costMicros] = cost.totalMicros
+      // Static schedules (env + builtin) always report USD; preserve the
+      // deployment currency label (`OM_AGENT_COST_CURRENCY`, no FX conversion)
+      // unless the caller supplied an explicit schedule with its own currency.
+      attributes[OM_LLM_ATTRIBUTES.costCurrency] = priceSchedule ? cost.currency : resolveCostCurrency()
+      attributes[OM_LLM_ATTRIBUTES.costPricingSource] = cost.source
     } else {
       attributes[OM_LLM_ATTRIBUTES.costPricingSource] = 'unknown'
     }
@@ -235,7 +244,7 @@ export function mergeIngestLlmAttributes(
 
 /**
  * Fits ingested llm span attributes into the inline cap: stop sequences go
- * first, then the redaction counts; past that only the legacy keys and the
+ * first, then the redaction counts; past that only the usage keys and the
  * content references survive, so the span never loses its pointer to stored
  * content.
  */
@@ -246,7 +255,7 @@ export function fitIngestLlmAttributes(attributes: SpanAttributes, limit: number
   if (fits(withoutStopSequences)) return withoutStopSequences
   const withoutRedactions = withoutKeys(withoutStopSequences, [OM_LLM_ATTRIBUTES.contentRedactions])
   if (fits(withoutRedactions)) return withoutRedactions
-  return pickKeys(withoutRedactions, [...LEGACY_KEYS, ...CONTENT_REFERENCE_KEYS])
+  return pickKeys(withoutRedactions, [...LLM_USAGE_ATTRIBUTE_KEYS, ...CONTENT_REFERENCE_KEYS])
 }
 
 export type IngestManifestSpanInput = {
@@ -259,10 +268,10 @@ export type IngestManifestSpanInput = {
 }
 
 /**
- * The `run.manifest` system span for an ingested run. The invoker is always
- * the HMAC-verified integration; the capture comes from the resolved policy.
- * Facts the adapter did not report (definition hash, agent source) are left
- * out rather than invented.
+ * The `run.manifest` system span for an ingested run: trace diagnostics only.
+ * The invoker (always the HMAC-verified integration), definition hash,
+ * correlation id and capture level live on the run columns. Facts the adapter
+ * did not report (agent source) are left out rather than invented.
  */
 export function buildIngestManifestSpan(input: IngestManifestSpanInput): TraceSpanIngest {
   const { manifest } = input
@@ -272,9 +281,7 @@ export function buildIngestManifestSpan(input: IngestManifestSpanInput): TraceSp
   const built = buildRunManifestAttributes({
     runtime: 'external',
     agentId: input.agentId,
-    definitionHash: manifest.definitionHash ?? '',
     agentSource: manifest.agentSource ?? 'code',
-    ctx: { userId: '' },
     promptOverride: manifest.promptOverride ?? null,
     systemPromptSha256: manifest.systemPromptSha256 ?? null,
     skills: manifest.skills ?? [],
@@ -284,18 +291,11 @@ export function buildIngestManifestSpan(input: IngestManifestSpanInput): TraceSp
     modelResolved: manifest.modelResolved ?? null,
     provider: manifest.provider ?? null,
     observation: knowledge ? { knowledge } : null,
-    invoker: INGEST_MANIFEST_INVOKER,
-    correlationId: manifest.correlationId ?? null,
     traceparent: manifest.traceparent ?? null,
     capture: input.capture,
   })
-  const {
-    'om.agent.definition_hash': definitionHash,
-    'om.agent.source': agentSource,
-    ...rest
-  } = built
+  const { 'om.agent.source': agentSource, ...rest } = built
   const attributes: SpanAttributes = { ...rest }
-  if (manifest.definitionHash) attributes['om.agent.definition_hash'] = definitionHash
   if (manifest.agentSource) attributes['om.agent.source'] = agentSource
   return {
     externalSpanId: runManifestExternalSpanId(input.runId),

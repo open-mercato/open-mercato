@@ -8,7 +8,9 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 import { E } from '#generated/entities.ids.generated'
 import { EudrProductMapping } from '../../../data/entities'
 import { EUDR_COMMODITIES } from '../../../data/validators'
@@ -25,6 +27,7 @@ type RequestContext = {
   em: EntityManager
   tenantId: string
   organizationId: string
+  accessSubject: AccessSubject | null
 }
 
 type CatalogProductRecord = Record<string, unknown> & {
@@ -57,6 +60,12 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
     em: container.resolve('em') as EntityManager,
     tenantId: auth.tenantId,
     organizationId,
+    accessSubject: resolveRouteAccessSubject({
+      request: req,
+      auth,
+      requiredFeatures: metadata.GET.requireFeatures,
+      effectiveOrganizationId: organizationId,
+    }),
   }
 }
 
@@ -64,35 +73,36 @@ function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
-async function loadCatalogProducts(ctx: RequestContext): Promise<CatalogProductRecord[]> {
-  try {
-    const queryEngine = ctx.container.resolve<QueryEngine>('queryEngine')
-    const products: CatalogProductRecord[] = []
-    for (let page = 1; page <= 5; page += 1) {
-      const result = await queryEngine.query<CatalogProductRecord>(E.catalog.catalog_product, {
-        fields: ['id', 'title', 'name', 'sku', 'hs_code'],
-        filters: [
-          { field: 'hs_code', op: 'exists', value: true },
-          { field: 'hs_code', op: 'ne', value: '' },
-        ],
-        page: { page, pageSize: 100 },
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-      })
-      products.push(...result.items)
-      if (result.items.length < 100) break
-    }
-    return products
-  } catch (error) {
-    logger.debug('Catalog product scan failed; returning no mapping suggestions', { err: error })
-    return []
-  }
+const querySchema = z.object({ after: z.string().uuid().optional() })
+const PAGE_SIZE = 100
+
+async function loadCatalogProducts(ctx: RequestContext, after?: string) {
+  const queryEngine = ctx.container.resolve<QueryEngine>('queryEngine')
+  const result = await queryEngine.query<CatalogProductRecord>(E.catalog.catalog_product, {
+    fields: ['id', 'title', 'name', 'sku', 'hs_code'],
+    filters: [
+      { field: 'hs_code', op: 'exists', value: true },
+      { field: 'hs_code', op: 'ne', value: '' },
+      ...(after ? [{ field: 'id', op: 'gt' as const, value: after }] : []),
+    ],
+    sort: [{ field: 'id', dir: SortDir.Asc }],
+    page: { page: 1, pageSize: PAGE_SIZE },
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+    ...(ctx.accessSubject ? { accessSubject: ctx.accessSubject } : {}),
+  })
+  return result.items
 }
 
 export async function GET(req: Request) {
   try {
     const ctx = await resolveRequestContext(req)
-    const products = await loadCatalogProducts(ctx)
+    const query = querySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
+    if (!query.success) {
+      const { translate } = await resolveTranslations()
+      return Response.json({ error: translate('eudr.errors.invalid_query', 'Invalid query') }, { status: 400 })
+    }
+    const products = await loadCatalogProducts(ctx, query.data.after)
     const candidates = products
       .map((product) => {
         const productId = readString(product.id)
@@ -126,11 +136,9 @@ export async function GET(req: Request) {
       : []
     const mappedProductIds = new Set(activeMappings.map((mapping) => mapping.productId))
 
-    return Response.json({
-      items: candidates
-        .filter((item) => !mappedProductIds.has(item.productId))
-        .slice(0, 200),
-    })
+    // Continue from the last scanned product even when every row was mapped.
+    const nextCursor = products.length === PAGE_SIZE ? readString(products.at(-1)?.id) : null
+    return Response.json({ items: candidates.filter((item) => !mappedProductIds.has(item.productId)), nextCursor })
   } catch (error) {
     if (isCrudHttpError(error)) {
       return Response.json(error.body, { status: error.status })
@@ -158,8 +166,10 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Product mapping suggestions',
+      query: querySchema,
+      description: 'Continue with after=nextCursor until nextCursor is null, including on empty pages.',
       responses: [
-        { status: 200, description: 'Suggested product mappings', schema: z.object({ items: z.array(suggestionSchema) }) },
+        { status: 200, description: 'Suggested product mappings', schema: z.object({ items: z.array(suggestionSchema), nextCursor: z.string().uuid().nullable() }) },
         { status: 400, description: 'Invalid organization context', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },

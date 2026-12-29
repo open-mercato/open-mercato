@@ -269,6 +269,8 @@ const shippedLine: SalesLineRecord = {
 }
 
 type DialogOverrides = {
+  currencyCode?: string
+  initialLine?: SalesLineRecord
   shippedQuantity?: number
   shippedQuantityResolved?: boolean
 }
@@ -606,7 +608,7 @@ describe('LineItemDialog shipped-line lock (issue #5248)', () => {
         ? { items: [{ code: 'ETH', decimalPlaces: 18 }] }
         : catalogResponses(url),
     }))
-    renderDialog({ shippedQuantity: 0 })
+    renderDialog({ shippedQuantity: 0, currencyCode: 'ETH', initialLine: { ...shippedLine, currencyCode: 'ETH' } })
     await waitFor(() => expect(capturedSubmit).toBeTruthy())
 
     await act(async () => {

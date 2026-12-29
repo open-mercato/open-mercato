@@ -26,6 +26,7 @@ test.describe('TC-BR-010: CALL_OPEN_MERCATO action config and execution', () => 
     let roleId: string | null = null
     let apiKeyId: string | null = null
     let ruleId: string | null = null
+    const unexpectedRuleIds: string[] = []
 
     try {
       roleId = await createRoleFixture(request, token, {
@@ -53,9 +54,14 @@ test.describe('TC-BR-010: CALL_OPEN_MERCATO action config and execution', () => 
 
       const optionsResponse = await apiRequest(request, 'GET', '/api/business_rules/openmercato-call-options', { token })
       expect(optionsResponse.status(), 'OpenMercato options should load').toBe(200)
-      const optionsBody = await readJsonSafe<{ endpoints?: Array<{ id?: string }>; apiKeys?: Array<{ id?: string }> }>(optionsResponse)
+      const optionsBody = await readJsonSafe<{ endpoints?: Array<{ id: string; path: string }>; apiKeys?: Array<{ id?: string }> }>(optionsResponse)
       expect(optionsBody?.endpoints?.map((endpoint) => endpoint.id)).toContain('GET /api/business_rules/rules')
       expect(optionsBody?.apiKeys?.map((apiKey) => apiKey.id)).toContain(apiKeyId)
+      const excludedPaths = optionsBody?.endpoints?.filter(({ path }) => {
+        const route = path.replace(/\/+$/, '')
+        return route === '/api/auth' || route.startsWith('/api/auth/') || route === '/api/business_rules/execute'
+      })
+      expect(excludedPaths).toEqual([])
 
       const action = {
         type: 'CALL_OPEN_MERCATO',
@@ -83,6 +89,31 @@ test.describe('TC-BR-010: CALL_OPEN_MERCATO action config and execution', () => 
       const detail = await readJsonSafe<{ successActions?: unknown[] }>(detailResponse)
       expect(detail?.successActions).toEqual([action])
 
+      for (const [index, endpoint] of ['/api/auth/login', '/api/business_rules/execute'].entries()) {
+        const excludedAction = { ...action, config: { ...action.config, endpoint, method: 'POST' } }
+        const createResponse = await apiRequest(request, 'POST', RULES_PATH, {
+          token,
+          data: buildBusinessRulePayload(stamp, {
+            ruleId: `${ruleKey}_DENIED_${index}`,
+            ruleType: 'ACTION',
+            entityType,
+            successActions: [excludedAction],
+          }),
+        })
+        const createBody = await readJsonSafe<{ id?: string; error?: string }>(createResponse)
+        if (createResponse.ok() && createBody?.id) unexpectedRuleIds.push(createBody.id)
+        expect(createResponse.status()).toBe(400)
+        expect(createBody?.error).toContain('selected OpenMercato endpoint is not available')
+
+        const updateResponse = await apiRequest(request, 'PUT', RULES_PATH, {
+          token,
+          data: { id: ruleId, successActions: [excludedAction] },
+        })
+        expect(updateResponse.status()).toBe(400)
+        const updateBody = await readJsonSafe<{ error?: string }>(updateResponse)
+        expect(updateBody?.error).toContain('selected OpenMercato endpoint is not available')
+      }
+
       const executeResponse = await apiRequest(request, 'POST', '/api/business_rules/execute', {
         token,
         data: {
@@ -102,6 +133,9 @@ test.describe('TC-BR-010: CALL_OPEN_MERCATO action config and execution', () => 
       ])
     } finally {
       await deleteBusinessRuleIfExists(request, token, ruleId)
+      for (const unexpectedRuleId of unexpectedRuleIds) {
+        await deleteBusinessRuleIfExists(request, token, unexpectedRuleId)
+      }
       if (apiKeyId) {
         await apiRequest(request, 'DELETE', `${API_KEYS_PATH}?id=${encodeURIComponent(apiKeyId)}`, { token }).catch(() => undefined)
       }

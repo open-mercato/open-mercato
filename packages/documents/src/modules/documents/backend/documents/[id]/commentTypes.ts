@@ -9,7 +9,7 @@ import { readArrayPayload, readBoolean, readRecord, readString } from '../docume
 export type CommentMention = { userId: string }
 export type UserLabel = { label: string; secondary?: string | null }
 export type UserLabels = Record<string, UserLabel>
-export type PendingMention = { userId: string; name: string }
+export type PendingMention = { userId: string; name: string; start?: number; secondary?: string }
 export type AccessCheckUser = { userId: string; label: string | null; secondary: string | null }
 export type NormalizedCommentAnchor = DocumentCommentAnchor | 'changed' | null
 
@@ -23,6 +23,9 @@ function isMentionTokenBoundary(body: string, index: number, tokenLength: number
 
 export function bodyContainsPendingMention(body: string, mention: PendingMention): boolean {
   const token = `@${mention.name}`
+  if (mention.start !== undefined) {
+    return body.startsWith(token, mention.start) && isMentionTokenBoundary(body, mention.start, token.length)
+  }
   let index = body.indexOf(token)
   while (index >= 0) {
     if (isMentionTokenBoundary(body, index, token.length)) return true
@@ -31,12 +34,45 @@ export function bodyContainsPendingMention(body: string, mention: PendingMention
   return false
 }
 
+export function reconcilePendingMentions(
+  body: string,
+  nextBody: string,
+  mentions: PendingMention[],
+  caret: number,
+): PendingMention[] {
+  if (!mentions.length || body === nextBody) return mentions
+  const before = body.trimEnd()
+  const after = nextBody.trimEnd()
+  const delta = after.length - before.length
+  const limit = Math.min(before.length, after.length)
+  let prefix = 0
+  let suffix = 0
+  while (prefix < limit && before[prefix] === after[prefix]) prefix++
+  while (suffix < limit && before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix++
+  if (prefix + suffix > limit) {
+    const editStart = Math.min(caret, after.length) - Math.max(0, delta)
+    if (editStart >= limit - suffix && editStart <= prefix) prefix = editStart
+    else if (suffix > prefix) prefix = limit - suffix
+    suffix = limit - prefix
+  }
+  return mentions.flatMap((mention) => {
+    const start = mention.start ?? body.indexOf(`@${mention.name}`)
+    const end = start + mention.name.length + 1
+    if (start < 0 || (end > prefix && start < before.length - suffix)) return []
+    const shifted = { ...mention, start: end <= prefix ? start : start + delta }
+    return bodyContainsPendingMention(nextBody, shifted) ? [shifted] : []
+  })
+}
+
 export function removePendingMentionOccurrences(
   body: string,
   mention: PendingMention,
   pendingMentions: PendingMention[],
 ): string {
   const token = `@${mention.name}`
+  if (mention.start !== undefined) {
+    return body.slice(0, mention.start) + body.slice(mention.start + token.length)
+  }
   const extendingTokens = pendingMentions
     .map((candidate) => `@${candidate.name}`)
     .filter((candidate) => candidate.length > token.length && candidate.startsWith(token))

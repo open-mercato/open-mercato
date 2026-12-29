@@ -1,3 +1,5 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * User Task Completion API
  *
@@ -5,13 +7,13 @@
  * - POST /api/workflows/tasks/[id]/complete - Complete a user task with form data
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import {
   isTaskCompletionBlockedError,
   resolveTaskCompletionBlockedBody,
@@ -22,6 +24,7 @@ import { gateTaskAction, TASK_NOT_FOUND_BODY } from '../../../../lib/task-visibi
 import { userTaskIdParamSchema } from '../../../../data/validators'
 import {
   workflowsTag,
+  workflowUuidPathSchema,
   completeTaskRequestSchema as openApiCompleteTaskSchema,
   userTaskCompleteResponseSchema,
   workflowErrorSchema,
@@ -67,12 +70,13 @@ const completeTaskSchema = z.object({
  */
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  context: { params: { id: string } } & WorkflowRouteAuth
 ) {
   try {
+    const { params } = context
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -80,7 +84,7 @@ export async function POST(
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -90,7 +94,7 @@ export async function POST(
     }
 
     // Parse request body
-    const body = await request.json()
+    const body = await readJsonSafe(request)
     const parseResult = completeTaskSchema.safeParse(body)
 
     if (!parseResult.success) {
@@ -144,11 +148,11 @@ export async function POST(
     })
 
     // Fetch updated task
-    const updatedTask = await em.findOne(UserTask, {
+    const updatedTask = await findOneWithDecryption(em, UserTask, {
       id: params.id,
       tenantId,
       organizationId,
-    })
+    }, undefined, { tenantId, organizationId })
 
     return NextResponse.json({
       data: updatedTask,
@@ -208,13 +212,12 @@ export async function POST(
       }
     }
 
-    return NextResponse.json(
-      {
-        error: 'Failed to complete user task',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.task_complete_failed',
+      body: (message) => ({ error: 'Failed to complete user task', details: message }),
+    })
   }
 }
 
@@ -223,6 +226,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Complete user task',
   methods: {
     POST: {
+      pathParams: workflowUuidPathSchema,
       summary: 'Complete a task with form data',
       description: 'Validates form data against task schema, refuses any key the schema does not declare (and every engine-reserved key) with 400 and `invalidFields`, updates task with completion data, merges the declared fields into workflow context, and resumes workflow execution.',
       requestBody: {

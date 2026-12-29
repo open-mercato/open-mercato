@@ -61,6 +61,16 @@ function createFakeEm() {
     async begin() {},
     async commit() {},
     async rollback() {},
+    async nativeUpdate(entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) {
+      const rows = storeFor(entity).filter((row) =>
+        Object.entries(where).every(([key, value]) => (row[key] ?? null) === value),
+      )
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
+    async transactional<T>(work: (trx: unknown) => Promise<T>): Promise<T> {
+      return work(em)
+    },
     create(entity: unknown, data: Record<string, unknown>) {
       const row: Record<string, unknown> = { ...data }
       ;(row as { __entity?: unknown }).__entity = entity
@@ -105,8 +115,10 @@ function seedProposalAndRun(storeFor: (entity: unknown) => Array<Record<string, 
     agentId: 'deals.health_check',
     workflowInstanceId: null,
     stepId: null,
+    source: 'runtime',
     disposition: 'pending',
-    dispositionBy: null,
+    dispositionByUserId: null,
+    dispositionRule: null,
     dispositionReason: null,
     payload: ORIGINAL_PAYLOAD,
     updatedAt: new Date('2026-06-24T00:00:00.000Z'),
@@ -264,7 +276,7 @@ describe('dispose command — correction flywheel hook (step 8b)', () => {
         organizationId: ORG,
         userId: null,
         disposition: 'auto_approved',
-        dispositionBy: 'rule:threshold',
+        dispositionRule: 'threshold',
         skipResume: true,
       },
       makeCtx(em),

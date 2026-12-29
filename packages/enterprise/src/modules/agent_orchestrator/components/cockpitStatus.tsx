@@ -17,7 +17,7 @@ export type ProposalDispositionState =
   | 'rejected'
 
 /** Agent run lifecycle states exposed by the area-01 runs API. */
-export type RunStatusState = 'running' | 'ok' | 'error'
+export type RunStatusState = 'running' | 'waiting_external' | 'ok' | 'error' | 'cancelled'
 
 /**
  * Cockpit "verbs" — the operator's four intent buckets. For the MVP every
@@ -36,8 +36,10 @@ export const dispositionStatusMap: Record<ProposalDispositionState, StatusBadgeV
 
 export const runStatusMap: Record<RunStatusState, StatusBadgeVariant> = {
   running: 'info',
+  waiting_external: 'info',
   ok: 'success',
   error: 'error',
+  cancelled: 'neutral',
 }
 
 /**
@@ -78,7 +80,7 @@ export function dispositionLabelKey(value: string | null | undefined): string {
 }
 
 export function runStatusLabelKey(value: string | null | undefined): string {
-  const known: RunStatusState[] = ['running', 'ok', 'error']
+  const known: RunStatusState[] = ['running', 'waiting_external', 'ok', 'error', 'cancelled']
   const match = value && (known as string[]).includes(value) ? value : 'running'
   return `agent_orchestrator.runStatus.${match}`
 }

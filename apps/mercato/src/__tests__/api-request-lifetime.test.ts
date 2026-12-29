@@ -34,6 +34,7 @@ jest.mock('@open-mercato/shared/modules/events', () => ({ getGlobalEventBus: () 
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError, recordHttpDuration: jest.fn() }),
+  recordTelemetryHttpDuration: jest.fn(),
 }))
 jest.mock('@/.mercato/generated/api-route-shards.generated', () => ({ apiRouteFacades: [] }), { virtual: true })
 

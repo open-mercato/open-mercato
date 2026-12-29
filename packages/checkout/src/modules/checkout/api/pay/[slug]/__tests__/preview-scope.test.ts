@@ -22,13 +22,23 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const foreignTenantId = '33333333-3333-4333-8333-333333333333'
 const foreignOrganizationId = '44444444-4444-4444-8444-444444444444'
+const homeOrganizationId = '66666666-6666-4666-8666-666666666666'
 const userHasAllFeatures = jest.fn()
-const em = {}
+const loadAcl = jest.fn()
+const em = {
+  find: jest.fn(async (_entity: unknown, where: { tenant: string; id: { $in: string[] } }) =>
+    where.tenant === tenantId
+      ? where.id.$in.filter((id) => [organizationId, homeOrganizationId].includes(id)).map((id) => ({ id }))
+      : [],
+  ),
+}
 let link: CheckoutLink
 
-function readLink(preview = true) {
+function readLink(preview = true, selectedOrganizationId?: string) {
   return GET(
-    new Request(`https://merchant.example/api/checkout/pay/donate${preview ? '?preview=true' : ''}`),
+    new Request(`https://merchant.example/api/checkout/pay/donate${preview ? '?preview=true' : ''}`, {
+      headers: selectedOrganizationId ? { cookie: `om_selected_org=${selectedOrganizationId}` } : undefined,
+    }),
     { params: { slug: 'donate' } },
   )
 }
@@ -51,9 +61,10 @@ describe('GET /api/checkout/pay/[slug] preview scope', () => {
     })
     jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'viewer', tenantId, orgId: organizationId })
     userHasAllFeatures.mockResolvedValue(true)
+    loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: [organizationId, homeOrganizationId] })
     jest.mocked(createRequestContainer).mockResolvedValue({
       resolve: (name: string) => {
-        const dependencies: Record<string, unknown> = { em, commandBus: {}, rbacService: { userHasAllFeatures } }
+        const dependencies: Record<string, unknown> = { em, commandBus: {}, rbacService: { loadAcl, userHasAllFeatures } }
         return dependencies[name]
       },
     } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
@@ -65,6 +76,13 @@ describe('GET /api/checkout/pay/[slug] preview scope', () => {
     })
     jest.mocked(loadCustomFieldValues).mockResolvedValue({})
     jest.mocked(enforceCheckoutRateLimit).mockResolvedValue(null)
+  })
+
+  it('previews a draft in the selected organization and checks its checkout permission there', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'viewer', tenantId, orgId: homeOrganizationId })
+    expect((await readLink()).status).toBe(404)
+    expect((await readLink(true, organizationId)).status).toBe(200)
+    expect(userHasAllFeatures).toHaveBeenLastCalledWith('viewer', ['checkout.view'], { tenantId, organizationId })
   })
 
   it.each(['draft', 'inactive', 'active'] as const)('previews a same-scope %s link without its password', async (status) => {

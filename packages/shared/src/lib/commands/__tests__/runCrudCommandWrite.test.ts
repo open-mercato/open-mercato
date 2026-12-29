@@ -387,4 +387,113 @@ describe('runCrudCommandWrite', () => {
       expect.objectContaining({ notify: true }),
     )
   })
+
+  describe('atomicCustomFields mode (CRUD-07 / #11762)', () => {
+    it('runs custom-field write with transactionalEm inside the managed transaction before commit', async () => {
+      const callOrder: string[] = []
+      const em = createFakeEm()
+      em.begin.mockImplementation(async () => {
+        callOrder.push('begin')
+      })
+      em.flush.mockImplementation(async () => {
+        callOrder.push('flush')
+      })
+      em.commit.mockImplementation(async () => {
+        callOrder.push('commit')
+      })
+      const de = createFakeDataEngine()
+      de.setCustomFields.mockImplementation(async (opts: Record<string, unknown>) => {
+        callOrder.push('setCustomFields')
+        expect(opts.transactionalEm).toBe(em)
+      })
+      de.markOrmEntityChange.mockImplementation(() => {
+        callOrder.push('markOrmEntityChange')
+      })
+      const ctx = createCtx(em, de)
+
+      await runCrudCommandWrite({
+        ctx,
+        em: em as any,
+        entityId: 'catalog:catalog_service',
+        action: 'created',
+        scope: baseScope,
+        customFields: { workshop_units: 7 },
+        atomicCustomFields: true,
+        notifyCustomFields: true,
+        events,
+        indexer,
+        sideEffect: () => ({ entity, identifiers }),
+        phases: [
+          () => {
+            callOrder.push('phase-1')
+          },
+          () => {
+            callOrder.push('phase-2')
+          },
+        ],
+      })
+
+      expect(callOrder).toEqual([
+        'begin',
+        'phase-1',
+        'flush',
+        'phase-2',
+        'flush',
+        'setCustomFields',
+        'flush',
+        'commit',
+        'markOrmEntityChange',
+      ])
+    })
+
+    it('rolls back base and child writes when custom-field validation rejects in atomic mode', async () => {
+      const em = createFakeEm()
+      const de = createFakeDataEngine()
+      const ctx = createCtx(em, de)
+      const validationErr = Object.assign(new Error('Validation failed'), { status: 400 })
+      de.setCustomFields.mockRejectedValueOnce(validationErr)
+
+      await expect(
+        runCrudCommandWrite({
+          ctx,
+          em: em as any,
+          entityId: 'catalog:catalog_service',
+          action: 'updated',
+          scope: baseScope,
+          customFields: { workshop_units: 4 },
+          atomicCustomFields: true,
+          events,
+          indexer,
+          sideEffect: () => ({ entity, identifiers }),
+          phases: [() => {}, () => {}],
+        }),
+      ).rejects.toBe(validationErr)
+
+      expect(em.begin).toHaveBeenCalledTimes(1)
+      expect(em.commit).not.toHaveBeenCalled()
+      expect(em.rollback).toHaveBeenCalledTimes(1)
+      expect(de.markOrmEntityChange).not.toHaveBeenCalled()
+    })
+
+    it('rejects atomicCustomFields when transaction is explicitly false', async () => {
+      const em = createFakeEm()
+      const de = createFakeDataEngine()
+      const ctx = createCtx(em, de)
+
+      await expect(
+        runCrudCommandWrite({
+          ctx,
+          em: em as any,
+          entityId: 'catalog:catalog_service',
+          action: 'updated',
+          scope: baseScope,
+          customFields: { workshop_units: 4 },
+          atomicCustomFields: true,
+          transaction: false,
+          sideEffect: () => ({ entity, identifiers }),
+          phases: [() => {}],
+        }),
+      ).rejects.toThrow(/atomicCustomFields requires transaction: true/)
+    })
+  })
 })

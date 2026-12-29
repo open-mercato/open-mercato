@@ -98,6 +98,8 @@ Decisions of 2026-10-22 that shape this order:
 
 ### 1. AO migration policy (all five AO specs state the same rule)
 
+> **Superseded (2026-12-11):** The AO squash-only / zero-DDL policy below is retired. `agent_orchestrator` is Pre-GA (gated behind `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`) and now uses standard stacked MikroORM migrations (`yarn db:generate` + updating `.snapshot-open-mercato.json`). Deferred columns and tables in the list below are scheduled for dedicated follow-up PRs; the optional `agent_llm_calls` candidate table is dropped as unnecessary.
+
 AO migrations are squash-only: `packages/enterprise/src/modules/agent_orchestrator/__tests__/helpers/squashMigration.ts` requires exactly one `Migration<ts>_agent_orchestrator.ts`, and a re-squash forces existing databases to drop and re-initialise the module's tables (`migrations/adopt-squash.mjs` targets the previous squash and, since 2026-11-13, refuses to run against the current one). Therefore:
 
 - **No AO DDL** in any of these specs until the next planned re-squash.
@@ -114,9 +116,9 @@ AO migrations are squash-only: `packages/enterprise/src/modules/agent_orchestrat
 | `agent_runs.definition_hash`, `agent_runs.capture_level` | manifest `om.agent.definition_hash`, `om.capture` | observability |
 | `agent_runs.entry_point`, `agent_runs.correlation_id` | manifest `om.entry_point`, `om.correlation_id` | identity, MCP |
 | `agent_runs.raw_output_key` | check-row evidence `rawOutput.key`, manifest `om.integrity.raw_output_key` | integrity |
-| table `agent_trace_exports` (export ledger) | logs + `reportError` | OTel |
+| table `agent_trace_exports` (export ledger) | **delivered 2026-12-15** (stacked migration `Migration20261215120000`) | OTel |
 | table `agent_eval_set_snapshots` | `agent_eval_suite_runs.summary.__evalSet` | eval |
-| table `agent_trace_content_retention_cursors` | module config `trace_content_retention_cursor:<orgId>:<source>` | observability (C-4) |
+| table `agent_trace_content_retention_cursors` | **delivered 2026-12-15** (stacked migration `Migration20261215120000`) | observability (C-4) |
 
 ### 2. One agent-dispatch seam
 
@@ -181,8 +183,8 @@ The divergence is deliberate and stated in both specs: chat turns are short conv
 
 ### Roadmap-level
 - **ROAD-Q1** — Who implements the shared pieces first (§6 contract, manifest builder, dispatcher port)? *Default: whichever spec ships first implements them exactly as the owning spec specifies; owners are chat §6, observability (manifest), MCP §4 (port).*
-- **ROAD-Q2** — Accept manifest-only storage for `entryPoint` / `correlationId` / `raw_output_key` (jsonb `EXISTS` filters, not recorded when `OM_AGENT_TRACE_CAPTURE=off`) until the next re-squash? *Default: yes.*
-- **ROAD-Q3** — Schedule the next AO re-squash (with the consolidated list above) for a specific release? *Default: not scheduled; revisit when the list or the jsonb query cost justifies it.*
+- **ROAD-Q2** — Accept manifest-only storage for `entryPoint` / `correlationId` / `raw_output_key` (jsonb `EXISTS` filters, not recorded when `OM_AGENT_TRACE_CAPTURE=off`) until the next re-squash? *Default: yes.* **Superseded 2026-12-11:** AO now uses standard stacked MikroORM migrations; deferred columns/tables are scheduled for follow-up PRs, and `agent_llm_calls` is dropped as unnecessary.
+- **ROAD-Q3** — Schedule the next AO re-squash (with the consolidated list above) for a specific release? *Default: not scheduled; revisit when the list or the jsonb query cost justifies it.* **Superseded 2026-12-11:** Squash-only / re-squash retired; deferred schema promotions proceed via normal stacked migrations in follow-up PRs.
 
 ### MCP (`2026-10-21-mcp-tool-exposure-parity-and-audit.md`)
 - **MCP-Q1** — When does `OM_MCP_MUTATION_MODE` flip on the production server, and to what? **Resolved 2026-10-22:** no flip. The operator picks `direct` or `approval` (or `deny`) per deployment with the env flag; unset = `direct` with a startup WARN. Pending actions live 24 h. Every approver in the tenant/org gets a backoffice notification.
@@ -336,3 +338,7 @@ The divergence is deliberate and stated in both specs: chat turns are short conv
   - Direct-mode MCP startup warning no longer claims `/tools/execute` runs mutations (`ab43d82e72`). F22: `adopt-squash.mjs` refuses the superseded target (`6aaaf9e32c`).
   - Docs and contract debt: OTel P3 written as its own OSS spec, [`2026-11-13-agent-otel-live-streaming.md`](2026-11-13-agent-otel-live-streaming.md) (`f77d055547`); AO `AGENTS.md` next-re-squash debt list, F16 (registry has 23 scorers), F13 (`next/IMPLEMENTATION-TRACE.md` now says guardrail moderation/PII is not built), `OM_EVAL_GIT_SHA` docs, and changelog lines for the chat citation shim, MCP audit coverage and eval Phase 1 (`3dd9642b36`); `UPGRADE_NOTES.md` section (`0551385f53`).
 - Still deferred: the next AO re-squash (ROAD-Q3; list in Shared decisions §1 and the AO `AGENTS.md`), including OTel P2.4 `agent_trace_exports` and `agent_eval_set_snapshots`; OTel P3 implementation; guardrail moderation/PII screening (Guardrails P2); recording tool call ids on native/OpenCode tool spans; the AI attachment bridge 64 K cap; section-search over-fetch (filtered pages can come back short); integration cases that need a real model or storage integration.
+
+### 2026-12-15
+
+- Delivered from the consolidated list through a normal stacked AO migration (`Migration20261215120000`): the `agent_trace_exports` OTel export ledger (OTel P2.4; export health is now read from it) and the `agent_trace_content_retention_cursors` table (retention cursors moved out of `module_configs`).

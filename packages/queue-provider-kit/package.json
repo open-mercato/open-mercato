@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/queue-provider-kit",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Provider-neutral queue types, tracing and publication helpers for Open Mercato",
   "license": "MIT",
   "type": "module",
@@ -31,15 +31,35 @@
       "types": "./dist/tracing.d.ts",
       "default": "./dist/tracing.js"
     },
+    "./attribution": {
+      "@open-mercato/source": "./src/attribution.ts",
+      "types": "./dist/attribution.d.ts",
+      "default": "./dist/attribution.js"
+    },
+    "./metrics": {
+      "@open-mercato/source": "./src/metrics.ts",
+      "types": "./dist/metrics.d.ts",
+      "default": "./dist/metrics.js"
+    },
     "./introspection": {
       "@open-mercato/source": "./src/introspection.ts",
       "types": "./dist/introspection.d.ts",
       "default": "./dist/introspection.js"
     },
+    "./payload-encryption": {
+      "@open-mercato/source": "./src/payload-encryption.ts",
+      "types": "./dist/payload-encryption.d.ts",
+      "default": "./dist/payload-encryption.js"
+    },
     "./default-provider": {
       "@open-mercato/source": "./src/default-provider.ts",
       "types": "./dist/default-provider.d.ts",
       "default": "./dist/default-provider.js"
+    },
+    "./failed-retention": {
+      "@open-mercato/source": "./src/failed-retention.ts",
+      "types": "./dist/failed-retention.d.ts",
+      "default": "./dist/failed-retention.js"
     }
   },
   "scripts": {

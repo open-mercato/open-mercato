@@ -3,7 +3,8 @@ import path from 'node:path'
 import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import type { DataExitRun } from '../data/entities'
 import { retentionExpiry, type DataExitRuntimeConfig } from './config'
-import { DATA_EXIT_HEARTBEAT_INTERVAL_MS, DATA_EXIT_MAX_ATTEMPTS } from './constants'
+import { DATA_EXIT_HEARTBEAT_INTERVAL_MS, DATA_EXIT_MAX_ATTEMPTS, isErasureRunKind } from './constants'
+import { buildGdprReturnSummary, runProfile, type DataExitGdprReturnSummary } from './gdprReturn'
 import { createLocalWorkspace, reapLocalWorkspaces, reportWorkspaceError } from './localWorkspace'
 import type { DataExitPlan } from './planner'
 import {
@@ -29,7 +30,13 @@ export type RunRuntime = Omit<ExecutorDeps, 'onSeal' | 'onProgress' | 'isCancell
   archivePassword?: string | null
 }
 
-export type FinalStatus = 'completed' | 'incomplete' | 'cancelled' | 'failed'
+export type FinalStatus = 'completed' | 'incomplete' | 'refused' | 'cancelled' | 'failed'
+
+export type ErasureWorkerResult = {
+  status: 'completed' | 'incomplete' | 'refused' | 'cancelled'
+  finishedRun: DataExitRun
+  errorCode: string | null
+}
 
 export type RunWorkerPorts = {
   claim(runId: string): Promise<ClaimResult>
@@ -47,12 +54,14 @@ export type RunWorkerPorts = {
   finalize(
     runId: string,
     input: {
-      status: FinalStatus
+      status: Exclude<FinalStatus, 'refused'>
       items?: readonly ExecutorItemState[]
       parts?: number
+      files?: number
       errorCode?: string | null
       resumable?: boolean
       retentionExpiresAt?: Date | null
+      gdprReturnSummary?: DataExitGdprReturnSummary | null
       leaseId?: string | null
     },
   ): Promise<DataExitRun>
@@ -69,6 +78,14 @@ export type RunWorkerPorts = {
       isCancelled: () => Promise<boolean>
     },
   ): Promise<ExecutorResult>
+  executeErasure?(
+    run: DataExitRun,
+    ctx: {
+      now: () => Date
+      leaseId: string | null
+      onProgress: (progress: ExecutorProgress) => Promise<void>
+    },
+  ): Promise<ErasureWorkerResult>
 }
 
 export type RunWorkerHooks = {
@@ -176,6 +193,27 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
   keepAlive?.unref?.()
 
   try {
+    // Dispatch erasure runs before any ZIP workspace setup
+    if (isErasureRunKind(run.kind)) {
+      if (!ports.executeErasure) {
+        throw new DataExitError('erasure_executor_unavailable', 'Subject erasure executor is not configured')
+      }
+      const resumed = Boolean(run.erasureCheckpoint?.domainEffectsCommitted || (run.attempt ?? 0) > 1)
+      await hooks?.onStarted?.(run, resumed)
+      const erasureResult = await ports.executeErasure(run, {
+        now,
+        leaseId,
+        onProgress: async (progress) => {
+          latest = progress
+          if (now().getTime() - lastBeat < heartbeatIntervalMs) return
+          await beat()
+        },
+      })
+      if (leaseLost) return superseded()
+      await hooks?.onFinished?.(erasureResult.finishedRun, erasureResult.status, erasureResult.errorCode)
+      return { outcome: erasureResult.status }
+    }
+
     await fs.mkdir(config.workspaceDir, { recursive: true })
     await reapLocalWorkspaces(config.workspaceDir).catch(reportWorkspaceError)
     if ((await ports.freeBytes(config.workspaceDir)) < partSizeBytes * 2) throw new DataExitError('workspace_insufficient')
@@ -223,6 +261,7 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
           runId: run.id,
           scope,
           mode: run.mode,
+          profile: plan.profile ?? runProfile(run),
           includeFiles: run.includeFiles,
           partSizeBytes,
           plan,
@@ -249,13 +288,15 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
 
     if (leaseLost) return superseded()
     const finishedAt = now()
-    const status: FinalStatus = result.status
+    const status: Exclude<FinalStatus, 'refused'> = result.status
     const finished = await ports.finalize(run.id, {
       status,
       items: result.items,
       parts: result.parts.length,
+      files: result.totals.files,
       resumable: status === 'cancelled',
       retentionExpiresAt: retentionExpiry(run, config, finishedAt),
+      ...(runProfile(run) === 'gdpr_return' ? { gdprReturnSummary: buildGdprReturnSummary(result.manifest) } : {}),
       leaseId,
     })
     await hooks?.onFinished?.(finished, status, null)

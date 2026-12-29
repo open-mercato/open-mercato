@@ -346,4 +346,96 @@ describe('resumeBranchAfterActivities', () => {
     expect(branch.status).toBe('WAITING_FOR_ACTIVITIES')
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  test('persists step details and errorCode on branch failure during async resume and clears stale details when absent', async () => {
+    const instance = makeInstance()
+    const definition = {
+      id: instance.definitionId,
+      definition: { steps: [{ stepId: 'review', stepType: 'USER_TASK' }], transitions: [] },
+    }
+    const details = { stepId: 'review', i18n: { key: 'workflows.validation.taskDeadline.invalidResolvedAt', params: { authored: '{{context.dueDate}}', resolved: 'soon' } } }
+    const branch = {
+      id: '00000000-0000-4000-8000-000000000033',
+      workflowInstanceId: instance.id,
+      status: 'WAITING_FOR_ACTIVITIES',
+      branchKey: 'branch-a',
+      currentStepId: 'start',
+      joinStepId: 'join',
+      pendingTransition: { fromStepId: 'start', toStepId: 'review', transitionId: 't1', userId: 'u1' },
+      contextNamespace: { _pendingAsyncActivities: [{ activityId: 'prep', jobId: 'job-1' }] },
+      errorDetails: { stale: true },
+      tenantId,
+      organizationId,
+      updatedAt: new Date(),
+    } as any
+    const events = [
+      { eventType: 'ACTIVITY_COMPLETED', eventData: { async: true, activityId: 'prep', jobId: 'job-1', output: { ok: true } } },
+    ]
+    const em: any = {
+      async findOne(entity: any) {
+        if (entity === WorkflowBranchInstance) return branch
+        if (entity === WorkflowInstance) return instance
+        return definition
+      },
+      async find(entity: any, where: any) {
+        if (entity !== WorkflowEvent) return []
+        return typeof where?.eventType === 'string' ? events.filter((event) => event.eventType === where.eventType) : events
+      },
+      async count(entity: any, where: any) {
+        return entity === WorkflowEvent ? events.filter((event) => event.eventType === where.eventType).length : 0
+      },
+      create: jest.fn((_e: unknown, payload: Record<string, unknown>) => payload),
+      persist() { return em },
+      flush: jest.fn().mockResolvedValue(undefined),
+    }
+
+    const { executeStep } = jest.requireMock('../step-handler') as { executeStep: jest.Mock }
+    executeStep.mockReset()
+    executeStep.mockResolvedValueOnce({
+      status: 'FAILED',
+      error: 'Invalid user task "deadlineAt"',
+      details,
+      errorCode: 'invoke_agent_input_unresolved',
+    })
+
+    await resumeBranchAfterActivities(em, { resolve: jest.fn() } as any, instance.id, branch.id)
+
+    expect(branch.status).toBe('FAILED')
+    expect(branch.errorDetails).toEqual({ ...details, code: 'invoke_agent_input_unresolved' })
+
+    // Re-failing with no details clears stale branch.errorDetails to null
+    branch.status = 'WAITING_FOR_ACTIVITIES'
+    branch.pendingTransition = { fromStepId: 'start', toStepId: 'review', transitionId: 't1', userId: 'u1' }
+    branch.contextNamespace = { _pendingAsyncActivities: [{ activityId: 'prep', jobId: 'job-1' }] }
+    executeStep.mockResolvedValueOnce({ status: 'FAILED', error: 'Plain failure' })
+
+    await resumeBranchAfterActivities(em, { resolve: jest.fn() } as any, instance.id, branch.id)
+
+    expect(branch.status).toBe('FAILED')
+    expect(branch.errorDetails).toBeNull()
+  })
+})
+
+describe('advanceBranches', () => {
+  test('a failed branch hands its error details to the instance', async () => {
+    const { em } = makeEmStub()
+    const errorDetails = { i18n: { key: 'workflows.some.key', params: {} } }
+    em.find = async () => [
+      {
+        id: 'branch-1',
+        branchKey: 'a',
+        status: 'FAILED',
+        errorMessage: 'English',
+        errorDetails,
+        forkStepId: 'fork',
+      },
+    ]
+    const instance = { ...makeInstance(), status: 'RUNNING', activeForkStepId: 'fork' }
+
+    const result = await advanceBranches(em, {} as never, instance as never, { definition: { steps: [], transitions: [] } } as never, {
+      workflowContext: {},
+    } as never)
+
+    expect(result).toEqual({ outcome: 'failed', error: 'English', details: errorDetails })
+  })
 })

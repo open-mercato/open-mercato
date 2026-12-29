@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import { z } from 'zod'
 import { parseCrudFormSectionClientMutationFacts } from '@open-mercato/shared/lib/crud/form-sections/client-mutation-facts'
 import { hasCrudFormSectionWritableLeaves } from '@open-mercato/shared/lib/crud/form-sections/composition'
@@ -11,7 +11,10 @@ import type { CrudFormSectionClientMutationFact } from '@open-mercato/shared/mod
 import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
 import type { ResolvedCrudFormSectionPolicy } from '../injection/useResolvedCrudFormSections'
 import { useGuardedMutation } from '../injection/useGuardedMutation'
-import { apiCallOrThrow, type ApiCallOrThrowOptions, type ApiCallResult } from './apiCall'
+import type { ApiCallOrThrowOptions, ApiCallResult } from './apiCall'
+import { createCrudFormBoundMutation, type CrudFormBoundMutation } from './crudFormBoundMutation'
+
+export type { CrudFormBoundMutation } from './crudFormBoundMutation'
 
 type Operation = 'create' | 'update' | 'delete'
 type CallOptions<Result> = Omit<ApiCallOrThrowOptions<Result>, 'inheritScopedHeaders'>
@@ -23,15 +26,6 @@ export type CrudFormMutationBinding = {
   mutationResourceId?: string
   expectedUpdatedAt?: string
 }
-
-export type CrudFormBoundMutation = Readonly<{
-  request<Result = Record<string, unknown>>(
-    endpoint: string, init?: RequestInit, options?: CallOptions<Result>,
-  ): Promise<ApiCallResult<Result>>
-  write<Result = Record<string, unknown>>(
-    endpoint: string, body?: unknown, init?: Omit<RequestInit, 'body'>, options?: CallOptions<Result>,
-  ): Promise<ApiCallResult<Result>>
-}>
 
 export type RunCrudFormSectionMutation = <Result = Record<string, unknown>>(
   binding: CrudFormMutationBinding & { operation: Operation },
@@ -102,7 +96,7 @@ export function createCrudFormSectionMutationClient(
       policyToken, fingerprint, hostResourceKind, hostResourceId, mutationResourceId,
       mutationSurfaceId: surface.id, requestOperation: surface.requestOperation, mutationResourceKind: surface.mutationResourceKind,
     }
-    const request: CrudFormBoundMutation['request'] = async (endpoint, init, options) => {
+    return createCrudFormBoundMutation((endpoint, init) => {
       if (init?.method !== undefined && init.method.toUpperCase() !== guardedFacade.method) return invalid()
       checkEndpoint(endpoint, guardedFacade.routePattern, mutationResourceId)
       const headers = new Headers(defaults)
@@ -115,17 +109,11 @@ export function createCrudFormSectionMutationClient(
         }
       }
       if (version) headers.set(OPTIMISTIC_LOCK_HEADER_NAME, version)
-      return apiCallOrThrow(endpoint, {
+      return {
         ...init, headers: buildCrudFormSectionPolicyHeaders(policyHeaders, headers),
         method: guardedFacade.method, mode: 'same-origin', redirect: 'error',
-      }, { ...options, inheritScopedHeaders: false })
-    }
-    const write: CrudFormBoundMutation['write'] = async (endpoint, body, init, options) => {
-      const headers = new Headers(init?.headers)
-      if (body !== undefined) headers.set('content-type', 'application/json')
-      return request(endpoint, { ...init, headers, body: body === undefined ? undefined : JSON.stringify(body) }, options)
-    }
-    return Object.freeze({ request, write })
+      }
+    })
   }
 
   function parent(operation: Operation, headers?: HeadersInit): CrudFormBoundMutation | undefined {
@@ -169,11 +157,13 @@ export function useCrudFormSectionMutation(
   const canDelete = !policy || (policy.identity.formOperation === 'update' && surfaces.filter(({ kind, requestOperation }) =>
     kind === 'parent-delete' && requestOperation === 'delete').length === 1)
   const hasSectionActions = !readOnly && surfaces.some(({ kind }) => kind === 'section-action')
+  const hasSectionActionsRef = useRef(hasSectionActions)
+  hasSectionActionsRef.current = hasSectionActions
   const sectionMutationClient = useMemo(() => policy
     ? createCrudFormSectionMutationClient(policy, parentUpdatedAt) : null, [policy, parentUpdatedAt])
   const { runMutation: guardSectionMutation } = useGuardedMutation({ contextId: formId, enabled: hasSectionActions })
   const runSectionMutation = useCallback<RunCrudFormSectionMutation>(async (binding, endpoint, init, options) => {
-    if (!sectionMutationClient || !hasSectionActions) return invalid()
+    if (!sectionMutationClient || !hasSectionActions || !hasSectionActionsRef.current) return invalid()
     const requestBinding = { ...binding }
     const request = { ...init, headers: new Headers(init?.headers) }
     const { mutationPayload, ...callOptions } = options ?? {}

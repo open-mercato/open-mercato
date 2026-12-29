@@ -4,6 +4,8 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { isEnterprisePackage } from '../build-package.mjs'
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '../..')
 const packagesDir = path.join(rootDir, 'packages')
@@ -65,9 +67,8 @@ test('publishable packages declare an SPDX license consumers can classify', asyn
 // which `skipLibCheck` skips, instead of re-checking our sources. Inside the monorepo,
 // tsconfig.base.json sets the `@open-mercato/source` custom condition, which must come
 // first so workspace code keeps resolving sources without a build.
-// packages/enterprise is maintained by the core team only (CONTRIBUTING.md § Enterprise
-// Module Contributions); its manifest moves to the same shape separately.
-const declarationShapeExceptions = new Set(['enterprise'])
+// Enterprise packages are changed by the core team only (CONTRIBUTING.md § Enterprise
+// Module Contributions); their manifests move to the same shape separately.
 const isDistDeclaration = (value) => typeof value === 'string' && value.startsWith('./dist/') && value.endsWith('.d.ts')
 
 test('package exports publish declarations from dist and keep sources behind @open-mercato/source', async () => {
@@ -75,7 +76,7 @@ test('package exports publish declarations from dist and keep sources behind @op
   const failures = []
 
   for (const entry of packageDirs) {
-    if (!entry.isDirectory() || declarationShapeExceptions.has(entry.name)) continue
+    if (!entry.isDirectory() || isEnterprisePackage(entry.name)) continue
 
     const packageJson = await readPackageJson(entry.name)
     if (packageJson.types !== undefined && !isDistDeclaration(packageJson.types)) {

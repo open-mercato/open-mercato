@@ -14,8 +14,9 @@ import {
   defaultDateRangePresets,
   type DateRangePresetItem,
 } from './date-picker-helpers'
-import { formatWithPublicDateFormat, resolvePublicDateFormat } from './date-format'
-import { useDateFnsLocale } from './date-locale'
+import { formatLocalDisplayValue, type DisplaySettings } from './date-format'
+import { useDateLocaleSettings } from './date-locale-settings'
+import { resolveDateFnsLocale, useDateFnsLocale } from './date-locale'
 
 export type { DateRangePresetItem } from './date-picker-helpers'
 
@@ -32,6 +33,16 @@ export type DateRangePickerProps = {
   align?: 'start' | 'center' | 'end'
   minDate?: Date
   maxDate?: Date
+  /**
+   * The day the picker treats as "today": highlighted in the calendar (and used
+   * as the initial month when no value is set) and passed to
+   * `preset.range(today)`. Defaults to the browser clock. Pass the
+   * application's own current day (e.g. a tenant timezone's day) when the
+   * viewer's device clock must not decide it. Default presets normalize to the
+   * start/end of that day, whereas custom presets receive the supplied instant
+   * including its time.
+   */
+  today?: Date
   numberOfMonths?: 1 | 2
   /**
    * date-fns locale for month/weekday names, the first day of the week and the
@@ -48,9 +59,8 @@ export type DateRangePickerProps = {
   'aria-describedby'?: string
 }
 
-function defaultFormatRange(range: DateRange, locale?: Locale): string {
-  const fmt = resolvePublicDateFormat(locale)
-  return `${formatWithPublicDateFormat(range.start, fmt, locale) ?? ''} – ${formatWithPublicDateFormat(range.end, fmt, locale) ?? ''}`
+function defaultFormatRange(range: DateRange, locale?: Locale, settings?: DisplaySettings): string {
+  return `${formatLocalDisplayValue(range.start, { locale, settings }) ?? ''} – ${formatLocalDisplayValue(range.end, { locale, settings }) ?? ''}`
 }
 
 function toRDPRange(range: DateRange | null | undefined): RDPRange | undefined {
@@ -82,6 +92,7 @@ export function DateRangePicker({
   align = 'start',
   minDate,
   maxDate,
+  today,
   numberOfMonths = 2,
   locale: localeProp,
   formatRange,
@@ -116,7 +127,13 @@ export function DateRangePicker({
   )
 
   const placeholderText = placeholder ?? t('ui.dateRangePicker.placeholder', 'Pick a date range')
-  const formatter = formatRange ?? defaultFormatRange
+  const dateLocaleSettings = useDateLocaleSettings()
+  const patternLocale = dateLocaleSettings.locale ? resolveDateFnsLocale(dateLocaleSettings.locale) ?? locale : locale
+  const formatter = React.useCallback(
+    (range: DateRange, rangeLocale?: Locale) =>
+      formatRange ? formatRange(range, rangeLocale) : defaultFormatRange(range, patternLocale, dateLocaleSettings),
+    [dateLocaleSettings, formatRange, patternLocale],
+  )
   const formattedValue = React.useMemo(() => {
     if (!value) return null
     return formatter(value, locale)
@@ -143,7 +160,7 @@ export function DateRangePicker({
   const handlePresetClick = React.useCallback(
     (preset: DateRangePresetItem) => {
       if (!isInteractive) return
-      const range = preset.range()
+      const range = preset.range(today)
       setActivePresetId(preset.id)
       if (useDraft) {
         setDraft(range)
@@ -152,7 +169,7 @@ export function DateRangePicker({
         setOpen(false)
       }
     },
-    [isInteractive, useDraft, onChange],
+    [isInteractive, today, useDraft, onChange],
   )
 
   const handleApply = React.useCallback(() => {
@@ -174,7 +191,7 @@ export function DateRangePicker({
     return matchers
   }, [minDate, maxDate])
 
-  const heightClass = size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 px-3 text-sm'
+  const heightClass = size === 'sm' ? 'h-8 px-3 text-xs' : 'h-9 px-3 text-sm'
 
   return (
     <Popover open={open} onOpenChange={isInteractive ? setOpen : undefined}>
@@ -191,8 +208,9 @@ export function DateRangePicker({
           data-slot="date-range-picker-trigger"
           disabled={disabled}
           className={cn(
-            'w-full inline-flex items-center gap-2 rounded-md border border-input bg-background shadow-xs transition-colors text-left',
+            'w-full inline-flex items-center gap-2 rounded-md border border-input bg-control shadow-xs transition-colors text-left',
             'focus-visible:outline-none focus-visible:shadow-focus focus-visible:border-foreground',
+            'hover:border-muted-foreground/50',
             'disabled:bg-bg-disabled disabled:border-border-disabled disabled:shadow-none disabled:hover:bg-bg-disabled disabled:cursor-not-allowed',
             'aria-invalid:border-destructive',
             heightClass,
@@ -220,7 +238,7 @@ export function DateRangePicker({
           {showPresets ? (
             <div
               data-slot="date-range-presets"
-              className="flex w-full shrink-0 flex-col gap-0.5 overflow-y-auto border-b p-2 md:w-48 md:border-b-0 md:border-r"
+              className="flex w-full shrink-0 flex-col gap-1 overflow-y-auto border-b p-2 md:w-48 md:border-b-0 md:border-r"
             >
               {resolvedPresets.map((preset) => {
                 const isActive = activePresetId === preset.id
@@ -248,6 +266,7 @@ export function DateRangePicker({
               selected={rdpSelected}
               onSelect={handleRangeSelect}
               locale={locale}
+              today={today}
               disabled={disabledMatcher}
               numberOfMonths={numberOfMonths}
               autoFocus

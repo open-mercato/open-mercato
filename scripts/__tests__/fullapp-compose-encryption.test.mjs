@@ -14,7 +14,7 @@ const productionFiles = [
   'packages/create-app/template/docker-compose.fullapp.yml',
 ]
 const consumers = ['app', 'mcp', 'documents-collab']
-const cleanEnv = { PATH: process.env.PATH, OPENCODE_PASSWORD: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
+const cleanEnv = { PATH: process.env.PATH, POSTGRES_PASSWORD: randomBytes(32).toString('hex'), MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test', PLATFORM_PORTAL_BASE_URL: 'https://portal.example.test' }
 const dockerAvailable = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8', timeout: 10_000 }).status === 0
 const publishedDevelopmentKey = fs.readFileSync(path.join(root, 'starters/docker/compose.fullapp.dev.yml'), 'utf8')
   .match(/TENANT_DATA_ENCRYPTION_FALLBACK_KEY:\s*\$\{TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-([^}]+)\}/)?.[1]
@@ -24,7 +24,7 @@ const lowVarietySecrets = ['a'.repeat(36), 'ab'.repeat(20), '\u0105'.repeat(17)]
 
 function render(filename, overrides = {}) {
   return spawnSync('docker', ['compose', '--project-directory', root, '--env-file', '/dev/null', '-f',
-    path.join(root, filename), '--profile', 'agents', '--profile', 'documents-collab', 'config', '--format', 'json'], {
+    path.join(root, filename), '--profile', 'documents-collab', 'config', '--format', 'json'], {
     env: { ...cleanEnv, ...overrides }, encoding: 'utf8', timeout: 10_000,
   })
 }
@@ -49,6 +49,7 @@ for (const filename of [...productionFiles, ...developmentFiles]) {
     const settings = {
       OM_KMS_DRIVER: 'open-mercato/vault', OM_KMS_DRIVER_PROBE_TIMEOUT_MS: '1200',
       VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: randomBytes(32).toString('hex'),
+      VAULT_TOKEN_FILE: '/run/secrets/fixture-vault-token',
     }
     const selected = rendered(filename, settings)
     const legacy = rendered(filename)
@@ -107,6 +108,17 @@ for (const filename of productionFiles) {
     }
   })
 
+  test(`${filename}: a Vault token file is a configured source without a static token`, { skip: !dockerAvailable }, () => {
+    const settings = {
+      VAULT_ADDR: 'https://vault.example.test',
+      VAULT_TOKEN_FILE: '/run/secrets/fixture-vault-token',
+      LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex'),
+    }
+    const config = rendered(filename, settings)
+    assert.equal(preflight(config).status, 0)
+    for (const name of consumers) assert.equal(config.services[name].environment.VAULT_TOKEN_FILE, settings.VAULT_TOKEN_FILE)
+  })
+
   for (const variable of ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY']) {
     test(`${filename}: operator ${variable} reaches every consumer unchanged`, { skip: !dockerAvailable }, () => {
       const key = randomBytes(32).toString('hex')
@@ -147,7 +159,7 @@ for (const filename of productionFiles) {
 
   test(`${filename}: configured Vault works without injecting credentials into a derived key`, { skip: !dockerAvailable }, () => {
     const settings = { VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: randomBytes(32).toString('hex'),
-      VAULT_KV_PATH: 'tenant-keys/data', VAULT_REQUEST_TIMEOUT_MS: '2500', VAULT_RECOVERY_COOLDOWN_MS: '5000',
+      VAULT_KV_PATH: 'tenant-keys/data', VAULT_REQUEST_TIMEOUT_MS: '2500', VAULT_RECOVERY_COOLDOWN_MS: '5000', VAULT_DEK_CACHE_TTL_MS: '10000',
       LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex') }
     const config = rendered(filename, settings)
     assert.equal(preflight(config).status, 0)
@@ -205,6 +217,40 @@ for (const filename of productionFiles) {
     }
   })
 
+  test(`${filename}: dedicated lookup pepper opt-in validates explicit separation`, { skip: !dockerAvailable }, () => {
+    const fallback = randomBytes(32).toString('hex')
+    const legacy = randomBytes(32).toString('hex')
+    const pepper = randomBytes(32).toString('hex')
+    const keys = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: fallback, TENANT_DATA_ENCRYPTION_KEY: legacy }
+    const flag = 'OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER'
+
+    assert.equal(preflight(rendered(filename, keys)).status, 0)
+    assert.equal(preflight(rendered(filename, { ...keys, [flag]: 'false', LOOKUP_HASH_PEPPER: fallback })).status, 0)
+    assert.equal(preflight(rendered(filename, { ...keys, [flag]: 'true', LOOKUP_HASH_PEPPER: pepper })).status, 0)
+    assert.equal(preflight(rendered(filename, {
+      OM_KMS_DRIVER: 'example/test', [flag]: 'true', LOOKUP_HASH_PEPPER: pepper,
+    })).status, 0)
+
+    const failures = [
+      [{}, /requires a high-entropy LOOKUP_HASH_PEPPER/],
+      [{ LOOKUP_HASH_PEPPER: " '' " }, /requires a high-entropy LOOKUP_HASH_PEPPER/],
+      [{ LOOKUP_HASH_PEPPER: 'short-synthetic-value' }, /requires a high-entropy LOOKUP_HASH_PEPPER/],
+      [{ LOOKUP_HASH_PEPPER: ` '${fallback}' ` }, /must differ from both/],
+      [{ LOOKUP_HASH_PEPPER: legacy, TENANT_DATA_ENCRYPTION: 'false' }, /must differ from both/],
+      [{ [flag]: 'treu', LOOKUP_HASH_PEPPER: pepper }, /must be true or false/],
+    ]
+    for (const [overrides, message] of failures) {
+      const result = preflight(rendered(filename, { ...keys, [flag]: 'true', ...overrides }))
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /^Tenant encryption configuration:/)
+      assert.match(result.stderr, message)
+      assert.equal(result.stdout, '')
+      for (const value of [fallback, legacy, pepper, 'short-synthetic-value']) {
+        assert.ok(!result.stderr.includes(value))
+      }
+    }
+  })
+
   test(`${filename}: remote Vault requires TLS even when an encryption fallback is supplied`, { skip: !dockerAvailable }, () => {
     const settings = { VAULT_TOKEN: randomBytes(32).toString('hex'), LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex') }
     for (const key of ['', randomBytes(32).toString('hex')]) {
@@ -228,6 +274,7 @@ test('shipped env examples contain no tenant encryption key value', () => {
     const text = fs.readFileSync(path.join(root, filename), 'utf8')
     assert.match(text, /^TENANT_DATA_ENCRYPTION_FALLBACK_KEY=$/m)
     assert.match(text, /^TENANT_DATA_ENCRYPTION_KEY=$/m)
+    assert.match(text, /^# OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=false$/m)
   }
 })
 
@@ -290,4 +337,58 @@ test('every fullapp compose file passes OM_ENCRYPTION_UNAVAILABLE_POLICY to the 
     assert.ok(keyLists > 0, `${file} lists tenant encryption settings`)
     assert.equal(source.match(mapping)?.length, keyLists, `${file} passes the policy wherever it passes the tenant key`)
   }
+})
+
+for (const filename of productionFiles) {
+  test(`${filename}: requires production database and search credentials and opts out of demo mode`, { skip: !dockerAvailable }, () => {
+    for (const variable of ['POSTGRES_PASSWORD', 'MEILISEARCH_MASTER_KEY']) {
+      const result = render(filename, { [variable]: '' })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, new RegExp(variable))
+    }
+    const { services } = rendered(filename)
+    assert.equal(services.app.environment.DEMO_MODE, 'false')
+    assert.equal(services.meilisearch.environment.MEILI_ENV, 'production')
+    assert.equal(services.app.environment.MEILISEARCH_API_KEY, cleanEnv.MEILISEARCH_MASTER_KEY)
+  })
+}
+
+for (const filename of developmentFiles) {
+  test(`${filename}: renders with the required portal URL (no .env / JWT_SECRET required) and wires app <-> mcp`, { skip: !dockerAvailable }, () => {
+    const result = spawnSync('docker', ['compose', '--project-directory', root, '--env-file', '/dev/null', '-f',
+      path.join(root, filename), 'config', '--format', 'json'], {
+      env: { PATH: process.env.PATH, PLATFORM_PORTAL_BASE_URL: 'http://localhost:3000' }, encoding: 'utf8', timeout: 10_000,
+    })
+    assert.equal(result.status, 0, `${filename} must render with its required portal URL: ${result.stderr}`)
+    const { services } = JSON.parse(result.stdout)
+    assert.equal(services.mcp.environment.JWT_SECRET, services.app.environment.JWT_SECRET)
+    assert.equal(services.mcp.image, services.app.image)
+    assert.equal(services.mcp.build, undefined, `${filename}: mcp should reuse app image without duplicating build`)
+    assert.equal(services.app.environment.MCP_URL, 'http://mcp:3001')
+    assert.equal(services.app.environment.MCP_SERVER_API_KEY_FILE, '/run/mcp-shared/mcp-api-key')
+    assert.equal(services.app.environment.OM_DEV_WITH_MCP, '0')
+    assert.ok(
+      (services.app.volumes ?? []).some((v) => v.source === 'mcp_shared' && v.target === '/run/mcp-shared' && v.read_only === true),
+      `${filename}: app must mount mcp_shared read-only`,
+    )
+  })
+}
+
+for (const filename of productionFiles) {
+  test(`${filename}: mcp shares app image and app wires MCP_URL, key file, and read-only mcp_shared volume`, { skip: !dockerAvailable }, () => {
+    const { services } = rendered(filename)
+    assert.equal(services.mcp.image, services.app.image)
+    assert.equal(services.mcp.build, undefined, `${filename}: mcp should reuse app image without duplicating build`)
+    assert.equal(services.app.environment.MCP_URL, 'http://mcp:3001')
+    assert.equal(services.app.environment.MCP_SERVER_API_KEY_FILE, '/run/mcp-shared/mcp-api-key')
+    assert.ok(
+      (services.app.volumes ?? []).some((v) => v.source === 'mcp_shared' && v.target === '/run/mcp-shared' && v.read_only === true),
+      `${filename}: app must mount mcp_shared read-only`,
+    )
+  })
+}
+
+test('standalone template mcp-entrypoint.sh works when app lives at /app without /app/apps/mercato', () => {
+  const script = fs.readFileSync(path.join(root, 'packages/create-app/template/docker/scripts/mcp-entrypoint.sh'), 'utf8')
+  assert.match(script, /if \[ -d \/app\/apps\/mercato \]; then\n\s+cd \/app\/apps\/mercato \|\| \{ sleep 60; continue; \}\n\s+else\n\s+cd \/app \|\| \{ sleep 60; continue; \}\n\s+fi/)
 })

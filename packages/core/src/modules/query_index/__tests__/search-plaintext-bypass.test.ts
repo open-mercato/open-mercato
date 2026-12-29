@@ -4,6 +4,7 @@ import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/s
 import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
   clearSearchFieldPolicyCache,
+  isPlaintextBypassField,
   resolveEntitySearchFieldPolicy,
 } from '@open-mercato/shared/lib/search/fieldPolicy'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
@@ -13,6 +14,7 @@ import { HybridQueryEngine, clearBaseColumnsCache, clearBaseTableExistsCache } f
 import salesSearchConfig from '../../sales/search'
 import phoneCallsSearchConfig from '../../phone_calls/search'
 import customersSearchConfig from '../../customers/search'
+import staffSearchConfig from '../../staff/search'
 
 const database = new Kysely<Record<string, Record<string, unknown>>>({
   dialect: {
@@ -90,7 +92,12 @@ describe('Phase 1 plaintext enum/literal bypass and long-text tokenization (#118
     clearEncryptedLikeFieldsCache()
     clearBaseColumnsCache()
     clearBaseTableExistsCache()
-    registerSearchModuleConfigs([salesSearchConfig, phoneCallsSearchConfig, customersSearchConfig])
+    registerSearchModuleConfigs([
+      salesSearchConfig,
+      phoneCallsSearchConfig,
+      customersSearchConfig,
+      staffSearchConfig,
+    ])
   })
 
   afterAll(() => {
@@ -152,6 +159,39 @@ describe('Phase 1 plaintext enum/literal bypass and long-text tokenization (#118
     expect(compiled.sql).not.toContain('search_tokens')
     expect(compiled.sql).toContain('"b"."external_call_id" ilike')
     expect(compiled.parameters).toContain('%call-ref-99%')
+  })
+
+  test('bypasses search_tokens declaratively for staff:staff_time_entry notes literalSearchFields with flag off (#7018)', () => {
+    const entity = 'staff:staff_time_entry'
+    const rt = makeRuntime(entity, new Set())
+    expect(isPlaintextBypassField(rt.fieldPolicy, 'notes')).toBe(true)
+
+    for (const pattern of ['%QA meeting%', '%Bug UX triage meeting%', '%riage%', '%tria%']) {
+      const compiled = hybrid.applyColumnFilter(
+        makeBase('staff_time_entries'),
+        'b.notes',
+        { field: 'notes', op: 'ilike', value: pattern },
+        { ...rt, entity, field: 'notes', recordIdColumn: 'b.id' },
+      ).compile()
+
+      expect(compiled.sql).not.toContain('search_tokens')
+      expect(compiled.sql).toContain('"b"."notes" ilike')
+      expect(compiled.parameters).toContain(pattern)
+    }
+
+    // Fail closed back to search_tokens when notes is encrypted or encryption map is unavailable.
+    for (const known of [new Set(['notes']), null, undefined]) {
+      const encryptedRt = makeRuntime(entity, known)
+      const compiled = hybrid.applyColumnFilter(
+        makeBase('staff_time_entries'),
+        'b.notes',
+        { field: 'notes', op: 'ilike', value: '%riage%' },
+        { ...encryptedRt, entity, field: 'notes', recordIdColumn: 'b.id' },
+      ).compile()
+
+      expect(compiled.sql).toContain('search_tokens')
+      expect(compiled.sql).not.toContain('"b"."notes" ilike')
+    }
   })
 
   test('disables plaintext bypass and keeps search_tokens when encryption_maps marks the field encrypted (or lookup is unknown)', () => {

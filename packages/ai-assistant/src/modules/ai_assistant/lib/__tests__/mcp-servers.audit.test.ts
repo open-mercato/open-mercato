@@ -82,6 +82,7 @@ function registerTool(overrides: Partial<AiToolDefinition> & { name: string }): 
 function makeContainer(): McpServerOptions['container'] {
   return {
     resolve: (name: string) => {
+      if (name === 'em') return { find: jest.fn(async () => []) }
       if (name === 'accessLogService') {
         return {
           log: jest.fn(async (input: McpAuditAccessLogInput) => {
@@ -185,7 +186,7 @@ describe('MCP tool-call audit in the stdio and dev servers', () => {
     expect(JSON.stringify(accessLogEntries[0])).not.toContain(SECRET_ARG_VALUE)
     expect(mockExecuteTool.mock.calls[0][3]).toEqual({
       channel: 'mcp',
-      mutationMode: 'direct',
+      mutationMode: 'approval',
       requester: { userId: 'user-1', apiKeyId: null },
       correlationId,
     })
@@ -211,7 +212,7 @@ describe('MCP tool-call audit in the stdio and dev servers', () => {
     expect(result.isError).toBe(true)
     expect(mockExecuteTool.mock.calls[0][3]).toEqual({
       channel: 'mcp',
-      mutationMode: 'direct',
+      mutationMode: 'approval',
       requester: { userId: 'owner-1', apiKeyId: 'key-1' },
       correlationId: result._meta?.correlationId,
     })

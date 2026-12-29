@@ -99,7 +99,7 @@ describe('messages conversation read/archive toggle commands', () => {
     expect(emitMessagesEventMock).toHaveBeenCalledWith(
       'messages.message.unarchived',
       expect.objectContaining({ messageId: anchorMessageId, recipientUserId: userId }),
-      { persistent: true },
+      { persistent: true, tenantId, organizationId },
     )
   })
 
@@ -142,7 +142,7 @@ describe('messages conversation read/archive toggle commands', () => {
     expect(emitMessagesEventMock).toHaveBeenCalledWith(
       'messages.message.read',
       expect.objectContaining({ messageId: anchorMessageId, recipientUserId: userId }),
-      { persistent: true },
+      { persistent: true, tenantId, organizationId },
     )
   })
 

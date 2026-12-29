@@ -84,6 +84,39 @@ describe('CustomDataSection relation display', () => {
     expect(screen.getByRole('button', { name: 'Data urodzenia' })).toHaveTextContent('2000-06-15')
   })
 
+  it('caches a keyed custom field loader apart from the default loader for the same entities', async () => {
+    const entityId = 'customers:customer_company_profile'
+    const labels = { loading: 'Loading', emptyValue: 'Empty', noFields: 'No fields', saveShortcut: 'Save', edit: 'Edit' }
+    const allFields = jest.fn(async () => ({
+      fields: [{ id: 'cf_region', type: 'text', label: 'Region' }, { id: 'cf_legacy', type: 'text', label: 'Legacy' }] as CrudField[],
+      definitions: [{ entityId, key: 'region', kind: 'text' }, { entityId, key: 'legacy', kind: 'text' }] as CustomFieldDefDto[],
+    }))
+    const filteredFields = jest.fn(async () => ({
+      fields: [{ id: 'cf_region', type: 'text', label: 'Filtered region' }] as CrudField[],
+      definitions: [{ entityId, key: 'region', kind: 'text' }] as CustomFieldDefDto[],
+    }))
+
+    renderWithProviders(
+      <>
+        <CustomDataSection entityIds={[entityId]} values={{}} onSubmit={jest.fn()} title="All" loadFields={allFields} labels={labels} />
+        <CustomDataSection
+          entityIds={[entityId]}
+          values={{}}
+          onSubmit={jest.fn()}
+          title="Filtered"
+          loadFields={filteredFields}
+          loadFieldsKey="without-legacy"
+          labels={labels}
+        />
+      </>,
+    )
+
+    expect(await screen.findByText('Filtered region')).toBeInTheDocument()
+    expect(await screen.findByText('Legacy')).toBeInTheDocument()
+    expect(allFields).toHaveBeenCalledTimes(1)
+    expect(filteredFields).toHaveBeenCalledTimes(1)
+  })
+
   it('resolves relation UUIDs into linked labels in read-only mode', async () => {
     ;(window as WindowWithOriginalFetch).__omOriginalFetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input)

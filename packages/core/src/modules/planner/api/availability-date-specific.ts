@@ -10,7 +10,13 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { plannerAvailabilityDateSpecificReplaceSchema } from '../data/validators'
+import {
+  PLANNER_DATE_SPECIFIC_MAX_DATES,
+  PLANNER_DATE_SPECIFIC_MAX_RULES,
+  PLANNER_DATE_SPECIFIC_MAX_WINDOWS,
+  isDateSpecificReplacementLimitError,
+  plannerAvailabilityDateSpecificReplaceSchema,
+} from '../data/validators'
 import { zonedDateKey } from '../lib/availabilityTimezone'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -96,9 +102,13 @@ export async function POST(req: Request) {
     const normalized = normalizeDateSpecificPayload(payload)
     let input = parseScopedCommandInput(plannerAvailabilityDateSpecificReplaceSchema, normalized, ctx, translate)
     const assertDateSpecificAccess = async (candidate: typeof input) => {
-      const { subjectType, subjectId, kind, isAvailable } = candidate
+      const { subjectType, subjectId, kind, isAvailable, organizationId } = candidate
       const requiresUnavailability = kind === 'unavailability' || isAvailable === false
-      const access = await assertAvailabilityWriteAccess(ctx, { subjectType, subjectId, requiresUnavailability }, translate)
+      const access = await assertAvailabilityWriteAccess(
+        ctx,
+        { subjectType, subjectId, requiresUnavailability, organizationId },
+        translate,
+      )
       if (!access.canManageAll && !access.canManageUnavailability) {
         await assertNoProtectedDates(ctx, candidate, translate)
       }
@@ -155,6 +165,22 @@ export async function POST(req: Request) {
       return NextResponse.json(err.body, { status: err.status })
     }
     const { translate } = await resolveTranslations()
+    if (err instanceof z.ZodError && isDateSpecificReplacementLimitError(err)) {
+      return NextResponse.json(
+        {
+          error: translate(
+            'planner.availability.errors.dateSpecificReplacementLimit',
+            'Replace availability in smaller batches of up to {{dates}} dates, {{windows}} windows per day, and {{rules}} rules.',
+            {
+              dates: PLANNER_DATE_SPECIFIC_MAX_DATES,
+              windows: PLANNER_DATE_SPECIFIC_MAX_WINDOWS,
+              rules: PLANNER_DATE_SPECIFIC_MAX_RULES,
+            },
+          ),
+        },
+        { status: 400 },
+      )
+    }
     logger.error('Date-specific availability replace failed', { err })
     return NextResponse.json(
       { error: translate('planner.availability.errors.updateDateSpecific', 'Failed to save date-specific availability.') },

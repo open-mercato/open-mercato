@@ -3,6 +3,7 @@ export type Translate = (key: string, fallback: string, params?: Record<string, 
 export type BaseValues = {
   title: string
   status: string
+  dealType?: string
   pipelineId: string
   pipelineStageId: string
   valueAmount: string
@@ -19,6 +20,7 @@ export type BaseValues = {
 export const EMPTY_VALUES: BaseValues = {
   title: '',
   status: '',
+  dealType: '',
   pipelineId: '',
   pipelineStageId: '',
   valueAmount: '',

@@ -11,7 +11,6 @@ export const searchResultPresenterSchema = z.object({
   title: z.string(),
   subtitle: z.string().optional(),
   icon: z.string().optional(),
-  badge: z.string().optional(),
 })
 
 export const searchResultLinkSchema = z.object({
@@ -103,11 +102,52 @@ export const reindexLockSchema = z.object({
   totalCount: z.number().nullable().optional(),
 })
 
+export const vectorStoreCapabilitiesSchema = z.object({
+  indexDocFilter: z.boolean(),
+  accessTerms: z.boolean(),
+  list: z.boolean(),
+  count: z.boolean(),
+  purge: z.boolean(),
+  removeOrphans: z.boolean(),
+  tableDimension: z.boolean(),
+  deleteForPrivacy: z.boolean(),
+})
+
+export const vectorStoreConfigFieldSchema = z.object({
+  name: z.string(),
+  set: z.boolean(),
+  hint: z.string(),
+  required: z.boolean().optional(),
+})
+
+export const vectorStoreActiveDescriptorSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  status: z.enum(['checking', 'ready', 'unavailable']),
+  reasonCode: z.string().nullable(),
+  capabilities: vectorStoreCapabilitiesSchema,
+})
+
+export const vectorStoreRegisteredDescriptorSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  driverId: z.enum(['pgvector', 'qdrant', 'chromadb']),
+  packageName: z.string(),
+  configured: z.boolean(),
+  qualified: z.boolean(),
+  status: z.enum(['checking', 'ready', 'unavailable']),
+  reasonCode: z.string().nullable(),
+  capabilities: vectorStoreCapabilitiesSchema,
+  envVars: z.array(vectorStoreConfigFieldSchema),
+})
+
 export const searchSettingsSchema = z.object({
   strategies: z.array(strategyStatusSchema),
   fulltextConfigured: z.boolean(),
   fulltextStats: fulltextStatsSchema.nullable(),
   vectorConfigured: z.boolean(),
+  vectorAvailable: z.boolean().optional(),
+  vectorStoreStatus: vectorStoreActiveDescriptorSchema.nullable().optional(),
   tokensEnabled: z.boolean(),
   defaultStrategies: z.array(z.string()),
   reindexLock: reindexLockSchema.nullable().describe('Deprecated: Use fulltextReindexLock or vectorReindexLock'),
@@ -182,6 +222,7 @@ export const reindexConflictResponseSchema = z.object({
 })
 
 const fulltextReindexConflictResponseSchema = reindexConflictResponseSchema.extend({
+  reason: z.literal('unsupported_operation').optional(),
   lock: reindexLockSchema.optional().describe('Present when the caller can see the running job scope'),
 })
 
@@ -238,7 +279,30 @@ export const fulltextOptionalEnvVarStatusSchema = z.object({
 })
 
 export const fulltextSettingsResponseSchema = z.object({
-  driver: z.enum(['meilisearch']).nullable(),
+  driver: z.string().nullable(),
+  activeDriver: z.object({
+    id: z.string(),
+    label: z.string(),
+    status: z.enum(['ready', 'unavailable', 'checking']),
+    reasonCode: z.enum(['unavailable', 'timeout', 'auth_failed']).nullable(),
+    capabilities: z.object({
+      supportsPurge: z.boolean(),
+      supportsClearIndex: z.boolean(),
+      supportsRecreateIndex: z.boolean(),
+      supportsListDocumentIds: z.boolean(),
+      supportsListDocumentIdsPage: z.boolean(),
+      supportsGetDocuments: z.boolean(),
+      supportsIndexStats: z.boolean(),
+      supportsEntityCounts: z.boolean(),
+      tenancyModes: z.array(z.string()),
+    }),
+  }).nullable(),
+  selection: z.object({ source: z.enum(['legacy', 'explicit', 'none']) }),
+  drivers: z.array(z.object({
+    id: z.string(),
+    label: z.string(),
+    settings: z.array(z.object({ name: z.string(), set: z.boolean() })),
+  })),
   configured: z.boolean(),
   envVars: z.object({
     MEILISEARCH_HOST: fulltextEnvVarStatusSchema,
@@ -274,6 +338,8 @@ export const vectorStoreSettingsResponseSchema = z.object({
   currentDriver: z.enum(['pgvector', 'qdrant', 'chromadb']),
   configured: z.boolean(),
   drivers: z.array(vectorDriverStatusSchema),
+  activeStore: vectorStoreActiveDescriptorSchema.optional(),
+  registeredStores: z.array(vectorStoreRegisteredDescriptorSchema).optional(),
 })
 
 // ============================================================================
@@ -443,18 +509,18 @@ export const globalSearchSettingsOpenApi: OpenApiRouteDoc = {
 export const reindexOpenApi: OpenApiRouteDoc = {
   tag: 'Search',
   summary: 'Trigger fulltext reindex',
-  description: 'Starts a fulltext (Meilisearch) reindex operation. Can clear, recreate, or fully reindex.',
+  description: 'Starts a full-text reindex operation. Can clear, recreate, or fully reindex.',
   methods: {
     POST: {
       summary: 'Trigger fulltext reindex',
-      description: 'Starts a fulltext (Meilisearch) reindex operation. Can clear, recreate, or fully reindex.',
+      description: 'Starts a full-text reindex operation. Can clear, recreate, or fully reindex.',
       tags: ['Search'],
       requestBody: { schema: reindexRequestSchema },
       responses: [
         { status: 200, description: 'Reindex result', schema: reindexResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 403, description: 'Insufficient organization scope', schema: errorResponseSchema },
-        { status: 409, description: 'Reindex already in progress', schema: fulltextReindexConflictResponseSchema },
+        { status: 409, description: 'Reindex already in progress or unsupported by the full-text provider', schema: fulltextReindexConflictResponseSchema },
         { status: 500, description: 'Reindex failed', schema: errorResponseSchema },
         { status: 503, description: 'Search service unavailable', schema: errorResponseSchema },
       ],
@@ -494,6 +560,7 @@ export const indexOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Index entries', schema: indexListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 409, description: 'Active vector store does not support listing index entries', schema: errorResponseSchema },
         { status: 500, description: 'Failed to fetch index', schema: errorResponseSchema },
         { status: 503, description: 'Search service or vector strategy unavailable', schema: errorResponseSchema },
       ],
@@ -507,6 +574,7 @@ export const indexOpenApi: OpenApiRouteDoc = {
         { status: 200, description: 'Purge result', schema: indexPurgeResponseSchema },
         { status: 400, description: 'Missing confirmAll parameter', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 409, description: 'Active vector store does not support purging index entries', schema: errorResponseSchema },
         { status: 500, description: 'Purge failed', schema: errorResponseSchema },
         { status: 503, description: 'Search indexer unavailable', schema: errorResponseSchema },
       ],
@@ -514,14 +582,17 @@ export const indexOpenApi: OpenApiRouteDoc = {
   },
 }
 
+const fulltextSettingsDescription =
+  'Returns full-text provider configuration status, capabilities, and diagnostics. SEARCH_EXCLUDE_ENCRYPTED_FIELDS defaults to the tenant data encryption setting. Its value reflects any explicit override. Setting it to false permits decrypted fields in the index.'
+
 export const fulltextSettingsOpenApi: OpenApiRouteDoc = {
   tag: 'Search',
   summary: 'Get fulltext search configuration',
-  description: 'Returns Meilisearch configuration status and index statistics.',
+  description: fulltextSettingsDescription,
   methods: {
     GET: {
       summary: 'Get fulltext search configuration',
-      description: 'Returns Meilisearch configuration status and index statistics.',
+      description: fulltextSettingsDescription,
       tags: ['Search'],
       responses: [
         { status: 200, description: 'Fulltext settings', schema: fulltextSettingsResponseSchema },
@@ -571,7 +642,15 @@ export const embeddingsOpenApi: OpenApiRouteDoc = {
         { status: 200, description: 'Updated settings', schema: embeddingsSettingsResponseSchema },
         { status: 400, description: 'Invalid request', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 409, description: 'Auto-indexing disabled via environment', schema: errorResponseSchema },
+        {
+          status: 409,
+          description: 'Stale configuration version, incompatible provider dimension, unavailable provider, or auto-indexing disabled via environment',
+          schema: errorResponseSchema.extend({
+            code: z.string().optional(),
+            currentUpdatedAt: z.string().optional(),
+            expectedUpdatedAt: z.string().optional(),
+          }),
+        },
         { status: 500, description: 'Update failed', schema: errorResponseSchema },
         { status: 503, description: 'Configuration service unavailable', schema: errorResponseSchema },
       ],
@@ -591,6 +670,11 @@ export const embeddingsReindexOpenApi: OpenApiRouteDoc = {
       requestBody: { schema: vectorReindexRequestSchema },
       responses: [
         { status: 200, description: 'Reindex result', schema: vectorReindexResponseSchema },
+        {
+          status: 400,
+          description: 'The saved tenant Ollama destination is disallowed',
+          schema: errorResponseSchema.extend({ reason: z.string() }),
+        },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 409, description: 'Reindex already in progress', schema: reindexConflictResponseSchema },
         { status: 500, description: 'Reindex failed', schema: errorResponseSchema },

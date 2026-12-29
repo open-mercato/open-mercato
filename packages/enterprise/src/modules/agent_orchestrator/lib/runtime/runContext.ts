@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import type { AgentRunSource } from '../../data/entities'
 import type { IntegrityToolCall } from '../guardrails/integrity/types'
 import type { AgentInvoker } from './persistence'
 
@@ -13,19 +14,16 @@ import type { AgentInvoker } from './persistence'
  * runs in the SAME async context, so `getCurrentRunId()` returns the parent run's
  * id; the handler passes it as `ctx.parentRunId` to the nested `agentRuntime.run`,
  * which stamps it onto the nested AgentRun.
- *
- * OpenCode-NATIVE `task` delegation runs sub-agents inside OpenCode (not via our
- * runner / not in this async context), so it does NOT populate `parent_run_id` —
- * that path's nested-run recording is a documented follow-up.
  */
 export type RunToolCallSink = (toolCall: IntegrityToolCall) => void
 
 type RunContext = {
   runId: string
   agentId?: string
-  source?: 'runtime' | 'eval'
+  source?: AgentRunSource
   invoker?: AgentInvoker
   toolCallSink?: RunToolCallSink
+  abortSignal?: AbortSignal
 }
 
 const runIdStorage = new AsyncLocalStorage<RunContext>()
@@ -46,19 +44,26 @@ const runIdStorage = new AsyncLocalStorage<RunContext>()
  *
  * `agentId` lets the agent's own read-only tools (`load_skill`,
  * `run_skill_script`, web search) resolve the ACTIVE agent server-side on the
- * native path, where there is no OpenCode session token to correlate on. It is
- * set by the runner, never by the model.
+ * native path. It is set by the runner, never by the model.
  */
 export function withRunContext<T>(
   runId: string,
   fn: () => Promise<T>,
-  source?: 'runtime' | 'eval',
+  source?: AgentRunSource,
   invoker?: AgentInvoker,
   toolCallSink?: RunToolCallSink,
   agentId?: string,
+  abortSignal?: AbortSignal,
 ): Promise<T> {
   return runIdStorage.run(
-    { runId, source, invoker, ...(toolCallSink ? { toolCallSink } : {}), ...(agentId ? { agentId } : {}) },
+    {
+      runId,
+      source,
+      invoker,
+      ...(toolCallSink ? { toolCallSink } : {}),
+      ...(agentId ? { agentId } : {}),
+      ...(abortSignal ? { abortSignal } : {}),
+    },
     fn,
   )
 }
@@ -73,8 +78,8 @@ export function getCurrentRunId(): string | undefined {
   return runIdStorage.getStore()?.runId
 }
 
-/** The current run's origin, so nested delegations can inherit the eval tag. */
-export function getCurrentRunSource(): 'runtime' | 'eval' | undefined {
+/** The current run's origin, so nested delegations can inherit the eval/draft tag. */
+export function getCurrentRunSource(): AgentRunSource | undefined {
   return runIdStorage.getStore()?.source
 }
 
@@ -86,4 +91,9 @@ export function getCurrentRunInvoker(): AgentInvoker | undefined {
 /** The current run's tool-call sink, so a nested run can forward its tool calls. */
 export function getCurrentRunToolCallSink(): RunToolCallSink | undefined {
   return runIdStorage.getStore()?.toolCallSink
+}
+
+/** The current run's abort signal, so nested delegations inherit parent cancellation. */
+export function getCurrentRunAbortSignal(): AbortSignal | undefined {
+  return runIdStorage.getStore()?.abortSignal
 }

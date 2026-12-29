@@ -290,16 +290,9 @@ export function LookupSelectField<Snapshot extends Record<string, unknown>>({
 
   return (
     <div id={id} className="space-y-2">
-      {selectedValue ? (
-        <p className="text-sm text-foreground">
-          <span className="font-medium">{selectedOption?.label ?? ''}</span>
-          {selectedOption?.subtitle ? (
-            <span className="text-muted-foreground"> — {selectedOption.subtitle}</span>
-          ) : null}
-        </p>
-      ) : null}
       <LookupSelect
         value={selectedValue}
+        selectedHintLabel={(currentId) => selectedOption?.value === currentId ? selectedOption.label : ''}
         disabled={disabled}
         searchPlaceholder={placeholder}
         fetchItems={fetchItems}
@@ -377,6 +370,7 @@ export function CompanySelectField({
   value,
   onChange,
   onSnapshot,
+  disabled,
   placeholder,
   loadError,
 }: Omit<LookupSelectFieldProps<CompanySnapshot>, 'loadOptions' | 'loadSelectedOption' | 'emptyLabel'>) {
@@ -414,6 +408,7 @@ export function CompanySelectField({
   return (
     <LookupSelectField
       id={id}
+      disabled={disabled}
       value={value}
       onChange={onChange}
       onSnapshot={onSnapshot}
@@ -439,6 +434,7 @@ export function MappingSelectField({
   id,
   value,
   onChange,
+  disabled,
   placeholder,
   loadError,
 }: Omit<LookupSelectFieldProps<Record<string, unknown>>, 'loadOptions' | 'loadSelectedOption' | 'onSnapshot'>) {
@@ -509,6 +505,7 @@ export function MappingSelectField({
   return (
     <LookupSelectField
       id={id}
+      disabled={disabled}
       value={value}
       onChange={onChange}
       placeholder={placeholder}
@@ -523,12 +520,18 @@ export function StatementSelectField({
   id,
   value,
   onChange,
+  disabled,
+  draftCommodity,
   placeholder,
   loadError,
-}: Omit<LookupSelectFieldProps<Record<string, unknown>>, 'loadOptions' | 'loadSelectedOption' | 'onSnapshot'>) {
+}: Omit<LookupSelectFieldProps<Record<string, unknown>>, 'loadOptions' | 'loadSelectedOption' | 'onSnapshot'> & { draftCommodity?: string }) {
   const translate = useT()
   const loadStatementOptions = React.useCallback(async (search: string) => {
     const params = new URLSearchParams({ page: '1', pageSize: String(PICKER_PAGE_SIZE) })
+    if (draftCommodity !== undefined) {
+      params.set('status', 'draft')
+      if (draftCommodity) params.set('commodity', draftCommodity)
+    }
     if (search) params.set('search', search)
     const payload = await readApiResultOrThrow<PickerPayload>(
       `/api/eudr/statements?${params.toString()}`,
@@ -539,7 +542,7 @@ export function StatementSelectField({
     return items
       .map((item) => normalizeStatementOption(item, translate))
       .filter((option): option is PickerOption<Record<string, unknown>> => option !== null)
-  }, [loadError, translate])
+  }, [draftCommodity, loadError, translate])
 
   const loadSelectedStatement = React.useCallback(async (statementId: string) => {
     const payload = await readApiResultOrThrow<PickerPayload>(
@@ -555,7 +558,9 @@ export function StatementSelectField({
 
   return (
     <LookupSelectField
+      key={draftCommodity}
       id={id}
+      disabled={disabled}
       value={value}
       onChange={onChange}
       placeholder={placeholder}
@@ -602,8 +607,6 @@ export function parseGeolocationInput(raw: string, translate: Translator): Recor
 
 export { translateEudrCrudError, translateEudrErrorMessage } from './crudErrorI18n'
 
-let referencedStatementRowKeySeq = 0
-
 function normalizeReferencedStatements(value: unknown): ReferencedStatementValue[] {
   if (!Array.isArray(value)) return []
   return value
@@ -649,12 +652,13 @@ export function ReferencedStatementsField({
   // [{referenceNumber, verificationNumber?}] contract), so keys are tracked
   // alongside it. Indexes as keys make React reuse the wrong input when a middle
   // row is removed, which steals focus from the row that shifts up.
+  const rowKeySequence = React.useRef(0)
   const rowKeysRef = React.useRef<string[]>([])
   if (rowKeysRef.current.length < rows.length) {
     const nextKeys = [...rowKeysRef.current]
     while (nextKeys.length < rows.length) {
-      referencedStatementRowKeySeq += 1
-      nextKeys.push(`referenced-statement-${referencedStatementRowKeySeq}`)
+      rowKeySequence.current += 1
+      nextKeys.push(`referenced-statement-${rowKeySequence.current}`)
     }
     rowKeysRef.current = nextKeys
   } else if (rowKeysRef.current.length > rows.length) {

@@ -206,6 +206,8 @@ Server-only additive registration keeps business call sites on the existing shar
 
 ## Changelog
 
+- 2026-12-11 · Vault supports an optional `VAULT_TOKEN_FILE` for both selection paths. A configured file is authoritative and is reread for authenticated requests. Stub tests verify preflight, reads, CAS creation and recovery after an unusable file.
+
 - 2026-11-25 · Proposed the independent OSS extension for #9344.
 - 2026-11-26 · Aligned setup with `src/providers/` and specified the packaged Vault default and standalone compatibility tests.
 - 2026-12-02 · Made the Vault extraction part of the initial OSS delivery and specified the optional OpenBao driver, Testcontainers QA and Compose examples.

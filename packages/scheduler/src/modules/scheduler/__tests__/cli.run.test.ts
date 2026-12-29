@@ -1,3 +1,4 @@
+import { resetSchedulerTriggerProviderRuntimeForTests } from '../../../trigger-provider/runtime'
 export {}
 
 const enqueue = jest.fn()
@@ -10,14 +11,16 @@ jest.mock('@open-mercato/shared/lib/redis/connection', () => ({
   getRedisUrlOrThrow: jest.fn(() => 'redis://localhost:6379'),
 }))
 
+const mockDispose = jest.fn()
 const findOne = jest.fn()
+const count = jest.fn()
 const resolve = jest.fn((name: string) => {
-  if (name === 'em') return { findOne }
+  if (name === 'em') return { findOne, count }
   throw new Error(`Could not resolve '${name}'`)
 })
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => ({ resolve })),
+  createRequestContainer: jest.fn(async () => ({ resolve, dispose: mockDispose })),
 }))
 
 jest.mock('../data/entities.js', () => ({ ScheduledJob: class ScheduledJob {} }))
@@ -65,7 +68,8 @@ describe('mercato scheduler run', () => {
     stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await resetSchedulerTriggerProviderRuntimeForTests()
     stdout.mockRestore()
     stderr.mockRestore()
     process.exitCode = previousExitCode
@@ -79,6 +83,7 @@ describe('mercato scheduler run', () => {
 
     await loadRunCommand().run([SCHEDULE_ID])
 
+    expect(mockDispose).toHaveBeenCalledTimes(1)
     expect(resolve).not.toHaveBeenCalledWith('queueService')
     expect(createQueue).toHaveBeenCalledWith('scheduler-execution', 'async', {
       connection: { url: 'redis://localhost:6379' },
@@ -92,6 +97,13 @@ describe('mercato scheduler run', () => {
       triggeredByUserId: null,
     })
     expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires an authenticated trigger for commands before enqueuing', async () => {
+    findOne.mockResolvedValue({ ...makeSchedule(), targetType: 'command', targetCommand: 'scheduler.test.echo' })
+    await expect(loadRunCommand().run([SCHEDULE_ID])).rejects.toThrow('require an authenticated user')
+    expect(mockDispose).toHaveBeenCalledTimes(1)
+    expect(createQueue).not.toHaveBeenCalled()
   })
 
   it('refuses without touching a queue when the strategy is not async', async () => {
@@ -156,7 +168,8 @@ describe('mercato scheduler start', () => {
     stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await resetSchedulerTriggerProviderRuntimeForTests()
     stdout.mockRestore()
     if (previousStrategy === undefined) delete process.env.QUEUE_STRATEGY
     else process.env.QUEUE_STRATEGY = previousStrategy
@@ -172,5 +185,90 @@ describe('mercato scheduler start', () => {
     expect(syncAll).toHaveBeenCalledTimes(1)
     expect(output).toContain('  yarn mercato queue worker --all\n')
     expect(output).not.toContain('worker:start')
+  })
+})
+
+function loadStatusCommand() {
+  let commands: Array<{ command: string; run(rest: string[]): Promise<void> }> = []
+  jest.isolateModules(() => {
+    commands = require('../cli').default
+  })
+  const status = commands.find((cmd) => cmd.command === 'status')
+  if (!status) throw new Error('status command not registered')
+  return status
+}
+
+describe('mercato scheduler status (baseline characterization)', () => {
+  const previousStrategy = process.env.QUEUE_STRATEGY
+  const previousPollMs = process.env.SCHEDULER_POLL_INTERVAL_MS
+  let stdout: jest.SpyInstance
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    count.mockResolvedValueOnce(5).mockResolvedValueOnce(3).mockResolvedValueOnce(1)
+    stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true)
+  })
+
+  afterEach(async () => {
+    await resetSchedulerTriggerProviderRuntimeForTests()
+    stdout.mockRestore()
+    if (previousStrategy === undefined) delete process.env.QUEUE_STRATEGY
+    else process.env.QUEUE_STRATEGY = previousStrategy
+    if (previousPollMs === undefined) delete process.env.SCHEDULER_POLL_INTERVAL_MS
+    else process.env.SCHEDULER_POLL_INTERVAL_MS = previousPollMs
+  })
+
+  it('prints BullMQ strategy and schedule counts when QUEUE_STRATEGY=async', async () => {
+    process.env.QUEUE_STRATEGY = 'async'
+
+    await loadStatusCommand().run([])
+
+    const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(output).toContain('Strategy: BullMQ (async)')
+    expect(output).toContain('Total: 5')
+    expect(output).toContain('Enabled: 3')
+    expect(output).toContain('Due Now: 1')
+  })
+
+  it('prints Local strategy, poll interval, and schedule counts when unset', async () => {
+    delete process.env.QUEUE_STRATEGY
+    process.env.SCHEDULER_POLL_INTERVAL_MS = '15000'
+
+    await loadStatusCommand().run([])
+
+    const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(output).toContain('Strategy: Local (polling)')
+    expect(output).toContain('Poll Interval: 15s')
+    expect(output).toContain('Total: 5')
+    expect(output).toContain('Enabled: 3')
+    expect(output).toContain('Due Now: 1')
+    expect(output).toContain('Trigger Provider:')
+    expect(output).toContain('Provider: open-mercato/local')
+    expect(output).toContain('Mode: default')
+    expect(output).toContain('State: healthy')
+  })
+
+  it('prints trigger provider reason and attention_required count when reported by provider health', async () => {
+    process.env.QUEUE_STRATEGY = 'async'
+    const previousOverride = process.env.OM_SCHEDULER_TEST_TRIGGER_STATUS
+    process.env.OM_SCHEDULER_TEST_TRIGGER_STATUS = JSON.stringify({
+      state: 'degraded',
+      observedAt: '2026-12-11T12:00:00.000Z',
+      reasonCode: 'attention_required',
+      attentionRequiredCount: 3,
+    })
+
+    try {
+      await loadStatusCommand().run([])
+    } finally {
+      if (previousOverride === undefined) delete process.env.OM_SCHEDULER_TEST_TRIGGER_STATUS
+      else process.env.OM_SCHEDULER_TEST_TRIGGER_STATUS = previousOverride
+    }
+
+    const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(output).toContain('Trigger Provider:')
+    expect(output).toContain('State: degraded')
+    expect(output).toContain('Reason: attention_required')
+    expect(output).toContain('Attention Required: 3')
   })
 })

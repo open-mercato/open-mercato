@@ -172,6 +172,18 @@ describeWithPostgres('staff fallback-project undo against concurrent task writer
 
   function staffCtx(seed: Seed, gate: Gate | null = null) {
     const root = rootEm()
+    const rbacService = {
+      userHasAllFeatures: async (
+        userId: string,
+        required: string[],
+        scope: { tenantId: string | null; organizationId: string | null },
+      ) =>
+        userId === seed.userId
+        && scope.tenantId === seed.tenantId
+        && scope.organizationId === seed.organizationId
+        && required.includes('staff.timesheets.projects.manage'),
+      getGrantedFeatures: async () => ['staff.timesheets.projects.manage'],
+    }
     return {
       auth: { sub: seed.userId, tenantId: seed.tenantId, orgId: seed.organizationId, roles: [], isSuperAdmin: false },
       selectedOrganizationId: seed.organizationId,
@@ -187,6 +199,7 @@ describeWithPostgres('staff fallback-project undo against concurrent task writer
             })
           }
           if (name === 'dataEngine') return dataEngine
+          if (name === 'rbacService') return rbacService
           throw new Error(`[internal] unexpected resolve ${name}`)
         },
       } as unknown as AwilixContainer,

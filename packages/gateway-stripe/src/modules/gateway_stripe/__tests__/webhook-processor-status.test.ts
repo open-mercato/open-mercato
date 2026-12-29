@@ -64,7 +64,12 @@ describe('gateway_stripe webhook worker status resolution', () => {
     expect(paymentGatewayService.syncTransactionStatus).toHaveBeenCalledTimes(1)
     expect(paymentGatewayService.syncTransactionStatus).toHaveBeenCalledWith(
       'txn_1',
-      { unifiedStatus: 'partially_refunded', providerStatus: 'charge.refunded', providerData: charge },
+      {
+        unifiedStatus: 'partially_refunded',
+        providerStatus: 'charge.refunded',
+        providerData: charge,
+        webhookEvent: { eventType: 'charge.refunded', idempotencyKey: 'evt_1', processed: true },
+      },
       scope,
     )
   })
@@ -87,6 +92,49 @@ describe('gateway_stripe webhook worker status resolution', () => {
     expect(paymentGatewayService.syncTransactionStatus).toHaveBeenCalledWith(
       'txn_1',
       expect.objectContaining({ unifiedStatus: 'captured' }),
+      scope,
+    )
+  })
+
+  it('strips buyer PII and client_secret from raw Stripe payloads before calling syncTransactionStatus (#13911)', async () => {
+    const rawCharge = {
+      id: 'ch_pii',
+      object: 'charge',
+      payment_intent: 'pi_123',
+      amount: 1000,
+      amount_captured: 1000,
+      amount_refunded: 400,
+      captured: true,
+      refunded: false,
+      status: 'succeeded',
+      client_secret: 'pi_123_secret_leaked',
+      billing_details: { name: 'Alice Buyer', email: 'alice@example.com', phone: '+15550100' },
+      receipt_email: 'alice@example.com',
+      shipping: { name: 'Alice Buyer', address: { line1: '123 Main St' } },
+      customer_details: { email: 'alice@example.com' },
+      metadata: { buyer: 'alice@example.com' },
+    }
+
+    await handle(makeJob('charge.refunded', rawCharge), ctx)
+
+    expect(paymentGatewayService.syncTransactionStatus).toHaveBeenCalledWith(
+      'txn_1',
+      {
+        unifiedStatus: 'partially_refunded',
+        providerStatus: 'charge.refunded',
+        providerData: {
+          id: 'ch_pii',
+          object: 'charge',
+          payment_intent: 'pi_123',
+          amount: 1000,
+          amount_captured: 1000,
+          amount_refunded: 400,
+          captured: true,
+          refunded: false,
+          status: 'succeeded',
+        },
+        webhookEvent: { eventType: 'charge.refunded', idempotencyKey: 'evt_1', processed: true },
+      },
       scope,
     )
   })

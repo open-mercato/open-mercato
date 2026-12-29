@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { InitSetupContext } from '@open-mercato/shared/modules/setup'
 import { CHECKOUT_EXPIRY_QUEUE } from '../workers/transaction-expiry.worker'
+import { CHECKOUT_EXPIRE_SESSIONS_QUEUE } from '../workers/expire-checkout-sessions.worker'
 
 const ensureCheckoutFieldsetsAndDefinitions = jest.fn(async (..._args: unknown[]) => undefined)
 
@@ -16,6 +17,9 @@ type ScheduleRegistration = {
   tenantId: string
   scopeType: string
   targetQueue: string
+  scheduleValue?: string
+  targetPayload?: Record<string, unknown>
+  sourceModule?: string
 }
 
 function createSetupContext(options: {
@@ -111,5 +115,42 @@ describe('checkout setup schedules', () => {
     })
 
     await expect(seedDefaults(context)).rejects.toThrow('[internal] scheduler unavailable')
+  })
+
+  it.each([
+    ['seedDefaults', seedDefaults],
+    ['onOrganizationCreated', onOrganizationCreated],
+  ])('registers both schedules on %s: transaction expiry and the 5-minute session expiry', async (_hook, runHook) => {
+    const { context, register } = createSetupContext({ organizationId: 'organization-3' })
+
+    await runHook(context)
+
+    expect(register.mock.calls.map(([registration]) => registration.targetQueue)).toEqual([
+      CHECKOUT_EXPIRY_QUEUE,
+      CHECKOUT_EXPIRE_SESSIONS_QUEUE,
+    ])
+    expect(register.mock.calls[1][0]).toEqual(expect.objectContaining({
+      scopeType: 'organization',
+      tenantId: 'tenant-1',
+      organizationId: 'organization-3',
+      scheduleValue: '5m',
+      targetPayload: { tenantId: 'tenant-1', organizationId: 'organization-3' },
+      sourceModule: 'checkout',
+    }))
+  })
+
+  it('gives the session expiry schedule its own stable id per organization', async () => {
+    const first = createSetupContext({ organizationId: 'organization-1' })
+    const repeated = createSetupContext({ organizationId: 'organization-1' })
+    const other = createSetupContext({ organizationId: 'organization-2' })
+
+    await seedDefaults(first.context)
+    await seedDefaults(repeated.context)
+    await seedDefaults(other.context)
+
+    const [transactionId, sessionId] = first.register.mock.calls.map(([registration]) => registration.id)
+    expect(sessionId).not.toBe(transactionId)
+    expect(repeated.register.mock.calls[1][0].id).toBe(sessionId)
+    expect(other.register.mock.calls[1][0].id).not.toBe(sessionId)
   })
 })

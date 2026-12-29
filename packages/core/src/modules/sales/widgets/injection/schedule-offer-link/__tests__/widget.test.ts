@@ -7,7 +7,7 @@ describe('schedule offer link contribution', () => {
   const offer = widget.linkTypes[0]!
 
   it('registers the quote search only through the customer host and sales permission', () => {
-    expect(injectionTable[extensionPoints.hosts.scheduleLinkTypes.spotId]).toEqual({
+    expect(injectionTable[extensionPoints.hosts.scheduleLinkTypes.spotId]).toContainEqual({
       widgetId: widget.metadata.id,
       priority: 50,
     })

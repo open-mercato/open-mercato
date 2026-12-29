@@ -18,6 +18,10 @@ import type { ProgressService, ProgressServiceContext } from '../../progress/lib
 // through the worker's own import graph, so the dispatch always resolves.
 import '../commands/deals'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { buildAccessSubject, systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import { createRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
 
@@ -49,6 +53,7 @@ export type CustomersDealsBulkUpdateStageJobPayload = {
   ids: string[]
   pipelineStageId: string
   scope: CustomersDealsBulkScope
+  accessSubject?: AccessSubject
 }
 
 export type CustomersDealsBulkUpdateOwnerJobPayload = {
@@ -56,6 +61,7 @@ export type CustomersDealsBulkUpdateOwnerJobPayload = {
   ids: string[]
   ownerUserId: string | null
   scope: CustomersDealsBulkScope
+  accessSubject?: AccessSubject
 }
 
 export type CustomersDealsBulkFailedItem = {
@@ -105,6 +111,23 @@ async function verifyPipelineStageExists(
 
 const BULK_CACHE_ALIASES = ['customers.deals']
 
+export const BULK_DEALS_ACCESS_DENIED_MESSAGE = 'access_denied'
+
+export function resolveBulkDealsAccessSubject(
+  scope: CustomersDealsBulkScope,
+  carried?: AccessSubject | null,
+): AccessSubject {
+  if (carried) return carried
+  const principal = scope.userId
+    ? buildAccessSubject({
+      auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: scope.organizationId },
+      requiredFeatures: ['customers.deals.manage'],
+      effectiveOrganizationId: scope.organizationId,
+    })
+    : null
+  return principal ?? systemAccessSubject(scope.tenantId, 'customers-deals-bulk-update')
+}
+
 function buildCommandContext(
   scope: CustomersDealsBulkScope,
   container: AwilixContainer,
@@ -128,6 +151,7 @@ async function runBulkDealUpdate(params: {
   progressJobId: string
   ids: string[]
   scope: CustomersDealsBulkScope
+  accessSubject?: AccessSubject | null
   cacheSource: string
   buildBody: (id: string) => Record<string, unknown>
   logTag: string
@@ -152,8 +176,19 @@ async function runBulkDealUpdate(params: {
   const updatedIds = new Set<string>()
   const failedItems: CustomersDealsBulkFailedItem[] = []
   let affectedCount = 0
+  const recordAccess = createRecordReadGuard(container, () => resolveBulkDealsAccessSubject(scope, params.accessSubject))
+  const readableIds = new Set(await recordAccess.filterIds(E.customers.customer_deal, ids))
 
   for (const [index, id] of ids.entries()) {
+    if (!readableIds.has(id)) {
+      failedItems.push({ id, message: BULK_DEALS_ACCESS_DENIED_MESSAGE })
+      await progressService.updateProgress(
+        progressJobId,
+        { totalCount: ids.length, processedCount: index + 1 },
+        progressContext,
+      )
+      continue
+    }
     try {
       // `customers.deals.update` parses its input with `parseWithCustomFields(dealUpdateSchema, rawInput)`
       // and reads `parsed.id` at the top level (see commands/deals.ts). Wrapping the body in
@@ -210,6 +245,7 @@ export async function bulkUpdateDealStageWithProgress(params: {
   ids: string[]
   pipelineStageId: string
   scope: CustomersDealsBulkScope
+  accessSubject?: AccessSubject | null
 }): Promise<CustomersDealsBulkSummary> {
   // Pre-flight check: verify the target stage exists in the caller's tenant scope before
   // doing N per-deal command calls. An invalid stage would otherwise produce N identical
@@ -221,6 +257,7 @@ export async function bulkUpdateDealStageWithProgress(params: {
     progressJobId: params.progressJobId,
     ids: params.ids,
     scope: params.scope,
+    accessSubject: params.accessSubject,
     cacheSource: 'bulk-update-stage:customers.deals',
     logTag: 'customers.deals.bulk-update-stage',
     buildBody: (id) => ({ id, pipelineStageId: params.pipelineStageId }),
@@ -233,12 +270,14 @@ export async function bulkUpdateDealOwnerWithProgress(params: {
   ids: string[]
   ownerUserId: string | null
   scope: CustomersDealsBulkScope
+  accessSubject?: AccessSubject | null
 }): Promise<CustomersDealsBulkSummary> {
   return runBulkDealUpdate({
     container: params.container,
     progressJobId: params.progressJobId,
     ids: params.ids,
     scope: params.scope,
+    accessSubject: params.accessSubject,
     cacheSource: 'bulk-update-owner:customers.deals',
     logTag: 'customers.deals.bulk-update-owner',
     buildBody: (id) => ({ id, ownerUserId: params.ownerUserId }),

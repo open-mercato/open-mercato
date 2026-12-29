@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { FeatureToggle } from '@open-mercato/core/modules/feature_toggles/data/entities'
 import type { FeatureTogglesService } from '@open-mercato/core/modules/feature_toggles/lib/feature-flag-check'
 
@@ -38,6 +39,9 @@ export function findWmsIntegrationToggleDefinition(identifier: string) {
 }
 
 export async function seedWmsIntegrationToggles(em: EntityManager): Promise<void> {
+  if ((hasEnabledModulesRegistry() && !isModuleEnabled('feature_toggles')) ||
+      !em.getMetadata().find(FeatureToggle)) return
+
   for (const toggle of WMS_INTEGRATION_TOGGLES) {
     const existing = await findOneWithDecryption(em, FeatureToggle, {
       identifier: toggle.identifier,
@@ -79,4 +83,21 @@ export async function resolveWmsIntegrationToggleEnabled(
 
   const retried = await featureTogglesService.getBoolConfig(identifier, tenantId)
   return retried.ok ? retried.value : fallback
+}
+
+export async function readWmsIntegrationToggle(
+  resolver: { resolve?: (name: string) => unknown } | undefined,
+  identifier: WmsIntegrationToggleIdentifier,
+  tenantId: string,
+): Promise<boolean> {
+  const fallback = findWmsIntegrationToggleDefinition(identifier)?.defaultValue ?? true
+  if (!resolver?.resolve || (hasEnabledModulesRegistry() && !isModuleEnabled('feature_toggles'))) return fallback
+  try {
+    const featureTogglesService = resolver.resolve('featureTogglesService') as FeatureTogglesService | undefined
+    const em = resolver.resolve('em') as EntityManager | undefined
+    if (!featureTogglesService || !em) return fallback
+    return await resolveWmsIntegrationToggleEnabled(featureTogglesService, em, identifier, tenantId)
+  } catch {
+    return fallback
+  }
 }

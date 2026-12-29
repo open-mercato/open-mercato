@@ -1,3 +1,5 @@
+import { resolveAgentRunCaller } from '../../../../agent-run-caller'
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -12,7 +14,6 @@ import {
   agentRunJsonError,
   canReadConversationRuns,
   listAgentRunPage,
-  resolveAgentRunCaller,
 } from '../../../../../lib/agent-run-access'
 
 const logger = createLogger('ai_assistant')
@@ -26,10 +27,10 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'List the agent runs recorded for one chat conversation.',
       description:
         'Returns the run list shape ordered by `startedAt` ascending. The caller needs ' +
-        '`ai_assistant.runs.view` and read access to the conversation (owner, active ' +
-        'participant, or organization-visible conversation in the caller\'s tenant and ' +
-        'organization); `ai_assistant.runs.view_all` grants access to every conversation in ' +
-        'scope. Rows carry metadata only. `page` / `pageSize` (default 25, max 100) paginate.',
+        '`ai_assistant.runs.view` and read access to the conversation (owner or active ' +
+        'participant in the caller\'s tenant and organization); `ai_assistant.runs.view_all` ' +
+        'grants access to every conversation in scope. Rows carry metadata only. `page` / ' +
+        '`pageSize` (default 25, max 100) paginate.',
       responses: [
         {
           status: 200,
@@ -99,6 +100,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     )
     return NextResponse.json(result)
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.ai_conversations_runs_get_failed')
     logger.error('AI conversation agent runs GET — Failure', { err: error })
     return agentRunJsonError(500, 'Failed to list conversation agent runs.', 'internal_error')
   }

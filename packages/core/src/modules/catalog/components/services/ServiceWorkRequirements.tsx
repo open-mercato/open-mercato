@@ -5,6 +5,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
+import { Label } from '@open-mercato/ui/primitives/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -243,7 +244,10 @@ export function ServiceWorkRequirements({ value, onChange, showHeader = true }: 
             <h3 className="text-sm font-medium">{t('catalog.services.work.title', 'Work requirements')}</h3>
           ) : null}
           <p className="text-xs text-muted-foreground">
-            {t('catalog.services.work.description', 'Store decoupled staff and resource references with label snapshots.')}
+            {t(
+              'catalog.services.work.description',
+              'Add the teams, roles, people, or resources needed to deliver this service. Set a share of the work or a fixed number of hours for each.',
+            )}
           </p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={addRow}>
@@ -264,7 +268,7 @@ export function ServiceWorkRequirements({ value, onChange, showHeader = true }: 
           return (
             <div key={`${row.id ?? 'new'}-${index}`} className="rounded-md border p-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="min-w-0 space-y-1 text-xs font-medium text-muted-foreground">
+                <Label className="min-w-0 flex-col items-stretch gap-field-label leading-5">
                   <span>{t('catalog.services.work.field.targetType', 'Target')}</span>
                   <Select
                     value={row.targetType}
@@ -284,19 +288,19 @@ export function ServiceWorkRequirements({ value, onChange, showHeader = true }: 
                       ))}
                     </SelectContent>
                   </Select>
-                </label>
+                </Label>
 
-                <label className="min-w-0 space-y-1 text-xs font-medium text-muted-foreground">
+                <Label className="min-w-0 flex-col items-stretch gap-field-label leading-5">
                   <span>{t('catalog.services.work.field.label', 'Label')}</span>
                   <Input
                     className="h-9 w-full min-w-0"
                     value={row.labelSnapshot}
                     onChange={(event) => updateRow(index, { labelSnapshot: event.target.value })}
                   />
-                </label>
+                </Label>
 
                 {row.targetType === 'generic' ? null : (
-                  <label className="min-w-0 space-y-1 text-xs font-medium text-muted-foreground">
+                  <Label className="min-w-0 flex-col items-stretch gap-field-label leading-5">
                     <span>{t('catalog.services.work.field.reference', 'Reference')}</span>
                     <Select
                       value={row.targetId ?? NO_REFERENCE_VALUE}
@@ -312,10 +316,10 @@ export function ServiceWorkRequirements({ value, onChange, showHeader = true }: 
                         ))}
                       </SelectContent>
                     </Select>
-                  </label>
+                  </Label>
                 )}
 
-                <label className="min-w-0 space-y-1 text-xs font-medium text-muted-foreground">
+                <Label className="min-w-0 flex-col items-stretch gap-field-label leading-5">
                   <span>{t('catalog.services.work.field.allocationMode', 'Mode')}</span>
                   <Select
                     value={row.allocationMode}
@@ -335,9 +339,9 @@ export function ServiceWorkRequirements({ value, onChange, showHeader = true }: 
                       ))}
                     </SelectContent>
                   </Select>
-                </label>
+                </Label>
 
-                <label className="min-w-0 space-y-1 text-xs font-medium text-muted-foreground">
+                <Label className="min-w-0 flex-col items-stretch gap-field-label leading-5">
                   <span>{t('catalog.services.work.field.value', 'Value')}</span>
                   <Input
                     className="h-9 w-full min-w-0"
@@ -346,7 +350,7 @@ export function ServiceWorkRequirements({ value, onChange, showHeader = true }: 
                     value={allocationInputValue(row.allocationValue)}
                     onChange={(event) => updateRow(index, { allocationValue: event.target.value })}
                   />
-                </label>
+                </Label>
 
                 <div className={`flex min-w-0 items-end justify-end ${row.targetType === 'generic' ? 'sm:col-span-2' : ''}`}>
                   <IconButton variant="ghost" size="default" onClick={() => removeRow(index)} aria-label={t('catalog.services.work.actions.remove', 'Remove')}>

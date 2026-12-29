@@ -88,7 +88,7 @@ type CustomEntityStorageDatabase = {
   }
 }
 
-type QueuedCrudSideEffect = {
+export type QueuedCrudSideEffect = {
   action: CrudEventAction
   entity: unknown
   identifiers: CrudEntityIdentifiers
@@ -96,6 +96,7 @@ type QueuedCrudSideEffect = {
   actorUserId?: string | null
   events?: CrudEventsConfig<unknown>
   indexer?: CrudIndexerConfig<unknown>
+  suppress?: BulkImportSuppression
 }
 
 /**
@@ -217,6 +218,21 @@ export interface DataEngine {
   flushOrmEntityChanges(suppress?: BulkImportSuppression): Promise<void>
 
   /**
+   * Drain and return pending ORM entity change marks without dispatching them.
+   * Used by command-write recovery so marks are never left stranded in a request
+   * engine after a post-commit failure and can be replayed once on reconciliation.
+   */
+  snapshotPendingOrmEntityChanges?(): readonly QueuedCrudSideEffect[]
+  transferPendingOrmEntityChanges?(entries: readonly QueuedCrudSideEffect[]): void
+  drainPendingOrmEntityChanges?(): QueuedCrudSideEffect[]
+
+  /**
+   * Replay previously drained ORM entity change marks once through the standard
+   * event + indexer pipeline (honoring bulk-import suppression).
+   */
+  replayOrmEntityChanges?(entries: readonly QueuedCrudSideEffect[], suppress?: BulkImportSuppression): Promise<void>
+
+  /**
    * Declare the indexer a CRUD route configured, for marks made during one command-bus
    * write that do not carry an indexer of their own. Pass `null` to clear it. Optional so
    * third-party `DataEngine` implementations stay valid; callers invoke it with `?.`.
@@ -229,6 +245,8 @@ export interface DataEngine {
    * obligation was discharged by nobody. Optional for the same reason as the setter.
    */
   hasIndexedDefaultEntityClass?(): boolean
+
+  createSafeRecoveryScope?(em: EntityManager, container: AwilixContainer): DataEngine
 
   createCommandTransactionScope?(
     em: EntityManager,
@@ -274,6 +292,7 @@ export function assertCustomEntityStorageEntityId(em: EntityManager, entityId: s
 export class DefaultDataEngine implements DataEngine {
   private deferredNotifications: Array<(suppress: BulkImportSuppression | undefined, failures: unknown[]) => Promise<void>> | null = null
   private commandEffectsDiscarded = false
+  private safeRecoveryCapture = false
   private pendingSideEffects = new Map<string, QueuedCrudSideEffect>()
   private defaultIndexer: DefaultCrudIndexerConfig | null = null
   private indexedDefaultEntityClass = false
@@ -295,6 +314,14 @@ export class DefaultDataEngine implements DataEngine {
 
   hasIndexedDefaultEntityClass(): boolean {
     return this.indexedDefaultEntityClass
+  }
+
+  createSafeRecoveryScope(em: EntityManager, container: AwilixContainer): DataEngine {
+    if (this.pendingSideEffects.size) throw new Error('[internal] Safe recovery requires an unshared empty engine scope')
+    const engine = new DefaultDataEngine(em, container)
+    engine.defaultIndexer = this.defaultIndexer
+    engine.safeRecoveryCapture = true
+    return engine
   }
 
   createCommandTransactionScope(em: EntityManager, container: AwilixContainer): CommandTransactionDataEngine {
@@ -348,7 +375,7 @@ export class DefaultDataEngine implements DataEngine {
     if (this.deferredNotifications && em !== this.em) {
       throw new Error('[internal] Custom-field writes must use the ambient command transaction')
     }
-    if (opts.transactionalEm && (!em.isInTransaction() || !getTransactionLifetime(em))) {
+    if (opts.transactionalEm && ((typeof em.isInTransaction === 'function' && !em.isInTransaction()) || !getTransactionLifetime(em))) {
       throw new Error('[internal] Custom-field writes require an active managed transaction')
     }
     const sanitizedValues = await sanitizeCustomFieldHtmlRichTextValuesServer(em, {
@@ -392,6 +419,7 @@ export class DefaultDataEngine implements DataEngine {
     tenantId: string | null
   }): Promise<void> {
     if (this.commandEffectsDiscarded) return
+    if (this.safeRecoveryCapture) throw new Error('[internal] Safe recovery custom-field signals require an admitted materializer')
     if (this.deferredNotifications) {
       this.deferredNotifications.push(async (suppress) => {
         if (!suppress?.skipEvents) await this.emitCustomFieldUpdate(input)
@@ -809,6 +837,12 @@ export class DefaultDataEngine implements DataEngine {
     suppress?: BulkImportSuppression
   }): Promise<void> {
     if (this.commandEffectsDiscarded) return
+    if (this.safeRecoveryCapture) {
+      this.markOrmEntityChange(opts)
+      const entry = this.pendingSideEffects.get(this.buildSideEffectKey(opts.action, opts.identifiers))
+      if (entry && opts.suppress) entry.suppress = { ...opts.suppress }
+      return
+    }
     if (this.deferredNotifications) {
       this.deferredNotifications.push(async (suppress) => this.emitOrmEntityEvent({
         ...opts,
@@ -900,13 +934,17 @@ export class DefaultDataEngine implements DataEngine {
           : {
               entityType: indexer.entityType,
               recordId: ctx.identifiers.id,
-              organizationId: ctx.identifiers.organizationId,
-              tenantId: ctx.identifiers.tenantId,
+              organizationId: ctx.identifiers.organizationId ?? null,
+              tenantId: ctx.identifiers.tenantId ?? null,
             }
         const enrichedPayload = payload as Record<string, unknown>
         enrichedPayload.crudAction = action
         if (coverageBaseDelta !== undefined) enrichedPayload.coverageBaseDelta = coverageBaseDelta
         if (ctx.syncOrigin) enrichedPayload.syncOrigin = ctx.syncOrigin
+        const deleteScopeOptions = {
+          tenantId: ctx.identifiers.tenantId ?? null,
+          organizationId: ctx.identifiers.organizationId ?? null,
+        }
         // Await the index update so query-index reads (the `customValues`/scalar
         // projection that list endpoints serve) are consistent the moment the write
         // returns. The subscriber removes the projection row + tokens synchronously and
@@ -914,9 +952,12 @@ export class DefaultDataEngine implements DataEngine {
         // Errors are logged, not thrown — index drift never fails the originating write.
         // Always-consistent mode rethrows so drift is loud and retryable.
         if (alwaysConsistent) {
-          await bus.emitEvent('query_index.delete_one', enrichedPayload, { rethrowHandlerErrors: true })
+          await bus.emitEvent('query_index.delete_one', enrichedPayload, {
+            ...deleteScopeOptions,
+            rethrowHandlerErrors: true,
+          })
         } else {
-          await bus.emitEvent('query_index.delete_one', enrichedPayload).catch((err: unknown) => {
+          await bus.emitEvent('query_index.delete_one', enrichedPayload, deleteScopeOptions).catch((err: unknown) => {
             logger.error('query_index.delete_one emit failed', { err })
           })
         }
@@ -1019,8 +1060,32 @@ export class DefaultDataEngine implements DataEngine {
     await this.flushPendingOrmEntityChanges(suppress)
   }
 
+  snapshotPendingOrmEntityChanges(): readonly QueuedCrudSideEffect[] {
+    return Array.from(this.pendingSideEffects.values())
+  }
+
+  transferPendingOrmEntityChanges(entries: readonly QueuedCrudSideEffect[]): void {
+    for (const entry of entries) {
+      const key = this.buildSideEffectKey(entry.action, entry.identifiers)
+      if (this.pendingSideEffects.get(key) !== entry) throw new Error('[internal] Command effect ownership changed before durable transfer')
+    }
+    for (const entry of entries) this.pendingSideEffects.delete(this.buildSideEffectKey(entry.action, entry.identifiers))
+  }
+
+  drainPendingOrmEntityChanges(): QueuedCrudSideEffect[] {
+    if (!this.pendingSideEffects.size) return []
+    const entries = Array.from(this.pendingSideEffects.values())
+    this.pendingSideEffects.clear()
+    return entries
+  }
+
+  async replayOrmEntityChanges(entries: readonly QueuedCrudSideEffect[], suppress?: BulkImportSuppression): Promise<void> {
+    if (this.commandEffectsDiscarded || !entries.length) return
+    await this.emitQueuedCrudEffects(entries, suppress)
+  }
+
   private async flushPendingOrmEntityChanges(suppress?: BulkImportSuppression, failures?: unknown[]): Promise<void> {
-    if (this.commandEffectsDiscarded || !this.pendingSideEffects.size) return
+    if (this.commandEffectsDiscarded || !this.pendingSideEffects.size || this.safeRecoveryCapture) return
     const entries = Array.from(this.pendingSideEffects.values())
     this.pendingSideEffects.clear()
     if (this.deferredNotifications) {

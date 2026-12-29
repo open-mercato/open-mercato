@@ -1,3 +1,6 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -6,13 +9,25 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { CommunicationChannel } from '../../../../../data/entities'
-import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../../../lib/access-control'
+import {
+  ChannelAccessDeniedError,
+  assertCanManageChannel,
+  channelOrgScopeWhereFromFilter,
+} from '../../../../../lib/access-control'
+import {
+  channelNotFoundResponse,
+  isOutOfScopeOrglessPersonalChannel,
+  noOrganizationScopeResponse,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
 import {
   getQueueImportHistorySchema,
   queueImportHistory,
 } from '../../../../../commands/queue-import-history'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { detectLocale } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('communication_channels').child({ component: 'import-history' })
 
@@ -85,11 +100,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
-  const em = (container.resolve('em') as EntityManager).fork()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
-  if (!organizationId) {
-    return NextResponse.json({ error: 'No organization scope' }, { status: 400 })
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return channelNotFoundResponse()
   }
+  const { orgFilter, organizationId } = orgScope
+  const em = container.resolve('em') as EntityManager
   const dscope = { tenantId: auth.tenantId as string, organizationId }
 
   // Per-user access guard — load the channel just to check ownership; the
@@ -101,22 +118,24 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     {
       id,
       tenantId: auth.tenantId as string,
-      organizationId,
+      ...channelOrgScopeWhereFromFilter(orgFilter),
       deletedAt: null,
     },
     undefined,
     dscope,
   )
-  if (!channel) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
+    return channelNotFoundResponse()
   }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+  const targetOrganizationId = channelOrgId ?? organizationId
 
   let userFeatures: string[] = []
   try {
     const rbac = container.resolve('rbacService') as RbacServiceLike
     const acl = await rbac.loadAcl(auth.sub as string, {
       tenantId: auth.tenantId as string,
-      organizationId,
+      organizationId: targetOrganizationId,
     })
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
@@ -131,15 +150,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     )
   } catch (err) {
     if (err instanceof ChannelAccessDeniedError) {
-      return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+      return channelNotFoundResponse()
     }
     throw err
+  }
+  if (!targetOrganizationId) {
+    return noOrganizationScopeResponse()
   }
 
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, targetOrganizationId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,
@@ -154,18 +176,32 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       container,
       scope: {
         tenantId: auth.tenantId as string,
-        organizationId,
+        organizationId: targetOrganizationId,
         userId: auth.sub as string,
       },
       input: { channelId: id, ...parsed.data },
+      locale: await detectLocale(),
     })
     await guard.afterSuccess()
     // 202 Accepted: durable work runs in the channel-import-history worker; the
     // response carries progressJobId for the ProgressTopBar (progress module contract).
     return NextResponse.json({ ok: true, ...result }, { status: 202 })
   } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     const candidate = err as CrudFormError
-    if (candidate && typeof candidate.status === 'number') {
+    if (typeof candidate?.status === 'number') {
+      if (candidate.status >= 500) {
+        return toRouteErrorResponse(err, {
+          request: req,
+          module: 'communication_channels',
+          code: 'communication_channels.import_history_enqueue_failed',
+          status: candidate.status,
+          body: (message) => ({
+            error: message,
+            fieldErrors: candidate.fieldErrors ? {} : undefined,
+          }),
+        })
+      }
       return NextResponse.json(
         {
           error: candidate.message,
@@ -175,10 +211,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       )
     }
     logger.error('failed to enqueue for channel', { channelId: id, err })
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to queue import-history' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'communication_channels',
+      code: 'communication_channels.import_history_enqueue_failed',
+    })
   }
 }
 
@@ -197,7 +234,7 @@ export const openApi = {
       },
       responses: [
         { status: 202, description: 'Import job queued; returns { progressJobId }' },
-        { status: 400, description: 'Invalid channel id or unsupported provider' },
+        { status: 400, description: 'Invalid channel id, organization scope, or unsupported provider' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found / not accessible' },
         { status: 409, description: 'Channel is not connected (requires reauth / error)' },

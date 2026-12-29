@@ -11,6 +11,7 @@ const translateMock = jest.fn((_key: string, fallback: string) => fallback)
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({
+    sub: 'user-1',
     tenantId,
     orgId: organizationId,
   })),

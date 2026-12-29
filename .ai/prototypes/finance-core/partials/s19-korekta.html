@@ -1,0 +1,22 @@
+<!--meta
+{
+  "id": "s19-korekta", "order": 19.2, "label": "19b Różnica — przygotuj prośbę o korektę",
+  "task": "Księgowa przygotowuje prośbę do dostawcy o korektę faktury: powód, oczekiwaną wartość i uwagi.",
+  "base": "s19", "overlay": "modal center",
+  "refs": ["Figma 14:40321"],
+  "notes": ["Oczekiwana wartość jest podpowiadana z zamówienia (11 300,00 PLN). Zapisanie prośby nie zmienia stanu faktury; wysyłka do dostawcy odbywa się po sprawdzeniu treści (dialog 19c)."]
+}
+meta-->
+<div class="fin-modal s07-dialog" role="dialog" aria-labelledby="s19-korekta-title">
+  <div class="fin-modal-head"><div><b id="s19-korekta-title">Przygotuj prośbę o korektę</b><small>FV/88/09/2026 / TechNova sp. z o.o.</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s19"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Powód *</label><div class="fin-input">Cena na fakturze niezgodna z zamówieniem</div></div>
+    <div class="fin-field"><label>Oczekiwana wartość (PLN) *</label><div class="fin-input num">11 300,00</div></div>
+    <div class="fin-field"><label>Uwagi</label><div class="fin-input">Proszę o korektę ceny jednostkowej do 1 130,00 PLN</div></div>
+  </div>
+  <div class="fin-modal-foot">
+    <button class="btn btn-outline" type="button" data-goto="s19">Anuluj</button>
+    <button class="btn btn-primary" type="button" data-goto="s19-korekta-zapisana">Zapisz prośbę</button>
+  </div>
+</div>

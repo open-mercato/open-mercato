@@ -47,7 +47,8 @@ maybe('large $in/$nin filters against PostgreSQL (#11537)', () => {
       entity_id text not null,
       is_active boolean not null default true
     )`.execute(db)
-    // HybridQueryEngine's base-table path left-joins `entity_indexes` unconditionally.
+    // HybridQueryEngine joins `entity_indexes` on Path B1 (deferred cf:* projections)
+    // and legacy queries, while pruning it on Path A (non-CF base queries).
     await sql`create table entity_indexes (
       id uuid primary key default gen_random_uuid(),
       entity_type text not null,

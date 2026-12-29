@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { attachmentStorageErrorResponse, attachmentStorageErrorSchema } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -10,12 +11,14 @@ import { agentRunRequestSchema } from '../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../lib/runtime/agentRuntime'
 import { invokerFromAuth, invokeDeniedErrorSchema, principalMissingErrorSchema } from '../../../../lib/access/invokeDenial'
 import {
+  agentAttachmentErrorSchema,
   agentRunErrorResponse,
   agentRunErrorSchema as errorSchema,
   agentRunSuccessResponse,
   agentRunSuccessResponseSchema,
   createRunIdObserver,
   callSettingsUnsupportedErrorSchema,
+  runtimeUnsupportedErrorSchema,
   guardrailBlockedErrorSchema,
   runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
@@ -89,6 +92,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     invoker: invokerFromAuth(auth),
     entryPoint: 'run_api',
     onRunPersisted: runIdObserver.onRunPersisted,
+    abortSignal: req.signal,
     ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 
@@ -97,6 +101,8 @@ export async function POST(req: Request, ctx: RouteContext) {
     const agentRuntime = container.resolve('agentRuntime') as AgentRuntimeService
     result = await agentRuntime.run(id, guarded.input, runCtx)
   } catch (err) {
+    const storageResponse = await attachmentStorageErrorResponse(err)
+    if (storageResponse) return storageResponse
     return agentRunErrorResponse(err, id, runIdObserver.runId())
   }
 
@@ -140,10 +146,14 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 403,
           description:
-            'Missing agent_orchestrator.agents.run, or the caller may not invoke this agent (`code: "agent_invoke_denied"`; the agent\'s required features are never echoed)',
-          schema: z.union([errorSchema, invokeDeniedErrorSchema]),
+            'Missing agent_orchestrator.agents.run, the caller may not invoke this agent (`code: "agent_invoke_denied"`), or attachment access is denied (`code: "agent_attachment_access_denied"`)',
+          schema: z.union([errorSchema, invokeDeniedErrorSchema, agentAttachmentErrorSchema]),
         },
-        { status: 404, description: 'Unknown agent id', schema: errorSchema },
+        {
+          status: 404,
+          description: 'Unknown agent id or attachment not found (`code: "agent_attachment_not_found"`)',
+          schema: z.union([errorSchema, agentAttachmentErrorSchema]),
+        },
         {
           status: 409,
           description:
@@ -153,8 +163,8 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 422,
           description:
-            'Invalid input or `callSettings`, invalid model output, run wall-clock timeout, `callSettings` sent to an agent whose runtime cannot apply them (`code: "agent_call_settings_unsupported"`, file-defined OpenCode agents) — or a runtime guardrail block, in which case the body carries `code: "guardrail_blocked"` plus the typed `kind`/`phase`/`guardrailSetVersion` reason and `ruleId` (the integrity rule that blocked, null otherwise)',
-          schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema]),
+            'Invalid input or `callSettings`, invalid model output, run wall-clock timeout, `callSettings` sent to an agent whose runtime cannot apply them (`code: "agent_call_settings_unsupported"`), an unsupported runtime contract (`code: "agent_runtime_unsupported"`), a native attachment validation/capability failure (`code: "agent_attachment_*"`), or a runtime guardrail block (`code: "guardrail_blocked"`)',
+          schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema, runtimeUnsupportedErrorSchema, agentAttachmentErrorSchema]),
         },
         { status: 429, description: 'Agent run capacity exhausted (admission control); includes Retry-After', schema: errorSchema },
         {
@@ -166,8 +176,13 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 503,
           description:
-            'The deployment has no usable LLM provider; the body carries `code` (`no_provider_configured`, `api_key_missing`, or `provider_rejected` when a configured provider refuses the call)',
-          schema: modelUnavailableErrorSchema,
+            'The deployment has no usable LLM provider, attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment bounded streaming / service is unavailable',
+          schema: z.union([modelUnavailableErrorSchema, attachmentStorageErrorSchema, agentAttachmentErrorSchema]),
+        },
+        {
+          status: 504,
+          description: 'Attachment access verification timed out (`code: "agent_attachment_access_timeout"`)',
+          schema: agentAttachmentErrorSchema,
         },
       ],
     },

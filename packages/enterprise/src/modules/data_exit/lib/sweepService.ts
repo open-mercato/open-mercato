@@ -8,8 +8,17 @@ import { DATA_EXIT_MAX_ATTEMPTS } from './constants'
 import { reapLocalWorkspaces, reportWorkspaceError } from './localWorkspace'
 import { createRunLifecycleHooks, emitRunEvent } from './runHooks'
 import { createContainerPartStorage, enqueueDataExitRun } from './runService'
-import { DATA_EXIT_STALE_HEARTBEAT_MS, deletePendingPartUpload, finalizeAbandonedRun } from './runStore'
-import { dispatchDueRuns, expireRuns, type DispatchPorts, type ExpirePorts, type SweepRun } from './sweeps'
+import { DATA_EXIT_STALE_HEARTBEAT_MS, deletePendingPartUpload, deleteSealedPart, finalizeAbandonedRun } from './runStore'
+import {
+  dispatchDueRuns,
+  expireRuns,
+  runErasureMaintenanceSweep,
+  type DispatchPorts,
+  type ErasureMaintenancePorts,
+  type ExpirePorts,
+  type SweepRun,
+} from './sweeps'
+import { scrubSubjectRequestPii } from './subjectErasureExecutor'
 
 const logger = createLogger('data_exit').child({ component: 'sweeps' })
 
@@ -107,6 +116,9 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
       part.deletedAt = now
       await fork.flush()
     },
+    deleteSealedPart(candidate, part, now, remove) {
+      return deleteSealedPart(em, { ...part, runId: candidate.id }, now, remove)
+    },
     async removePendingUploads(candidate) {
       const run = await em.fork().findOneOrFail(DataExitRun, { id: candidate.id, status: 'expired' })
       const scope = { tenantId: run.tenantId, organizationId: run.organizationId ?? null }
@@ -151,11 +163,88 @@ export async function runDispatchSweep(container: AwilixContainer, now: Date = n
   })
 }
 
+export function createErasureMaintenancePorts(container: AwilixContainer): ErasureMaintenancePorts {
+  const em = container.resolve('em') as EntityManager
+  return {
+    async expireOverdueApprovals(now) {
+      return em.fork().transactional(async (tx) => {
+        const overdue = await tx.find(
+          DataExitRun,
+          {
+            kind: { $in: ['subject_anonymize', 'subject_delete'] },
+            status: 'pending_approval',
+            approvalExpiresAt: { $lte: now },
+            deletedAt: null,
+          },
+          { limit: SWEEP_BATCH, lockMode: LockMode.PESSIMISTIC_WRITE },
+        )
+        for (const run of overdue) {
+          run.status = 'expired'
+          run.finishedAt = now
+          run.approvalExpiresAt = null
+          run.subjectRequest = scrubSubjectRequestPii(run.subjectRequest)
+        }
+        if (overdue.length > 0) await tx.flush()
+        return overdue.length
+      })
+    },
+    async scrubAbandonedIncompleteErasures(before, now) {
+      return em.fork().transactional(async (tx) => {
+        const abandoned = await tx.find(
+          DataExitRun,
+          {
+            kind: { $in: ['subject_anonymize', 'subject_delete'] },
+            status: 'incomplete',
+            updatedAt: { $lte: before },
+            deletedAt: null,
+          },
+          { limit: SWEEP_BATCH, lockMode: LockMode.PESSIMISTIC_WRITE },
+        )
+        let scrubbed = 0
+        for (const run of abandoned) {
+          const req = run.subjectRequest
+          const hasPii =
+            (req?.identifiers?.length ?? 0) > 0 ||
+            (req?.subjects?.some((s) => Boolean(s.maskedLabel)) ?? false)
+          if (!hasPii) continue
+          run.subjectRequest = scrubSubjectRequestPii(req)
+          run.updatedAt = now
+          scrubbed += 1
+        }
+        if (scrubbed > 0) await tx.flush()
+        return scrubbed
+      })
+    },
+    async purgeExpiredErasureReports(now) {
+      return em.fork().transactional(async (tx) => {
+        const expired = await tx.find(
+          DataExitRun,
+          {
+            kind: { $in: ['subject_anonymize', 'subject_delete'] },
+            reportExpiresAt: { $lte: now },
+            erasureReport: { $ne: null },
+            deletedAt: null,
+          },
+          { limit: SWEEP_BATCH, lockMode: LockMode.PESSIMISTIC_WRITE },
+        )
+        for (const run of expired) {
+          run.erasureReport = null
+          run.updatedAt = now
+        }
+        if (expired.length > 0) await tx.flush()
+        return expired.length
+      })
+    },
+  }
+}
+
 export async function runExpireSweep(
   container: AwilixContainer,
   now: Date = new Date(),
   config: DataExitRuntimeConfig = resolveDataExitConfig(),
 ) {
   await reapLocalWorkspaces(config.workspaceDir).catch(reportWorkspaceError)
-  return expireRuns(createExpirePorts(container), now)
+  const exportResult = await expireRuns(createExpirePorts(container), now)
+  const erasureResult = await runErasureMaintenanceSweep(createErasureMaintenancePorts(container), now)
+  return { ...exportResult, ...erasureResult }
 }

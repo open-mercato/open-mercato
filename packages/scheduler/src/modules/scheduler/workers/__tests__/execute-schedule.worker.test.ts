@@ -5,6 +5,7 @@ import { getQueueRedisConnectionOptions } from '@open-mercato/queue/factory'
 import { ScheduledJob } from '../../data/entities'
 import { registerSchedulerSafeCommands } from '../../lib/scheduler-safe-commands'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { finishScheduleExecution } from '../../lib/executionHistory'
 import { readBullmqNextRun } from '../../lib/bullmqNextRun'
 import executeScheduleWorker from '../execute-schedule.worker'
 
@@ -25,6 +26,12 @@ registerModules([
 ] as never)
 
 delete process.env.QUEUE_STRATEGY
+
+jest.mock('../../lib/executionHistory', () => ({
+  beginScheduleExecution: jest.fn(async () => ({ runId: 'schedule-run', token: 'history-write-token' })),
+  finishScheduleExecution: jest.fn(async () => undefined),
+  pruneScheduleExecutionHistory: jest.fn(async () => undefined),
+}))
 
 jest.mock('../../lib/bullmqNextRun', () => ({
   readBullmqNextRun: jest.fn(),
@@ -199,6 +206,17 @@ describe('executeScheduleWorker command actor attribution', () => {
     // ...and the command context carries that same identity.
     const [, { ctx }] = mockCommandExecute.mock.calls[0]
     expect(ctx.auth).toMatchObject({ sub: 'user-b', userId: 'user-b' })
+    expect(finishScheduleExecution).toHaveBeenLastCalledWith(
+      expect.anything(), schedule, { runId: 'schedule-run', token: 'history-write-token' }, 'completed', {},
+    )
+  })
+
+  it('runs edited commands as the latest editor and checks the same identity', async () => {
+    const schedule = buildCommandSchedule({ createdByUserId: 'user-a', updatedByUserId: 'user-b' })
+    const { context, promise } = runWorker(schedule)
+    await promise
+    expect(context.rbacService.userHasAllFeatures).toHaveBeenCalledWith('user-b', expect.anything(), expect.anything())
+    expect(mockCommandExecute.mock.calls[0][1].ctx.auth).toMatchObject({ sub: 'user-b', userId: 'user-b' })
   })
 
   it('keeps running an unattended run as the schedule creator', async () => {
@@ -246,6 +264,7 @@ describe('executeScheduleWorker command actor attribution', () => {
     expect(emitSchedulerEvent).toHaveBeenCalledWith(
       'scheduler.job.failed',
       expect.objectContaining({ id: scheduleId, error: 'Scheduled command actor is not authorized' }),
+      { tenantId: 'tenant-a', organizationId: 'org-a' },
     )
   })
 
@@ -257,10 +276,10 @@ describe('executeScheduleWorker command actor attribution', () => {
     const { promise } = runWorker(schedule, {}, context)
 
     await expect(promise).rejects.toThrow('rbac store unavailable')
-    expect(emitSchedulerEvent).not.toHaveBeenCalledWith('scheduler.job.failed', expect.anything())
+    expect(jest.mocked(emitSchedulerEvent).mock.calls.map(([event]) => event)).not.toContain('scheduler.job.failed')
   })
 
-  it('falls back to the creator when a manual trigger carries no user (API-key caller)', async () => {
+  it('refuses a manual command that carries no user, including previously queued jobs', async () => {
     const schedule = buildCommandSchedule({ createdByUserId: 'user-a' })
     const { context, promise } = runWorker(schedule, {
       triggerType: 'manual',
@@ -268,13 +287,9 @@ describe('executeScheduleWorker command actor attribution', () => {
     })
     await promise
 
-    expect(context.rbacService.userHasAllFeatures).toHaveBeenCalledWith(
-      'user-a',
-      expect.anything(),
-      expect.anything(),
-    )
-    const [, { ctx }] = mockCommandExecute.mock.calls[0]
-    expect(ctx.auth).toMatchObject({ sub: 'user-a' })
+    expect(context.rbacService.userHasAllFeatures).not.toHaveBeenCalled()
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(jest.mocked(emitSchedulerEvent).mock.calls.map(([event]) => event)).toContain('scheduler.job.failed')
   })
 })
 
@@ -351,7 +366,7 @@ describe('executeScheduleWorker queue target payload contract', () => {
       tenantId: 'tenant-a',
       organizationId: 'org-a',
       reason: 'Source module is not enabled: push_notifications',
-    })
+    }, { tenantId: 'tenant-a', organizationId: 'org-a' })
   })
 
   it('delivers the flat targetPayload contract with scheduler-owned fields applied last (#5213)', async () => {
@@ -407,5 +422,35 @@ describe('executeScheduleWorker queue target payload contract', () => {
     const secondKey = (enqueue.mock.calls[1][0] as Record<string, unknown>)._idempotencyKey
     expect(firstKey).toBe(`scheduler-${scheduleId}-worker-job-1`)
     expect(secondKey).toBe(firstKey)
+  })
+
+  it('records last_run_at via scoped SQL without mutating updated_at or calling em.flush()', async () => {
+    const schedule = buildQueueSchedule()
+    const originalUpdatedAt = schedule.updatedAt
+    const { context, em, execute } = buildWorkerContext(schedule)
+
+    await executeScheduleWorker(
+      {
+        id: 'worker-job-bookkeeping',
+        payload: {
+          scheduleId,
+          scopeType: 'organization',
+          tenantId: 'tenant-a',
+          organizationId: 'org-a',
+        },
+        createdAt: new Date().toISOString(),
+      },
+      context,
+    )
+
+    expect(schedule.lastRunAt).toBeInstanceOf(Date)
+    expect(schedule.updatedAt).toEqual(originalUpdatedAt)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringContaining('set last_run_at = ?'),
+      [schedule.lastRunAt, scheduleId, 'tenant-a', 'org-a'],
+      'run',
+    )
+    expect(String(execute.mock.calls[0][0])).not.toMatch(/updated_at/i)
   })
 })

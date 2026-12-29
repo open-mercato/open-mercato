@@ -17,7 +17,8 @@ IMAP + SMTP email channel provider for the Communications Hub (`communication_ch
 | `lib/adapter.ts` | `ImapChannelAdapter` — implements the `ChannelAdapter` contract |
 | `lib/credentials.ts` | Zod schemas: IMAP/SMTP credentials (+ SSRF host guard) + channel sync state |
 | `lib/validate-credentials.ts` | Live LOGIN validation; rejects cleartext transport by default (M5) |
-| `lib/imap-client.ts` | `ImapClient` (`imapflow`-backed); `credentialsToConnection(credentials)` |
+| `lib/imap-client.ts` | `ImapClient` (`imapflow`-backed: LIST, STATUS, per-mailbox fetch/search); `credentialsToConnection(credentials)` |
+| `lib/inbound-sources.ts` | Selected-mailbox helpers: selectable mailboxes, per-folder cursors, cursor rebase on change |
 | `lib/smtp-client.ts` | `SmtpClient` (`nodemailer`-backed); `credentialsToSmtpConnection(credentials)` |
 | `lib/health.ts` | `channelImapHealthCheck` liveness probe (real IMAP LOGIN) |
 | `lib/convert-outbound.ts` / `lib/normalize-inbound.ts` | RFC2822 outbound build / inbound MIME normalization |
@@ -29,6 +30,7 @@ IMAP + SMTP email channel provider for the Communications Hub (`communication_ch
 
 - Credentials are a plain IMAP/SMTP blob on `IntegrationCredentials` (per-user scoped). No OAuth.
 - `fetchHistory` is cursor-driven via UIDVALIDITY + UIDNEXT on `channelState`. Bootstrap persists the cursor and fetches zero messages; backlog import is explicit via `importHistory`. Each poll is bounded by `HARD_CAP` (`hasMore: true` re-enqueues).
+- Optional `inboundSources` (mailbox paths, `.ai/specs/2026-11-29-channel-inbound-sources.md`): without it (or with exactly INBOX) the adapter makes the same calls and writes the same cursor as before. With it, INBOX keeps the top-level `uidValidity` / `uidNext` and other mailboxes live in `channelState.folders`; one `STATUS` round trip per tick skips idle mailboxes, `HARD_CAP` covers the whole tick with a rotating start (`folderRotation`), and an unreadable mailbox is reported in `HistoryPage.sourceIssues` without blocking the others. On the selected-mailboxes paths, fetches and searches that act on UIDs read under a known epoch pass `expectedUidValidity` (the default INBOX path does not); the built-in client compares it with the selected mailbox and throws `ImapUidValidityChangedError` on a mismatch, so a mailbox rebuilt after its STATUS is skipped instead of mapping old UIDs to new messages. A message without `Message-ID` outside INBOX gets `imap:<encoded path>:<uidValidity>:<uid>@<account>`. `prepareInboundSourcesChange` captures `STATUS` starts for added mailboxes; `applyInboundSourcesChange` rebases the cursor under the hub's row lock. Special-use `\Sent` / `\Drafts` / `\Trash` / `\Junk` / `\All`, a literal `Sent` without SPECIAL-USE, and `\Noselect` mailboxes cannot be selected.
 - The clients are swappable via `setImapClient` / `setSmtpClient` (test-only hooks).
 
 ## Security Rules (MUST)
@@ -47,7 +49,7 @@ IMAP + SMTP email channel provider for the Communications Hub (`communication_ch
 |-----|---------|---------|
 | `OM_CHANNEL_IMAP_ALLOW_INSECURE_TRANSPORT` | `false` | Permit `'none'` (cleartext) TLS mode in credential validation |
 | `OM_CHANNEL_IMAP_ALLOW_INTERNAL_HOSTS` | `false` | Permit private/loopback IMAP/SMTP hosts (bypasses SSRF guard) |
-| `OM_CHANNEL_IMAP_HARD_CAP_PER_POLL` | `200` | Max UIDs fetched per `fetchHistory` poll |
+| `OM_CHANNEL_IMAP_HARD_CAP_PER_POLL` | `200` | Max UIDs fetched per `fetchHistory` poll (across all selected mailboxes) |
 
 ## After Changes
 

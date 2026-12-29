@@ -47,6 +47,36 @@ const record = {
   fields: { title: 'Visible', secret: 'hidden', first_secret: 'first', second_secret: 'second' },
 }
 
+it.each([
+  ['true', undefined, true],
+  ['false', undefined, false],
+  ['true', 'false', false],
+  ['false', 'true', true],
+] as const)('projects documents with tenant encryption=%s and override=%s', async (encryption, override, exclude) => {
+  process.env.TENANT_DATA_ENCRYPTION = encryption
+  if (override === undefined) delete process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS
+  else process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS = override
+  const { first } = generation()
+  await first.resolve<SearchStrategy[]>('searchStrategies')[0].index({
+    ...record,
+    presenter: { title: 'Private name', subtitle: 'Private phone' },
+    links: [{ href: '/record', label: 'Private name', kind: 'primary' }],
+  })
+  const document = mockAddDocuments.mock.calls[0][0][0]
+  expect(document).toHaveProperty('title', 'Visible')
+  expect(document).not.toHaveProperty('secret')
+  if (exclude) {
+    expect(document).not.toHaveProperty('first_secret')
+    expect(JSON.stringify(document)).not.toContain('Private')
+  } else {
+    expect(document).toMatchObject({
+      first_secret: 'first',
+      _presenter: { title: 'Private name', subtitle: 'Private phone' },
+      _links: [expect.objectContaining({ label: 'Private name' })],
+    })
+  }
+})
+
 it('coalesces tenant index creation and settings across callers without retaining their SQL accessors', async () => {
   const { first, second, firstDb, secondDb } = generation()
   const firstStrategy = first.resolve<SearchStrategy[]>('searchStrategies')[0]

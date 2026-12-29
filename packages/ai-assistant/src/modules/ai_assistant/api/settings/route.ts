@@ -1,25 +1,20 @@
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { API_KEY_VERIFICATION_THROTTLE_HEADER, ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { llmProviderRegistry } from '../../lib/llm-registry'
 import { joinProviderModel } from '@open-mercato/shared/lib/ai/model-id'
-import {
-  OPEN_CODE_PROVIDER_IDS,
-  OPEN_CODE_PROVIDERS,
-  getOpenCodeProviderConfiguredEnvKey,
-  isOpenCodeProviderConfigured,
-} from '@open-mercato/shared/lib/ai/opencode-provider'
 import { AiAgentRuntimeOverrideRepository, AiAgentRuntimeOverrideValidationError } from '../../data/repositories/AiAgentRuntimeOverrideRepository'
 import { resolveModerationPolicy } from '../../lib/moderation-policy'
 import { AiTenantModelAllowlistRepository } from '../../data/repositories/AiTenantModelAllowlistRepository'
@@ -30,7 +25,7 @@ import {
   RuntimeBaseurlNotAllowlistedError,
 } from '../../lib/baseurl-allowlist'
 import { getAgent, loadAgentRegistry, listAgents } from '../../lib/agent-registry'
-import { assertRuntimeBaseurlForModelInput, createModelFactory, resolveAllowRuntimeOverride } from '../../lib/model-factory'
+import { AiModelFactoryError, resolveRequestedModel, assertRuntimeBaseurlForModelInput, createModelFactory, resolveAllowRuntimeOverride } from '../../lib/model-factory'
 import {
   agentOverrideModelAllowlistEnvVarName,
   agentOverrideProviderAllowlistEnvVarName,
@@ -51,6 +46,61 @@ import {
 } from '../../lib/model-allowlist'
 
 const logger = createLogger('ai_assistant')
+
+function crudErrorResponse(error: CrudHttpError): NextResponse {
+  return NextResponse.json(error.body, {
+    status: error.status,
+    ...(error.headers ? { headers: error.headers } : {}),
+  })
+}
+
+async function resolveSettingsAuth(req: NextRequest) {
+  try {
+    const auth = await getAiRequestAuth(req)
+    if (!auth?.sub) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    return auth
+  } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    throw error
+  }
+}
+
+async function authorizeSettingsMutation(req: NextRequest) {
+  const auth = await resolveSettingsAuth(req)
+  if (auth instanceof NextResponse) return auth
+
+  const { t } = await resolveTranslations()
+  if (auth.isApiKey || !auth.tenantId) {
+    return NextResponse.json({ error: t('api.errors.forbidden'), code: 'forbidden' }, { status: 403 })
+  }
+
+  const container = await getAiRequestContainer(req)
+  const manager = container.resolve<RbacService>('rbacService')
+  if (
+    !await manager.userHasAllFeatures(auth.sub, ['ai_assistant.settings.manage'], {
+      tenantId: auth.tenantId,
+      organizationId: auth.orgId,
+    })
+  ) {
+    return NextResponse.json({ error: t('api.errors.forbidden'), code: 'forbidden' }, { status: 403 })
+  }
+
+  try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId: auth.tenantId,
+      features: ['ai_assistant.settings.manage'],
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    throw error
+  }
+
+  return { auth, container, t }
+}
 
 async function baseurlNotAllowlistedResponse(code = 'baseurl_not_allowlisted') {
   const { translate } = await resolveTranslations()
@@ -98,10 +148,11 @@ export const openApi: OpenApiRouteDoc = {
       errors: [{ status: 429, description: 'MCP key verification capacity is exhausted; retry after the Retry-After interval.' }],
     },
     PUT: {
-      summary: 'Upsert per-tenant AI runtime override',
+      summary: 'Upsert org/tenant-scoped AI runtime override',
       description:
-        'Creates or updates the per-tenant AI runtime override (provider, model, baseURL). ' +
-        'Optionally scoped to a specific agent via `agentId`. ' +
+        'Creates or updates an org/tenant-scoped AI runtime override (provider, model, baseURL). ' +
+        'Pass `agentId` for a per-agent override (takes precedence over agent defaults); ' +
+        'omit `agentId` to set the default for the current organization or tenant scope (applies to agents without an explicit default provider/model). ' +
         'Gated by `ai_assistant.settings.manage`. ' +
         'baseURL must match AI_RUNTIME_BASEURL_ALLOWLIST for the effective provider.',
       requestBody: {
@@ -115,14 +166,14 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation error: unknown provider, invalid URL, or baseURL not allowlisted.' },
         { status: 401, description: 'Unauthenticated.' },
-        { status: 403, description: 'Caller lacks ai_assistant.settings.manage.' },
+        { status: 403, description: 'Caller lacks tenant-wide all-organization ai_assistant.settings.manage access.' },
       ],
     },
     DELETE: {
-      summary: 'Clear per-tenant AI runtime override',
+      summary: 'Clear org/tenant-scoped AI runtime override',
       description:
-        'Soft-deletes the active per-tenant runtime override. ' +
-        'Pass `agentId` to clear only the agent-specific row; omit to clear the tenant-wide default. ' +
+        'Soft-deletes the active org/tenant-scoped runtime override. ' +
+        'Pass `agentId` to clear only the agent-specific row; omit to clear the org/tenant default. ' +
         'Gated by `ai_assistant.settings.manage`. Idempotent — returns 200 with `cleared: false` when no active row existed.',
       requestBody: {
         contentType: 'application/json',
@@ -134,7 +185,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 401, description: 'Unauthenticated.' },
-        { status: 403, description: 'Caller lacks ai_assistant.settings.manage.' },
+        { status: 403, description: 'Caller lacks tenant-wide all-organization ai_assistant.settings.manage access.' },
       ],
     },
   },
@@ -149,66 +200,51 @@ export const metadata = {
 /**
  * GET /api/ai_assistant/settings
  *
- * Returns the current OpenCode provider configuration from environment variables
+ * Returns the current AI provider configuration from environment variables
  * plus the Phase 4a additive fields: resolvedDefault, tenantOverride, agents[],
  * and availableProviders[].defaultModels.
  */
 export async function GET(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
   try {
+    const auth = await resolveSettingsAuth(req)
+    if (auth instanceof NextResponse) return auth
     const env = process.env as Record<string, string | undefined>
-    const configuredProviderHint = env.OM_AI_PROVIDER?.trim() || env.OPENCODE_PROVIDER?.trim() || null
+    const configuredProviderHint = env.OM_AI_PROVIDER?.trim() || null
     const registryProviders = llmProviderRegistry.list()
-    const knownProviderIdsForAllowlist: string[] = [
-      ...OPEN_CODE_PROVIDER_IDS,
-      ...registryProviders
-        .map((p) => p.id)
-        .filter((id) => !(OPEN_CODE_PROVIDER_IDS as readonly string[]).includes(id)),
-    ]
+    const knownProviderIdsForAllowlist: string[] = registryProviders.map((p) => p.id)
     const registryProviderId = configuredProviderHint
-      ? canonicalProviderId(configuredProviderHint, registryProviders.map((provider) => provider.id))
+      ? canonicalProviderId(configuredProviderHint, knownProviderIdsForAllowlist)
       : null
-    const registryProvider = registryProviderId ? llmProviderRegistry.get(registryProviderId) : null
-    const fallbackOpenCodeProviderId = (
-      (configuredProviderHint
-        ? canonicalProviderId(configuredProviderHint, OPEN_CODE_PROVIDER_IDS as readonly string[])
-        : null) ?? 'openai'
-    ) as keyof typeof OPEN_CODE_PROVIDERS
-    const fallbackOpenCodeProvider = OPEN_CODE_PROVIDERS[fallbackOpenCodeProviderId]
+    const registryProvider =
+      (registryProviderId ? llmProviderRegistry.get(registryProviderId) : null) ??
+      llmProviderRegistry.resolveFirstConfigured({ env }) ??
+      llmProviderRegistry.get('openai') ??
+      registryProviders[0] ??
+      null
 
-    const providerId = registryProvider?.id ?? fallbackOpenCodeProviderId
-    const providerName = registryProvider?.name ?? fallbackOpenCodeProvider?.name ?? providerId
-    const defaultProviderModel = registryProvider?.defaultModel ?? fallbackOpenCodeProvider?.defaultModel ?? ''
-    const configuredModelHint = env.OM_AI_MODEL?.trim() || env.OPENCODE_MODEL?.trim() || defaultProviderModel
+    const providerId = registryProvider?.id ?? 'openai'
+    const providerName = registryProvider?.name ?? providerId
+    const defaultProviderModel = registryProvider?.defaultModel || registryProvider?.defaultModels[0]?.id || ''
+    const configuredModelHint = env.OM_AI_MODEL?.trim() || defaultProviderModel
     const fallbackModelWithProvider = joinProviderModel(providerId, configuredModelHint)
-    const apiKeyConfigured = registryProvider
-      ? registryProvider.isConfigured(env)
-      : fallbackOpenCodeProvider
-        ? isOpenCodeProviderConfigured(fallbackOpenCodeProviderId)
-        : false
+    const apiKeyConfigured = registryProvider ? registryProvider.isConfigured(env) : false
     const displayEnvKey = registryProvider
-      ? registryProvider.getConfiguredEnvKey(env)
-      : fallbackOpenCodeProvider
-        ? getOpenCodeProviderConfiguredEnvKey(fallbackOpenCodeProviderId)
-        : null
+      ? (registryProvider.getConfiguredEnvKey?.(env) ?? registryProvider.envKeys?.[0] ?? null)
+      : null
 
     // Check if the MCP API key is configured (required for MCP authentication):
     // either directly via MCP_SERVER_API_KEY or via the shared key file that
     // the containerized mcp service provisions (MCP_SERVER_API_KEY_FILE).
     // The file variant is validated against the api_keys table — the file
     // outlives DB resets and key deletion, so mere existence would report a
-    // green badge while OpenCode -> MCP auth is actually broken.
+    // green badge while MCP auth is actually broken.
     const mcpKeyFilePath = process.env.MCP_SERVER_API_KEY_FILE?.trim()
     let mcpKeyConfigured = !!process.env.MCP_SERVER_API_KEY?.trim()
-    if (!mcpKeyConfigured && mcpKeyFilePath && existsSync(mcpKeyFilePath)) {
+    if (!mcpKeyConfigured && mcpKeyFilePath) {
       try {
-        const fileSecret = readFileSync(mcpKeyFilePath, 'utf8').trim()
+        const fileSecret = (await readFile(mcpKeyFilePath, 'utf8')).trim()
         if (fileSecret.startsWith('omk_')) {
-          const keyContainer = await createRequestContainer()
+          const keyContainer = await getAiRequestContainer(req)
           const keyEm = keyContainer.resolve<EntityManager>('em')
           mcpKeyConfigured = !!(await findApiKeyBySecret(keyEm, fileSecret))
         }
@@ -258,6 +294,7 @@ export async function GET(req: NextRequest) {
       providerId: string
       modelId: string
       baseURL: string | null
+      baseURLBlocked?: true
       source: string
     }> = []
 
@@ -265,28 +302,46 @@ export async function GET(req: NextRequest) {
       providerId: string
       modelId: string
       baseURL: string | null
+      baseURLBlocked?: true
       source: string
     } | null = null
 
     let tenantAllowlistSnapshot: TenantAllowlistSnapshot | null = null
 
     try {
-      const container = await createRequestContainer()
+      const container = await getAiRequestContainer(req)
       const tenantId = auth.tenantId ?? null
       const organizationId = auth.orgId ?? null
 
       if (tenantId) {
         const em = container.resolve<EntityManager>('em')
         const repo = new AiAgentRuntimeOverrideRepository(em)
-        const overrideRow = await repo.getDefault({ tenantId, organizationId, agentId: null })
+        const [overrideRow, exactDefaultRow] = organizationId !== null && typeof repo.getExact === 'function'
+          ? await Promise.all([
+              repo.getDefault({ tenantId, organizationId, agentId: null }),
+              repo.getExact({ tenantId, organizationId, agentId: null }),
+            ])
+          : [await repo.getDefault({ tenantId, organizationId, agentId: null }), null]
         const tenantWideInputModeration = overrideRow?.inputModeration ?? null
-        if (overrideRow) {
+        const effectiveDefaultOverride = overrideRow
+          ? {
+              providerId: overrideRow.providerId ?? null,
+              modelId: overrideRow.modelId ?? null,
+              baseURL: overrideRow.baseUrl ?? null,
+            }
+          : undefined
+        // Only expose `tenantOverride` (and its optimistic-lock `updatedAt`) from
+        // the exact current scope row; inherited tenant-wide fallback fields merged
+        // by `getDefault` must never appear as the org's own editable override or
+        // send a foreign `updatedAt` into org-scoped PUT/DELETE mutations.
+        const ownDefaultRow = organizationId !== null ? exactDefaultRow : overrideRow
+        if (ownDefaultRow) {
           tenantOverride = {
-            providerId: overrideRow.providerId ?? null,
-            modelId: overrideRow.modelId ?? null,
-            baseURL: overrideRow.baseUrl ?? null,
-            agentId: overrideRow.agentId ?? null,
-            updatedAt: overrideRow.updatedAt.toISOString(),
+            providerId: ownDefaultRow.providerId ?? null,
+            modelId: ownDefaultRow.modelId ?? null,
+            baseURL: ownDefaultRow.baseUrl ?? null,
+            agentId: ownDefaultRow.agentId ?? null,
+            updatedAt: ownDefaultRow.updatedAt.toISOString(),
           }
         }
 
@@ -299,37 +354,37 @@ export async function GET(req: NextRequest) {
         const factory = createModelFactory(container)
         const defaultResolution = factory.resolveModel({
           tenantAllowlist: tenantAllowlistSnapshot,
-          tenantOverride: tenantOverride ?? undefined,
+          tenantOverride: effectiveDefaultOverride,
         })
         resolvedDefault = {
           providerId: defaultResolution.providerId,
           modelId: defaultResolution.modelId,
-          baseURL: defaultResolution.baseURL ?? null,
+          baseURL: defaultResolution.baseURLBlocked ? null : defaultResolution.baseURL ?? null,
+          ...(defaultResolution.baseURLBlocked ? { baseURLBlocked: true as const } : {}),
           source: defaultResolution.source,
         }
 
         await loadAgentRegistry()
         const agents = listAgents()
+        const overrides = await repo.listForAgents({ tenantId, organizationId }, agents.map(agent => agent.id))
         const agentResolutionPromises = agents.map(async (agent) => {
-          const agentOverrideRow = await repo.getExact({
-            tenantId,
-            organizationId,
-            agentId: agent.id,
-          })
-          const agentTenantOverride = agentOverrideRow
+          const agentOverrideRow = overrides.get(agent.id)
+          const allowRuntimeOverride = resolveAllowRuntimeOverride(agent)
+          const agentOverride = agentOverrideRow
             ? {
                 providerId: agentOverrideRow.providerId ?? null,
                 modelId: agentOverrideRow.modelId ?? null,
                 baseURL: agentOverrideRow.baseUrl ?? null,
               }
-            : tenantOverride ?? undefined
+            : undefined
           const agentResolution = factory.resolveModel({
             moduleId: agent.moduleId,
             agentDefaultModel: agent.defaultModel,
             agentDefaultProvider: agent.defaultProvider,
             agentDefaultBaseUrl: agent.defaultBaseUrl,
-            allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
-            tenantOverride: agentTenantOverride,
+            allowRuntimeOverride,
+            agentOverride,
+            tenantOverride: effectiveDefaultOverride,
             tenantAllowlist: tenantAllowlistSnapshot,
           })
           const agentEnvAllowlist = readAgentRuntimeOverrideAllowlist(
@@ -366,8 +421,8 @@ export async function GET(req: NextRequest) {
           return {
             agentId: agent.id,
             moduleId: agent.moduleId,
-            allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
-            allowRuntimeModelOverride: resolveAllowRuntimeOverride(agent),
+            allowRuntimeOverride,
+            allowRuntimeModelOverride: allowRuntimeOverride,
             codeDefaultProviderId: agent.defaultProvider ?? null,
             codeDefaultModelId: agent.defaultModel ?? null,
             override: agentOverrideRow
@@ -391,7 +446,8 @@ export async function GET(req: NextRequest) {
             },
             providerId: agentResolution.providerId,
             modelId: agentResolution.modelId,
-            baseURL: agentResolution.baseURL ?? null,
+            baseURL: agentResolution.baseURLBlocked ? null : agentResolution.baseURL ?? null,
+            ...(agentResolution.baseURLBlocked ? { baseURLBlocked: true as const } : {}),
             source: agentResolution.source,
             moderation: {
               // `untrustedInput` agents enforce moderation; the UI renders a
@@ -413,6 +469,7 @@ export async function GET(req: NextRequest) {
       }
     } catch (overrideError) {
       // Phase 4a fields are best-effort — log and continue returning the base response
+      reportAiAssistantError(overrideError, 'ai_assistant.settings_get_failed')
       logger.warn('AI Settings — Failed to compute Phase 4a override fields', { err: overrideError })
     }
 
@@ -428,31 +485,14 @@ export async function GET(req: NextRequest) {
       tenantAllowlistSnapshot,
     )
 
-    const allRawProviders = [
-      ...OPEN_CODE_PROVIDER_IDS.map((id) => {
-        const info = OPEN_CODE_PROVIDERS[id]
-        const registryProvider = llmProviderRegistry.get(id)
-        return {
-          id,
-          name: info.name,
-          defaultModel: info.defaultModel,
-          envKey: getOpenCodeProviderConfiguredEnvKey(id),
-          configured: isOpenCodeProviderConfigured(id),
-          defaultModels: registryProvider?.defaultModels ?? [],
-        }
-      }),
-      // Also surface any llmProviderRegistry providers not in OPEN_CODE_PROVIDER_IDS
-      ...llmProviderRegistry.list()
-        .filter((p) => !(OPEN_CODE_PROVIDER_IDS as readonly string[]).includes(p.id))
-        .map((p) => ({
-          id: p.id,
-          name: p.name,
-          defaultModel: p.defaultModels[0]?.id ?? '',
-          envKey: null,
-          configured: p.isConfigured(),
-          defaultModels: p.defaultModels,
-        })),
-    ]
+    const allRawProviders = registryProviders.map((p) => ({
+      id: p.id,
+      name: p.name,
+      defaultModel: p.defaultModel || p.defaultModels[0]?.id || '',
+      envKey: p.getConfiguredEnvKey?.(env) ?? p.envKeys?.[0] ?? null,
+      configured: p.isConfigured(env),
+      defaultModels: p.defaultModels,
+    }))
 
     const availableProviders = allRawProviders
       .filter((p) => isProviderAllowedInEffective(effectiveAllowlist, p.id))
@@ -526,6 +566,7 @@ export async function GET(req: NextRequest) {
       agents: agentResolutions,
     })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.settings_get_failed')
     logger.error('AI Settings — GET error', { err: error })
     return NextResponse.json({ error: 'Failed to fetch settings' }, { status: 500 })
   }
@@ -539,10 +580,18 @@ export async function GET(req: NextRequest) {
  * must match `AI_RUNTIME_BASEURL_ALLOWLIST` for the effective provider.
  */
 export async function PUT(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  let authorized: Exclude<Awaited<ReturnType<typeof authorizeSettingsMutation>>, NextResponse>
+  try {
+    const result = await authorizeSettingsMutation(req)
+    if (result instanceof NextResponse) return result
+    authorized = result
+  } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    reportAiAssistantError(error, 'ai_assistant.settings_put_failed')
+    logger.error('AI Settings — PUT error', { err: error })
+    return NextResponse.json({ error: 'Failed to save runtime override.' }, { status: 500 })
   }
+  const { auth, container, t } = authorized
 
   let parsedBody: unknown
   try {
@@ -587,35 +636,22 @@ export async function PUT(req: NextRequest) {
   const hasRuntimeOverrideAllowlistWrite =
     allowedOverrideProviders !== undefined || allowedOverrideModelsByProvider !== undefined
 
-  // Env-driven provider/model allowlist (Phase 1780-5) intersected with the
-  // per-tenant allowlist (Phase 1780-6): the EFFECTIVE allowlist clips which
-  // (provider, model) pairs the runtime accepts. Reject settings PUT requests
-  // for pairs outside that effective set so the settings UI never persists a
-  // value the runtime would later refuse. Tenant-allowlist enforcement is
-  // best-effort here: if the snapshot lookup fails we fall back to env-only
-  // checks (the runtime still re-clips at resolution time).
   let putEffectiveAllowlist: ReturnType<typeof intersectAllowlists> | null = null
-  if (providerId || hasRuntimeOverrideAllowlistWrite) {
+  if (providerId || modelId || hasRuntimeOverrideAllowlistWrite) {
     try {
-      const previewContainer = await createRequestContainer()
-      const knownIdsForCheck = [
-        ...OPEN_CODE_PROVIDER_IDS,
-        ...llmProviderRegistry
-          .list()
-          .map((p) => p.id)
-          .filter((id) => !(OPEN_CODE_PROVIDER_IDS as readonly string[]).includes(id)),
-      ]
+      const knownIdsForCheck = llmProviderRegistry.list().map((p) => p.id)
       let snapshot: TenantAllowlistSnapshot | null = null
       if (auth.tenantId) {
         try {
-          const em = previewContainer.resolve<EntityManager>('em')
+          const em = container.resolve<EntityManager>('em')
           const allowlistRepo = new AiTenantModelAllowlistRepository(em)
           snapshot = await allowlistRepo.getSnapshot({
             tenantId: auth.tenantId,
             organizationId: auth.orgId ?? null,
           })
-        } catch {
-          snapshot = null
+        } catch (error) {
+          reportAiAssistantError(error, 'ai_assistant.settings_allowlist_failed')
+          return NextResponse.json({ error: t('ai_assistant.errors.modelSelectionUnavailable') }, { status: 503 })
         }
       }
       putEffectiveAllowlist = intersectAllowlists(
@@ -623,8 +659,9 @@ export async function PUT(req: NextRequest) {
         knownIdsForCheck,
         snapshot,
       )
-    } catch {
-      putEffectiveAllowlist = null
+    } catch (error) {
+      reportAiAssistantError(error, 'ai_assistant.settings_allowlist_failed')
+      return NextResponse.json({ error: t('ai_assistant.errors.modelSelectionUnavailable') }, { status: 503 })
     }
 
     if (providerId && putEffectiveAllowlist) {
@@ -726,33 +763,36 @@ export async function PUT(req: NextRequest) {
   }
 
   try {
-    const container = await createRequestContainer()
-    const rbacService = container.resolve<RbacService>('rbacService')
-    const canManage = await rbacService.userHasAllFeatures(
-      auth.sub,
-      ['ai_assistant.settings.manage'],
-      { tenantId: auth.tenantId, organizationId: auth.orgId },
-    )
-    if (!canManage) {
-      return NextResponse.json({ error: 'Forbidden', code: 'forbidden' }, { status: 403 })
-    }
-
     const em = container.resolve<EntityManager>('em')
     const repo = new AiAgentRuntimeOverrideRepository(em, container, req)
     const scope = { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null }
     let validateModelSelection: ((selection: { providerId: string | null; modelId: string | null }) => void) | undefined
-    if (baseURL && requiresScopedCheck) {
+    const verifySelectedModel = modelId && !providerId && putEffectiveAllowlist
+      && (putEffectiveAllowlist.providers !== null || Object.keys(putEffectiveAllowlist.modelsByProvider).length > 0)
+    if ((baseURL && requiresScopedCheck) || verifySelectedModel) {
       const tenantAllowlist = await new AiTenantModelAllowlistRepository(em).getSnapshot(scope)
       if (agentId) await loadAgentRegistry()
       const agent = agentId ? getAgent(agentId) : undefined
-      validateModelSelection = (tenantOverride) => {
-        assertRuntimeBaseurlForModelInput(baseURL, baseurlAllowlist, {
+      validateModelSelection = (overrideSelection) => {
+        const selection = {
           moduleId: agent?.moduleId,
           agentDefaultModel: agent?.defaultModel,
           agentDefaultProvider: agent?.defaultProvider,
-          tenantOverride,
+          ...(agentId
+            ? { agentOverride: overrideSelection }
+            : { tenantOverride: overrideSelection }),
           tenantAllowlist,
-        })
+        }
+        if (verifySelectedModel && putEffectiveAllowlist) {
+          const pair = resolveRequestedModel(selection)
+          if (!isProviderAllowedInEffective(putEffectiveAllowlist, pair.providerId)) {
+            throw new CrudHttpError(400, { error: t('ai_assistant.errors.providerNotAllowed'), code: 'provider_not_allowlisted' })
+          }
+          if (!isProviderModelAllowedInEffective(putEffectiveAllowlist, pair.providerId, pair.modelId)) {
+            throw new CrudHttpError(400, { error: t('ai_assistant.errors.modelNotAllowed'), code: 'model_not_allowlisted' })
+          }
+        }
+        if (baseURL && requiresScopedCheck) assertRuntimeBaseurlForModelInput(baseURL, baseurlAllowlist, selection)
       }
     }
     const upsertInput = {
@@ -800,13 +840,17 @@ export async function PUT(req: NextRequest) {
       updatedAt: row.updatedAt,
     })
   } catch (error) {
+    if (error instanceof AiModelFactoryError) {
+      return NextResponse.json({ code: error.code, error: t('ai_assistant.errors.modelSelectionUnavailable') }, { status: 400 })
+    }
     if (error instanceof RuntimeBaseurlNotAllowlistedError) {
       return baseurlNotAllowlistedResponse(error.code)
     }
     if (error instanceof AiAgentRuntimeOverrideValidationError) {
       return NextResponse.json({ error: error.message, code: 'provider_unknown' }, { status: 400 })
     }
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    reportAiAssistantError(error, 'ai_assistant.settings_put_failed')
     logger.error('AI Settings — PUT error', { err: error })
     return NextResponse.json({ error: 'Failed to save runtime override.' }, { status: 500 })
   }
@@ -821,36 +865,24 @@ export async function PUT(req: NextRequest) {
  * Idempotent — returns `{ cleared: false }` when no active row was found.
  */
 export async function DELETE(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  let parsedBody: unknown = {}
   try {
-    parsedBody = await req.json()
-  } catch {
-    // Body is optional for DELETE — empty body is fine
-  }
+    const authorized = await authorizeSettingsMutation(req)
+    if (authorized instanceof NextResponse) return authorized
+    const { auth, container } = authorized
 
-  const bodyResult = runtimeOverrideClearSchema.safeParse(parsedBody)
-  if (!bodyResult.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body.', code: 'validation_error', issues: bodyResult.error.issues },
-      { status: 400 },
-    )
-  }
+    let parsedBody: unknown = {}
+    try {
+      parsedBody = await req.json()
+    } catch {
+      // Body is optional for DELETE — empty body is fine
+    }
 
-  try {
-    const container = await createRequestContainer()
-    const rbacService = container.resolve<RbacService>('rbacService')
-    const canManage = await rbacService.userHasAllFeatures(
-      auth.sub,
-      ['ai_assistant.settings.manage'],
-      { tenantId: auth.tenantId, organizationId: auth.orgId },
-    )
-    if (!canManage) {
-      return NextResponse.json({ error: 'Forbidden', code: 'forbidden' }, { status: 403 })
+    const bodyResult = runtimeOverrideClearSchema.safeParse(parsedBody)
+    if (!bodyResult.success) {
+      return NextResponse.json(
+        { error: 'Invalid request body.', code: 'validation_error', issues: bodyResult.error.issues },
+        { status: 400 },
+      )
     }
 
     const em = container.resolve<EntityManager>('em')
@@ -864,7 +896,8 @@ export async function DELETE(req: NextRequest) {
     })
     return NextResponse.json({ cleared })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    reportAiAssistantError(error, 'ai_assistant.settings_delete_failed')
     logger.error('AI Settings — DELETE error', { err: error })
     return NextResponse.json({ error: 'Failed to clear runtime override.' }, { status: 500 })
   }

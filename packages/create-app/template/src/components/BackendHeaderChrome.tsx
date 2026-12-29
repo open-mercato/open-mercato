@@ -12,21 +12,26 @@ import { IntegrationsButton } from '@open-mercato/ui/backend/IntegrationsButton'
 import { ProfileDropdown } from '@open-mercato/ui/backend/ProfileDropdown'
 import { SettingsButton } from '@open-mercato/ui/backend/SettingsButton'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
+import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { AiAssistantShellIntegration } from '@/components/AiAssistantShellIntegration'
 
-const LazyAiChatHeaderButton = dynamic(
-  () => import('@open-mercato/ai-assistant/frontend').then((module) => module.AiChatHeaderButton),
-  { ssr: false, loading: () => null },
-)
 const LazyTopbarSearchInline = dynamic(
   () => import('@open-mercato/search/modules/search/frontend').then((module) => module.TopbarSearchInline),
   { ssr: false, loading: () => null },
 )
-const LazyOrganizationSwitcher = dynamic(() => import('@/components/OrganizationSwitcher'), {
+export const ORGANIZATION_SWITCHER_HANDLE = ComponentReplacementHandles.section('backend', 'organization-switcher')
+
+export type OrganizationSwitcherSectionProps = {
+  initialOrganizationId?: string
+  initialTenantId?: string | null
+}
+
+const LazyOrganizationSwitcher = dynamic<OrganizationSwitcherSectionProps>(() => import('@/components/OrganizationSwitcher'), {
   ssr: false,
   loading: () => null,
 })
+
 const LazyNotificationBellWrapper = dynamic(
   () => import('@/components/NotificationBellWrapper').then((module) => module.NotificationBellWrapper),
   { ssr: false, loading: () => null },
@@ -108,18 +113,17 @@ export function BackendHeaderChrome({
   embeddingConfigured,
   missingConfigMessage,
   tenantId,
-  organizationId,
 }: BackendHeaderChromeProps) {
   const t = useT()
   const { payload, isReady } = useBackendChrome()
+  const OrganizationSwitcherSection = useRegisteredComponent<OrganizationSwitcherSectionProps>(
+    ORGANIZATION_SWITCHER_HANDLE,
+    LazyOrganizationSwitcher,
+  )
   const grantedFeatures = payload?.grantedFeatures ?? []
   const showIntegrationsButton = React.useMemo(
     () => hasVisibleRoute(payload?.groups, '/backend/integrations'),
     [payload?.groups],
-  )
-  const showAiAssistant = React.useMemo(
-    () => hasFeature(grantedFeatures, 'ai_assistant.view'),
-    [grantedFeatures],
   )
   const showSearch = React.useMemo(
     () => hasFeature(grantedFeatures, 'search.global'),
@@ -164,18 +168,13 @@ export function BackendHeaderChrome({
   return (
     <>
       <AuthSessionGuard serverUserId={userId} />
-      {isReady && showAiAssistant ? (
-        <AiAssistantShellIntegration tenantId={tenantId} organizationId={organizationId}>
-          <LazyAiChatHeaderButton />
-        </AiAssistantShellIntegration>
-      ) : null}
       {isReady && showSearch ? (
         <LazyTopbarSearchInline
           embeddingConfigured={embeddingConfigured}
           missingConfigMessage={missingConfigMessage}
         />
       ) : null}
-      {isReady ? <LazyOrganizationSwitcher
+      {isReady ? <OrganizationSwitcherSection
         initialOrganizationId={payload?.currentOrganization?.id}
         initialTenantId={tenantId}
       /> : null}

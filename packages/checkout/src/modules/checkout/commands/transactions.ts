@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -12,6 +13,7 @@ import {
   parseCheckoutInput,
   toMoneyString,
 } from '../lib/utils'
+import { checkoutStatusAfterRefund, isRefundStatus, readGatewaySettlement } from '../lib/gateway-settlement'
 import { assertValidCheckoutStatusTransition } from '../lib/transaction-status-machine'
 import { decimalToString, roundDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
@@ -130,7 +132,7 @@ const createTransactionCommand: CommandHandler<Record<string, unknown>, { id: st
       currency: transaction.currencyCode,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(scope)).catch(() => undefined)
     await emitCheckoutEvent('checkout.transaction.customerDataCaptured', {
       transactionId: transaction.id,
       linkId: transaction.linkId,
@@ -147,7 +149,7 @@ const createTransactionCommand: CommandHandler<Record<string, unknown>, { id: st
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       customerDataCaptured: true,
-    }).catch(() => undefined)
+    }, scope).catch(() => undefined)
     return { id: transaction.id }
   },
 }
@@ -159,6 +161,7 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
     const scope = resolveTransactionScope(parsed)
     const em = ctx.container.resolve('em') as EntityManager
     let terminalEventPayload: CheckoutTerminalEventPayload | null = null
+    let terminalStatus: CheckoutTransaction['status'] = parsed.status
     let emitUsageLimitReached = false
     let usageLimitReachedLinkId: string | null = null
     let usageLimitReachedLinkSlug: string | null = null
@@ -168,7 +171,7 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
       })
-      if (!transaction) throw new CrudHttpError(404, { error: 'Transaction not found' })
+      if (!transaction) throw new CrudHttpError(404, { error: 'Transaction not found', code: 'checkout_transaction_not_found' })
       const link = await tx.findOne(CheckoutLink, {
         id: transaction.linkId,
         organizationId: scope.organizationId,
@@ -178,7 +181,24 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
       if (!link) throw new CrudHttpError(404, { error: 'Payment link not found' })
 
       const previousStatus = transaction.status
-      const nextStatus = parsed.status
+      const newGatewayTransactionId = parsed.gatewayTransactionId ?? transaction.gatewayTransactionId ?? null
+      if (transaction.gatewayTransactionId && transaction.gatewayTransactionId !== newGatewayTransactionId) return
+      let nextStatus = parsed.status
+      let newPaymentStatus = parsed.paymentStatus ?? transaction.paymentStatus ?? null
+      if (newGatewayTransactionId && (nextStatus === 'completed' || isRefundStatus(newPaymentStatus))) {
+        const settlement = await readGatewaySettlement(ctx.container, tx, newGatewayTransactionId, transaction, scope, true)
+        if (!settlement) return
+        if (isRefundStatus(settlement)) {
+          newPaymentStatus = settlement
+          nextStatus = checkoutStatusAfterRefund(previousStatus, settlement)
+        } else if (isRefundStatus(newPaymentStatus) || (settlement !== 'captured' && settlement !== 'authorized')) {
+          return
+        } else {
+          newPaymentStatus = settlement
+        }
+      }
+      if (isRefundStatus(transaction.paymentStatus) && !isRefundStatus(newPaymentStatus)) return
+      if (transaction.paymentStatus === 'refunded' && newPaymentStatus === 'partially_refunded') return
       const previousTerminal = isTerminalCheckoutStatus(previousStatus)
       const nextTerminal = isTerminalCheckoutStatus(nextStatus)
 
@@ -187,10 +207,6 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
       // This runs inside the DB transaction so the check and the write share
       // the same serialisable snapshot.
       assertValidCheckoutStatusTransition(previousStatus, nextStatus)
-
-      // Resolve the new field values before the write.
-      const newPaymentStatus = parsed.paymentStatus ?? transaction.paymentStatus ?? null
-      const newGatewayTransactionId = parsed.gatewayTransactionId ?? transaction.gatewayTransactionId ?? null
 
       // Atomic compare-and-swap: the WHERE clause pins the current status so
       // a concurrent writer that already advanced the status to a terminal
@@ -203,6 +219,8 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
           organizationId: scope.organizationId,
           tenantId: scope.tenantId,
           status: previousStatus,
+          paymentStatus: transaction.paymentStatus ?? null,
+          gatewayTransactionId: transaction.gatewayTransactionId ?? null,
         },
         {
           status: nextStatus,
@@ -273,6 +291,7 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
         }
       }
       if (nextTerminal && previousStatus !== nextStatus) {
+        terminalStatus = nextStatus
         terminalEventPayload = {
           transactionId: transaction.id,
           linkId: transaction.linkId,
@@ -292,14 +311,14 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
       }
     })
     if (terminalEventPayload !== null) {
-      if (parsed.status === 'completed') {
+      if (terminalStatus === 'completed') {
         await emitCheckoutEvent('checkout.transaction.completed', terminalEventPayload).catch(() => undefined)
-      } else if (parsed.status === 'failed') {
+      } else if (terminalStatus === 'failed') {
         await emitCheckoutEvent('checkout.transaction.failed', terminalEventPayload).catch(() => undefined)
-      } else if (parsed.status === 'cancelled') {
-        await emitCheckoutEvent('checkout.transaction.cancelled', terminalEventPayload).catch(() => undefined)
-      } else if (parsed.status === 'expired') {
-        await emitCheckoutEvent('checkout.transaction.expired', terminalEventPayload).catch(() => undefined)
+      } else if (terminalStatus === 'cancelled') {
+        await emitCheckoutEvent('checkout.transaction.cancelled', terminalEventPayload, organizationEventScope(scope)).catch(() => undefined)
+      } else if (terminalStatus === 'expired') {
+        await emitCheckoutEvent('checkout.transaction.expired', terminalEventPayload, organizationEventScope(scope)).catch(() => undefined)
       }
     }
     if (emitUsageLimitReached && usageLimitReachedLinkId && usageLimitReachedLinkSlug) {

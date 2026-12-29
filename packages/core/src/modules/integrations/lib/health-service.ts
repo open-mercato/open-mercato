@@ -1,4 +1,5 @@
 import type { AwilixContainer } from 'awilix'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { IntegrationStateService } from './state-service'
 import type { IntegrationLogService } from './log-service'
 import { isCredentialsUndecryptableError } from './credentials-service'
@@ -34,6 +35,7 @@ type HealthCheckResult = {
 
 type HealthCheckService = {
   check: (credentials: Record<string, unknown> | null, scope: IntegrationScope) => Promise<HealthCheckResult>
+  resolveCredentials?: (scope: IntegrationScope) => Promise<Record<string, unknown> | null>
 }
 
 export function getEffectiveHealthCheckConfig(integrationId: string): IntegrationHealthCheckConfig | undefined {
@@ -45,6 +47,37 @@ export function getEffectiveHealthCheckConfig(integrationId: string): Integratio
 function isCredentialsEmpty(credentials: Record<string, unknown> | null): boolean {
   if (credentials == null) return true
   return Object.keys(credentials).length === 0
+}
+
+function getRegisteredHealthChecker(container: AwilixContainer, service: string): HealthCheckService | undefined {
+  if (!container.hasRegistration?.(service)) return undefined
+  try {
+    return container.resolve<HealthCheckService>(service)
+  } catch {
+    return undefined
+  }
+}
+
+export async function hasHealthCheckCredentials(
+  container: AwilixContainer,
+  config: IntegrationHealthCheckConfig | undefined,
+  scope: IntegrationScope,
+  directCredentials: Record<string, unknown> | null,
+): Promise<boolean> {
+  if (!config) return false
+  try {
+    const checker = getRegisteredHealthChecker(container, config.service)
+    const credentials = checker?.resolveCredentials
+      ? await checker.resolveCredentials(scope)
+      : directCredentials
+    return !isCredentialsEmpty(credentials)
+  } catch {
+    reportTelemetryError(new Error('[internal] Integration health credential lookup failed'), {
+      module: 'integrations',
+      code: 'integrations.health_credentials_lookup_failed',
+    })
+    return false
+  }
 }
 
 function normalizeProbeResult(raw: HealthCheckResult): HealthCheckResult {
@@ -100,12 +133,18 @@ export function createHealthService(
         }
       }
 
-      const credentialsService = container.resolve<{
-        resolve: (id: string, scope: IntegrationScope) => Promise<Record<string, unknown> | null>
-      }>('integrationCredentialsService')
+      let checker: HealthCheckService | undefined
       let credentials: Record<string, unknown> | null
       try {
-        credentials = await credentialsService.resolve(integrationId, scope)
+        checker = getRegisteredHealthChecker(container, healthConfig.service)
+        if (checker?.resolveCredentials) {
+          credentials = await checker.resolveCredentials(scope)
+        } else {
+          const credentialsService = container.resolve<{
+            resolve: (id: string, scope: IntegrationScope) => Promise<Record<string, unknown> | null>
+          }>('integrationCredentialsService')
+          credentials = await credentialsService.resolve(integrationId, scope)
+        }
       } catch (error) {
         if (!isCredentialsUndecryptableError(error)) throw error
         await stateService.upsert(
@@ -133,9 +172,9 @@ export function createHealthService(
       let result: HealthCheckResult
 
       try {
-        const checker = container.resolve<HealthCheckService>(healthConfig.service)
+        const effectiveChecker = checker ?? container.resolve<HealthCheckService>(healthConfig.service)
         const raw = await Promise.race([
-          checker.check(credentials, scope),
+          effectiveChecker.check(credentials, scope),
           timeoutPromise(HEALTH_CHECK_TIMEOUT_MS),
         ])
         result = normalizeProbeResult(raw)

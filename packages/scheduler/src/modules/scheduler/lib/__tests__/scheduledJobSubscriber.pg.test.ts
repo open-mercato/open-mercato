@@ -18,12 +18,23 @@
  *     yarn workspace @open-mercato/scheduler jest scheduledJobSubscriber.pg
  */
 import 'reflect-metadata'
+import { createContainer, asValue } from 'awilix'
+import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
+import { SchedulerService } from '../../services/schedulerService'
 import { randomUUID } from 'node:crypto'
 import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import { ScheduledJob } from '../../data/entities'
 import { activeScheduleLockKey, withTenantActiveScheduleSlot } from '../activeScheduleLimits'
 import { ScheduledJobSubscriber } from '../scheduledJobSubscriber'
+
+jest.mock('@open-mercato/cache', () => ({
+  runWithCacheTenant: (_tenantId: string | null, callback: () => unknown) => callback(),
+}))
+jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({}))
+jest.mock('@open-mercato/core/modules/entities/lib/validation', () => ({}))
+jest.mock('@open-mercato/core/modules/entities/lib/htmlRichTextSanitizer', () => ({}))
+jest.mock('@open-mercato/shared/lib/query/engine', () => ({}))
 
 const PG_URL = process.env.OM_SCHEDULER_PG_URL ?? ''
 const maybe = PG_URL ? describe : describe.skip
@@ -159,6 +170,54 @@ maybe('ScheduledJobSubscriber BullMQ sync against PostgreSQL', () => {
     observations.length = 0
     stallNextRegister = null
     currentTenantId = randomUUID()
+  })
+
+  it('publishes service cache and index effects only for committed registrations', async () => {
+    const cache = { get: jest.fn(), set: jest.fn(), deleteByTags: jest.fn().mockResolvedValue(1) }
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const container = createContainer()
+    container.register({ cache: asValue(cache), eventBus: asValue({ emitEvent }) })
+    container.register({ dataEngine: asValue(new DefaultDataEngine(orm.em.fork(), container)) })
+    const service = new SchedulerService(() => orm.em.fork(), undefined, container)
+    const callbacks: Array<() => Promise<void>> = []
+    const previousCacheFlag = process.env.ENABLE_CRUD_API_CACHE
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    const registration = {
+      id: randomUUID(), name: 'Service side effects', scopeType: 'tenant' as const,
+      tenantId: currentTenantId, scheduleType: 'interval' as const, scheduleValue: '15m',
+      timezone: 'UTC', targetType: 'queue' as const, targetQueue: 'scheduler-test',
+      sourceType: 'module' as const, sourceModule: 'example',
+    }
+    try {
+      await orm.em.fork().transactional(async (em) => {
+        await service.register(registration, { em, afterCommit: (callback) => callbacks.push(callback) })
+        expect(cache.deleteByTags).not.toHaveBeenCalled()
+        expect(emitEvent).not.toHaveBeenCalled()
+      })
+      expect(await readCommittedEnabled(registration.id)).toBe(true)
+      for (const callback of callbacks) await callback()
+      expect(cache.deleteByTags).toHaveBeenCalledWith(expect.arrayContaining([
+        `crud:scheduler.job:tenant:${currentTenantId}:org:null:collection`,
+      ]))
+      expect(emitEvent).toHaveBeenCalledWith('query_index.upsert_one', expect.objectContaining({
+        entityType: 'scheduler:scheduled_job', recordId: registration.id,
+        tenantId: currentTenantId, organizationId: null, crudAction: 'created',
+      }))
+      cache.deleteByTags.mockClear()
+      emitEvent.mockClear()
+      const rolledBackId = randomUUID()
+      await expect(orm.em.fork().transactional(async (em) => {
+        await service.register({ ...registration, id: rolledBackId }, { em, afterCommit: () => undefined })
+        throw new Error('[internal] rollback service write')
+      })).rejects.toThrow('rollback service write')
+      expect(await readCommittedEnabled(rolledBackId)).toBeNull()
+      expect(cache.deleteByTags).not.toHaveBeenCalled()
+      expect(emitEvent).not.toHaveBeenCalled()
+    } finally {
+      if (previousCacheFlag === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheFlag
+      await container.dispose()
+    }
   })
 
   it('registers an activation only after its transaction commits and releases the tenant lock', async () => {

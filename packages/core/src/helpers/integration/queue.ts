@@ -90,12 +90,20 @@ async function waitForManagedQueue(queueName: string, options: Required<DrainQue
   }
 }
 
+function integrationWorkerSetting(): boolean | null {
+  return parseBooleanToken(process.env.AUTO_SPAWN_WORKERS)
+}
+
+export function shouldDrainIntegrationQueues(): boolean {
+  return integrationWorkerSetting() !== true
+}
+
 export async function drainIntegrationQueue(queueName: string, options: DrainQueueOptions = {}): Promise<number> {
   const resolved = {
     appRoot: resolveAppRoot(options.appRoot),
     jobLimit: options.jobLimit ?? DEFAULT_JOB_LIMIT,
   }
-  const managed = parseBooleanToken(process.env.AUTO_SPAWN_WORKERS)
+  const managed = integrationWorkerSetting()
     ?? parseBooleanToken(process.env.OM_AUTO_SPAWN_WORKERS)
     ?? true
   if (managed) return waitForManagedQueue(queueName, resolved)

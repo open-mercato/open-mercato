@@ -134,7 +134,9 @@ describe('document collaboration client lifecycle', () => {
 
     const { result } = renderHook(() => useDocumentCollaboration(documentId))
 
-    await waitFor(() => expect(result.current).toEqual({ mode: 'fallback', readOnly: false }))
+    await waitFor(() => expect(result.current).toEqual({
+      mode: 'fallback', readOnly: false, reason: 'disabled', canRetry: false, userId: tokenForPath(documentId).result.user.id,
+    }))
     expect(mockProviderInstances).toHaveLength(0)
   })
 
@@ -153,7 +155,9 @@ describe('document collaboration client lifecycle', () => {
 
     const { result } = renderHook(() => useDocumentCollaboration(documentId))
 
-    await waitFor(() => expect(result.current).toEqual({ mode: 'fallback', readOnly: true }))
+    await waitFor(() => expect(result.current).toEqual({
+      mode: 'fallback', readOnly: true, reason: 'disabled', canRetry: false, userId: tokenForPath(documentId).result.user.id,
+    }))
     expect(mockProviderInstances).toHaveLength(0)
   })
 
@@ -163,7 +167,7 @@ describe('document collaboration client lifecycle', () => {
 
     const { result } = renderHook(() => useDocumentCollaboration(documentId))
 
-    await waitFor(() => expect(result.current).toEqual({ mode: 'fallback', readOnly: true }))
+    await waitFor(() => expect(result.current).toEqual({ mode: 'fallback', readOnly: true, reason: 'denied', canRetry: false }))
     expect(mockProviderInstances).toHaveLength(0)
   })
 
@@ -201,7 +205,7 @@ describe('document collaboration client lifecycle', () => {
     await waitFor(() => expect(result.current.mode).toBe('collab'))
     const stale = mockProviderInstances[0]
     expect(stale).toBeDefined()
-    act(() => stale?.emit('synced'))
+    act(() => stale?.emit('synced', { state: true }))
 
     act(() => stale?.emit('close', { event: { code: 1000, reason: 'documents:content-reset' } }))
     expect(stale?.configuration.websocketProvider.disconnect).toHaveBeenCalledTimes(1)
@@ -241,7 +245,7 @@ describe('document collaboration client lifecycle', () => {
     const provider = mockProviderInstances[0]
     expect(provider).toBeDefined()
 
-    act(() => provider?.emit('synced'))
+    act(() => provider?.emit('synced', { state: true }))
     act(() => provider?.emit('authenticationFailed', { reason: 'room is draining' }))
     await waitFor(() => {
       expect(provider?.configuration.websocketProvider.webSocket.close).toHaveBeenCalledTimes(1)

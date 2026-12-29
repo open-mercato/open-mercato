@@ -5,15 +5,20 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   OM_KMS_DRIVER_PROBE_CACHE_MS:
   OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS:
   TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+  CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
   TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
   TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-}
   TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
+  FORMS_ENCRYPTION_MASTER_KEY: ${FORMS_ENCRYPTION_MASTER_KEY:-}
   OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
   LOOKUP_HASH_PEPPER: ${LOOKUP_HASH_PEPPER:-}
+  OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER: ${OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER:-false}
   VAULT_ADDR: ${VAULT_ADDR:-}
   VAULT_TOKEN: ${VAULT_TOKEN:-}
+  VAULT_TOKEN_FILE: ${VAULT_TOKEN_FILE:-}
   VAULT_KV_PATH: ${VAULT_KV_PATH:-secret/data}
   VAULT_REQUEST_TIMEOUT_MS: ${VAULT_REQUEST_TIMEOUT_MS:-1000}
+  VAULT_DEK_CACHE_TTL_MS: ${VAULT_DEK_CACHE_TTL_MS:-}
   VAULT_RECOVERY_COOLDOWN_MS: ${VAULT_RECOVERY_COOLDOWN_MS:-30000}
   # Opt-in OpenBao driver (@open-mercato/kms-driver-openbao): install package, register in src/providers/kms.ts,
   # run `yarn generate`, and forward the same settings to web, workers, scheduler, and CLI.
@@ -26,6 +31,16 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   # OPENBAO_TRANSIT_KEY_NAME: ${OPENBAO_TRANSIT_KEY_NAME:-}
   # OPENBAO_KV_MOUNT: ${OPENBAO_KV_MOUNT:-secret}
   # OPENBAO_KV_PREFIX: ${OPENBAO_KV_PREFIX:-open-mercato/deks}
+
+# Keep AUDIT_LOGS_* identical across app and mcp: AccessLogService runs
+# retention rotation opportunistically on writes in every process, so mismatched
+# settings cause one container to delete rows another intended to retain.
+x-audit-logs-environment: &audit-logs-environment
+  AUDIT_LOGS_CORE_RETENTION_DAYS: ${AUDIT_LOGS_CORE_RETENTION_DAYS:-}
+  AUDIT_LOGS_NON_CORE_RETENTION_HOURS: ${AUDIT_LOGS_NON_CORE_RETENTION_HOURS:-}
+  AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA: ${AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA:-}
+  AUDIT_LOGS_ROTATE_INTERVAL_MS: ${AUDIT_LOGS_ROTATE_INTERVAL_MS:-}
+  AUDIT_LOGS_MAX_PENDING: ${AUDIT_LOGS_MAX_PENDING:-}
 
 # Before first run: cp .env.example .env && yarn install
 # Production never generates a tenant encryption key: set TENANT_DATA_ENCRYPTION_FALLBACK_KEY (or VAULT_ADDR and VAULT_TOKEN) in .env.
@@ -40,19 +55,24 @@ services:
         const crypto = require('node:crypto')
         const normalize = (value) => (value || '').trim().replace(/(?:^['"]|['"]$)/g, '')
         const fail = (message) => { console.error('Tenant encryption configuration: ' + message); process.exit(1) }
-        const published = new Set(['c7eabc7b8d9e7cd03f1bf71364dfdd871518a68c0b9b684c14f4ece5fd7a0e3e', '98ad4a4afedee55ac36b52033d320ea341406e01aa28a3604dba7f30d47a294a', '1ddaf04dcf69200b4e44e3b35a04e558ea833f3fbdcea75270196a32b2269472', '68fe65529a84f01100e5ed78ea304e3020b8b19b50545aac49c54652baf61b76', '1b64067151000c77316ca44dfee4ea09e195f3d2956a42ff745035db351dd639'])
-        const unsafe = (value) => Buffer.byteLength(value, 'utf8') < 32 || new Set(value).size < 8 || published.has(crypto.createHash('sha256').update(value).digest('hex'))
+        const published = new Set(['c7eabc7b8d9e7cd03f1bf71364dfdd871518a68c0b9b684c14f4ece5fd7a0e3e', '98ad4a4afedee55ac36b52033d320ea341406e01aa28a3604dba7f30d47a294a', '1ddaf04dcf69200b4e44e3b35a04e558ea833f3fbdcea75270196a32b2269472', '68fe65529a84f01100e5ed78ea304e3020b8b19b50545aac49c54652baf61b76', '1b64067151000c77316ca44dfee4ea09e195f3d2956a42ff745035db351dd639', 'b8edced4f85915bb81fa4550efbdce754d1b39cd049af926b797eb85404bd33e', '0fa16ead8dc970c2b4b74dd435cae66b3d210f2e562ee401ce9fcca2770bbd43'])
+        const isPublished = (value) => published.has(crypto.createHash('sha256').update(value).digest('hex'))
+        const unsafe = (value) => Buffer.byteLength(value, 'utf8') < 32 || new Set(value).size < 8 || isPublished(value)
         const fallback = normalize(process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY)
         const legacy = normalize(process.env.TENANT_DATA_ENCRYPTION_KEY)
         const secret = fallback || legacy
         const address = normalize(process.env.VAULT_ADDR)
-        const token = normalize(process.env.VAULT_TOKEN)
+        const token = normalize(process.env.VAULT_TOKEN_FILE) || normalize(process.env.VAULT_TOKEN)
+        if (secret && isPublished(secret)) {
+          const envName = fallback ? 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' : 'TENANT_DATA_ENCRYPTION_KEY'
+          fail(envName + ' is set to a key published in the Open Mercato repository. Follow https://docs.openmercato.com/user-guide/encryption#replace-a-published-key to migrate safely; do not generate a new key over existing data.')
+        }
         if (secret && unsafe(secret)) fail('supply a unique high-entropy key of at least 32 bytes; do not replace an existing key before migrating ciphertext and lookup hashes')
         const selectedDriver = normalize(process.env.OM_KMS_DRIVER)
         if (process.env.OM_KMS_DRIVER !== undefined && !selectedDriver) fail('OM_KMS_DRIVER is set but empty. Remove it or name a registered driver id such as open-mercato/vault.')
         const requiresLegacyOrVault = !selectedDriver || selectedDriver === 'open-mercato/vault'
-        if (requiresLegacyOrVault && !secret && (!address || !token)) fail('supply a tenant encryption key or both VAULT_ADDR and VAULT_TOKEN')
-        if (requiresLegacyOrVault && address && !token) fail('VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR')
+        if (requiresLegacyOrVault && !secret && (!address || !token)) fail('supply a tenant encryption key or both VAULT_ADDR and VAULT_TOKEN (or VAULT_TOKEN_FILE)')
+        if (requiresLegacyOrVault && address && !token) fail('VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR (VAULT_TOKEN_FILE also works)')
         if (address && token) {
           try {
             const url = new URL(address)
@@ -60,7 +80,14 @@ services:
             if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) fail('VAULT_ADDR must use HTTPS except for explicit loopback hosts')
           } catch { fail('VAULT_ADDR must be a valid HTTP(S) URL') }
         }
-        const lookupSecret = normalize(process.env.LOOKUP_HASH_PEPPER) || secret
+        const pepper = normalize(process.env.LOOKUP_HASH_PEPPER)
+        const dedicated = normalize(process.env.OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER).toLowerCase()
+        if (!['', 'false', 'true'].includes(dedicated)) fail('OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER must be true or false')
+        if (dedicated === 'true') {
+          if (!pepper || unsafe(pepper)) fail('OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER requires a high-entropy LOOKUP_HASH_PEPPER of at least 32 bytes; migrate existing hashes before changing it')
+          if (pepper === fallback || pepper === legacy) fail('LOOKUP_HASH_PEPPER must differ from both TENANT_DATA_ENCRYPTION_FALLBACK_KEY and TENANT_DATA_ENCRYPTION_KEY when OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER is true; migrate existing hashes before changing it')
+        }
+        const lookupSecret = pepper || secret
         if (!lookupSecret || unsafe(lookupSecret)) fail('supply a unique effective lookup secret of at least 32 bytes; Vault-only deployments require LOOKUP_HASH_PEPPER; migrate existing hashes before changing it')
 
   app:
@@ -70,6 +97,7 @@ services:
       args:
         - OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES:-false}
         - OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS:-false}
+        - OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM:-false}
         - POSTGRES_CLIENT_MAJOR=${POSTGRES_CLIENT_MAJOR:-17}
         - CONTAINER_PORT=${CONTAINER_PORT:-3000}
         - INSTALL_CHROMIUM=${INSTALL_CHROMIUM:-0}
@@ -81,9 +109,11 @@ services:
         - OPEN_MERCATO_DOCKER_REGISTRY_HOST=host.docker.internal
       extra_hosts:
         - "host.docker.internal:host-gateway"
-    user: "0"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Runs as image default omuser (1001); group 54817 grants read-only access to the shared MCP transport key.
+    group_add:
+      - "54817"
     command:
       - /bin/sh
       - -lc
@@ -93,17 +123,19 @@ services:
           echo "ERROR: init-or-migrate.sh not found. Please rebuild the container: docker compose build --no-cache app"
           exit 1
         fi
-        sh /app/docker/scripts/init-or-migrate.sh
+        INIT_COMMAND='yarn mercato init --no-examples --no-demo-users' sh /app/docker/scripts/init-or-migrate.sh
         exec sh ./scripts/start-production.sh
     working_dir: /app
     volumes:
       - init_marker:/tmp/init-marker
       - attachments_storage:/app/storage
+      - mcp_shared:/run/mcp-shared:ro
     ports:
       - "${APP_PORT:-3000}:${CONTAINER_PORT:-3000}"
     environment:
-      <<: *tenant-encryption-environment
-      OM_MCP_MUTATION_MODE: ${OM_MCP_MUTATION_MODE:-}
+      <<: [*tenant-encryption-environment, *audit-logs-environment]
+      OM_MCP_MUTATION_MODE: ${OM_MCP_MUTATION_MODE:-approval}
+      OM_MCP_MAX_MUTATION_MODE: ${OM_MCP_MAX_MUTATION_MODE:-}
       # The image is a production build installed with `yarn workspaces focus --production`. The
       # Next server child is insulated (the CLI forces NODE_ENV=production for it), but pinning
       # `development` here still leaked into `mercato init`, migrations, workers, and the scheduler.
@@ -111,8 +143,14 @@ services:
       # Prevents V8 from growing toward total host RAM before GC kicks in.
       # Override in .env to tune for your host: --max-old-space-size=6144 suits 16 GB+ servers.
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=3072}
+      # Raises libuv's worker thread pool (Node.js default: 4) so concurrent static-asset
+      # fs/zlib work cannot starve dns.lookup() inside pg.Client.connect().
+      UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-16}
       OM_ENABLE_ENTERPRISE_MODULES: ${OM_ENABLE_ENTERPRISE_MODULES:-false}
       OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: ${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS:-false}
+      OM_ENABLE_ENTERPRISE_MODULES_APM: ${OM_ENABLE_ENTERPRISE_MODULES_APM:-false}
+      OM_APM_DATABASE_URL: ${OM_APM_DATABASE_URL:-}
+      OM_APM_ENABLED: ${OM_APM_ENABLED:-true}
       DEPLOY_ENV: ${DEPLOY_ENV:-local}
       PORT: ${CONTAINER_PORT:-3000}
       TELEMETRY_BACKEND: ${TELEMETRY_BACKEND:-}
@@ -122,11 +160,11 @@ services:
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
       OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-open-mercato}
       OTEL_RESOURCE_ATTRIBUTES: ${OTEL_RESOURCE_ATTRIBUTES:-}
-      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-open-mercato}
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-open-mercato}
       DB_POOL_MAX: ${DB_POOL_MAX:-20}
       DB_POOL_MIN: ${DB_POOL_MIN:-2}
       DB_POOL_ACQUIRE_TIMEOUT: ${DB_POOL_ACQUIRE_TIMEOUT:-6000}
-      DB_POOL_IDLE_TIMEOUT: ${DB_POOL_IDLE_TIMEOUT:-3000}
+      DB_POOL_IDLE_TIMEOUT: ${DB_POOL_IDLE_TIMEOUT:-30000}
       DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-120000}
       # No default: a published fallback secret lets anyone forge tokens for this deployment.
       # Set JWT_SECRET in the .env file next to this compose file (`openssl rand -hex 32`).
@@ -137,7 +175,11 @@ services:
       CONSENT_INTEGRITY_SECRET: ${CONSENT_INTEGRITY_SECRET:-}
       # Set APP_URL to the public application origin in production deployments.
       APP_URL: ${APP_URL:-http://localhost:3000}
-      # Optional: unset disables realtime document collaboration (single-user editing keeps working).
+      # The Compose profile runs a separate service. Keep host-only auto-start off.
+      DOCUMENTS_COLLAB_DEV_AUTO: "false"
+      DOCUMENTS_COLLAB_MODE: ${DOCUMENTS_COLLAB_MODE:-}
+      DOCUMENTS_COLLAB_URL: ${DOCUMENTS_COLLAB_URL:-}
+      DOCUMENTS_COLLAB_PORT: ${DOCUMENTS_COLLAB_PORT:-4101}
       NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: ${NEXT_PUBLIC_DOCUMENTS_COLLAB_URL:-}
       # Required only when collaboration is enabled: a unique high-entropy shared secret
       # (>= 32 UTF-8 bytes). The sidecar fails closed at runtime when it is missing or too short.
@@ -167,42 +209,47 @@ services:
       NEXT_PUBLIC_QUEUE_STRATEGY: ${NEXT_PUBLIC_QUEUE_STRATEGY:-local}
       CACHE_REDIS_URL: redis://redis:6379
       CACHE_STRATEGY: ${CACHE_STRATEGY:-redis}
+      CACHE_TTL: ${CACHE_TTL:-300000}
       RATE_LIMIT_STRATEGY: ${RATE_LIMIT_STRATEGY:-memory}
       OM_MULTI_INSTANCE: ${OM_MULTI_INSTANCE:-false}
       OM_INSTANCE_COUNT: ${OM_INSTANCE_COUNT:-1}
       ENABLE_CRUD_API_CACHE: ${ENABLE_CRUD_API_CACHE:-true}
       OM_AI_PROVIDER: ${OM_AI_PROVIDER:-openai}
       OM_AI_MODEL: ${OM_AI_MODEL:-gpt-5-mini}
-      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-}
       MEILISEARCH_HOST: http://meilisearch:7700
-      MEILISEARCH_API_KEY: ${MEILISEARCH_API_KEY:-meilisearch-dev-key}
-      MEILISEARCH_MASTER_KEY: ${MEILISEARCH_MASTER_KEY:-meilisearch-dev-key}
+      MEILISEARCH_API_KEY: ${MEILISEARCH_MASTER_KEY:?Set MEILISEARCH_MASTER_KEY to a secret of at least 16 bytes}
+      MEILISEARCH_MASTER_KEY: ${MEILISEARCH_MASTER_KEY:?Set MEILISEARCH_MASTER_KEY to a secret of at least 16 bytes}
       NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED: ${NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED:-true}
       UPGRADE_ACTIONS_ENABLED: ${UPGRADE_ACTIONS_ENABLED:-true}
       SELF_SERVICE_ONBOARDING_ENABLED: ${SELF_SERVICE_ONBOARDING_ENABLED:-true}
-      DEMO_MODE: ${DEMO_MODE:-true}
+      DEMO_MODE: ${DEMO_MODE:-false}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
-      OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING: ${OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING:-false}
+      OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING: ${OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING:-true}
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: ${OM_QUERY_INDEX_ENTITY_BLOCKLIST:-}
+      OPTIMIZE_INDEX_COVERAGE_STATS: ${OPTIMIZE_INDEX_COVERAGE_STATS:-}
+      SCHEDULE_AUTO_REINDEX: ${SCHEDULE_AUTO_REINDEX:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
       # Development fallback only; production init rejects placeholders and enforces password policy.
       # Set OM_INIT_SUPERADMIN_PASSWORD to a unique password before the first production boot.
-      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-password}
+      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_PASSWORD: ${OM_INIT_DEV_FALLBACK_PASSWORD:-password}
       OM_INIT_ADMIN_EMAIL: ${OM_INIT_ADMIN_EMAIL:-}
       OM_INIT_ADMIN_PASSWORD: ${OM_INIT_ADMIN_PASSWORD:-}
       OM_INIT_EMPLOYEE_EMAIL: ${OM_INIT_EMPLOYEE_EMAIL:-}
       OM_INIT_EMPLOYEE_PASSWORD: ${OM_INIT_EMPLOYEE_PASSWORD:-}
       OM_INIT_PORTAL_DEMO_PASSWORD: ${OM_INIT_PORTAL_DEMO_PASSWORD:-}
-      OPENCODE_URL: ${OPENCODE_URL:-http://opencode:4096}
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-}
       OPEN_MERCATO_DOCKER_REGISTRY_HOST: ${OPEN_MERCATO_DOCKER_REGISTRY_HOST:-host.docker.internal}
+      # MCP wiring (NEXT_PUBLIC_APP_URL stays a browser-resolvable URL, never service DNS).
+      MCP_URL: ${MCP_URL:-http://mcp:3001}
+      MCP_SERVER_API_KEY_FILE: /run/mcp-shared/mcp-api-key
     depends_on:
       encryption-preflight:
         condition: service_completed_successfully
@@ -233,18 +280,15 @@ services:
     restart: unless-stopped
     ports:
       - "${DOCUMENTS_COLLAB_PORT:-4101}:${DOCUMENTS_COLLAB_PORT:-4101}"
-    # Liveness only: any HTTP reply (including 503 when collaboration is not
-    # configured) means the process is serving; a connection error means it is
-    # down. Readiness would false-negative on the optional collab feature.
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:'+(process.env.DOCUMENTS_COLLAB_PORT||4101)+'/healthz',r=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:'+(process.env.DOCUMENTS_COLLAB_PORT||4101)+'/healthz',res=>process.exit(res.statusCode===200?0:1)).on('error',()=>process.exit(1))\""]
       interval: 30s
       timeout: 5s
       retries: 3
     environment:
       <<: *tenant-encryption-environment
       NODE_ENV: production
-      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-open-mercato}
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-open-mercato}
       # Same required secret and bounded legacy-token window as the app service:
       # the sidecar boots the app container and must never fall back to a
       # published signing secret either.
@@ -268,6 +312,7 @@ services:
       # can decrypt the same data as the app.
       CACHE_REDIS_URL: redis://redis:6379
       CACHE_STRATEGY: ${CACHE_STRATEGY:-redis}
+      CACHE_TTL: ${CACHE_TTL:-300000}
     depends_on:
       encryption-preflight:
         condition: service_completed_successfully
@@ -280,97 +325,22 @@ services:
     networks:
       - mercato-network-fullapp
 
-  # --- Agent Orchestrator: file-defined (OpenCode) agents -------------------
-  # Opt-in: both services only start with `--profile agents`, because the pair
-  # roughly doubles the stack's RAM footprint and is useless unless
-  # OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true.
-  #
-  #   docker compose --profile agents -f docker-compose.fullapp.yml up
-  #
-  # `yarn generate` writes the agent + skill files this service mounts, so run
-  # it (the app container does on boot) before starting opencode, and restart
-  # opencode after regenerating — it reads them once at startup.
-  opencode:
-    profiles:
-      - agents
-    # No local build: OpenCode is pre-installed in the published base image and
-    # everything else is bind-mounted, so a scaffolded app needs no Docker build
-    # for the agent runtime. To bake a production image instead, swap this for
-    # `build: { context: ./docker/opencode }` (see docker/opencode/Dockerfile).
-    image: ${OPENCODE_BASE_IMAGE:-docker.io/openmercatocom/open-mercato-opencode:1.18.3}
-    # Invoked through `sh` so the mount does not depend on a preserved exec bit.
-    entrypoint: ["/bin/sh", "/home/opencode/entrypoint.sh"]
-    restart: unless-stopped
-    # The authenticated OpenCode server is reachable only on the Compose network.
-    expose:
-      - "4096"
-    environment:
-      OM_AI_PROVIDER: ${OM_AI_PROVIDER:-openai}
-      OM_AI_MODEL: ${OM_AI_MODEL:-gpt-5-mini}
-      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
-      OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-}
-      # In-network MCP wiring. MCP_SERVER_API_KEY (env) wins when set; the file
-      # fallback reads the key the mcp service provisioned into the shared
-      # volume after waiting for the MCP /health endpoint.
-      OPENCODE_MCP_URL: ${OPENCODE_MCP_URL:-http://mcp:3001/mcp}
-      MCP_SERVER_API_KEY: ${MCP_SERVER_API_KEY:-}
-      MCP_SERVER_API_KEY_FILE: /run/mcp-shared/mcp-api-key
-      OM_OPENCODE_FILES_ENABLED: ${OM_OPENCODE_FILES_ENABLED:-false}
-    volumes:
-      - mcp_shared:/run/mcp-shared:ro
-      - ./docker/opencode/entrypoint.sh:/home/opencode/entrypoint.sh:ro
-      - ./docker/opencode/AGENTS.md:/home/opencode/AGENTS.md:ro
-      # Generator output (`yarn generate`). Restart this service after changing
-      # any agents/<id>/ source file.
-      - ./docker/opencode/agents:/home/opencode/.config/opencode/agents:ro
-      - ./docker/opencode/skills:/home/opencode/.config/opencode/skills:ro
-      # Corporate CA bundle; the entrypoint exports SSL_CERT_FILE /
-      # NODE_EXTRA_CA_CERTS when certificates are present.
-      - ./docker/opencode/certs:/run/om-certs:ro
-    depends_on:
-      mcp:
-        condition: service_started
-    # Visibility only (compose ps / smoke tests): the entrypoint owns the
-    # wait-for-MCP-and-key sequencing.
-    healthcheck:
-      test: ["CMD-SHELL", 'curl -fsS --max-time 5 -u "opencode:$$OPENCODE_SERVER_PASSWORD" http://127.0.0.1:4096/global/health']
-      interval: 30s
-      timeout: 6s
-      retries: 20
-      start_period: 900s
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      - mercato-network-fullapp
-
-  # The MCP tool plane the OpenCode agents call back into. Same image as `app`,
+  # The MCP tool plane for external MCP clients and app health probes. Same image as `app`,
   # different entrypoint. It waits for the app over HTTP, provisions its own API
   # key into the shared volume, then serves Streamable HTTP MCP on :3001.
   mcp:
-    profiles:
-      - agents
-    build:
-      context: .
-      args:
-        - CONTAINER_PORT=${CONTAINER_PORT:-3000}
-        - INSTALL_CHROMIUM=${INSTALL_CHROMIUM:-0}
-        - OPEN_MERCATO_DOCKER_REGISTRY_HOST=host.docker.internal
-      extra_hosts:
-        - "host.docker.internal:host-gateway"
+    # Reuse the image built by app to avoid a duplicate full image build.
+    image: open-mercato/app:${DEPLOY_ENV:-local}
     restart: unless-stopped
-    user: "0"
+    # Runs as image default omuser (1001); group 54817 allows chgrp 54817 on the shared MCP transport key.
+    group_add:
+      - "54817"
     command:
       - /bin/sh
       - -lc
       - |
         if [ ! -f /app/docker/scripts/mcp-entrypoint.sh ]; then
-          echo "ERROR: mcp-entrypoint.sh not found. Please rebuild: docker compose build --no-cache mcp"
+          echo "ERROR: mcp-entrypoint.sh not found. Please rebuild: docker compose build --no-cache app"
           exit 1
         fi
         sh /app/docker/scripts/mcp-entrypoint.sh
@@ -378,19 +348,21 @@ services:
     volumes:
       - mcp_shared:/run/mcp-shared
     environment:
-      OM_MCP_MUTATION_MODE: ${OM_MCP_MUTATION_MODE:-}
-      <<: *tenant-encryption-environment
+      OM_MCP_MUTATION_MODE: ${OM_MCP_MUTATION_MODE:-approval}
+      OM_MCP_MAX_MUTATION_MODE: ${OM_MCP_MAX_MUTATION_MODE:-}
+      <<: [*tenant-encryption-environment, *audit-logs-environment]
       NODE_ENV: ${NODE_ENV:-production}
       NODE_OPTIONS: ${MCP_NODE_OPTIONS:---max-old-space-size=2048}
       DEPLOY_ENV: ${DEPLOY_ENV:-local}
-      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-open-mercato}
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-open-mercato}
       CACHE_REDIS_URL: redis://redis:6379
       CACHE_STRATEGY: ${CACHE_STRATEGY:-redis}
+      CACHE_TTL: ${CACHE_TTL:-300000}
       # The sidecar must never drain the queues the app workers own.
       AUTO_SPAWN_WORKERS: "false"
       AUTO_SPAWN_SCHEDULER: "false"
       MEILISEARCH_HOST: http://meilisearch:7700
-      MEILISEARCH_API_KEY: ${MEILISEARCH_MASTER_KEY:-meilisearch-dev-key}
+      MEILISEARCH_API_KEY: ${MEILISEARCH_MASTER_KEY:?Set MEILISEARCH_MASTER_KEY to a secret of at least 16 bytes}
       JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET in the .env file next to this compose file - generate one with: openssl rand -hex 32}"
       JWT_LEGACY_GRACE_MINUTES: "${JWT_LEGACY_GRACE_MINUTES:-480}"
       JWT_LEGACY_CUTOVER_AT: "${JWT_LEGACY_CUTOVER_AT:-}"
@@ -401,12 +373,13 @@ services:
       NEXT_PUBLIC_API_BASE_URL: ""
       # Session-token (tier 2) decryption requires the app's encryption config.
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
       MCP_PORT: "3001"
-      # The mcp container is reached over the internal compose network by the app and
-      # opencode services (mcp:3001), which is not loopback from this container's own
+      # The mcp container is reached over the internal compose network by the app
+      # service (mcp:3001), which is not loopback from this container's own
       # point of view. mcp:serve-http defaults to binding 127.0.0.1 (issue #2659); this
       # opts into 0.0.0.0 explicitly. The network is internal and the port is not published.
       MCP_HTTP_HOST: "0.0.0.0"
@@ -439,7 +412,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-open-mercato}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -469,8 +442,8 @@ services:
     image: getmeili/meilisearch:v1.11
     restart: unless-stopped
     environment:
-      MEILI_ENV: development
-      MEILI_MASTER_KEY: ${MEILISEARCH_MASTER_KEY:-meilisearch-dev-key}
+      MEILI_ENV: production
+      MEILI_MASTER_KEY: ${MEILISEARCH_MASTER_KEY:?Set MEILISEARCH_MASTER_KEY to a secret of at least 16 bytes}
       MEILI_NO_ANALYTICS: "true"
     volumes:
       - meilisearch_data:/meili_data
@@ -516,7 +489,7 @@ services:
 volumes:
   recovery_data:
   postgres_data:
-  # Shared MCP API key file: the mcp service provisions it, opencode reads it.
+  # Shared MCP API key file provisioned by the mcp service.
   mcp_shared:
   redis_data:
   meilisearch_data:

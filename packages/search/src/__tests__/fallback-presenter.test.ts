@@ -13,7 +13,7 @@ describe('extractFallbackPresenter', () => {
     )
 
     expect(presenter.title).toBe('Display Name')
-    expect(presenter.badge).toBe('Person')
+    expect(presenter).not.toHaveProperty('badge')
   })
 
   it('builds title from first_name and last_name when no higher-priority title exists', () => {
@@ -113,7 +113,7 @@ describe('extractFallbackPresenter', () => {
     )
 
     expect(presenter.title).toBe('Product Variant 12345678...')
-    expect(presenter.badge).toBe('Product Variant')
+    expect(presenter).not.toHaveProperty('badge')
   })
 
   it('excludes technical tenant/organization/timestamp fields from generic fallback title selection', () => {

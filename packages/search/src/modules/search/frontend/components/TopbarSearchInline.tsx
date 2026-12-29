@@ -63,6 +63,7 @@ import { fetchGlobalSearchResults, hasOnlyPartialMatches } from '../utils'
 
 const MIN_QUERY_LENGTH = resolveSearchMinTokenLength()
 const RESULTS_LISTBOX_ID = 'topbar-search-listbox'
+const SEARCH_PANEL_ID = 'topbar-search-panel'
 const resultOptionId = (index: number) => `topbar-search-option-${index}`
 
 function normalizeLinks(links?: SearchResultLink[] | null): SearchResultLink[] {
@@ -157,6 +158,7 @@ export function TopbarSearchInline({
   const inputRef = React.useRef<HTMLInputElement | null>(null)
   const popoverRef = React.useRef<HTMLDivElement | null>(null)
   const containerRef = React.useRef<HTMLElement | null>(null)
+  const toggleRef = React.useRef<HTMLElement | null>(null)
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const abortRef = React.useRef<AbortController | null>(null)
 
@@ -202,6 +204,7 @@ export function TopbarSearchInline({
       const target = event.target as Node | null
       if (!target) return
       if (containerRef.current?.contains(target)) return
+      if (toggleRef.current?.contains(target)) return
       if (popoverRef.current?.contains(target)) return
       collapseAndReset()
     }
@@ -337,7 +340,8 @@ export function TopbarSearchInline({
       const el = containerRef.current
       if (!el) return
       const rect = el.getBoundingClientRect()
-      const width = Math.max(rect.width, 320)
+      const maxWidth = Math.max(window.innerWidth - 16, 0)
+      const width = maxWidth > 0 ? Math.min(Math.max(rect.width, 320), maxWidth) : Math.max(rect.width, 320)
       const left = Math.min(Math.max(rect.left, 8), Math.max(window.innerWidth - width - 8, 8))
       setAnchor({ top: rect.bottom + 4, left, width })
     }
@@ -363,6 +367,8 @@ export function TopbarSearchInline({
           variant="ghost"
           size="lg"
           onClick={expandAndFocus}
+          aria-expanded={false}
+          aria-controls={SEARCH_PANEL_ID}
           aria-label={t('search.dialog.actions.openGlobalSearch', 'Open global search')}
           title={t('search.dialog.actions.openGlobalSearch', 'Open global search')}
         >
@@ -373,13 +379,35 @@ export function TopbarSearchInline({
   }
 
   return (
-    <div
-      ref={(el) => {
-        containerRef.current = el
-      }}
-      data-search-expanded="true"
-      className="relative min-w-0 sm:w-[260px] md:w-[320px] max-sm:absolute max-sm:inset-x-3 max-sm:top-1/2 max-sm:-translate-y-1/2 max-sm:z-popover"
-    >
+    <>
+      <span
+        ref={(el) => {
+          toggleRef.current = el
+        }}
+        className="inline-flex sm:hidden"
+      >
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="lg"
+          onClick={collapseAndReset}
+          aria-label={t('search.dialog.actions.cancel', 'Cancel (Esc)')}
+          title={t('search.dialog.actions.cancel', 'Cancel (Esc)')}
+          aria-expanded={true}
+          aria-controls={SEARCH_PANEL_ID}
+          className="bg-muted text-foreground"
+        >
+          <Search className="size-4" aria-hidden="true" />
+        </IconButton>
+      </span>
+      <div
+        id={SEARCH_PANEL_ID}
+        ref={(el) => {
+          containerRef.current = el
+        }}
+        data-search-expanded="true"
+        className="relative min-w-0 sm:w-64 md:w-80 max-sm:absolute max-sm:inset-x-0 max-sm:top-full max-sm:z-popover max-sm:border-b max-sm:bg-background max-sm:px-3 max-sm:py-2 max-sm:shadow-sm"
+      >
       <div
         className={cn(
           'flex h-9 items-center gap-2 rounded-md border border-input bg-background px-3 text-sm shadow-xs transition-colors hover:bg-muted/40',
@@ -529,12 +557,19 @@ export function TopbarSearchInline({
                           {presenter?.title ?? result.recordId}
                         </span>
                       </span>
-                      <span className="flex items-center gap-2 text-overline text-muted-foreground">
-                        <span className="truncate">{resolveEntityTypeLabel(t, result.entityId)}</span>
+                      <span className="flex min-w-0 items-center gap-2 text-overline text-muted-foreground">
+                        <span
+                          className={cn(
+                            'truncate',
+                            presenter?.subtitle ? 'max-w-[45%] shrink-0' : 'min-w-0',
+                          )}
+                        >
+                          {resolveEntityTypeLabel(t, result.entityId)}
+                        </span>
                         {presenter?.subtitle ? (
                           <>
-                            <span aria-hidden="true">·</span>
-                            <span className="truncate">{presenter.subtitle}</span>
+                            <span aria-hidden="true" className="shrink-0">·</span>
+                            <span className="min-w-0 flex-1 truncate">{presenter.subtitle}</span>
                           </>
                         ) : null}
                       </span>
@@ -547,7 +582,8 @@ export function TopbarSearchInline({
         </div>,
         document.body,
       ) : null}
-    </div>
+      </div>
+    </>
   )
 }
 

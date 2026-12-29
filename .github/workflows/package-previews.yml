@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: Resolve pull request
         id: pr
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_NUMBER: ${{ github.event.inputs.pr_number }}
         with:
@@ -62,18 +62,15 @@ jobs:
     if: needs.resolve-pr.outputs.same_repo == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
-    env:
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve-pr.outputs.head_sha }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
 
@@ -81,7 +78,7 @@ jobs:
         run: corepack enable
 
       - name: Install dependencies
-        run: yarn install --immutable
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
 
       - name: Build packages
         run: |
@@ -93,8 +90,13 @@ jobs:
         run: >
           yarn pkg-pr-new publish --comment=update --no-template --yarn --packageManager=yarn
           './packages/ai-assistant'
+          './packages/assisted-selling'
+          './packages/availability'
           './packages/cache'
+          './packages/calendar-sync'
+          './packages/cart'
           './packages/carrier-inpost'
+          './packages/google-auth'
           './packages/channel-gmail'
           './packages/channel-imap'
           './packages/channel-ms365'
@@ -109,10 +111,17 @@ jobs:
           './packages/content'
           './packages/core'
           './packages/create-app'
+          './packages/customer-groups'
+          './packages/ecommerce'
           './packages/enterprise'
+          './packages/event-transport-provider-nats'
+          './packages/event-transport-provider-postgres'
           './packages/events'
           './packages/gateway-stripe'
+          './packages/inbox-ops'
+          './packages/ledger'
           './packages/onboarding'
+          './packages/promotions'
           './packages/queue'
           './packages/scheduler'
           './packages/search'

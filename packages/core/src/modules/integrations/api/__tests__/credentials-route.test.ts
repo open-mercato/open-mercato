@@ -31,7 +31,16 @@ jest.mock('@open-mercato/shared/modules/integrations/types', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ t: (key: string) => key })),
+  resolveTranslations: jest.fn(async () => ({
+    t: (key: string) => key,
+    translate: (key: string, fallback?: string, params?: Record<string, string | number>) => {
+      const template = fallback ?? key
+      if (!params) return template
+      return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+        Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+      )
+    },
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -829,6 +838,7 @@ describe('integrations credentials route — reserved __oauth_grant ids', () => 
   const saveMock = jest.fn()
   const resolveMock = jest.fn()
   const reservedIds = ['test_oauth_grant__oauth_grant', 'rogue__oauth_grant']
+  const containerResolve = jest.fn()
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -838,14 +848,13 @@ describe('integrations credentials route — reserved __oauth_grant ids', () => 
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
     ;(getIntegration as jest.Mock).mockImplementation((id: string) => ({ id, title: 'Registered' }))
     ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true })
-    ;(createRequestContainer as jest.Mock).mockResolvedValue({
-      resolve: (key: string) => {
-        if (key === 'integrationCredentialsService') {
-          return { getSchema: () => akeneoSchema, save: saveMock, resolve: resolveMock, resolveUpdatedAt: jest.fn().mockResolvedValue(null) }
-        }
-        throw new Error(`unexpected resolve(${key})`)
-      },
+    containerResolve.mockReset().mockImplementation((key: string) => {
+      if (key === 'integrationCredentialsService') {
+        return { getSchema: () => akeneoSchema, save: saveMock, resolve: resolveMock, resolveUpdatedAt: jest.fn().mockResolvedValue(null) }
+      }
+      throw new Error(`unexpected resolve(${key})`)
     })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: containerResolve })
   })
 
   it.each(reservedIds)('GET answers 404 for %s, even when it is registered, without reading credentials', async (id) => {
@@ -857,7 +866,7 @@ describe('integrations credentials route — reserved __oauth_grant ids', () => 
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'Integration not found' })
     expect(getIntegration).not.toHaveBeenCalled()
-    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(containerResolve).not.toHaveBeenCalledWith('integrationCredentialsService')
     expect(resolveMock).not.toHaveBeenCalled()
   })
 
@@ -891,5 +900,352 @@ describe('integrations credentials route — reserved __oauth_grant ids', () => 
 
     expect(routeModule.DELETE).toBeUndefined()
     expect(Object.keys(routeModule.metadata as Record<string, unknown>).sort()).toEqual(['GET', 'PUT'])
+  })
+})
+
+describe('integrations credentials route — organization the route acts in (#12014)', () => {
+  const HOME_ORG_ID = '00000000-0000-4000-8000-0000000000a1'
+  const ORG_B_ID = '00000000-0000-4000-8000-0000000000b2'
+  const saveMock = jest.fn()
+
+  function useScopedContainer(accessibleOrganizationIds: string[]) {
+    const em = {
+      find: jest.fn(async (_entity: unknown, where: { id?: { $in?: string[] } }) =>
+        (where.id?.$in ?? []).map((id) => ({ id, descendantIds: [] }))),
+    }
+    const rbacService = {
+      loadAcl: jest.fn(async () => ({
+        isSuperAdmin: false,
+        features: ['integrations.credentials.manage'],
+        organizations: accessibleOrganizationIds,
+      })),
+    }
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'em') return em
+        if (key === 'rbacService') return rbacService
+        if (key === 'integrationCredentialsService') {
+          return { getSchema: () => akeneoSchema, save: saveMock, resolve: jest.fn().mockResolvedValue(null), resolveUpdatedAt: jest.fn().mockResolvedValue(null) }
+        }
+        throw new Error(`unexpected resolve(${key})`)
+      },
+    })
+  }
+
+  function scopedPutRequest(selectedOrganizationId?: string): Request {
+    return new Request('http://localhost/api/integrations/sync_akeneo/credentials', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        ...(selectedOrganizationId ? { cookie: `om_selected_org=${selectedOrganizationId}` } : {}),
+      },
+      body: JSON.stringify({ credentials: { apiUrl: 'https://akeneo.example', clientId: 'abc' } }),
+    })
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    saveMock.mockReset()
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: HOME_ORG_ID, sub: 'u1' })
+    ;(getIntegration as jest.Mock).mockReturnValue({ id: 'sync_akeneo', title: 'Akeneo PIM' })
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true })
+  })
+
+  it('replaces the credentials of the selected organization, not the home organization', async () => {
+    useScopedContainer([HOME_ORG_ID, ORG_B_ID])
+
+    const response = await PUT(scopedPutRequest(ORG_B_ID), { params: { id: 'sync_akeneo' } })
+
+    expect(response.status).toBe(200)
+    expect(saveMock).toHaveBeenCalledWith(
+      'sync_akeneo',
+      { apiUrl: 'https://akeneo.example', clientId: 'abc' },
+      { organizationId: ORG_B_ID, tenantId: 't1' },
+    )
+    expect(saveMock).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ organizationId: HOME_ORG_ID }))
+  })
+
+  it('writes to the only allowed organization when the home organization is not accessible', async () => {
+    useScopedContainer([ORG_B_ID])
+
+    const response = await PUT(scopedPutRequest(), { params: { id: 'sync_akeneo' } })
+
+    expect(response.status).toBe(200)
+    expect(saveMock).toHaveBeenCalledWith(
+      'sync_akeneo',
+      { apiUrl: 'https://akeneo.example', clientId: 'abc' },
+      { organizationId: ORG_B_ID, tenantId: 't1' },
+    )
+  })
+
+  it('refuses with 422 and writes nothing when the selected organization is not accessible', async () => {
+    useScopedContainer([ORG_B_ID])
+
+    await expect(PUT(scopedPutRequest(HOME_ORG_ID), { params: { id: 'sync_akeneo' } }))
+      .rejects.toMatchObject({ status: 422, body: { code: 'organization_selection_invalid' } })
+    expect(runIntegrationMutationGuards).not.toHaveBeenCalled()
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 404 for a reserved __oauth_grant id before resolving the organization', async () => {
+    useScopedContainer([ORG_B_ID])
+    const reservedId = 'sync_akeneo__oauth_grant'
+
+    const getResponse = await GET(
+      new Request(`http://localhost/api/integrations/${reservedId}/credentials`, { headers: { cookie: `om_selected_org=${HOME_ORG_ID}` } }),
+      { params: { id: reservedId } },
+    )
+    const putResponse = await PUT(scopedPutRequest(HOME_ORG_ID), { params: { id: reservedId } })
+
+    expect(getResponse.status).toBe(404)
+    expect(putResponse.status).toBe(404)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('integrations credentials PUT route — schema validation (issue #5815)', () => {
+  const sesSchema: IntegrationCredentialsSchema = {
+    fields: [
+      { key: 'region', label: 'AWS region', type: 'text', required: true },
+      { key: 'fromAddress', label: 'From address', type: 'text', required: true },
+      { key: 'configurationSetName', label: 'Configuration set', type: 'text', required: false },
+    ],
+  }
+  const resendSchema: IntegrationCredentialsSchema = {
+    fields: [
+      { key: 'apiKey', label: 'API key', type: 'secret', required: true },
+      { key: 'fromAddress', label: 'From address', type: 'text', required: true },
+    ],
+  }
+  const mixedSchema: IntegrationCredentialsSchema = {
+    fields: [
+      {
+        key: 'tls',
+        label: 'Transport security',
+        type: 'select',
+        required: true,
+        options: [
+          { value: 'starttls', label: 'STARTTLS' },
+          { value: 'tls', label: 'TLS' },
+        ],
+      },
+      { key: 'sandbox', label: 'Sandbox', type: 'boolean', required: true },
+      { key: 'fromAddress', label: 'From address', type: 'text', required: true },
+    ],
+  }
+
+  const saveMock = jest.fn()
+  const resolveMock = jest.fn()
+  const reportError = jest.fn()
+  let activeSchema: IntegrationCredentialsSchema = sesSchema
+  let activeId = 'channel_ses'
+
+  function putForActive(credentials: Record<string, unknown>, unchangedSecretFields?: string[]): Promise<Response> {
+    return PUT(
+      new Request(`http://localhost/api/integrations/${activeId}/credentials`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ credentials, unchangedSecretFields }),
+      }),
+      { params: { id: activeId } },
+    )
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    saveMock.mockReset()
+    resolveMock.mockReset().mockResolvedValue(null)
+    reportError.mockReset()
+    activeSchema = sesSchema
+    activeId = 'channel_ses'
+    ;(getTelemetryRuntime as jest.Mock).mockReturnValue({ reportError })
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
+    ;(getIntegration as jest.Mock).mockImplementation((id: string) => ({ id, title: id }))
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') {
+          return {
+            getSchema: () => activeSchema,
+            save: saveMock,
+            resolve: resolveMock,
+            resolveUpdatedAt: jest.fn().mockResolvedValue(null),
+          }
+        }
+        throw new Error(`unexpected resolve(${key})`)
+      },
+    })
+  })
+
+  it.each([
+    'NOT-AN-EMAIL-1234',
+    ' ok@example.com ',
+    'Sender <ok@example.com>',
+    'bad@domain',
+  ])('rejects invalid fromAddress %j with 422 and does not persist or leak the value', async (invalidEmail) => {
+    const response = await putForActive({ region: 'eu-west-2', fromAddress: invalidEmail })
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body).toEqual({
+      error: 'Invalid credentials payload',
+      details: { fieldErrors: { fromAddress: 'From address must be a valid email address.' } },
+    })
+    expect(JSON.stringify(body)).not.toContain(invalidEmail)
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+
+  it('localizes server-side field validation errors for non-English locales', async () => {
+    const { resolveTranslations } = jest.requireMock('@open-mercato/shared/lib/i18n/server') as {
+      resolveTranslations: jest.Mock
+    }
+    const polishDictionary: Record<string, string> = {
+      'integrations.detail.credentials.validation.email': 'Pole „{field}” musi zawierać prawidłowy adres e-mail.',
+    }
+    resolveTranslations.mockResolvedValueOnce({
+      t: (key: string) => polishDictionary[key] ?? key,
+      translate: (key: string, fallback?: string, params?: Record<string, string | number>) => {
+        const template = polishDictionary[key] ?? fallback ?? key
+        if (!params) return template
+        return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+          Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+        )
+      },
+    })
+    const response = await putForActive({ region: 'eu-west-2', fromAddress: 'not-an-email' })
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.details.fieldErrors.fromAddress).toBe(
+      'Pole „From address” musi zawierać prawidłowy adres e-mail.',
+    )
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+
+  it('localizes server-side url field validation errors for non-English locales', async () => {
+    const { resolveTranslations } = jest.requireMock('@open-mercato/shared/lib/i18n/server') as {
+      resolveTranslations: jest.Mock
+    }
+    const polishDictionary: Record<string, string> = {
+      'integrations.detail.credentials.validation.url': 'Pole „{field}” musi zawierać prawidłowy adres URL http(s).',
+    }
+    resolveTranslations.mockResolvedValueOnce({
+      t: (key: string) => polishDictionary[key] ?? key,
+      translate: (key: string, fallback?: string, params?: Record<string, string | number>) => {
+        const template = polishDictionary[key] ?? fallback ?? key
+        if (!params) return template
+        return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+          Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+        )
+      },
+    })
+    activeId = 'sync_akeneo'
+    activeSchema = {
+      fields: [
+        { key: 'apiUrl', label: 'Akeneo URL', type: 'url', required: true },
+      ],
+    }
+    const response = await putForActive({ apiUrl: 'javascript:alert(1)' })
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.details.fieldErrors.apiUrl).toBe(
+      'Pole „Akeneo URL” musi zawierać prawidłowy adres URL http(s).',
+    )
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+
+  it('accepts valid channel_ses credentials', async () => {
+    const response = await putForActive({ region: 'eu-west-2', fromAddress: 'ok@example.com' })
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true })
+    expect(saveMock).toHaveBeenCalledWith(
+      'channel_ses',
+      { region: 'eu-west-2', fromAddress: 'ok@example.com' },
+      { organizationId: 'o1', tenantId: 't1' },
+    )
+  })
+
+  it.each([
+    { name: 'blank required region', credentials: { region: '', fromAddress: 'ok@example.com' }, field: 'region' },
+    { name: 'whitespace-only fromAddress', credentials: { region: 'eu-west-2', fromAddress: '   ' }, field: 'fromAddress' },
+    { name: 'null required fromAddress', credentials: { region: 'eu-west-2', fromAddress: null }, field: 'fromAddress' },
+  ])('rejects $name with 422 field error', async ({ credentials, field }) => {
+    const response = await putForActive(credentials)
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.details.fieldErrors[field]).toBeTruthy()
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves untouched masked secrets on valid update and never leaks them on invalid email', async () => {
+    activeId = 'channel_resend'
+    activeSchema = resendSchema
+    const storedSecret = 're_super_secret_value_do_not_leak'
+    resolveMock.mockResolvedValue({ apiKey: storedSecret, fromAddress: 'old@example.com' })
+
+    const invalidResponse = await putForActive({ apiKey: MASKED_SECRET_VALUE, fromAddress: 'NOT-AN-EMAIL-1234' })
+    expect(invalidResponse.status).toBe(422)
+    const invalidBody = await invalidResponse.json()
+    expect(invalidBody.details.fieldErrors.fromAddress).toBe('From address must be a valid email address.')
+    expect(JSON.stringify(invalidBody)).not.toContain(storedSecret)
+    expect(saveMock).not.toHaveBeenCalled()
+
+    const invalidOmitted = await putForActive({ fromAddress: 'NOT-AN-EMAIL-1234' }, ['apiKey'])
+    expect(invalidOmitted.status).toBe(422)
+    expect(JSON.stringify(await invalidOmitted.json())).not.toContain(storedSecret)
+    expect(saveMock).not.toHaveBeenCalled()
+
+    const validMasked = await putForActive({ apiKey: MASKED_SECRET_VALUE, fromAddress: 'new@example.com' })
+    expect(validMasked.status).toBe(200)
+    expect(saveMock).toHaveBeenCalledWith(
+      'channel_resend',
+      { apiKey: storedSecret, fromAddress: 'new@example.com' },
+      { organizationId: 'o1', tenantId: 't1' },
+    )
+  })
+
+  it('enforces select options, boolean types, and string field types on readable credentials', async () => {
+    activeId = 'mixed_schema_probe'
+    activeSchema = mixedSchema
+
+    const bad = await putForActive({ tls: 'plaintext', sandbox: 'yes', fromAddress: 42 })
+    expect(bad.status).toBe(422)
+    const badBody = await bad.json()
+    expect(badBody.details.fieldErrors).toEqual({
+      tls: 'Select one of the available options.',
+      sandbox: 'Select a valid value.',
+      fromAddress: 'Enter a valid value.',
+    })
+    expect(saveMock).not.toHaveBeenCalled()
+
+    const good = await putForActive({ tls: 'tls', sandbox: true, fromAddress: 'ok@example.com' })
+    expect(good.status).toBe(200)
+    expect(saveMock).toHaveBeenCalled()
+  })
+
+  it('rejects a full replacement with an invalid email over undecryptable credentials without overwriting', async () => {
+    activeId = 'undecryptable_email_probe'
+    activeSchema = sesSchema
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'undecryptable'))
+
+    const response = await putForActive({ region: 'eu-west-2', fromAddress: 'NOT-AN-EMAIL-1234' })
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.details.fieldErrors.fromAddress).toBe('From address must be a valid email address.')
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+
+  it('ignores prototype keys in unchangedSecretFields without polluting Object.prototype', async () => {
+    const response = await putForActive(
+      { region: 'eu-west-2', fromAddress: 'ok@example.com' },
+      ['__proto__', 'constructor', 'toString'],
+    )
+    expect(response.status).toBe(200)
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, '__proto__')).toBe(true)
+    expect(saveMock).toHaveBeenCalled()
   })
 })

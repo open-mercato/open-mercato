@@ -35,7 +35,8 @@ test.describe('TC-CAT-004: Delete Product', () => {
       await page.goto(`/backend/catalog/products/${productId}`, { waitUntil: 'domcontentloaded' });
       const variantRow = page.getByRole('row').filter({ hasText: variantName });
       await expect(variantRow).toBeVisible();
-      await variantRow.getByRole('button', { name: /^Delete$/i }).click();
+      await variantRow.getByRole('button', { name: /actions|akcje/i }).first().click();
+      await page.getByRole('menuitem', { name: /^Delete$/i }).click();
       const confirmDialog = page.getByRole('alertdialog');
       await expect(confirmDialog).toBeVisible();
       await expect(confirmDialog.getByRole('heading', { name: /Delete variant/i })).toBeVisible();

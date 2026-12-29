@@ -180,7 +180,7 @@ export function makeCreateRedo<
     if (!snapshot || !id) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for create command' })
     }
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const overrides = config.beforeRestore ? await config.beforeRestore({ em, ctx, snapshot }) : undefined
     const buildSeed = () => (overrides ? { ...seedFromSnapshot(snapshot), ...overrides } : seedFromSnapshot(snapshot))
     const findRow = config.findRow

@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
+import { bumpChannelLifecycleGeneration } from './lifecycle-generation'
 
 const logger = createLogger('communication_channels')
 
@@ -56,9 +57,11 @@ export async function ensureSystemEmailChannel(
       existing.displayName = displayName
       existing.externalIdentifier = externalIdentifier
       if (input.capabilities) existing.capabilities = { ...input.capabilities }
-      existing.isActive = true
-      existing.status = 'connected'
       existing.lastError = null
+      bumpChannelLifecycleGeneration(existing, {
+        isActive: true,
+        status: 'connected',
+      })
       await em.flush()
       return 'updated'
     }

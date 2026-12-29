@@ -14,7 +14,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 jest.mock('../../lib/embedding-config', () => ({
-  resolveEmbeddingConfig: jest.fn().mockResolvedValue(null),
+  resolveEmbeddingRuntimeConfig: jest.fn().mockResolvedValue({ config: null, source: 'env' }),
 }))
 
 jest.mock('../../lib/global-search-config', () => ({
@@ -34,6 +34,7 @@ import { registerModules, resolveTranslations } from '@open-mercato/shared/lib/i
 import { SearchService } from '../../../../service'
 import { createPresenterEnricher } from '../../../../lib/presenter-enricher'
 import { GET } from '../search/global/route'
+import { isReadReplicaEligible, registerReadReplicaRouter } from '@open-mercato/shared/lib/db/read-routing'
 
 const DEMO_ENTITY_ID = 'demo:thing' as EntityId
 
@@ -54,7 +55,7 @@ function createStrategy(source: SearchStrategyId, recordId: string): SearchStrat
     organizationId: 'org-1',
     score: 1,
     source,
-    presenter: { title: recordId, badge: 'Person' },
+    presenter: { title: recordId, subtitle: 'Person' },
     links: [{ href: `/backend/demo/${recordId}`, label: 'Open person', kind: 'primary' }],
   }
 
@@ -115,7 +116,7 @@ function buildDemoSearchService() {
       const { t } = await resolveTranslations()
       return {
         title: String(context.record.title),
-        badge: t('demo.search.badge', 'Person'),
+        subtitle: t('demo.search.subtitle', 'Person'),
       }
     },
     resolveLinks: async (context) => {
@@ -147,11 +148,11 @@ describe('GET /api/search/search/global presenter localization', () => {
         id: 'demo',
         translations: {
           en: {
-            'demo.search.badge': 'Person',
+            'demo.search.subtitle': 'Person',
             'demo.search.link.open': 'Open person',
           },
           pl: {
-            'demo.search.badge': 'Osoba',
+            'demo.search.subtitle': 'Osoba',
             'demo.search.link.open': 'Otwórz osobę',
           },
         },
@@ -194,7 +195,7 @@ describe('GET /api/search/search/global presenter localization', () => {
     expect(body.results).toHaveLength(3)
     expect(body.strategiesUsed).toEqual(expect.arrayContaining(['fulltext', 'vector', 'tokens']))
     for (const result of body.results) {
-      expect(result.presenter?.badge).toBe('Osoba')
+      expect(result.presenter?.subtitle).toBe('Osoba')
       expect(result.links?.[0]?.label).toBe('Otwórz osobę')
     }
   })
@@ -397,3 +398,39 @@ jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => ({
     tenantGlobalEntityTypes: jest.requireActual('@open-mercato/core/modules/query_index/lib/tenant-global').listTenantGlobalEntityTypes(),
   }),
 }))
+
+describe('GET /api/search/search/global read-replica routing', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1', isSuperAdmin: false })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: 'org-1',
+      filterIds: ['org-1'],
+      allowedIds: ['org-1'],
+      tenantId: 'tenant-1',
+    })
+  })
+
+  afterEach(() => {
+    registerReadReplicaRouter(undefined)
+  })
+
+  it('searches and hydrates results inside a replica-eligible api scope', async () => {
+    const routedModules: Array<string | undefined> = []
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: (module) => { routedModules.push(module); return 'available' } })
+    const { searchService, configMap } = buildDemoSearchService()
+    const observed: boolean[] = []
+    const search = searchService.search.bind(searchService)
+    jest.spyOn(searchService, 'search').mockImplementation(async (...args) => {
+      observed.push(isReadReplicaEligible())
+      return search(...args)
+    })
+    mockCreateRequestContainer.mockResolvedValue(
+      createContainer(searchService, configMap, { features: ['search.global', 'demo.view'] }),
+    )
+    const response = await GET(new Request('http://localhost/api/search/search/global?q=person'))
+    expect(response.status).toBe(200)
+    expect(observed).toEqual([true])
+    expect(new Set(routedModules)).toEqual(new Set(['search']))
+  })
+})

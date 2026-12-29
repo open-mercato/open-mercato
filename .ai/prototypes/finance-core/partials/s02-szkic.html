@@ -1,0 +1,17 @@
+<!--meta
+{
+  "id": "s02-szkic", "order": 2.4, "label": "02d Nowy zapis — szkic zapisany",
+  "task": "„Zapisz szkic” odkłada dokument roboczy bez walidacji bilansu; można do niego wrócić później.",
+  "base": "s02", "overlay": "modal",
+  "refs": ["Figma 14:40032"],
+  "notes": ["Szkic nie wpływa na salda kont i nie dostaje numeru; pozostaje edytowalny do czasu zaksięgowania lub usunięcia."]
+}
+meta-->
+<div class="fin-modal">
+  <div class="fin-modal-head"><div><b>Szkic zapisany</b><small>Dokument pozostaje edytowalny</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s01"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-info-tile"><b>Dokument roboczy</b><small>Korekta ręczna / 2 pozycje</small></div>
+  </div>
+  <div class="fin-modal-foot"><a class="btn btn-outline" href="#s01" data-goto="s01">Zamknij</a><a class="btn btn-primary" href="#s02" data-goto="s02">Wróć do zapisu</a></div>
+</div>

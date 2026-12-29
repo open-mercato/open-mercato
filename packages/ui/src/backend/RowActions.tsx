@@ -13,6 +13,7 @@ export type RowActionItem = {
   onSelect?: () => void
   href?: string
   destructive?: boolean
+  disabled?: boolean
 }
 
 export function RowActions({ items = [] }: { items?: RowActionItem[] }) {
@@ -233,7 +234,7 @@ export function RowActions({ items = [] }: { items?: RowActionItem[] }) {
           onPointerLeave={handlePointerLeave}
         >
           {items.map((it, idx) => (
-            it.href ? (
+            it.href && !it.disabled ? (
               <a
                 key={idx}
                 href={it.href}
@@ -258,8 +259,11 @@ export function RowActions({ items = [] }: { items?: RowActionItem[] }) {
                 // Button primitive is `whitespace-nowrap` by default (#6719).
                 className={`w-full justify-start rounded-none font-normal whitespace-normal h-auto py-1.5 text-left ${it.destructive ? 'text-destructive' : ''}`}
                 role="menuitem"
+                disabled={it.disabled}
+                aria-disabled={it.disabled || undefined}
                 onClick={(event) => {
                   event.stopPropagation()
+                  if (it.disabled) return
                   // The focused item is about to unmount with the menu. Hand
                   // focus back to the trigger first — only when it was in the
                   // menu to begin with (#6771) — so it does not fall to <body>,

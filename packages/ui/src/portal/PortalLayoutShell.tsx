@@ -2,7 +2,7 @@
 import type { ReactNode } from 'react'
 import type { CustomerAuthContext } from '@open-mercato/shared/modules/customer-auth'
 import { PortalProvider } from './PortalContext'
-import PortalShell from './PortalShell'
+import PortalShell, { type PortalBranding } from './PortalShell'
 
 type PortalLayoutShellProps = {
   children: ReactNode
@@ -14,6 +14,7 @@ type PortalLayoutShellProps = {
   userName: string | null
   userEmail: string | null
   customerAuth: CustomerAuthContext | null
+  branding?: PortalBranding | null
 }
 
 /**
@@ -38,6 +39,7 @@ export function PortalLayoutShell({
   userName,
   userEmail,
   customerAuth,
+  branding,
 }: PortalLayoutShellProps) {
   return (
     <PortalProvider
@@ -56,6 +58,7 @@ export function PortalLayoutShell({
         organizationName={organizationName ?? undefined}
         userName={userName ?? undefined}
         userEmail={userEmail ?? undefined}
+        branding={branding}
       >
         {children}
       </PortalShell>

@@ -305,6 +305,15 @@
           "constraint": true,
           "primary": true,
           "unique": true
+        },
+        {
+          "keyName": "progress_jobs_terminal_finished_at_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"progress_jobs_terminal_finished_at_idx\" on \"progress_jobs\" (\"finished_at\") where \"status\" in ('completed', 'failed', 'cancelled') and \"finished_at\" is not null"
         }
       ],
       "checks": [],

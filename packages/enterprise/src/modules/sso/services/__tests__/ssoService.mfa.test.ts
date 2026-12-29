@@ -39,7 +39,6 @@ function buildService(options: { idpClaims?: IdpClaims; acr?: string[]; amr?: st
     {} as never,
     { resolve: () => provider } as never,
     { resolveUser: jest.fn(async () => ({ user, identity: { id: 'identity-1' } })) } as never,
-    {} as never,
     authService as never,
     { invalidateUserCache: jest.fn() } as never,
   )

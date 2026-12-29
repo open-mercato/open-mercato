@@ -3,7 +3,8 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { Lock } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -15,12 +16,14 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Progress } from '@open-mercato/ui/primitives/progress'
 import { DataExitLoadError } from '../../../../components/LoadError'
 import { DataExitStatusBadge } from '../../../../components/DataExitStatusBadge'
+import { ErasureCertificateView } from '../../../../components/ErasureCertificateView'
 import {
   ACTIVE_STATUSES,
   formatBytes,
   formatDateTime,
   formatNumber,
   isCancellable,
+  isErasureRun,
   partDownloadHref,
   runProgressPercent,
 } from '../../../../components/format'
@@ -55,6 +58,8 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 
 export default function DataExitRunPage({ params }: { params?: { id?: string } }) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const runId = params?.id ?? ''
   const [detail, setDetail] = React.useState<DataExitRunDetail | null>(null)
   const [options, setOptions] = React.useState<DataExitOptions | null>(null)
@@ -110,6 +115,15 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
     [load, runId],
   )
 
+  useAppEvent(
+    'data_exit.subject_erasure.*',
+    (event) => {
+      const payload = event.payload as { runId?: string } | undefined
+      if (!payload?.runId || payload.runId === runId) void load()
+    },
+    [load, runId],
+  )
+
   const { cancelRun, resumeRun, ConfirmDialogElement } = useRunActions('data-exit-run-detail', load)
 
   if (error === 'notFound') {
@@ -140,6 +154,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
   if (!detail) return <Page><PageBody><LoadingMessage label={t('data_exit.detail.loading', 'Loading data exit…')} /></PageBody></Page>
 
   const { run, items, parts } = detail
+  const erasure = isErasureRun(run)
   const percent = runProgressPercent(run)
   const eta = etaSeconds(run, Date.now())
   const organizationName = run.organizationId
@@ -157,12 +172,23 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                 {t('data_exit.detail.back', 'Back to data exits')}
               </Link>
               <h1 className="text-2xl font-semibold">
-                {run.kind === 'subject'
-                  ? t('data_exit.detail.subjectHeading', 'GDPR subject export: {scope}', { scope: organizationName })
-                  : t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}
+                {run.kind === 'subject_delete'
+                  ? t('data_exit.detail.erasureDeleteHeading', 'GDPR subject permanent deletion: {scope}', { scope: organizationName })
+                  : run.kind === 'subject_anonymize'
+                    ? t('data_exit.detail.erasureAnonymizeHeading', 'GDPR subject anonymization: {scope}', { scope: organizationName })
+                    : run.kind === 'subject'
+                      ? t('data_exit.detail.subjectHeading', 'GDPR subject export: {scope}', { scope: organizationName })
+                      : run.profile === 'gdpr_return'
+                        ? t('data_exit.detail.gdprReturnHeading', 'GDPR tenant return: {scope}', { scope: organizationName })
+                        : t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}
               </h1>
               <div className="flex items-center gap-2">
                 <DataExitStatusBadge status={run.status} abandoned={run.abandoned} cancelRequested={run.cancelRequested} />
+                {run.profile === 'gdpr_return' ? (
+                  <Badge variant="outline" data-testid="data-exit-profile-badge">
+                    {t('data_exit.profile.gdpr_return', 'GDPR tenant return')}
+                  </Badge>
+                ) : null}
                 {run.archiveEncrypted ? (
                   <Badge variant="outline" className="gap-1" data-testid="data-exit-archive-encrypted-badge">
                     <Lock className="size-3" aria-hidden="true" />
@@ -186,12 +212,22 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
             </div>
           </div>
 
-          {run.mode === 'plain' ? (
+          {!erasure && run.mode === 'plain' ? (
             <Alert status="warning">
               <AlertDescription>
                 {t('data_exit.detail.plainNotice', 'These archives contain decrypted personal data. Store downloads securely.')}
               </AlertDescription>
             </Alert>
+          ) : null}
+
+          {erasure ? (
+            <ErasureCertificateView
+              run={run}
+              erasureReport={detail.erasureReport}
+              interimSummary={detail.interimErasureSummary}
+              options={options}
+              onRefresh={load}
+            />
           ) : null}
 
           <section className="rounded-lg border border-border p-4">
@@ -212,6 +248,13 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                 .join(' · ')}
             />
             <dl className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-4">
+              {!erasure && run.kind !== 'subject' ? (
+                <Fact label={t('data_exit.form.profile', 'Export profile')}>
+                  {run.profile === 'gdpr_return'
+                    ? t('data_exit.profile.gdpr_return', 'GDPR tenant return')
+                    : t('data_exit.profile.standard', 'Standard export')}
+                </Fact>
+              ) : null}
               <Fact label={t('data_exit.list.columns.mode', 'Encrypted data')}>
                 {run.mode === 'plain' ? t('data_exit.mode.plain', 'Decrypted (plain)') : t('data_exit.mode.encrypted', 'Kept encrypted')}
               </Fact>
@@ -227,10 +270,10 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               <Fact label={t('data_exit.detail.modules', 'Modules')}>
                 {run.moduleIds?.length ? run.moduleIds.join(', ') : t('data_exit.form.modulesAll', 'All modules')}
               </Fact>
-              <Fact label={t('data_exit.detail.scheduledFor', 'Scheduled for')}>{formatDateTime(run.scheduledFor)}</Fact>
-              <Fact label={t('data_exit.detail.startedAt', 'Started')}>{formatDateTime(run.startedAt)}</Fact>
-              <Fact label={t('data_exit.detail.finishedAt', 'Finished')}>{formatDateTime(run.finishedAt)}</Fact>
-              <Fact label={t('data_exit.detail.expiresAt', 'Archives deleted')}>{formatDateTime(run.retentionExpiresAt)}</Fact>
+              <Fact label={t('data_exit.detail.scheduledFor', 'Scheduled for')}>{formatDateTime(run.scheduledFor, locale, dateLocaleSettings)}</Fact>
+              <Fact label={t('data_exit.detail.startedAt', 'Started')}>{formatDateTime(run.startedAt, locale, dateLocaleSettings)}</Fact>
+              <Fact label={t('data_exit.detail.finishedAt', 'Finished')}>{formatDateTime(run.finishedAt, locale, dateLocaleSettings)}</Fact>
+              <Fact label={t('data_exit.detail.expiresAt', 'Archives deleted')}>{formatDateTime(run.retentionExpiresAt, locale, dateLocaleSettings)}</Fact>
               {run.kind === 'subject' && run.subjectSummary ? (
                 <>
                   <Fact label={t('data_exit.detail.subjects', 'Data subjects')}>
@@ -252,6 +295,50 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                   count: formatNumber(detail.failedFiles),
                 })}
               </p>
+            ) : null}
+            {run.gdprReturnSummary ? (
+              <div className="mt-4 flex flex-col gap-2" data-testid="data-exit-gdpr-return-summary">
+                <p className="text-sm text-muted-foreground">
+                  {t(
+                    'data_exit.detail.gdprSummary',
+                    'GDPR tenant return summary: {covered} covered module(s) · {exemptions} policy exemption(s) · {externalOk} external object(s) exported · {unresolved} unresolved source(s)',
+                    {
+                      covered: formatNumber(run.gdprReturnSummary.coveredModules),
+                      exemptions: formatNumber(run.gdprReturnSummary.policyExemptionsCount),
+                      externalOk: formatNumber(run.gdprReturnSummary.externalObjectsOk),
+                      unresolved: formatNumber(run.gdprReturnSummary.unresolvedCount),
+                    },
+                  )}
+                </p>
+                {run.gdprReturnSummary.unresolvedSources.length > 0 ? (
+                  <Alert status="warning" data-testid="data-exit-gdpr-unresolved">
+                    <AlertDescription>
+                      <div className="flex flex-col gap-1">
+                        <span>
+                          {t(
+                            'data_exit.detail.gdprUnresolvedTitle',
+                            'This GDPR tenant return is incomplete because required projections or external sources were unavailable:',
+                          )}
+                        </span>
+                        <ul className="list-disc pl-5 text-xs">
+                          {run.gdprReturnSummary.unresolvedSources.slice(0, 15).map((entry) => (
+                            <li key={`${entry.kind}:${entry.moduleId}:${entry.target}:${entry.reason}`}>
+                              {entry.moduleId} · {entry.target} ({entry.reason})
+                            </li>
+                          ))}
+                          {run.gdprReturnSummary.unresolvedSources.length > 15 ? (
+                            <li>
+                              {t('data_exit.form.dryRun.gdprUnresolvedMore', '+ {count} more unresolved source(s)', {
+                                count: formatNumber(run.gdprReturnSummary.unresolvedSources.length - 15),
+                              })}
+                            </li>
+                          ) : null}
+                        </ul>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+              </div>
             ) : null}
           </section>
 
@@ -300,6 +387,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
             </div>
           </section>
 
+          {!erasure ? (
           <section id="parts" className="flex flex-col gap-2">
             <h2 className="text-lg font-semibold">{t('data_exit.detail.partsTitle', 'Archive parts')}</h2>
             <div className="overflow-x-auto rounded-md border border-border">
@@ -331,7 +419,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                         <TableCell className="font-mono text-xs text-muted-foreground" title={part.sha256}>
                           {part.sha256.slice(0, 16)}…
                         </TableCell>
-                        <TableCell>{formatDateTime(part.sealedAt)}</TableCell>
+                        <TableCell>{formatDateTime(part.sealedAt, locale, dateLocaleSettings)}</TableCell>
                         <TableCell className="text-right">
                           {part.available && canDownload ? (
                             <Button asChild size="sm" variant="outline">
@@ -350,6 +438,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               </Table>
             </div>
           </section>
+          ) : null}
         </div>
         {ConfirmDialogElement}
       </PageBody>

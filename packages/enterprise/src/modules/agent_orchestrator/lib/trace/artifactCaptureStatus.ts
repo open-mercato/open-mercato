@@ -1,51 +1,28 @@
 import { z } from 'zod'
 
 /**
- * Per-run record of agent-produced files that were NOT stored (file plane, #12).
- * Persisted as the attributes of one idempotent `artifact.capture` system span so
- * no schema change is needed; it carries only a count and a reason, never file
- * names or content.
+ * Per-run record of agent-produced files that were NOT stored (file plane, #12),
+ * persisted on `agent_runs.artifact_capture_failed_count` and
+ * `artifact_capture_failure_reason`. It carries only a count and a reason, never
+ * file names or content.
  */
-export const ARTIFACT_CAPTURE_SPAN_NAME = 'artifact.capture'
-
-export const ARTIFACT_CAPTURE_ATTRIBUTES = {
-  failedCount: 'om.artifact_capture.failed_count',
-  reason: 'om.artifact_capture.reason',
-} as const
-
 export const ARTIFACT_CAPTURE_FAILURE_REASONS = ['encryption_unavailable', 'storage_unavailable'] as const
 
 export type ArtifactCaptureFailureReason = (typeof ARTIFACT_CAPTURE_FAILURE_REASONS)[number]
 
 export type ArtifactCaptureFailure = { count: number; reason: ArtifactCaptureFailureReason }
 
-const attributesSchema = z.object({
-  [ARTIFACT_CAPTURE_ATTRIBUTES.failedCount]: z.number().int().positive(),
-  [ARTIFACT_CAPTURE_ATTRIBUTES.reason]: z.enum(ARTIFACT_CAPTURE_FAILURE_REASONS),
-})
+const failureReasonSchema = z.enum(ARTIFACT_CAPTURE_FAILURE_REASONS)
 
-export function artifactCaptureExternalSpanId(runId: string): string {
-  return `${runId}:artifact.capture`
-}
-
-export function buildArtifactCaptureAttributes(failure: ArtifactCaptureFailure): Record<string, unknown> {
-  return {
-    [ARTIFACT_CAPTURE_ATTRIBUTES.failedCount]: failure.count,
-    [ARTIFACT_CAPTURE_ATTRIBUTES.reason]: failure.reason,
-  }
-}
-
-/** Reads the failure record off an `artifact.capture` span, or `null` when absent/malformed. */
-export function readArtifactCaptureFailure(
-  span: { name: string; attributes?: unknown } | null | undefined,
+/** Reads the failure record off the run columns, or `null` when every file was stored. */
+export function readRunArtifactCaptureFailure(
+  run: { artifactCaptureFailedCount?: number | null; artifactCaptureFailureReason?: string | null } | null | undefined,
 ): ArtifactCaptureFailure | null {
-  if (!span || span.name !== ARTIFACT_CAPTURE_SPAN_NAME) return null
-  const parsed = attributesSchema.safeParse(span.attributes)
-  if (!parsed.success) return null
-  return {
-    count: parsed.data[ARTIFACT_CAPTURE_ATTRIBUTES.failedCount],
-    reason: parsed.data[ARTIFACT_CAPTURE_ATTRIBUTES.reason],
-  }
+  const count = run?.artifactCaptureFailedCount
+  if (typeof count !== 'number' || !Number.isInteger(count) || count <= 0) return null
+  const reason = failureReasonSchema.safeParse(run?.artifactCaptureFailureReason)
+  if (!reason.success) return null
+  return { count, reason: reason.data }
 }
 
 /**

@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-18-portal-login-rate-limit-before-tenant-resolution",
+  "title": "Customer portal login resolves tenant before rate limiting",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/portal-login-rate-limit-before-tenant-resolution",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T23:07:33.441Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/customer_accounts/api/__tests__/login.route.test.ts -t 'rate limit precedes'",
+    "red": {
+      "state": "dfd6aa7ba62e",
+      "code": 1,
+      "at": "2026-12-18T23:07:13.410Z"
+    },
+    "green": {
+      "state": "10ac878df8e0",
+      "at": "2026-12-18T23:07:59.607Z"
+    }
+  },
+  "gate": {
+    "state": "47044808aae8",
+    "at": "2026-12-18T23:09:57.858Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 11
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 13
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 78
+      }
+    ],
+    "complete": false
+  }
+}

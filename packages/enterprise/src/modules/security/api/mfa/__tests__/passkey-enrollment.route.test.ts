@@ -1,3 +1,4 @@
+jest.mock('../../../lib/mfa-sudo', () => ({ requireMfaEnrollmentSudo: jest.fn().mockResolvedValue(undefined) }))
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { generateRegistrationOptions, verifyRegistrationResponse } from '@simplewebauthn/server'
@@ -51,6 +52,7 @@ describe('passkey enrollment route with the real service and provider', () => {
     }
     const pending = { ...method }
     const em = {
+      count: jest.fn(async () => 0),
       transactional: jest.fn(async (callback: (transaction: unknown) => Promise<unknown>): Promise<unknown> => callback(em)),
       execute: jest.fn().mockResolvedValue([]),
       findOne: jest.fn(async (entity: unknown, query: Record<string, unknown>) => entity === User

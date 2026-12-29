@@ -114,4 +114,40 @@ test.describe('TC-AI-sharing-06: deep-link auto-open from ?openAiConversation', 
     await expect(page.locator('[data-ai-launcher-trigger]')).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('[data-ai-launcher-sheet]')).not.toBeVisible();
   });
+
+  test('rejects unsafe dot-segment and separator ?openAiConversation values without requesting conversation endpoints', async ({ page }) => {
+    await login(page, 'superadmin');
+    await setupStubs(page);
+
+    const unsafeRequests: string[] = [];
+    page.on('request', (req) => {
+      const url = new URL(req.url());
+      if (
+        url.pathname === '/api/ai_assistant/ai/' ||
+        url.pathname === '/api/ai_assistant/ai' ||
+        url.pathname.startsWith('/api/ai_assistant/ai/conversations/')
+      ) {
+        unsafeRequests.push(url.pathname);
+      }
+    });
+
+    const invalidIds = [
+      '.',
+      '..',
+      '%2e',
+      '%2E%2E',
+      '%252e%252e',
+      '..%2F..%2Fauth%2Fusers',
+      encodeURIComponent('   '),
+      'a'.repeat(129),
+    ];
+
+    for (const invalidId of invalidIds) {
+      await page.goto(`/backend?openAiConversation=${invalidId}`, { waitUntil: 'domcontentloaded' });
+      await expect(page.locator('[data-ai-launcher-trigger]')).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator('[data-ai-launcher-sheet]')).not.toBeVisible();
+    }
+
+    expect(unsafeRequests).toEqual([]);
+  });
 });

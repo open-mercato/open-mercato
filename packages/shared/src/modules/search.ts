@@ -1,6 +1,7 @@
 import type { EntityId } from './entities'
 import { createLogger } from '../lib/logger'
 import type { AuthContext } from '../lib/auth/server'
+import type { AccessScopeFieldHook, AccessScopeQueryHook, AccessSubject, RowAccessTerm } from '../lib/access/types'
 
 const logger = createLogger('shared').child({ component: 'search-registry' })
 
@@ -24,20 +25,6 @@ export type SearchResultPresenter = {
   title: string
   subtitle?: string
   icon?: string
-  /**
-   * @deprecated No search UI renders this field, and none is planned — the Cmd+K dialog,
-   * the topbar inline results and `/backend/search` render only `title`, `subtitle` and `icon`.
-   * Slated for removal in 0.11.0.
-   *
-   * For an entity-type label, add a `search.entityType.<module>.<entity>` translation key
-   * instead: every search surface already renders one next to the result title, so a badge
-   * carrying the same word would render it twice. Declare that key in your own module's
-   * `i18n/*.json` — dictionaries are merged flat across modules, so a `search.*` key
-   * contributed by any module resolves normally. For per-record detail (a status, a
-   * counterparty, a date), put the value in `subtitle`, which is rendered.
-   * earliest-removal=0.11.0
-   */
-  badge?: string
 }
 
 /**
@@ -128,6 +115,40 @@ export type SearchOptions = {
    * hook ignore it.
    */
   viewer?: SearchViewer
+  /**
+   * Subject the record access hook decides for (additive, 2026-12-10). When absent and
+   * `viewer` is set, `SearchService` derives it from `viewer.auth`. Without a subject, entity
+   * types governed by a registered `accessScopeQueryHook` return no results.
+   */
+  accessSubject?: AccessSubject
+  /**
+   * Row access restrictions per entity type, set by `SearchService` only for strategies that
+   * declare `supportsAccessTerms` (additive, 2026-12-10). A strategy applies them inside its
+   * ranking query, before `LIMIT/OFFSET`.
+   */
+  accessRestrictions?: SearchAccessRestriction[]
+  /**
+   * Optional allowlist of field names to match against (additive, 2026-12-27).
+   * When provided, only strategies that declare `supportsFieldFilter: true` execute the search
+   * and match tokens/attributes belonging to one of these fields. An empty list (or a list with
+   * no non-empty field names) fails closed and returns no results. Omit (`undefined`) to search
+   * all indexed fields (the default, preserving staff search).
+   */
+  fields?: readonly string[]
+}
+
+/**
+ * One entity type's row access outcome for a search: `deny` removes the type, `terms` keeps only
+ * records whose base-table row (`table`, joined on `id` to the indexed record id) matches `terms`.
+ */
+export type SearchAccessRestriction =
+  | { kind: 'deny'; entityId: EntityId }
+  | { kind: 'terms'; entityId: EntityId; table: string; terms: RowAccessTerm[]; fingerprint: string }
+
+/** Record access hooks the search service consults; either may be absent. */
+export type SearchAccessHooks = {
+  queryHook: AccessScopeQueryHook | null
+  fieldHook: AccessScopeFieldHook | null
 }
 
 /**
@@ -234,6 +255,20 @@ export interface SearchStrategy {
    */
   readonly supportsIndexDocFilter?: boolean
 
+  /**
+   * Whether `search()` applies `SearchOptions.accessRestrictions` inside its ranking query
+   * (additive, 2026-12-10). Absent or `false` means `SearchService` removes every restricted
+   * entity type from this strategy's request.
+   */
+  readonly supportsAccessTerms?: boolean
+
+  /**
+   * Whether `search()` enforces `SearchOptions.fields` inside its ranking query
+   * (additive, 2026-12-27). Absent or `false` means the strategy is skipped when `options.fields`
+   * is supplied (fail closed).
+   */
+  readonly supportsFieldFilter?: boolean
+
   /** Check if strategy is available and configured */
   isAvailable(): Promise<boolean>
 
@@ -280,7 +315,16 @@ export type PresenterEnricherFn = (
   results: SearchResult[],
   tenantId: string,
   organizationId?: string | null,
+  context?: PresenterEnricherContext,
 ) => Promise<SearchResult[]>
+
+/**
+ * Optional request context for presenter enrichment (additive, 2026-12-10). `projectDocs`
+ * applies the record access field hook to the index documents presenters are computed from.
+ */
+export type PresenterEnricherContext = {
+  projectDocs?: (entityId: EntityId, docs: Record<string, unknown>[]) => Promise<Record<string, unknown>[]>
+}
 
 /**
  * Options for creating a SearchService instance.
@@ -302,6 +346,12 @@ export type SearchServiceOptions = {
   resolveResultFilter?: (entityId: EntityId) => SearchEntityConfig['filterResults'] | undefined
   /** TTL (ms) for the per-strategy availability cache. Defaults to 2_000. */
   availabilityCacheTtlMs?: number
+  /** Resolve the record access hooks; omission (or null hooks) keeps searches unrestricted. */
+  resolveAccessHooks?: () => SearchAccessHooks
+  /** Resolve an entity type's base table, used to compile row access terms. */
+  resolveEntityTable?: (entityId: EntityId) => string | null
+  /** Entity types searched when a request names none; used to decide access for them. */
+  resolveSearchableEntityTypes?: () => EntityId[]
 }
 
 // =============================================================================
@@ -352,10 +402,23 @@ export type SearchIndexSource = {
 export type SearchFieldPolicy = {
   /** Fields safe to send to external providers (fuzzy searchable) */
   searchable?: string[]
-  /** Fields for hash-based search only (encrypted/sensitive) */
+  /** Omit these fields from plaintext fulltext and vector field selection for hash-based lookup. Token indexing applies its own policy. */
   hashOnly?: string[]
-  /** Fields to exclude from all search */
+  /** Omit these fields from fulltext and vector field selection. Use `tokenExcluded` (or `OM_SEARCH_FIELD_BLOCKLIST`) to exclude fields from `search_tokens`. */
   excluded?: string[]
+  /**
+   * Exact field names (case-insensitive; snake_case and camelCase variants both match)
+   * unconditionally excluded from `search_tokens` (and `entity_indexes.doc.search_text`),
+   * for both plaintext and encrypted fields.
+   */
+  tokenExcluded?: string[]
+  /**
+   * Declarative allowlist of dot-separated JSON paths to extract for `search_tokens`
+   * from a structured JSON column (whether unencrypted JS object or decrypted encrypted
+   * JSON string), keyed by field name (case-insensitive; snake_case and camelCase matched).
+   * Raw JSON object keys are never tokenized; JSON objects without configured paths emit no tokens.
+   */
+  jsonTokenPaths?: Record<string, readonly string[]>
   /** Exact field names (case-insensitive) excluded from search_tokens when plaintext and routed via SQL ILIKE bypass */
   enumFields?: string[]
   /** Exact field names tokenized as whole words only (unless OM_SEARCH_LONG_TEXT_PARTIALS=true) */

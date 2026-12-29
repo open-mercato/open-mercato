@@ -81,6 +81,15 @@
           "default": "false",
           "mappedType": "boolean"
         },
+        "privacy_policy_json": {
+          "name": "privacy_policy_json",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "mappedType": "json"
+        },
         "organization_id": {
           "name": "organization_id",
           "type": "uuid",
@@ -229,6 +238,16 @@
           "primary": false,
           "nullable": false,
           "mappedType": "json"
+        },
+        "anonymized_at": {
+          "name": "anonymized_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "length": 6,
+          "mappedType": "datetime"
         },
         "created_at": {
           "name": "created_at",
@@ -894,6 +913,15 @@
       "name": "encryption_maps",
       "schema": "public",
       "indexes": [
+        {
+          "keyName": "encryption_maps_active_scope_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"encryption_maps_active_scope_idx\" on \"encryption_maps\" (\"tenant_id\", \"organization_id\", \"created_at\", \"id\") where is_active = true and deleted_at is null"
+        },
         {
           "keyName": "encryption_maps_entity_scope_idx",
           "columnNames": [

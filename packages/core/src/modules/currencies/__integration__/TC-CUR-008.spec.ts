@@ -11,12 +11,8 @@ import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/he
  * provider result envelope and records the side effect on the matching config.
  * Source: issue #2490 (currencies integration coverage).
  *
- * Only the NBP and Raiffeisen providers are registered in DI; `Custom` is a valid
- * config provider but has no fetcher. Posting `providers: ['Custom']` therefore
- * runs no network call and returns 200 with `{ totalFetched: 0, byProvider: {},
- * errors: ['Unknown provider: Custom'] }`, while the fetch-rates route still
- * stamps `lastSyncAt`/`lastSyncCount` on the existing `Custom` config — the
- * deterministic side effect this test asserts.
+ * Custom has no registered fetcher. Verify both the provider outcome and the
+ * saved sync status without calling an external provider.
  */
 type FetchConfig = {
   id?: string;
@@ -73,8 +69,10 @@ test.describe('TC-CUR-008: fetch-rates endpoint', () => {
         'errors should report the unregistered Custom provider',
       ).toBeTruthy();
 
+      expect(result?.byProvider?.Custom).toEqual({ count: 0, errors: result?.errors });
       const updatedConfig = await findCustomConfig(request, token);
       expect(updatedConfig?.id, 'Custom config should still exist after fetch').toBe(configId);
+      expect(updatedConfig?.lastSyncStatus).toBe('error');
       expect(updatedConfig?.lastSyncAt, 'fetch-rates should stamp lastSyncAt on the Custom config').toBeTruthy();
       expect(updatedConfig?.lastSyncCount, 'lastSyncCount should reflect zero fetched rates').toBe(0);
     } finally {

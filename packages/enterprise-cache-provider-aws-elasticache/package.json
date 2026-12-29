@@ -6,7 +6,7 @@
   "description": "Open Mercato Enterprise cache provider for Amazon ElastiCache (node-based Valkey, cluster mode disabled, IAM authentication, TLS). Commercial package; requires Enterprise activation.",
   "type": "module",
   "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "types": "./src/index.ts",
   "sideEffects": false,
   "files": [
     "dist",
@@ -26,13 +26,11 @@
   },
   "exports": {
     ".": {
-      "@open-mercato/source": "./src/index.ts",
-      "types": "./dist/index.d.ts",
+      "types": "./src/index.ts",
       "default": "./dist/index.js"
     },
     "./registration": {
-      "@open-mercato/source": "./src/registration.ts",
-      "types": "./dist/registration.d.ts",
+      "types": "./src/registration.ts",
       "default": "./dist/registration.js"
     },
     "./package.json": "./package.json"

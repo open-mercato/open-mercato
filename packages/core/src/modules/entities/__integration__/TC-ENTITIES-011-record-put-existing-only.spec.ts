@@ -31,7 +31,7 @@ import {
  *   - GET    /api/entities/records[?withDeleted=true]                 (read-back)
  *   - DELETE /api/entities/records, /api/entities/entities            (soft delete + cleanup)
  * UI covered:
- *   - /backend/entities/user/:entityId/records/:recordId — saving a deleted record shows the error
+ *   - /backend/entities/user/:entityId/records/:recordId — opening a deleted or unknown record renders RecordNotFoundState without an editable form
  */
 
 type RecordRow = { id?: string; title?: unknown; updated_at?: string; updatedAt?: string };
@@ -162,7 +162,7 @@ test.describe('TC-ENTITIES-011: record PUT updates existing, non-deleted records
     }
   });
 
-  test('UI: saving the edit form of a deleted record shows the error and keeps it deleted', async ({ page, request }) => {
+  test('UI: opening the edit URL of a deleted or unknown record renders RecordNotFoundState without an editable form', async ({ page, request }) => {
     test.setTimeout(90_000);
     const token = await getAuthToken(request, 'admin');
     const entityId = uniqueEntityId('put_existing_ui');
@@ -180,20 +180,26 @@ test.describe('TC-ENTITIES-011: record PUT updates existing, non-deleted records
       expect(removed.status(), 'soft delete 200').toBe(200);
 
       await login(page, 'admin');
-      const editPath = `/backend/entities/user/${encodeURIComponent(entityId)}/records/${encodeURIComponent(recordId)}`;
-      await page.goto(editPath);
-      const titleInput = page.getByRole('main').getByRole('textbox').first();
-      await expect(titleInput).toBeVisible({ timeout: 20_000 });
-      await titleInput.fill('saved after delete');
+      const recordsListPath = `/backend/entities/user/${encodeURIComponent(entityId)}/records`;
+      const deletedEditPath = `${recordsListPath}/${encodeURIComponent(recordId)}`;
+      await page.goto(deletedEditPath);
 
-      const saveResponse = page.waitForResponse(
-        (response) => response.url().includes('/api/entities/records') && response.request().method() === 'PUT',
-      );
-      await page.getByRole('button', { name: 'Save' }).first().click();
-      expect((await saveResponse).status(), 'edit-form PUT refused with 404').toBe(404);
+      await expect(page.getByText('Record not found').first()).toBeVisible({ timeout: 20_000 });
+      const backLink = page.getByRole('link', { name: /back to list/i });
+      await expect(backLink).toBeVisible();
+      await expect(backLink).toHaveAttribute('href', recordsListPath);
+      await expect(page.getByRole('button', { name: /^save$/i })).toHaveCount(0);
+      await expect(page.getByRole('main').getByRole('textbox')).toHaveCount(0);
 
-      await expect(page.getByText('Record not found').first()).toBeVisible();
-      expect(new URL(page.url()).pathname, 'form stays on the edit page').toBe(editPath);
+      const unknownEditPath = `${recordsListPath}/${encodeURIComponent(randomUUID())}`;
+      await page.goto(unknownEditPath);
+
+      await expect(page.getByText('Record not found').first()).toBeVisible({ timeout: 20_000 });
+      const unknownBackLink = page.getByRole('link', { name: /back to list/i });
+      await expect(unknownBackLink).toBeVisible();
+      await expect(unknownBackLink).toHaveAttribute('href', recordsListPath);
+      await expect(page.getByRole('button', { name: /^save$/i })).toHaveCount(0);
+      await expect(page.getByRole('main').getByRole('textbox')).toHaveCount(0);
 
       const active = await readRecords(request, token, entityId, false);
       expect(active.some((row) => row.id === recordId), 'deleted record stays deleted').toBe(false);

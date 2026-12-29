@@ -46,12 +46,12 @@ interface GatewayAdapter {
 `resolveImpliedCaptureStatus(from, to)` (`lib/status-machine.ts`) returns `captured` when `to` is a refund status, `from → to` is not a valid transition, and `from → captured → to` is. In practice that means `from` is `pending` or `authorized`. `PaymentGatewayService.syncTransactionStatus` then:
 
 - sets the refund status and aligns `capturedAmount` with `captured` (the authorized amount, as `payment_intent.succeeded` already does);
-- emits `payment_gateways.payment.captured` (`previousStatus` = the original status), then `payment_gateways.payment.refunded` (`previousStatus: 'captured'`) when the result is `refunded`; `partially_refunded` has no event, as before. These are the events the in-order sequence would have emitted;
+- emits `payment_gateways.payment.captured` (`previousStatus` = the original status), then the corresponding `payment_gateways.payment.refunded` or `payment_gateways.payment.partially_refunded` event (`previousStatus: 'captured'`). These are the events the in-order sequence would have emitted;
 - logs `impliedStatus: 'captured'` on the transaction log line.
 
 `syncTransactionStatus` loads the transaction with `LockMode.PESSIMISTIC_WRITE` inside `em.fork().transactional(...)` and emits events after commit. Concurrent webhooks for one transaction (Stripe delivers in parallel; the async worker runs 5 jobs at a time) are therefore decided one after another on the committed state (manual capture/refund/cancel operations keep their existing unlocked completion read); without it, two deliveries that both read `pending`/`captured` could overwrite each other (a capture overwriting the refund, a partial refund overwriting `refunded`).
 
-The late capture event is then refused by the state machine (`refunded` is terminal and `partially_refunded → captured` is not a transition). Cancelled, expired, and refunded transactions never bridge. Webhook sync treats a failed transaction as eligible for capture reconciliation only when its saved provider status maps to `pending`, which covers legacy Stripe declines. `getPaymentStatus` (the poller) is unchanged.
+The late capture event is then refused by the state machine (`refunded` is terminal and `partially_refunded → captured` is not a transition). A processed provider webhook can recover capture from `cancelled`, `expired`, and `failed`. A full or partial refund from the same webhook path can imply that capture from those states. Webhook sync also retains the legacy recovery path for failed transactions whose saved provider status maps to `pending`, which covers retryable Stripe declines. Manual actions and `getPaymentStatus` (the poller) retain their existing transition rules.
 
 Rejected alternative: failing the delivery so it is retried later. That works only for inline processing, where Stripe retries non-2xx responses for days. With `QUEUE_STRATEGY=async` the route has already answered `202`, and the queue gives up after 3 attempts within seconds, so the refund would still be lost.
 
@@ -94,17 +94,21 @@ Worked example (authorized 1000, captured 600):
 
 - `packages/gateway-stripe/src/modules/gateway_stripe/__integration__/TC-STRIPE-001.spec.ts` (Playwright, real app and Postgres): signed events → `/api/payment_gateways/webhook/stripe` → persisted `gateway_transactions` / `gateway_webhook_events`. Covers partial → full refund, duplicate and stale delivery, refund before capture plus the late `payment_intent.succeeded`, pre-Basil and Basil partial captures, concurrent deliveries (15 transactions receiving a partial and a full refund at once — the reviewed head lost the full refund on roughly a quarter of such pairs — and refund + capture) and two organizations holding a transaction for the same PaymentIntent with their own secrets (each secret changes only its own organization's row; a forged secret → `401`, nothing changes).
 - `gateway_stripe/__tests__/webhook-refund-ordering.test.ts` (Jest): the same sequences through the real route, the real `createPaymentGatewayService` and state machine (in-memory store, not Postgres), for both the inline core processor and the async Stripe worker, plus failure → claim released → redelivery applied. The async worker and the failure path are covered only here.
+- The Stripe processor suite and `payment_gateways/lib/__tests__/gateway-service.status-race.pg.test.ts` exercise full and partial refunds from cancelled, expired, and nonretryable failed payments with capture delivered first and last. Each sequence replays both events and asserts the resulting status, captured amount, and emitted transitions.
 - Unit: `status-map.test.ts` (version-grounded fixtures), `webhook-route.stripe-events.test.ts`, `payment_gateways/lib/__tests__/{gateway-service,status-machine,webhook-processor}.test.ts`.
 
 ## Risks
 
 - Unverified premise: Stripe's changelog says what changes from Basil on, but not whether the remainder Refund depends on the API version of the capture request or the version the webhook is rendered with. The bundled adapters capture with pre-Basil versions. If an endpoint on Basil or later still receives a `charge.refunded` for an Open Mercato partial capture's remainder, and that remainder is no larger than the captured amount, the tie-break reads it as a refund (`partially_refunded`, not terminal). Amounts that are only possible with the remainder counted are always read correctly, so a wrong terminal `refunded` cannot come from this. A Stripe test-mode fixture for that combination would settle it; none could be captured without a Stripe account.
 
-- A dashboard partial capture whose capture webhook is late is bridged through `captured` with `capturedAmount` = authorized amount. That is the same value `payment_intent.succeeded` already records for dashboard captures; the final refund status is still computed against the Charge's captured amount.
+- Stripe payment and Charge notifications with an exact received or captured amount use that amount after currency and ceiling checks. A short settlement cannot complete Checkout. When a refund implies a prior capture, keep the historical events and recheck the scoped transaction at fulfillment. Replaying a failed status dispatch retains the delivery ID. Consumers must tolerate retries after an ambiguous acknowledgement.
+- A status change records pending delivery in the payment transaction and schedules a scoped wakeup on the existing status poller. After 60 seconds the poller can recover an expired claim, including a terminal status, without contacting the payment provider. The events queue owns persistent subscriber retries once publication succeeds. A failed manual capture with no remaining reservation must check finality again before reserving funds.
 - Disputes and refund updates remain status-neutral, as before this change (they were never delivered).
 
 ## Changelog
 
 | Date | Change |
 |------|--------|
+| 2026-12-26 | #14395 reconciles exact amounts, checks final settlement before Checkout completion and retries failed dispatch. |
+| 2026-12-11 | Use the verified capture recovery rule when a full or partial refund arrives before capture for a terminal uncaptured payment. |
 | 2026-10-03 | Initial spec, written with the review fixes for PR #6854: API-version-aware partial-capture refunds, refund-implies-capture reconciliation, `mapStatus(…, event?)`, `WebhookEvent.apiVersion`, integration coverage. |

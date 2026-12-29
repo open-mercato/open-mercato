@@ -20,8 +20,12 @@ export default function RecoveryCodesProviderDetails() {
   const joinedCodes = React.useMemo(() => recoveryCodes.join('\n'), [recoveryCodes])
 
   const handleGenerate = React.useCallback(async () => {
-    await regenerateRecoveryCodes()
-    flash(t('security.profile.mfa.recovery.regenerated', 'Recovery codes regenerated.'), 'success')
+    try {
+      await regenerateRecoveryCodes()
+      flash(t('security.profile.mfa.recovery.regenerated', 'Recovery codes regenerated.'), 'success')
+    } catch (error) {
+      flash(error instanceof Error ? error.message : t('security.api.errors.mfaRequestFailed'), 'error')
+    }
   }, [regenerateRecoveryCodes, t])
 
   const handleCopy = React.useCallback(async () => {

@@ -24,7 +24,9 @@ export function withAttachmentAccessErrors<Arguments extends unknown[]>(handler:
       return await handler(...args)
     } catch (error) {
       if (isCrudHttpError(error)) {
-        return Response.json(error.body, { status: error.status, headers: { 'Cache-Control': 'private, no-store' } })
+        const headers = new Headers(error.headers)
+        headers.set('Cache-Control', 'private, no-store')
+        return Response.json(error.body, { status: error.status, headers })
       }
       throw error
     }

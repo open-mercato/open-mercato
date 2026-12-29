@@ -14,7 +14,7 @@ export const setup: ModuleSetupConfig = {
     admin: ['storage_providers.manage'],
   },
 
-  async onTenantCreated({ em, organizationId, tenantId }) {
+  async applyIntegrationPresets({ em, organizationId, tenantId }) {
     const integrationLogService = createIntegrationLogService(em)
     try {
       await applyS3EnvPreset({

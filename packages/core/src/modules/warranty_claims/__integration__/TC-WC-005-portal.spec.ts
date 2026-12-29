@@ -93,7 +93,7 @@ test.describe('TC-WC-005: warranty claims customer portal API', () => {
       expect(anonymousOptions.status(), 'portal options should require customer auth').toBe(401)
 
       roleId = (await createCustomerRoleFixture(request, adminToken, {
-        features: ['portal.account.manage'],
+        features: ['portal.account.manage', 'portal.warranty_claims.view', 'portal.warranty_claims.manage', 'portal.orders.view'],
       })).id
       companyAId = await createCustomerCompanyFixture(request, adminToken, `QA WC Portal A ${stamp}`)
       companyBId = await createCustomerCompanyFixture(request, adminToken, `QA WC Portal B ${stamp}`)
@@ -412,7 +412,7 @@ type PortalHeader = {
 const optionsPath = '/api/warranty_claims/portal/options'
 
 const headerTest = test.extend<{ portalHeader: PortalHeader }>({
-  portalHeader: [async ({ request, page, baseURL }, use) => {
+  portalHeader: [async ({ request, page, baseURL }, provideFixture) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenContext(adminToken)
     const stamp = uniqueLabel('tc-wc-005-reason-header')
@@ -461,7 +461,9 @@ const headerTest = test.extend<{ portalHeader: PortalHeader }>({
       expect(entryId).toBeTruthy()
       expect(entryUpdatedAt).toBeTruthy()
 
-      roleId = (await createCustomerRoleFixture(request, adminToken, { features: ['portal.account.manage'] })).id
+      roleId = (await createCustomerRoleFixture(request, adminToken, {
+        features: ['portal.account.manage', 'portal.warranty_claims.view', 'portal.warranty_claims.manage', 'portal.orders.view'],
+      })).id
       companyId = await createCustomerCompanyFixture(request, adminToken, `QA WC Reason Header ${stamp}`)
       const user = await createCustomerUserFixture(request, adminToken, {
         roleIds: [roleId],
@@ -508,7 +510,7 @@ const headerTest = test.extend<{ portalHeader: PortalHeader }>({
         { name: 'customer_session_token', value: session.sessionToken, url: baseURL!, sameSite: 'Lax' },
         { name: 'locale', value: 'en', url: baseURL!, sameSite: 'Lax' },
       ])
-      await use({
+      await provideFixture({
         code,
         label,
         trackerPath: `/${orgSlug}/portal/claims/${claimId}`,

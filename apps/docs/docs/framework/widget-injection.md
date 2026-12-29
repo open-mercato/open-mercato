@@ -311,6 +311,8 @@ When enabled (`true`, default), `CrudForm` emits:
 - `transformDisplayData` when initial form values are applied
 - `transformValidation` before setting form field errors
 
+For a working example of `onFieldChange` side effects, see [Map a module’s product kinds to catalog behavior](../api/catalog.mdx#map-a-modules-product-kinds-to-catalog-behavior). The injected preset updates the native type and the variant setting together.
+
 ### Example Injection Widgets Toggle
 
 The `example` module ships demo injection widgets (CRUD validation panel, sales todos tab, catalog SEO report, sample menu items).
@@ -446,6 +448,30 @@ Set `cacheableOnListHit: true` **only** when the enricher's output for a record 
 
 Opting in on such an enricher would serve stale values from the shared cache entry on a hit.
 
+### Empty-Scope Presence Guard (`presenceGuard`)
+
+Optional modules registered globally across a multi-tenant deployment (`wms`, `wms_sales`, `integrations`, `shipping_carriers`, `catalog`) can avoid wasted `em.fork()`, decryption, and cross-module queries on organizations that have zero rows in their backing tables by declaring `presenceGuard`:
+
+```ts
+const salesShipmentCarrierEnricher: ResponseEnricher = {
+  id: 'shipping_carriers.sales-shipment-carrier',
+  targetEntity: 'sales.shipment',
+  presenceGuard: {
+    tables: ['carrier_shipments'],         // required: physical SQL table names (OR semantics)
+    emptyValue: undefined,                 // optional: static object (deep-cloned per record) or factory
+    when: undefined,                       // optional: predicate evaluated before probing (false skips without emptyValue)
+    ttlMs: 30_000,                         // optional: cache TTL safety net in ms (default 30_000)
+  },
+  // ...
+}
+```
+
+- **Table requirements:** Every declared table name must match `/^[a-z][a-z0-9_]{0,62}$/`, carry `(organization_id, tenant_id, deleted_at)` columns, and have an index leading with `(organization_id, tenant_id)` so cold `SELECT EXISTS(... LIMIT 1)` probes remain O(log N) under noisy-neighbor load.
+- **No `cacheableOnListHit: true` combination:** Registration rejects enrichers that set both `presenceGuard` and `cacheableOnListHit: true` (the presence subscriber invalidates `umes:presence:*` keys, not CRUD list caches).
+- **Automatic post-commit invalidation:** A global MikroORM `EventSubscriber` (`enricherPresenceSubscriber`, registered in `mikro.ts` and populated across both web and non-web worker/CLI/MCP processes) inspects flushed change sets in O(1) per watched table and invalidates `umes:presence:<table>:<tenantId>:<organizationId>` via `deferAfterTransactionCommit` on `CREATE`, `DELETE`, and `UPDATE` touching `deleted_at`, `organization_id`, or `tenant_id`.
+- **Fail-open semantics:** Cache outages, SQL errors, probe timeouts (`<= 500 ms`), and empty tenant/organization sentinels fail open and run the enricher normally.
+
+
 ### Directory Structure
 
 ```
@@ -487,6 +513,8 @@ Component replacement uses stable handle IDs:
   - `section:ui.detail.CustomDataSection`
   - `section:ui.detail.DetailFieldsSection`
   - `section:ui.detail.AttachmentsSection`
+- The backend header exposes `section:backend.organization-switcher` for the organization switcher. The default component is the app's `src/components/OrganizationSwitcher.tsx`; a replacement receives `{ initialOrganizationId?, initialTenantId? }`.
+- Record-access renderers: `section:record-access.masked-value` renders a `hidden` or `masked` `DataTable` cell and receives `{ entityId?, recordId?, field?, level?, value? }` (`value` is the server's mask token); `section:record-access.field-lock` renders the `CrudForm` lock icon beside a `read_only` or `masked` field and receives `{ entityId?, recordId?, field?, level }`. Wrap or replace them to add, for example, a reveal action.
 - **Admin layout wrapper**: `admin.page:<path-handle>:before|after` from `PageInjectionBoundary` (wraps every backend page).
 - **Global backend mutations**: `GLOBAL_MUTATION_INJECTION_SPOT_ID` resolves to `backend:record:current` for non-`CrudForm` save hooks. `backend-mutation:global` is still mounted in `AppShell` as a legacy compatibility slot.
 
@@ -698,6 +726,14 @@ const widget: InjectionWidgetModule<ContextType, DataType> = {
 
 export default widget
 ```
+
+`metadata.features` gating fails closed outside the staff backend chrome (#9743). On a backend
+page it is checked against `BackendChromeProvider`'s granted features, as before. On a customer
+portal page it is checked against the portal session's own resolved features instead (the bare
+`*` wildcard is never honored there, so a feature-gated widget can't be satisfied by a staff-only
+grant). On any other frontend context — one with neither a backend chrome payload nor a portal
+session — a feature-gated widget is now excluded rather than rendered unconditionally. A widget
+with no `features` declared is unaffected and still renders everywhere.
 
 ### 2. Create the Widget Component
 

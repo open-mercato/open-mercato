@@ -53,7 +53,7 @@ This creates a `my-store/` directory with the full application template, includi
 | `--preset <id>` | Select `classic`, `empty`, `crm`, or `wms` without the preset prompt. |
 | `--agents <list>` | Install the standalone AI harness non-interactively for `claude-code`, `codex`, `cursor`, a comma-separated subset, `all`, or `none`. |
 | `--skip-agentic-setup` | Skip the AI setup wizard; equivalent to `--agents none`. |
-| `--ci <github\|none>` | Scaffold GitHub Actions workflows (`github`, the default) or skip them (`none`). The provider-neutral `yarn ci` gate is scaffolded either way. Not supported with `--app` or `--app-url`. See [Continuous integration](#continuous-integration). |
+| `--ci <github\|none>` | Scaffold GitHub Actions workflows (`github`, the default) or skip them (`none`). The provider-neutral `yarn ci` gate is scaffolded either way. Not supported with `--template`, `--app`, or `--app-url`. See [Continuous integration](#continuous-integration). |
 | `--modules <list>` | Plan modules from the [Open Mercato Modules](https://modules.openmercato.com/) catalog that are verified on this Open Mercato line. Prints their `yarn mercato module add` commands; installs nothing. |
 | `--module-picker` | Pick catalog modules from a numbered list. In a terminal it is offered by default when neither `--preset` nor `--modules` is given; Enter adds none. |
 | `--no-module-picker` | Do not offer the catalog module picker. |
@@ -419,6 +419,14 @@ my-store/
 - **`src/di.ts`** — register app-level DI overrides that run after all module registrars.
 - **`src/i18n/`** — locale files (`en`, `pl`, `es`, `de`). At runtime the active locale is resolved server-side by the `locale` cookie, then the `Accept-Language` header, then the default (`en`).
 
+### Optional Attachments (`empty` preset)
+
+Fresh `--preset empty` scaffolds omit the `attachments` module so the minimal starter boots without the Media navigation group or file-upload routes. While `attachments` is disabled, the backend sidebar always uses the default Open Mercato logo and organization branding customization is disabled (hidden from Settings navigation and rejected on `PUT /api/directory/organization-branding`). The `classic`, `crm`, `wms`, and `wms-inventory` presets still enable `attachments` explicitly.
+
+- **Opt in:** add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, then run `yarn generate`, apply any pending database migrations (`yarn db:migrate`), and rebuild/restart your app and workers. Organization branding customization becomes available automatically once `attachments` is enabled.
+- **Opt out:** confirm no enabled module declares a hard dependency on `attachments` (for example `catalog`, `documents`, `forms`, or `data_exit`), stop or drain attachment workers, remove the `attachments` entry from `src/modules.ts`, regenerate with `yarn generate`, and redeploy web and worker processes together. Existing organization logo URLs remain preserved in the database while the sidebar falls back to the default Open Mercato logo without issuing stale image requests.
+- **Rollback:** re-add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, keep your existing attachment tables and storage configuration intact, run `yarn generate`, and redeploy; previously stored logos, customization controls, and files become accessible again under their original permissions.
+
 ### Response security headers
 
 New standalone apps include the maintained Open Mercato browser-security baseline in `next.config.ts`: Content Security Policy (CSP), strict referrer handling, MIME-sniffing protection, same-origin framing, and a separate sandboxed policy for attachment downloads. The default CSP includes the Stripe script and frame origins used by the bundled payment integration.
@@ -451,16 +459,19 @@ The scaffolded app includes three Compose files for different scenarios:
 | `docker-compose.fullapp.dev.yml` | **Containerized development** — runs the full stack including the app with hot reload. The app container exposes the dev splash progress page and backend URL on stable host ports. Recommended for Windows or fully containerized workflows. |
 | `docker-compose.fullapp.yml` | **Production-style deploy** — builds and runs the app in production mode inside Docker. Suitable for demos, staging, or deployment. |
 
-All three gate the optional `opencode` (and, in the full-stack files, `mcp`)
-services behind the `agents` Compose profile, so a plain `docker compose up`
-starts exactly what it always did. See
-[Agent Orchestrator](#agent-orchestrator-enterprise).
+The full-stack files also include the `mcp` service for external MCP clients (described in [MCP Server](../framework/ai-assistant/mcp)). See [Agent Orchestrator](#agent-orchestrator-enterprise).
 
 ### Agent Orchestrator (enterprise)
 
 The scaffolded app ships the Agent Orchestrator wiring switched off. It is a
 commercial module — the package installs from npm without a key, but production
 use requires a licence (see `packages/enterprise/LICENSE.md`).
+
+Agent Orchestrator is pre-GA, although it has shipped since 0.8.0. Until GA is
+announced, its APIs, database schema, events, ACL features and import paths may
+change or be removed without a deprecation period. Read the
+[upgrade notes](https://github.com/open-mercato/open-mercato/tree/main/upgrade-notes)
+before you upgrade.
 
 Turn on the in-process (`native`) runtime with two flags in `.env`:
 
@@ -470,41 +481,17 @@ OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true
 ```
 
 then `yarn generate && yarn db:migrate && yarn mercato auth sync-role-acls`.
-That is enough for agents declared with `defineAgent` in a module's
-`ai-agents.ts`, and for the example agents in `src/modules/agent_examples/`.
+That enables both agents declared with `defineAgent` in a module's
+`ai-agents.ts` and file-defined agents under `src/modules/<module>/agents/<id>/`
+(including the example agents in `src/modules/agent_examples/`).
 
-**File-defined (OpenCode) agents** additionally need two containers, gated
-behind the `agents` Compose profile so they cost nothing until you ask for them:
-
-```bash
-# Containerized: app + mcp + opencode
-docker compose --profile agents -f docker-compose.fullapp.yml up
-
-# Hybrid: app and MCP on the host (yarn dev), only OpenCode in a container
-docker compose --profile agents up -d opencode
-```
-
-The `mcp` service is the tool plane the agents call back into; it provisions its
-own API key into a shared volume, which `opencode` reads. Both are described in
-[MCP Server](../framework/ai-assistant/mcp).
-
-The agent definitions themselves live in `src/modules/<module>/agents/<id>/`
+File-defined agents live in `src/modules/<module>/agents/<id>/`
 (`AGENT.md` + `OUTCOME.md`, plus optional `skills/`, `sub-agents/`, `tools/`).
-`yarn generate` compiles them into `docker/opencode/agents/` and
-`docker/opencode/skills/`, which the `opencode` container mounts read-only.
-OpenCode reads those files when a session starts and does not reliably
-hot-reload, so **restart the container after regenerating**:
+`yarn generate` compiles them into the generated TypeScript manifest read by
+the in-process native runtime — no external agent sidecar container is needed.
 
-```bash
-yarn generate && docker compose --profile agents restart opencode
-```
+One operational note before exposing this beyond your own machine:
 
-Two things worth knowing before exposing this beyond your own machine:
-
-- OpenCode has no authentication of its own. `docker-compose.fullapp.yml`
-  therefore does not publish port 4096 — the app reaches it over the Compose
-  network. The dev variants do publish it for convenience. Set
-  `OPENCODE_PASSWORD` before exposing it anywhere shared.
 - Agent runs are queued, so they need a worker. The default
   `QUEUE_STRATEGY=local` processes jobs sequentially and is not suitable for
   real agent load; see

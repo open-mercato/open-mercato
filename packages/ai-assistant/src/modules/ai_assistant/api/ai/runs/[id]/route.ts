@@ -1,3 +1,5 @@
+import { resolveAgentRunCaller } from '../../../agent-run-caller'
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -9,7 +11,6 @@ import {
   agentRunAuthError,
   agentRunJsonError,
   canReadAgentRun,
-  resolveAgentRunCaller,
   serializeAgentRunDetail,
   serializeAgentRunStep,
   serializeAgentRunToolCall,
@@ -27,8 +28,8 @@ export const openApi: OpenApiRouteDoc = {
       description:
         'Returns `{ run, steps, toolCalls, links }` with encrypted content decrypted. The run ' +
         'must belong to the caller\'s tenant and organization and be in the caller\'s scope ' +
-        '(own run, or a run of a conversation the caller owns, participates in, or that is ' +
-        'organization-visible; `ai_assistant.runs.view_all` lifts the conversation rule). ' +
+        '(own run, or a run of a conversation the caller owns or actively participates in; ' +
+        '`ai_assistant.runs.view_all` lifts the conversation rule). ' +
         'Out-of-scope runs return 404 so their existence is not revealed. `run.citations` lists ' +
         'the deduplicated sources of the run (null when none were emitted or the run was captured ' +
         'at the `metadata` level). Entries may carry an optional boolean `cited`: `true` for ' +
@@ -103,6 +104,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
       links: { conversationId: run.conversationId ?? null, pendingActionIds },
     })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.ai_runs_get_failed')
     logger.error('AI agent run detail GET — Failure', { err: error })
     return agentRunJsonError(500, 'Failed to load agent run.', 'internal_error')
   }

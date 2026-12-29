@@ -23,8 +23,10 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   evalSetImportFormatFromName,
   peekEvalSetAgentId,
+  peekEvalSetFileOnlyFields,
   readEvalSetImportResponse,
   type EvalSetImportIssue,
+  type EvalSetImportOmitted,
 } from '../../../../components/evalSetImport'
 
 const EVAL_SET_FILE_ACCEPT = '.json,.yaml,.yml'
@@ -73,7 +75,32 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
   }, [open])
 
   const text = picked ? picked.text : pasted
+  const format = evalSetImportFormatFromName(picked?.name)
+  const fileOnlyFields = React.useMemo(() => peekEvalSetFileOnlyFields(text, format), [format, text])
+  const hasFileOnlyFields = fileOnlyFields.fixtures.length > 0 || fileOnlyFields.mocks.length > 0
   const canSubmit = !busy && !reading && text.trim().length > 0
+
+  const formatFileOnlyWarning = React.useCallback(
+    (omitted: EvalSetImportOmitted): string => {
+      const hasFixtures = omitted.fixtures.length > 0
+      const hasMocks = omitted.mocks.length > 0
+      if (hasFixtures && hasMocks) {
+        return t('agent_orchestrator.evalSets.import.fileOnlyBothWarning', {
+          fixtureCount: omitted.fixtures.length,
+          mockCount: omitted.mocks.length,
+        })
+      }
+      if (hasFixtures) {
+        return t('agent_orchestrator.evalSets.import.fileOnlyFixturesWarning', {
+          count: omitted.fixtures.length,
+        })
+      }
+      return t('agent_orchestrator.evalSets.import.fileOnlyMocksWarning', {
+        count: omitted.mocks.length,
+      })
+    },
+    [t],
+  )
 
   const onFilesSelected = React.useCallback(
     (files: File[]) => {
@@ -125,16 +152,18 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
       })
       const outcome = readEvalSetImportResponse(call.status, call.result)
       if (outcome.kind === 'imported') {
-        flash(
-          t('agent_orchestrator.evalSets.import.success', {
-            createdCases: outcome.created.cases,
-            updatedCases: outcome.updated.cases,
-            unchangedCases: outcome.unchanged.cases,
-            createdAssertions: outcome.created.assertions,
-            updatedAssertions: outcome.updated.assertions,
-          }),
-          'success',
-        )
+        const summaryMessage = t('agent_orchestrator.evalSets.import.success', {
+          createdCases: outcome.created.cases,
+          updatedCases: outcome.updated.cases,
+          unchangedCases: outcome.unchanged.cases,
+          createdAssertions: outcome.created.assertions,
+          updatedAssertions: outcome.updated.assertions,
+        })
+        if (outcome.omitted && (outcome.omitted.fixtures.length > 0 || outcome.omitted.mocks.length > 0)) {
+          flash(`${summaryMessage} ${formatFileOnlyWarning(outcome.omitted)}`, 'warning')
+        } else {
+          flash(summaryMessage, 'success')
+        }
         onImported()
         onOpenChange(false)
         return
@@ -160,7 +189,7 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
     } finally {
       setBusy(false)
     }
-  }, [agentId, approve, canSubmit, onImported, onOpenChange, picked, retryLastMutation, runMutation, t, text])
+  }, [agentId, approve, canSubmit, formatFileOnlyWarning, onImported, onOpenChange, picked, retryLastMutation, runMutation, t, text])
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next) }}>
@@ -225,6 +254,12 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
             description={t('agent_orchestrator.evalSets.import.approveHint')}
             disabled={busy}
           />
+          {hasFileOnlyFields ? (
+            <Alert status="warning" style="light" size="sm" data-testid="eval-set-import-warning">
+              <AlertTitle>{t('agent_orchestrator.evalSets.import.fileOnlyWarningTitle')}</AlertTitle>
+              <AlertDescription>{formatFileOnlyWarning(fileOnlyFields)}</AlertDescription>
+            </Alert>
+          ) : null}
           {errorMessage ? (
             <Alert status="error" style="light" size="sm" data-testid="eval-set-import-error">
               <AlertTitle>{errorMessage}</AlertTitle>

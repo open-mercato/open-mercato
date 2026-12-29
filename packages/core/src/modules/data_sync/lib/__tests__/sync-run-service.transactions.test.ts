@@ -1,8 +1,9 @@
 /** @jest-environment node */
 
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SyncCursor, SyncRun } from '../../data/entities'
-import { createSyncRunService, SyncRunOwnershipConflictError } from '../sync-run-service'
+import { createSyncRunService, SyncRunOverlapError, SyncRunOwnershipConflictError } from '../sync-run-service'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -11,6 +12,107 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 const SCOPE = { organizationId: 'org-1', tenantId: 'tenant-1' }
+
+it('checks for an active run only after taking the transaction lock and refuses its side effects', async () => {
+  const events: string[] = []
+  const tx = {
+    execute: jest.fn(async () => { events.push('lock') }),
+    create: jest.fn(),
+  }
+  const em = {
+    transactional: jest.fn(async (work: (manager: typeof tx) => Promise<unknown>) => work(tx)),
+  }
+  jest.mocked(findWithDecryption).mockImplementationOnce(async () => {
+    events.push('overlap check')
+    return [{ id: 'active-run' }]
+  })
+  const prepareProgressJob = jest.fn()
+  const service = createSyncRunService(em as unknown as EntityManager)
+
+  await expect(service.createRun(
+    { integrationId: 'sync_fixture', entityType: 'products', direction: 'import' },
+    SCOPE,
+    prepareProgressJob,
+  )).rejects.toBeInstanceOf(SyncRunOverlapError)
+  expect(events).toEqual(['lock', 'overlap check'])
+  expect(findWithDecryption).toHaveBeenLastCalledWith(
+    tx, SyncRun, {
+      ...SCOPE,
+      integrationId: 'sync_fixture',
+      entityType: 'products',
+      direction: 'import',
+      status: { $in: ['pending', 'running'] },
+      deletedAt: null,
+    },
+    { limit: 1 },
+    SCOPE,
+  )
+  expect(tx.create).not.toHaveBeenCalled()
+  expect(prepareProgressJob).not.toHaveBeenCalled()
+})
+
+it('resolves incremental cursor inside the admission transaction after taking the lock and defers after-commit callbacks until commit', async () => {
+  const events: string[] = []
+  const tx = {
+    execute: jest.fn(async () => { events.push('lock') }),
+    create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: 'run-new', ...data })),
+    persist: jest.fn(() => ({ flush: jest.fn(async () => { events.push('flush') }) })),
+  }
+  const em = {
+    transactional: jest.fn(async (work: (manager: typeof tx) => Promise<unknown>) => {
+      const result = await work(tx)
+      events.push('commit')
+      return result
+    }),
+  }
+  jest.mocked(findWithDecryption).mockImplementationOnce(async () => {
+    events.push('overlap check')
+    return []
+  })
+  jest.mocked(findOneWithDecryption).mockImplementationOnce(async () => {
+    events.push('resolve cursor')
+    return { cursor: 'committed-cursor-v2' } as unknown as SyncCursor
+  })
+  const service = createSyncRunService(em as unknown as EntityManager)
+
+  const row = await service.createRun(
+    { integrationId: 'sync_fixture', entityType: 'products', direction: 'import', resolveCursorOnAdmission: 'shared' },
+    SCOPE,
+    async (_tx, deferAfterCommit) => {
+      events.push('prepareProgressJob')
+      deferAfterCommit(() => { throw new Error('progress event unavailable') })
+      deferAfterCommit(() => { events.push('progress.job.created') })
+      return 'progress-1'
+    },
+  )
+
+  expect(row).toMatchObject({ cursor: 'committed-cursor-v2', initialCursor: 'committed-cursor-v2', progressJobId: 'progress-1' })
+  expect(events).toEqual(['lock', 'overlap check', 'resolve cursor', 'prepareProgressJob', 'flush', 'commit', 'progress.job.created'])
+})
+
+it('does not invoke deferred after-commit callbacks when run persistence fails and rolls back', async () => {
+  const afterCommit = jest.fn()
+  const tx = {
+    execute: jest.fn(async () => undefined),
+    create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: 'run-fail', ...data })),
+    persist: jest.fn(() => ({ flush: jest.fn(async () => { throw new Error('insert failed') }) })),
+  }
+  const em = {
+    transactional: jest.fn(async (work: (manager: typeof tx) => Promise<unknown>) => work(tx)),
+  }
+  jest.mocked(findWithDecryption).mockResolvedValueOnce([])
+  const service = createSyncRunService(em as unknown as EntityManager)
+
+  await expect(service.createRun(
+    { integrationId: 'sync_fixture', entityType: 'products', direction: 'import' },
+    SCOPE,
+    async (_tx, deferAfterCommit) => {
+      deferAfterCommit(afterCommit)
+      return 'progress-1'
+    },
+  )).rejects.toThrow('insert failed')
+  expect(afterCommit).not.toHaveBeenCalled()
+})
 
 function buildFakeEm() {
   return {
@@ -306,6 +408,22 @@ describe('SyncRunService.markStatus — stalled-job recovery', () => {
     expect(em.flush).not.toHaveBeenCalled()
     expect(em.refresh).toHaveBeenCalledWith(run)
     expect(result).toBe(run)
+  })
+
+  it('does not fail an already claimed run after an enqueue error', async () => {
+    const em = buildFakeEm()
+    em.nativeUpdate.mockResolvedValueOnce(0)
+    const service = createSyncRunService(em as unknown as EntityManager)
+
+    const result = await service.markStatus('run-1', 'failed', SCOPE, 'Queue refused the run', { expectedStatus: 'pending' })
+
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      SyncRun,
+      expect.objectContaining({ ...SCOPE, status: { $in: ['pending'] } }),
+      expect.objectContaining({ status: 'failed' }),
+    )
+    expect(result).toBeNull()
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it('returns the terminal winner when a concurrent transition wins the compare-and-swap', async () => {

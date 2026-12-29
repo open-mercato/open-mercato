@@ -109,6 +109,32 @@ describe('DefaultAnalyticsRegistry security hardening (#10332)', () => {
     })
   })
 
+  it('keeps a declared fallback label column and tenant scope on a label resolver', () => {
+    const moduleConfig = buildBaseModuleConfig()
+    moduleConfig.entities[0].labelResolvers!.ownerUserId = {
+      table: 'users',
+      idColumn: 'id',
+      labelColumn: 'name',
+      fallbackLabelColumn: 'email',
+      tenantScoped: true,
+    }
+    const registry = createAnalyticsRegistry([moduleConfig])
+
+    expect(registry.getLabelResolverConfig('sales:orders', 'ownerUserId')).toEqual({
+      table: 'users',
+      idColumn: 'id',
+      labelColumn: 'name',
+      fallbackLabelColumn: 'email',
+      tenantScoped: true,
+    })
+
+    const badFallback = buildBaseModuleConfig()
+    badFallback.entities[0].labelResolvers!.customerEntityId.fallbackLabelColumn = 'email; --'
+    expect(() =>
+      createAnalyticsRegistry([badFallback]).getLabelResolverConfig('sales:orders', 'customerEntityId'),
+    ).toThrow(/Invalid fallback label column/)
+  })
+
   it('requires a declared feature list before making an analytics entity available', () => {
     const moduleConfig = buildBaseModuleConfig()
     const [entity] = moduleConfig.entities
@@ -128,6 +154,24 @@ describe('DefaultAnalyticsRegistry security hardening (#10332)', () => {
     entity.requiredFeatures = []
     expect(registry.isValidEntityType(entity.entityId)).toBe(true)
     expect(registry.getRequiredFeatures(entity.entityId)).toEqual([])
+  })
+
+  it('only reads valid, non-empty legacy sets on the entity itself', () => {
+    const config = buildBaseModuleConfig()
+    const [entity] = config.entities
+    Object.setPrototypeOf(entity, { legacyRequiredFeatures: [['catalog.view']] })
+    const registry = createAnalyticsRegistry([config])
+    expect(registry.getLegacyRequiredFeatures?.(entity.entityId)).toEqual([])
+
+    Reflect.set(entity, 'legacyRequiredFeatures', [
+      ['customers.view'], [], ['catalog.view', 42], 'catalog.view', [''],
+    ])
+    expect(registry.getLegacyRequiredFeatures?.(entity.entityId)).toEqual([['customers.view']])
+    expect(registry.getRequiredFeatures(entity.entityId)).toEqual(['sales.orders.view'])
+    expect(registry.getLegacyRequiredFeatures?.('unknown:entity')).toEqual([])
+
+    Reflect.deleteProperty(entity, 'requiredFeatures')
+    expect(registry.getLegacyRequiredFeatures?.(entity.entityId)).toEqual([])
   })
 
   it('rejects invalid tableName, schema, dbColumn, and labelResolver identifiers', () => {

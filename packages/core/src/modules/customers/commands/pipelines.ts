@@ -10,7 +10,7 @@ import {
   type PipelineUpdateInput,
   type PipelineDeleteInput,
 } from '../data/validators'
-import { commandScopeWhere, ensureOrganizationScope, ensureTenantScope } from './shared'
+import { commandScopeWhere, ensureOrganizationBelongsToTenant, ensureOrganizationScope, ensureTenantScope } from './shared'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import {
   enforceCommandOptimisticLockWithGuards,
@@ -26,6 +26,7 @@ const createPipelineCommand: CommandHandler<PipelineCreateInput, { pipelineId: s
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
 
     const pipeline = em.create(CustomerPipeline, {
       organizationId: parsed.organizationId,

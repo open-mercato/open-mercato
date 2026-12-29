@@ -1,6 +1,7 @@
 import handler, { metadata } from '../reaction-processor'
 import { REACTION_PROCESSOR_MAX_ATTEMPTS, type ReactionProcessorPayload } from '../../lib/reaction-processor-types'
 import type { QueuedJob } from '@open-mercato/queue'
+import type { SendReactionInput, RemoveReactionInput } from '../../lib/adapter'
 
 const enqueueMock = jest.fn(async () => 'next-job')
 jest.mock('../../lib/queue', () => {
@@ -70,15 +71,23 @@ describe('reaction-processor worker dispatch', () => {
     expect(execute.mock.calls[0][0]).toBe('communication_channels.reaction.process_inbound')
   })
 
+  const channelId = '11111111-1111-1111-1111-111111111111'
+  const conversationId = 'conversation-row'
+  const externalMessageId = 'provider-message'
+  const externalConversationId = 'provider-conversation'
+
+  function makeOutboundFindOne(channel = {}) {
+    return jest.fn()
+      .mockResolvedValueOnce({ id: channelId, isActive: true, providerKey: 'slack', credentialsRef: null, ...channel })
+      .mockResolvedValueOnce({ externalMessageId: 'message-row', externalConversationId: conversationId })
+      .mockResolvedValueOnce({ externalMessageId })
+      .mockResolvedValueOnce({ externalConversationId })
+  }
+
   it('handles `outbound_send` calling adapter.sendReaction', async () => {
     const sendReaction = jest.fn(async () => undefined)
     const adapter = { providerKey: 'slack', sendReaction } as any
-    const findOne = jest.fn().mockResolvedValueOnce({
-      id: '11111111-1111-1111-1111-111111111111',
-      isActive: true,
-      providerKey: 'slack',
-      credentialsRef: null,
-    })
+    const findOne = makeOutboundFindOne()
     const ctx = makeCtx((name) => {
       if (name === 'channelAdapterRegistry') return { get: () => adapter }
       if (name === 'em') return { fork: () => ({ findOne }) }
@@ -103,12 +112,7 @@ describe('reaction-processor worker dispatch', () => {
   it('handles `outbound_remove` calling adapter.removeReaction', async () => {
     const removeReaction = jest.fn(async () => undefined)
     const adapter = { providerKey: 'slack', removeReaction } as any
-    const findOne = jest.fn().mockResolvedValueOnce({
-      id: '11111111-1111-1111-1111-111111111111',
-      isActive: true,
-      providerKey: 'slack',
-      credentialsRef: null,
-    })
+    const findOne = makeOutboundFindOne()
     const ctx = makeCtx((name) => {
       if (name === 'channelAdapterRegistry') return { get: () => adapter }
       if (name === 'em') return { fork: () => ({ findOne }) }
@@ -134,12 +138,7 @@ describe('reaction-processor worker dispatch', () => {
       throw transient
     })
     const adapter = { providerKey: 'slack', sendReaction } as any
-    const findOne = jest.fn().mockResolvedValueOnce({
-      id: '11111111-1111-1111-1111-111111111111',
-      isActive: true,
-      providerKey: 'slack',
-      credentialsRef: null,
-    })
+    const findOne = makeOutboundFindOne()
     const ctx = makeCtx((name) => {
       if (name === 'channelAdapterRegistry') return { get: () => adapter }
       if (name === 'em') return { fork: () => ({ findOne }) }
@@ -168,12 +167,7 @@ describe('reaction-processor worker dispatch', () => {
       throw permanent
     })
     const adapter = { providerKey: 'slack', sendReaction } as any
-    const findOne = jest.fn().mockResolvedValueOnce({
-      id: '11111111-1111-1111-1111-111111111111',
-      isActive: true,
-      providerKey: 'slack',
-      credentialsRef: null,
-    })
+    const findOne = makeOutboundFindOne()
     const ctx = makeCtx((name) => {
       if (name === 'channelAdapterRegistry') return { get: () => adapter }
       if (name === 'em') return { fork: () => ({ findOne }) }
@@ -217,12 +211,7 @@ describe('reaction-processor worker dispatch', () => {
       throw transient
     })
     const adapter = { providerKey: 'slack', sendReaction } as any
-    const findOne = jest.fn().mockResolvedValueOnce({
-      id: '11111111-1111-1111-1111-111111111111',
-      isActive: true,
-      providerKey: 'slack',
-      credentialsRef: null,
-    })
+    const findOne = makeOutboundFindOne()
     const ctx = makeCtx((name) => {
       if (name === 'channelAdapterRegistry') return { get: () => adapter }
       if (name === 'em') return { fork: () => ({ findOne }) }
@@ -247,14 +236,11 @@ describe('reaction-processor worker dispatch', () => {
     const organizationId = '55555555-5555-5555-5555-555555555555'
 
     function makeScopedCtx(channelOrganizationId: string | null) {
-      const sendReaction = jest.fn(async () => undefined)
-      const removeReaction = jest.fn(async () => undefined)
+      const sendReaction = jest.fn(async (_input: SendReactionInput) => undefined)
+      const removeReaction = jest.fn(async (_input: RemoveReactionInput) => undefined)
       const credentialsResolve = jest.fn(async () => ({}))
       const adapter = { providerKey: 'slack', sendReaction, removeReaction }
-      const findOne = jest.fn().mockResolvedValueOnce({
-        id: '11111111-1111-1111-1111-111111111111',
-        isActive: true,
-        providerKey: 'slack',
+      const findOne = makeOutboundFindOne({
         credentialsRef: 'cred-ref',
         organizationId: channelOrganizationId,
         userId: null,
@@ -314,6 +300,50 @@ describe('reaction-processor worker dispatch', () => {
       const remove = makeScopedCtx(organizationId)
       await handler(removeJob(organizationId), remove.ctx)
       expect(remove.removeReaction.mock.calls[0][0]).toMatchObject({ scope: { tenantId, organizationId } })
+    })
+
+    it('delivers an organization message through a tenant-wide channel using scoped provider references', async () => {
+      const { ctx, credentialsResolve, findOne, sendReaction } = makeScopedCtx(null)
+      const job = sendJob(organizationId)
+      await handler(job, ctx)
+
+      expect(findOne.mock.calls[0][1]).toMatchObject({
+        id: channelId,
+        tenantId,
+        $or: [{ organizationId }, { organizationId: null }],
+      })
+      expect(findOne.mock.calls[1][1]).toEqual({
+        messageId: job.payload.messageId, providerKey: 'slack', tenantId, organizationId,
+      })
+      expect(findOne.mock.calls[2][1]).toEqual({
+        id: 'message-row', conversationId, channelId, tenantId, organizationId,
+      })
+      expect(findOne.mock.calls[3][1]).toEqual({ id: conversationId, channelId, tenantId, organizationId })
+      expect(credentialsResolve).toHaveBeenCalledWith('channel_slack', { tenantId, organizationId: tenantId, userId: null })
+      expect(sendReaction).toHaveBeenCalledWith(expect.objectContaining({
+        externalMessageId, conversationId: externalConversationId, scope: { tenantId, organizationId: null },
+      }))
+    })
+
+    it('uses the provider message ID on removal even when the queued job contains a reaction ID', async () => {
+      const { ctx, removeReaction } = makeScopedCtx(organizationId)
+      await handler(removeJob(organizationId), ctx)
+      expect(removeReaction).toHaveBeenCalledWith(expect.objectContaining({
+        externalMessageId, conversationId: externalConversationId,
+      }))
+    })
+
+    it('does not send if the provider link does not resolve under the queued channel', async () => {
+      const { ctx, findOne, sendReaction, credentialsResolve } = makeScopedCtx(organizationId)
+      findOne.mockReset()
+        .mockResolvedValueOnce({ id: channelId, isActive: true, providerKey: 'slack', organizationId, credentialsRef: 'cred-ref' })
+        .mockResolvedValueOnce({ externalMessageId: 'message-row', externalConversationId: conversationId })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ externalConversationId })
+      await handler(sendJob(organizationId), ctx)
+      expect(credentialsResolve).not.toHaveBeenCalled()
+      expect(sendReaction).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
     })
 
     it('keeps resolving credentials of an organization-less channel under the tenant key they are written with', async () => {

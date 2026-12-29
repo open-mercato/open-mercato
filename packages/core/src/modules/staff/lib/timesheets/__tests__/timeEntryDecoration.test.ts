@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { StaffTimeEntry, StaffTimeProject } from '../../../data/entities'
+import { StaffTeamMember, StaffTimeEntry, StaffTimeProject } from '../../../data/entities'
 import { decorateTimeEntryRows } from '../timeEntryDecoration'
 
 const tenantId = 'tenant-1'
@@ -93,5 +93,54 @@ describe('decorateTimeEntryRows costExact', () => {
       expect(row).not.toHaveProperty('cost')
       expect(row).not.toHaveProperty('costExact')
     }
+  })
+})
+
+describe('decorateTimeEntryRows staffMemberName', () => {
+  it('resolves entry authors in tenant and organization scope', async () => {
+    const findCalls: Array<{ entity: unknown; where: unknown }> = []
+    const em = {
+      fork: () => ({
+        find: async (entity: unknown, where: unknown) => {
+          findCalls.push({ entity, where })
+          if (entity === StaffTeamMember) {
+            return [{ id: 'member-priya', displayName: 'Priya Nair' }]
+          }
+          return []
+        },
+      }),
+    } as unknown as EntityManager
+    const decorated: Record<string, unknown>[] = [
+      { id: 'e-1', staff_member_id: 'member-priya', rounded_minutes: 30, is_billable: true },
+      { id: 'e-2', staff_member_id: 'member-missing', rounded_minutes: 15, is_billable: true },
+    ]
+    await decorateTimeEntryRows(decorated, { em, tenantId, organizationId, canSeeRates: false })
+    expect(decorated[0].staffMemberName).toBe('Priya Nair')
+    expect(decorated[1].staffMemberName).toBeNull()
+    const memberCall = findCalls.find((call) => call.entity === StaffTeamMember)
+    expect(memberCall?.where).toMatchObject({
+      id: { $in: ['member-priya', 'member-missing'] },
+      tenantId,
+      organizationId,
+      deletedAt: null,
+    })
+  })
+
+  it('keeps decorating other fields when the staff member lookup fails', async () => {
+    const onError = jest.fn()
+    const em = {
+      fork: () => ({
+        find: async (entity: unknown) => {
+          if (entity === StaffTeamMember) throw new Error('lookup unavailable')
+          return []
+        },
+      }),
+    } as unknown as EntityManager
+    const decorated: Record<string, unknown>[] = [
+      { id: 'e-1', staff_member_id: 'member-priya', notes: 'Hello', rounded_minutes: 30, is_billable: true },
+    ]
+    await decorateTimeEntryRows(decorated, { em, tenantId, organizationId, canSeeRates: false, onError })
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(decorated[0]).toMatchObject({ description: 'Hello', staffMemberName: null, tags: [] })
   })
 })

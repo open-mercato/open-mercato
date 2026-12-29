@@ -60,4 +60,24 @@ describe('claim desk line pagination', () => {
     await expect(loadClaimLines('claim-1', errorMessage)).rejects.toBe(failure)
     expect(readPageMock).toHaveBeenCalledTimes(failedPage)
   })
+
+  it('continues past the reported totalPages floor when totalIsCapped is true', async () => {
+    const lines = Array.from({ length: 125 }, (_, index) => ({
+      id: `line-${index + 1}`,
+      lineNo: index + 1,
+    }))
+    readPageMock.mockImplementation(async (url: string) => {
+      const page = Number(new URL(String(url), 'http://localhost').searchParams.get('page'))
+      const offset = (page - 1) * 100
+      return {
+        items: lines.slice(offset, offset + 100),
+        pageSize: 100,
+        totalPages: 1,
+        totalIsCapped: true,
+      }
+    })
+
+    await expect(loadClaimLines('claim-capped', errorMessage)).resolves.toEqual({ items: lines })
+    expect(readPageMock).toHaveBeenCalledTimes(2)
+  })
 })

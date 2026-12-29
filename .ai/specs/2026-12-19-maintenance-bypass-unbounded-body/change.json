@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-19-maintenance-bypass-unbounded-body",
+  "title": "Maintenance bypass form reader buffers the whole request body before its 4 KB size check",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/maintenance-bypass-unbounded-body",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T00:07:15.896Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/enterprise && npx jest src/modules/maintenance/__tests__/gate.test.ts -t AC-",
+    "red": {
+      "state": "a69a8e34ed1f",
+      "code": 1,
+      "at": "2026-12-19T00:04:58.832Z"
+    },
+    "green": {
+      "state": "e221f4462e7f",
+      "at": "2026-12-19T00:07:23.489Z"
+    }
+  },
+  "gate": {
+    "state": "e221f4462e7f",
+    "at": "2026-12-19T00:08:37.122Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 14
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 2
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 43
+      }
+    ],
+    "complete": false
+  }
+}

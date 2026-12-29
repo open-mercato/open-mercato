@@ -84,6 +84,7 @@ export function resolveSearchTokenIndexGates(entityType: string): SearchTokenInd
 const SEARCH_TOKEN_GATE_SAVEPOINT = 'om_search_token_gate'
 
 type DecryptEntityPayloadOptions = Parameters<TenantDataEncryptionService['decryptEntityPayload']>[4]
+type CreateFieldDecryptorOptions = Parameters<TenantDataEncryptionService['createFieldDecryptor']>[3]
 type GetEncryptedFieldNamesOptions = Parameters<TenantDataEncryptionService['getEncryptedFieldNames']>[3]
 type GetEncryptedFieldNamesBatchOptions = Parameters<TenantDataEncryptionService['getEncryptedFieldNamesBatch']>[3]
 
@@ -104,6 +105,23 @@ function wrapEncryptionServiceWithEm(
         ) => target.decryptEntityPayload(
           entityId,
           payload,
+          tenantId,
+          organizationId,
+          {
+            ...options,
+            em: options?.em ?? em,
+            ...(executor ? { trx: options?.trx ?? executor } : {}),
+          },
+        )
+      }
+      if (prop === 'createFieldDecryptor' && typeof target.createFieldDecryptor === 'function') {
+        return (
+          entityId: string,
+          tenantId: string | null | undefined,
+          organizationId?: string | null,
+          options?: CreateFieldDecryptorOptions,
+        ) => target.createFieldDecryptor(
+          entityId,
           tenantId,
           organizationId,
           {

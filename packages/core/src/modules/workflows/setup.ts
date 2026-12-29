@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { resolveBusinessRuleDiscoveryCache } from '@open-mercato/core/modules/business_rules/lib/rule-engine'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -33,10 +33,6 @@ type SchedulerServiceLike = {
  * keeps `schedulerService.register()` an idempotent upsert across re-runs of
  * `seedDefaults` instead of trying to insert a raw string into the uuid PK.
  */
-function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
 
 /**
  * Register the per-organization KPI rollup tick (spec §8.5).

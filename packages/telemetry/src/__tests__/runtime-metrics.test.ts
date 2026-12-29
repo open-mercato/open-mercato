@@ -370,4 +370,28 @@ describe('initTelemetry runtime metrics interval alignment', () => {
       DEFAULT_RUNTIME_SAMPLE_INTERVAL_MS,
     )
   })
+
+  it('flushes registered telemetry metric collectors before shutting down the active provider', async () => {
+    const events: string[] = []
+    const stub = createStubProvider('otlp')
+    stub.recordMetric = (point) => {
+      events.push(`metric:${point.name}:${point.value}`)
+    }
+    stub.shutdown = async () => {
+      events.push('provider:shutdown')
+    }
+    process.env.TELEMETRY_BACKEND = 'otlp'
+    registerProvider(stub)
+    await initTelemetry()
+
+    const disposeCollector = registerTelemetryMetricCollector(() => {
+      events.push('collector:flush')
+    })
+    try {
+      await shutdownTelemetry()
+      expect(events).toEqual(['collector:flush', 'provider:shutdown'])
+    } finally {
+      disposeCollector()
+    }
+  })
 })

@@ -59,6 +59,21 @@ describe('eudr compliance overview queue feature gating', () => {
     })
   })
 
+  it('uses the same latest-assessment query for the limited queue and full count', async () => {
+    mockGrantedFeatures.add('eudr.risk.view')
+    mockExecute.mockResolvedValueOnce([{
+      id: 'assessment', statement_id: 'dds', due_at: '2026-01-01', title: 'Coffee', total: '8',
+    }])
+    const response = await GET(new Request('http://localhost/api/eudr/dashboard/widgets/compliance-overview'))
+    expect(await response.json()).toMatchObject({
+      riskReviewsDueSoon: 8,
+      queues: { reviewsDue: [{ id: 'assessment', label: 'Coffee', url: '/backend/eudr/statements/dds' }] },
+    })
+    expect(mockExecute).toHaveBeenCalledWith(
+      expect.stringContaining('distinct on (statement_id)'), ['tenant-1', 'org-1', expect.any(Date), 5],
+    )
+  })
+
   it('denies an explicit empty scope before any compliance data call', async () => {
     mockResolveOrganizationScopeForRequest.mockResolvedValue({
       selectedId: null,

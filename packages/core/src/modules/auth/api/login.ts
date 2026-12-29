@@ -1,17 +1,42 @@
+import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { userLoginSchema } from '@open-mercato/core/modules/auth/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import {
+  buildClearSessionCookieOptions,
+  buildSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EventBus } from '@open-mercato/events/types'
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
+import { resolveLoginClientMeta } from '@open-mercato/core/modules/auth/lib/loginClientMeta'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { setRateLimitRequestTelemetryContext } from '@open-mercato/shared/lib/ratelimit/telemetryContext'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { checkAuthRateLimit, resetAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  checkAuthRateLimit,
+  resetAuthRateLimit,
+} from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  AUTH_RATE_LIMIT_CLIENT_COOKIE,
+  AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
+  createAuthRateLimitClientToken,
+} from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
+import {
+  AUTH_DEVICE_COOKIE,
+  buildAuthDeviceCookieOptions,
+  expireLegacyAuthDeviceCookie,
+  resolveOrCreateLoginDevice,
+  resolveVerifiedDeviceId,
+} from '@open-mercato/core/modules/auth/lib/deviceCookie'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { getAppBaseUrl, isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
@@ -19,15 +44,20 @@ import { handleAuthRouteError } from '@open-mercato/core/modules/auth/api/routeE
 import { capturePasswordSessionProof, isAuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  getTelemetryRuntime,
+  hasTelemetryMetricConsumer,
+  hasTelemetryRateLimitObserver,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
+import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 
 const logger = createLogger('auth.api')
 
 function reportLoginFailure(
   error: unknown,
-  code: 'auth.login_interceptor_failed' | 'auth.login_revoke_failed',
+  code: 'auth.login_interceptor_failed' | 'auth.login_revoke_failed' | 'auth.login_event_enqueue_failed',
   message: string,
   attributes?: Record<string, string | number | boolean>,
 ): void {
@@ -51,13 +81,25 @@ function reportLoginFailure(
   }
 }
 
+async function revokeProvisionalSession(auth: AuthService, sessionId: string): Promise<void> {
+  try {
+    await auth.deleteSessionById(sessionId)
+  } catch (error) {
+    reportLoginFailure(error, 'auth.login_revoke_failed', 'Failed to revoke provisional login session')
+  }
+}
+
 const loginRateLimitConfig = readEndpointRateLimitConfig('LOGIN', {
   points: 5, duration: 60, blockDuration: 60, keyPrefix: 'login',
 })
 const loginIpRateLimitConfig = readEndpointRateLimitConfig('LOGIN_IP', {
   points: 20, duration: 60, blockDuration: 60, keyPrefix: 'login-ip',
 })
+const loginAccountRateLimitConfig = readEndpointRateLimitConfig('LOGIN_ACCOUNT', {
+  points: 15, duration: 300, keyPrefix: 'login-account',
+})
 const LOGIN_BODY_MAX_BYTES = 16 * 1024
+const TIMING_EQUALIZATION_TENANT_ID = '00000000-0000-0000-0000-000000000000'
 
 export const metadata = { requireAuth: false }
 
@@ -133,17 +175,35 @@ async function resolveGenericLoginError(): Promise<string> {
 }
 
 export async function POST(req: Request) {
-  try {
-    return await handleLoginRequest(req)
-  } catch (error) {
-    if (error instanceof WebhookBodyTooLargeError) {
-      return NextResponse.json({ ok: false, error: await resolveGenericLoginError() }, { status: 413 })
+  const { response } = await runInOwnedRequestScope(async () => {
+    if (
+      (typeof hasTelemetryRateLimitObserver === 'function' && hasTelemetryRateLimitObserver())
+      || (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer())
+    ) {
+      setRateLimitRequestTelemetryContext({
+        method: 'POST',
+        route: '/auth/login',
+        moduleId: 'auth',
+        skipApm: false,
+        rateLimitObserved: false,
+        rateLimitUnavailableObserved: false,
+      })
     }
-    return handleAuthRouteError(error, {
-      scope: 'auth.login',
-      message: await resolveGenericLoginError(),
-    })
-  }
+    try {
+      return { response: await handleLoginRequest(req) }
+    } catch (error) {
+      if (error instanceof WebhookBodyTooLargeError) {
+        return { response: NextResponse.json({ ok: false, error: await resolveGenericLoginError() }, { status: 413 }) }
+      }
+      return {
+        response: handleAuthRouteError(error, {
+          scope: 'auth.login',
+          message: await resolveGenericLoginError(),
+        }),
+      }
+    }
+  })
+  return response
 }
 
 async function handleLoginRequest(req: Request) {
@@ -151,15 +211,30 @@ async function handleLoginRequest(req: Request) {
   if (isCrossSiteBrowserRequest(req)) {
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.crossSiteRequest', 'This sign-in request did not come from this application. Open the sign-in page and try again.') }, { status: 403 })
   }
+  const requireShared = parseBooleanWithDefault(process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED, false)
   const { error: ipRateLimitError } = await checkAuthRateLimit({
-    req, ipConfig: loginIpRateLimitConfig, ipCheck: 'trusted-only',
+    req, requireShared, ipConfig: loginIpRateLimitConfig, ipCheck: 'trusted-only',
   })
   if (ipRateLimitError) return ipRateLimitError
   const { email, password, remember, tenantIdRaw, requiredRoles, redirectTo } = await parseLoginForm(req)
-  // Rate limit — two layers, both checked before validation and DB work
-  const { error: rateLimitError, compoundKey: rateLimitCompoundKey } = await checkAuthRateLimit({
-    req, ipConfig: loginIpRateLimitConfig, compoundConfig: loginRateLimitConfig, compoundIdentifier: email,
+  // Rate limit — enforce all layers pre-auth before validation and DB work.
+  // Without a trusted client IP (e.g., RATE_LIMIT_TRUST_PROXY_DEPTH=0), returning browsers
+  // presenting a valid HMAC-signed `om_rl_client` cookie bound to this email get an isolated
+  // bucket while anonymous callers stay strictly pre-auth limited on `global:<emailHash>` (#10695).
+  // Across distinct IPs / IPv6 prefixes, `LOGIN_ACCOUNT` slows distributed guessing without
+  // permanently locking out accounts, while returning browsers with a valid `om_rl_client`
+  // cookie bypass the shared anonymous per-account bucket (#13907).
+  const compoundConfig = requireShared ? { ...loginRateLimitConfig, requireShared } : loginRateLimitConfig
+  const accountConfig = requireShared ? { ...loginAccountRateLimitConfig, requireShared } : loginAccountRateLimitConfig
+  const {
+    error: rateLimitError,
+    compoundKey: rateLimitCompoundKey,
+    accountKey: rateLimitAccountKey,
+  } = await checkAuthRateLimit({
+    req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, accountConfig, compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
+    useSignedClientCookieWithoutTrustedIp: true,
+    bypassAccountLimitWithSignedClientCookie: true,
   })
   if (rateLimitError) return rateLimitError
   const parsed = userLoginSchema.pick({ email: true, password: true, tenantId: true }).safeParse({
@@ -185,13 +260,53 @@ async function handleLoginRequest(req: Request) {
     // guidance is delivered out-of-band via the activation/login link.
     user = users.length === 1 ? users[0] : null
   }
-  // Always verify the password — verifyPassword runs a password-hash
-  // verification even when the user is missing or has no hash — so unknown-email,
-  // wrong-password, and multi-tenant cases return an identical 401 with
-  // identical latency.
+  const signInEventsEnabled = parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) === true
+  const loginEventScope = {
+    tenantId: user?.tenantId ? String(user.tenantId) : null,
+    organizationId: user?.organizationId ? String(user.organizationId) : null,
+  }
+  const loginEventOptions = {
+    ...loginEventScope,
+    persistent: true,
+    skipPersistentSubscribersInline: true,
+  }
+  async function emitLoginEvent(
+    event: 'auth.login.success' | 'auth.login.failed',
+    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null; mfaPending?: boolean },
+    attemptId: string,
+  ): Promise<void> {
+    try {
+      await emitAuthEvent(event, {
+        ...payload,
+        ...loginEventScope,
+        ...resolveLoginClientMeta(req, container),
+        attemptId,
+      }, loginEventOptions)
+    } catch {
+      const message = 'Failed to enqueue login event'
+      reportLoginFailure(new Error(message), 'auth.login_event_enqueue_failed', message)
+    }
+  }
+  const loginEmail = parsed.data.email
+  const loginUserId = user ? String(user.id) : null
+  function emitLoginFailure(reason: string): void {
+    if (signInEventsEnabled) {
+      void emitLoginEvent('auth.login.failed', { email: loginEmail, userId: loginUserId, reason }, randomUUID())
+    } else if (reason !== 'role_denied') {
+      void emitAuthEvent('auth.login.failed', { email: loginEmail, reason }).catch(() => undefined)
+    }
+  }
+  // Always verify the password and check tenant eligibility — verifyPassword runs a
+  // password-hash verification even when the user is missing or has no hash, and
+  // isStaffTenantActive always executes a tenant lookup (falling back to the request
+  // tenantId or a nil-UUID sentinel when no user tenant is resolved) — so unknown-email,
+  // wrong-password, deactivated, inactive-tenant, and multi-tenant cases execute the
+  // same DB queries and return an identical 401 with uniform latency.
   const proof = user ? capturePasswordSessionProof(user) : null
   const ok = await auth.verifyPassword(user, parsed.data.password)
-  const tenantActive = user ? await isStaffTenantActive(container.resolve('em'), user.tenantId) : false
+  const tenantLookupId = user?.tenantId ?? tenantId ?? TIMING_EQUALIZATION_TENANT_ID
+  const tenantLookupActive = await isStaffTenantActive(container.resolve('em'), tenantLookupId)
+  const tenantActive = user ? (user.tenantId == null ? true : tenantLookupActive) : false
   if (!user || !proof || !ok || user.isConfirmed === false || !tenantActive) {
     // The 401 body stays identical for every branch so the response never reveals
     // which one fired. `reason` goes to the audit stream instead, where separating a
@@ -202,7 +317,8 @@ async function handleLoginRequest(req: Request) {
     else if (user && !tenantActive) reason = 'tenant_unavailable'
     else if (user?.passwordHash) reason = 'invalid_password'
     else reason = 'invalid_credentials'
-    void emitAuthEvent('auth.login.failed', { email: parsed.data.email, reason }).catch(() => undefined)
+    logger.warn('Staff sign-in failed', { reason })
+    emitLoginFailure(reason)
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
   // Optional role requirement
@@ -210,18 +326,9 @@ async function handleLoginRequest(req: Request) {
     const userRoleNames = await auth.getUserRoles(user, tenantId ?? (user.tenantId ? String(user.tenantId) : null))
     const authorized = requiredRoles.some(r => userRoleNames.includes(r))
     if (!authorized) {
+      emitLoginFailure('role_denied')
       return NextResponse.json({ ok: false, error: translate('auth.login.errors.permissionDenied', 'Not authorized for this area') }, { status: 403 })
     }
-  }
-  await auth.updateLastLoginAt(user)
-  // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
-  // fails the login. Guarded because apps may override `authService` with a class that predates it.
-  if (typeof auth.rehashPasswordIfNeeded === 'function') {
-    await auth.rehashPasswordIfNeeded(user, parsed.data.password)
-  }
-  // Reset rate limit counter on successful login so legitimate users aren't penalized for prior typos
-  if (rateLimitCompoundKey) {
-    await resetAuthRateLimit(rateLimitCompoundKey, loginRateLimitConfig)
   }
   const resolvedTenantId = tenantId ?? (user.tenantId ? String(user.tenantId) : null)
   const userRoleNames = await auth.getUserRoles(user, resolvedTenantId)
@@ -243,16 +350,36 @@ async function handleLoginRequest(req: Request) {
     createdSession = await auth.createSession(user, sessionExpiresAt, proof)
   } catch (error) {
     if (!isAuthSessionRejectedError(error)) throw error
-    void emitAuthEvent('auth.login.failed', { email: parsed.data.email, reason: 'account_deactivated' }).catch(() => undefined)
+    logger.warn('Staff sign-in failed', { reason: 'account_deactivated' })
+    emitLoginFailure('account_deactivated')
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
   const { session: loginSession, token: sessionRefreshToken } = createdSession
+  try {
+    await auth.updateLastLoginAt(user)
+    if (typeof auth.rehashPasswordIfNeeded === 'function') {
+      await auth.rehashPasswordIfNeeded(user, parsed.data.password)
+    }
+    if (rateLimitCompoundKey) {
+      await resetAuthRateLimit(rateLimitCompoundKey, compoundConfig)
+    }
+    if (rateLimitAccountKey) {
+      await resetAuthRateLimit(rateLimitAccountKey, accountConfig)
+    }
+  } catch (error) {
+    await revokeProvisionalSession(auth, String(loginSession.id))
+    throw error
+  }
+  const loginScope = {
+    tenantId: resolvedTenantId,
+    organizationId: user.organizationId ? String(user.organizationId) : null,
+  }
   const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),
     tenantId: resolvedTenantId,
-    orgId: user.organizationId ? String(user.organizationId) : null,
+    orgId: loginScope.organizationId,
     email: sessionEmail,
     roles: userRoleNames
   })
@@ -297,26 +424,13 @@ async function handleLoginRequest(req: Request) {
       'Login after-interceptor failed; revoking provisional session and denying login',
       { statusCode: interceptedResponse.statusCode },
     )
-    try {
-      await auth.deleteSessionById(String(loginSession.id))
-    } catch (error) {
-      reportLoginFailure(
-        error,
-        'auth.login_revoke_failed',
-        'Failed to revoke provisional session after login after-interceptor failure',
-      )
-    }
-    void emitAuthEvent('auth.login.failed', {
-      email: parsed.data.email,
-      reason: 'after_interceptor_failed',
-    }).catch(() => undefined)
+    await revokeProvisionalSession(auth, String(loginSession.id))
+    emitLoginFailure('after_interceptor_failed')
     return NextResponse.json(
       { ok: false, error: translate('auth.login.errors.generic', 'An error occurred. Please try again.') },
-      { status: interceptedResponse.statusCode },
+      { status: interceptedResponse.statusCode, headers: interceptedResponse.headers },
     )
   }
-  void emitAuthEvent('auth.login.success', { id: String(user.id), email: sessionEmail, tenantId: resolvedTenantId, organizationId: user.organizationId ? String(user.organizationId) : null }).catch(() => undefined)
-
   const interceptedBody = interceptedResponse.body
   const authTokenForCookie = typeof interceptedBody.token === 'string' && interceptedBody.token.length > 0
     ? interceptedBody.token
@@ -329,10 +443,45 @@ async function handleLoginRequest(req: Request) {
   // `mfa_pending` token) has not completed authentication. Any `session_token` still in the
   // browser from an earlier login would let `GET /api/auth/session/refresh` mint a full staff
   // token and skip the outstanding second factor, so it is cleared alongside the swap.
+  // Device identity issuance and adoption are likewise deferred until authentication completes.
   const authTokenReplacedByInterceptor = authTokenForCookie !== token
+  const loginDevice = authTokenReplacedByInterceptor ? null : resolveOrCreateLoginDevice(req)
+  const existingVerifiedDeviceId = authTokenReplacedByInterceptor ? resolveVerifiedDeviceId(req) : null
+  const eventDeviceId = loginDevice ? loginDevice.deviceId : existingVerifiedDeviceId
+  const successPayload = { id: String(user.id), email: sessionEmail }
+  if (signInEventsEnabled) {
+    void emitLoginEvent(
+      'auth.login.success',
+      {
+        ...successPayload,
+        ...(eventDeviceId ? { deviceId: eventDeviceId } : {}),
+        ...(authTokenReplacedByInterceptor ? { mfaPending: true } : {}),
+      },
+      String(loginSession.id),
+    )
+  } else {
+    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
+  }
 
-  const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode })
-  res.cookies.set('auth_token', authTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
+  const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode, headers: interceptedResponse.headers })
+  res.cookies.set(
+    getStaffAuthCookieName(),
+    authTokenForCookie,
+    buildSessionCookieOptions({ maxAge: accessTokenMaxAgeSeconds }),
+  )
+  const rateLimitClientToken = createAuthRateLimitClientToken(parsed.data.email)
+  if (rateLimitClientToken) {
+    res.cookies.set(AUTH_RATE_LIMIT_CLIENT_COOKIE, rateLimitClientToken, {
+      httpOnly: true,
+      path: '/api/auth',
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
+    })
+  }
+  if (loginDevice) {
+    res.cookies.set(AUTH_DEVICE_COOKIE, loginDevice.cookieValue, buildAuthDeviceCookieOptions())
+  }
   // A successful login changes the browser's identity. The scope-selection cookies
   // (`om_selected_org`, `om_selected_tenant`) outlive sessions by design (30-day
   // client-side max-age) and `applySuperAdminScope` honors them for super-admins
@@ -340,16 +489,25 @@ async function handleLoginRequest(req: Request) {
   // would silently re-scope this one under the previous user's tenant/organization.
   // Expire both next to the identity cookies, mirroring logout (#7465). Refresh and
   // profile re-issue tokens for the SAME user and deliberately keep the selection.
-  res.cookies.set('om_selected_org', '', { path: '/', maxAge: 0 })
-  res.cookies.set('om_selected_tenant', '', { path: '/', maxAge: 0 })
+  res.cookies.set(SELECTED_ORGANIZATION_COOKIE, '', { path: '/', maxAge: 0 })
+  res.cookies.set(SELECTED_TENANT_COOKIE, '', { path: '/', maxAge: 0 })
   if (remember && refreshTokenForCookie) {
     const expiresAt = new Date(Date.now() + rememberMeDays * 24 * 60 * 60 * 1000)
-    res.cookies.set('session_token', refreshTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', expires: expiresAt })
+    res.cookies.set(
+      getStaffSessionCookieName(),
+      refreshTokenForCookie,
+      buildSessionCookieOptions({ expires: expiresAt }),
+    )
   } else if (!remember && !authTokenReplacedByInterceptor) {
-    res.cookies.set('session_token', sessionRefreshToken, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
+    res.cookies.set(
+      getStaffSessionCookieName(),
+      sessionRefreshToken,
+      buildSessionCookieOptions({ maxAge: accessTokenMaxAgeSeconds }),
+    )
   } else if (authTokenReplacedByInterceptor) {
-    res.cookies.set('session_token', '', { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 0 })
+    res.cookies.set(getStaffSessionCookieName(), '', buildClearSessionCookieOptions())
   }
+  if (loginDevice && !loginDevice.isNew) expireLegacyAuthDeviceCookie(res)
   return res
 }
 
@@ -392,7 +550,11 @@ const loginMethodDoc: OpenApiMethodDoc = {
     { status: 403, description: 'User lacks required role, or the request was submitted cross-site', schema: loginErrorSchema },
     { status: 413, description: 'Login payload is too large', schema: loginErrorSchema },
     { status: 429, description: 'Too many login attempts', schema: rateLimitErrorSchema },
-    { status: 503, description: 'Password hashing capacity temporarily exhausted; retry after the Retry-After interval', schema: loginErrorSchema },
+    {
+      status: 503,
+      description: 'Required shared login rate limiter unavailable, or password hashing capacity exhausted (see Retry-After)',
+      schema: z.union([loginErrorSchema, rateLimitErrorSchema]),
+    },
   ],
 }
 

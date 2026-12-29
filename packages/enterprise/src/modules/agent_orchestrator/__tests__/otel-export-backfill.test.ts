@@ -215,7 +215,7 @@ describe('buildOtelExportBackfillFilter', () => {
   test('a run id selects that terminal run only', () => {
     expect(buildOtelExportBackfillFilter(parsedArgs(['--run', RUN_ID]))).toEqual({
       deletedAt: null,
-      status: { $ne: 'running' },
+      status: { $nin: ['running', 'waiting_external'] },
       id: RUN_ID,
     })
   })
@@ -226,7 +226,7 @@ describe('buildOtelExportBackfillFilter', () => {
     )
     expect(filter).toEqual({
       deletedAt: null,
-      status: { $ne: 'running' },
+      status: { $nin: ['running', 'waiting_external'] },
       tenantId: TENANT_ID,
       createdAt: { $gte: new Date('2026-10-01T00:00:00Z'), $lt: new Date('2026-10-02T00:00:00Z') },
     })
@@ -330,7 +330,7 @@ describe('runOtelExportBackfill', () => {
       enqueued: 1,
       skipped: { source_not_exported: 1, agent_not_allowed: 1, tenant_disabled: 1 },
     })
-    expect(harness.selectRuns).toHaveBeenCalledWith(expect.objectContaining({ status: { $ne: 'running' } }), 50)
+    expect(harness.selectRuns).toHaveBeenCalledWith(expect.objectContaining({ status: { $nin: ['running', 'waiting_external'] } }), 50)
     expect(harness.enqueue).toHaveBeenCalledTimes(1)
     expect(harness.enqueue).toHaveBeenCalledWith({ runId: RUN_ID, attempt: 0 }, { delayMs: 0 })
     expect(harness.getRecord).toHaveBeenCalledTimes(2)

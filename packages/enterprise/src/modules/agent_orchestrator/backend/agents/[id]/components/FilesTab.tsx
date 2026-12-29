@@ -12,6 +12,7 @@ import { MarkdownContent } from '@open-mercato/ui/backend/markdown/MarkdownConte
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatNumber, type AgentDetailView } from '../../../../components/types'
 import {
   buildFileTree,
@@ -230,22 +231,27 @@ function ChipGroup({ label, values }: { label: string; values: string[] }) {
 export function FilesTab({ agentId, agent, active }: FilesTabProps) {
   const t = useT()
   const locale = useLocale()
+  const scopeVersion = useOrganizationScopeVersion()
   const [files, setFiles] = React.useState<AgentSourceFile[] | null>(null)
   const [state, setState] = React.useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [selectedPath, setSelectedPath] = React.useState<string | null>(null)
   const [filter, setFilter] = React.useState('')
-  // Dedupe by agent id (survives React's dev double-invoke) instead of a
+  // Dedupe by agent id + org scope version (survives React's dev double-invoke) instead of a
   // cleanup-cancel guard, which would drop the sole in-flight fetch on remount.
   const loadedForRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
-    if (!active || loadedForRef.current === agentId) return
-    loadedForRef.current = agentId
+    const loadKey = `${agentId}:${scopeVersion}`
+    if (!active || loadedForRef.current === loadKey) return
+    loadedForRef.current = loadKey
+    setFiles(null)
+    setSelectedPath(null)
     setState('loading')
     apiCall<AgentFilesResponse>(`/api/agent_orchestrator/agents/${encodeURIComponent(agentId)}/files`)
       .then((call) => {
-        if (loadedForRef.current !== agentId) return
+        if (loadedForRef.current !== loadKey) return
         if (!call.ok || !call.result) {
+          setFiles(null)
           setState('error')
           return
         }
@@ -255,8 +261,13 @@ export function FilesTab({ agentId, agent, active }: FilesTabProps) {
         setSelectedPath(preferred ? preferred.path : null)
         setState('ready')
       })
-      .catch(() => { if (loadedForRef.current === agentId) setState('error') })
-  }, [active, agentId])
+      .catch(() => {
+        if (loadedForRef.current === loadKey) {
+          setFiles(null)
+          setState('error')
+        }
+      })
+  }, [active, agentId, scopeVersion])
 
   const tree = React.useMemo(() => (files ? buildFileTree(files) : []), [files])
   const visibleTree = React.useMemo(() => filterTree(tree, filter), [tree, filter])

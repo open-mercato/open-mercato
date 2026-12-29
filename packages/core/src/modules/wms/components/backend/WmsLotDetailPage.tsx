@@ -22,7 +22,11 @@ import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, formatDisplayTime, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { resolveDisplayTimeZone, useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { downloadInventoryCsv } from '../../lib/inventoryCsvExport'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { LinkButton } from '@open-mercato/ui/primitives/link-button'
@@ -45,6 +49,13 @@ import { AdjustInventoryDialog } from './AdjustInventoryDialog'
 import { ChangeLotStatusDialog } from './ChangeLotStatusDialog'
 import { CycleCountWizardDialog } from './CycleCountWizardDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
+import { fetchOptionalCatalogVariant } from './catalogVariantLookup'
+import { loadAllInventoryBalances, loadDetailBalances } from './inventoryBalancesLoader'
+import {
+  isDetailBalanceReservable,
+  UNAVAILABLE_BALANCE_STATUS,
+  useDetailWarehouses,
+} from './inventoryDetailAvailability'
 
 const lotIdSchema = z.string().uuid()
 
@@ -93,6 +104,7 @@ type InventoryBalanceRow = {
   location_id?: string | null
   location_code?: string | null
   location_type?: string | null
+  lot_id?: string | null
   catalog_variant_id?: string | null
   quantity_on_hand?: string | number | null
   quantity_reserved?: string | number | null
@@ -130,15 +142,8 @@ type InventoryMutationPreset = {
   lotId?: string
 }
 
-type WarehouseOption = {
-  id: string
-  name?: string | null
-  code?: string | null
-}
-
 type DistributionFilter = 'all' | 'sellable' | 'picking' | 'nearExpiry'
 
-const NON_SELLABLE_LOCATION_TYPES = new Set(['staging', 'dock'])
 const PICKING_LOCATION_TYPES = new Set(['staging', 'bin', 'slot'])
 const NEAR_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000
 const MS_PER_DAY = 24 * 60 * 60 * 1000
@@ -253,6 +258,7 @@ function resolveBalanceStatus(
   lot: InventoryLotRow | null | undefined,
   reorderPoint: number,
   nowMs: number,
+  activeWarehouseIds: ReadonlySet<string>,
 ): { variant: StatusBadgeVariant; labelKey: string; labelFallback: string } {
   if (lot?.status === 'expired' || isExpired(lot?.expires_at, nowMs)) {
     return {
@@ -261,6 +267,7 @@ function resolveBalanceStatus(
       labelFallback: 'Expired',
     }
   }
+  if (!isDetailBalanceReservable(row, lot, nowMs, activeWarehouseIds)) return UNAVAILABLE_BALANCE_STATUS
   if (isNearExpiry(lot?.expires_at, nowMs)) {
     return {
       variant: 'warning',
@@ -285,6 +292,7 @@ function resolveBalanceStatus(
       labelFallback: 'Reserved',
     }
   }
+  if (available <= 0) return UNAVAILABLE_BALANCE_STATUS
   return {
     variant: 'success',
     labelKey: 'wms.backend.lot.distribution.status.available',
@@ -297,6 +305,7 @@ function matchesDistributionFilter(
   lot: InventoryLotRow | null | undefined,
   filter: DistributionFilter,
   nowMs: number,
+  activeWarehouseIds: ReadonlySet<string>,
 ): boolean {
   const locationType = (row.location_type ?? '').trim().toLowerCase()
   const locationCode = (row.location_code ?? '').trim().toLowerCase()
@@ -304,7 +313,7 @@ function matchesDistributionFilter(
     case 'all':
       return true
     case 'sellable':
-      return !NON_SELLABLE_LOCATION_TYPES.has(locationType) && lot?.status !== 'expired'
+      return (row.quantity_available ?? 0) > 0 && isDetailBalanceReservable(row, lot, nowMs, activeWarehouseIds)
     case 'picking':
       return (
         PICKING_LOCATION_TYPES.has(locationType) ||
@@ -428,7 +437,7 @@ function formatLastMoveLabel(
   const diffDays = Math.floor((Date.now() - date.getTime()) / MS_PER_DAY)
   if (diffDays === 0) {
     return t('wms.backend.lot.distribution.lastMove.today', '{time} today', {
-      time: new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(date),
+      time: formatDisplayTime(date, locale) ?? '',
     })
   }
   if (diffDays === 1) {
@@ -437,7 +446,7 @@ function formatLastMoveLabel(
   if (diffDays < 7) {
     return t('wms.backend.lot.distribution.lastMove.daysAgo', '{days} days ago', { days: diffDays })
   }
-  return new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit' }).format(date)
+  return new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit', timeZone: resolveDisplayTimeZone() }).format(date)
 }
 
 type LotKpiCardProps = {
@@ -506,6 +515,19 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
   const [distributionFilter, setDistributionFilter] = React.useState<DistributionFilter>('all')
   const [distributionPage, setDistributionPage] = React.useState(1)
   const [selectedBalanceIds, setSelectedBalanceIds] = React.useState<Set<string>>(() => new Set())
+  const [exportingDistribution, setExportingDistribution] = React.useState(false)
+  const exportAbortRef = React.useRef<AbortController | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
+
+  React.useEffect(() => {
+    exportAbortRef.current?.abort()
+    exportAbortRef.current = null
+    setExportingDistribution(false)
+    return () => {
+      exportAbortRef.current?.abort()
+      exportAbortRef.current = null
+    }
+  }, [lotId, scopeVersion])
   const [adjustOpen, setAdjustOpen] = React.useState(false)
   const [adjustPreset, setAdjustPreset] = React.useState<InventoryMutationPreset>({})
   const [cycleOpen, setCycleOpen] = React.useState(false)
@@ -516,6 +538,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
   const lotsHref = '/backend/wms/lots'
   const inventoryHref = '/backend/wms/inventory'
 
+  const displayTimeZone = useDisplayTimeZone()
   const activityTimeFormatter = React.useMemo(
     () =>
       new Intl.DateTimeFormat(locale, {
@@ -523,8 +546,9 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
+        timeZone: displayTimeZone,
       }),
-    [locale],
+    [displayTimeZone, locale],
   )
 
   const lotQuery = useQuery({
@@ -550,18 +574,9 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     queryKey: ['wms-lot-detail', 'variant', catalogVariantId],
     enabled: Boolean(catalogVariantId),
     queryFn: async () => {
-      const params = new URLSearchParams({
-        id: catalogVariantId!,
-        page: '1',
-        pageSize: '1',
-      })
-      const call = await apiCall<PagedResponse<CatalogVariantRow>>(
-        `/api/catalog/variants?${params.toString()}`,
+      return fetchOptionalCatalogVariant<CatalogVariantRow>(catalogVariantId!, (response) =>
+        raiseCrudError(response, t('wms.backend.lot.errors.variant', 'Failed to load SKU.')),
       )
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('wms.backend.lot.errors.variant', 'Failed to load SKU.'))
-      }
-      return call.result?.items?.[0] ?? null
     },
   })
 
@@ -584,38 +599,15 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     },
   })
 
-  const warehousesQuery = useQuery({
-    queryKey: ['wms-lot-detail', 'warehouses'],
-    queryFn: async () => {
-      const params = new URLSearchParams({ page: '1', pageSize: '100', sortField: 'name', sortDir: 'asc' })
-      const call = await apiCall<PagedResponse<WarehouseOption>>(`/api/wms/warehouses?${params.toString()}`)
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('wms.backend.lot.errors.warehouses', 'Failed to load warehouses.'))
-      }
-      return call.result?.items ?? []
-    },
-  })
+  const { warehousesQuery, activeWarehouseIds } = useDetailWarehouses('wms-lot-detail')
 
   const balancesQuery = useQuery({
     queryKey: ['wms-lot-detail', 'balances', scopedLotId, warehouseId],
     enabled: Boolean(scopedLotId),
-    queryFn: async () => {
-      const params = new URLSearchParams({
-        lotId: scopedLotId!,
-        page: '1',
-        pageSize: '100',
-        sortField: 'updatedAt',
-        sortDir: 'desc',
-      })
-      if (warehouseId !== 'all') params.set('warehouseId', warehouseId)
-      const call = await apiCall<PagedResponse<InventoryBalanceRow>>(
-        `/api/wms/inventory/balances?${params.toString()}`,
-      )
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('wms.backend.lot.errors.balances', 'Failed to load lot locations.'))
-      }
-      return call.result ?? { items: [], total: 0, totalPages: 1 }
-    },
+    queryFn: ({ signal }) => loadDetailBalances<InventoryBalanceRow>({
+      lotId: scopedLotId!,
+      ...(warehouseId !== 'all' ? { warehouseId } : {}),
+    }, signal),
   })
 
   const movementsQuery = useQuery({
@@ -650,7 +642,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     '—'
   const variantName = (variantQuery.data?.name ?? '').trim()
   const pageTitle = lotLabel
-  const nowMs = React.useMemo(() => Date.now(), [])
+  const nowMs = Math.max(balancesQuery.dataUpdatedAt, warehousesQuery.dataUpdatedAt, lotQuery.dataUpdatedAt)
 
   const qualityStatus = React.useMemo(
     () => resolveLotQualityStatus(lotData?.status, lotData?.expires_at, nowMs),
@@ -672,10 +664,12 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     for (const row of items) {
       onHand += toNumber(row.quantity_on_hand)
       reserved += toNumber(row.quantity_reserved)
-      available += row.quantity_available ?? 0
+      if (isDetailBalanceReservable(row, lotData, nowMs, activeWarehouseIds)) {
+        available += row.quantity_available ?? 0
+      }
     }
     return { onHand, reserved, available }
-  }, [balancesQuery.data?.items])
+  }, [activeWarehouseIds, balancesQuery.data?.items, lotData, nowMs])
 
   const lastMoveByLocation = React.useMemo(() => {
     const map = new Map<string, string>()
@@ -699,8 +693,8 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
 
   const filteredBalances = React.useMemo(() => {
     const items = balancesQuery.data?.items ?? []
-    return items.filter((row) => matchesDistributionFilter(row, lotData, distributionFilter, nowMs))
-  }, [balancesQuery.data?.items, distributionFilter, lotData, nowMs])
+    return items.filter((row) => matchesDistributionFilter(row, lotData, distributionFilter, nowMs, activeWarehouseIds))
+  }, [activeWarehouseIds, balancesQuery.data?.items, distributionFilter, lotData, nowMs])
 
   const distributionTotal = filteredBalances.length
   const distributionTotalPages = Math.max(1, Math.ceil(distributionTotal / distributionPageSize))
@@ -795,7 +789,28 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     }
   }, [pagedBalances, selectedBalanceIds])
 
-  const handleExportDistributionCsv = React.useCallback(() => {
+  const handleExportDistributionCsv = React.useCallback(async () => {
+    if (!scopedLotId) return
+    const filters: Record<string, string> = { lotId: scopedLotId }
+    if (warehouseId !== 'all') filters.warehouseId = warehouseId
+    exportAbortRef.current?.abort()
+    const controller = new AbortController()
+    exportAbortRef.current = controller
+    setExportingDistribution(true)
+    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters, { signal: controller.signal }).finally(() => {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null
+        setExportingDistribution(false)
+      }
+    })
+    if (controller.signal.aborted || (!loaded.ok && loaded.aborted)) return
+    if (!loaded.ok) {
+      flash(t('wms.backend.lot.errors.balances', 'Failed to load lot locations.'), 'error')
+      return
+    }
+    const exportedBalances = loaded.items.filter((row) =>
+      matchesDistributionFilter(row, lotData, distributionFilter, nowMs, activeWarehouseIds),
+    )
     const headers = [
       t('wms.backend.lot.distribution.columns.warehouse', 'Warehouse'),
       t('wms.backend.lot.distribution.columns.location', 'Location'),
@@ -804,8 +819,8 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
       t('wms.backend.lot.distribution.columns.reserved', 'Reserved'),
       t('wms.backend.lot.distribution.columns.status', 'Status'),
     ]
-    const rows = filteredBalances.map((row) => {
-      const status = resolveBalanceStatus(row, lotData, reorderPoint, nowMs)
+    const rows = exportedBalances.map((row) => {
+      const status = resolveBalanceStatus(row, lotData, reorderPoint, nowMs, activeWarehouseIds)
       return [
         formatWarehouseLabel(row),
         formatLocationLabel(row.location_code, row.location_id),
@@ -817,7 +832,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     })
     const safeLot = pageTitle.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'lot'
     downloadInventoryCsv(`${safeLot}-locations.csv`, [headers, ...rows])
-  }, [filteredBalances, lastMoveByLocation, locale, lotData, nowMs, pageTitle, reorderPoint, t])
+  }, [activeWarehouseIds, distributionFilter, lastMoveByLocation, locale, lotData, nowMs, pageTitle, reorderPoint, scopedLotId, t, warehouseId])
 
   const selectedWarehouse = warehousesQuery.data?.find((warehouse) => warehouse.id === warehouseId)
   const warehouseLabel =
@@ -825,17 +840,12 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
       ? t('wms.backend.lot.filters.allWarehouses', 'All warehouses')
       : selectedWarehouse?.name || selectedWarehouse?.code || warehouseId
 
-  const dateFormatter = React.useMemo(
-    () => new Intl.DateTimeFormat(locale, { year: 'numeric', month: '2-digit', day: '2-digit' }),
-    [locale],
-  )
-
   const subtitleParts = [
     skuLabel !== '—' ? skuLabel : null,
     variantName || null,
     lotData?.expires_at
       ? t('wms.backend.lot.header.expires', 'Exp {date}', {
-          date: dateFormatter.format(new Date(lotData.expires_at)),
+          date: formatDisplayDate(toUtcDateInputValue(lotData.expires_at), locale) ?? lotData.expires_at,
         })
       : null,
   ].filter(Boolean)
@@ -902,7 +912,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
         id: 'status',
         header: t('wms.backend.lot.distribution.columns.status', 'Status'),
         cell: ({ row }) => {
-          const status = resolveBalanceStatus(row.original, lotData, reorderPoint, nowMs)
+          const status = resolveBalanceStatus(row.original, lotData, reorderPoint, nowMs, activeWarehouseIds)
           return (
             <StatusBadge variant={status.variant} dot>
               {t(status.labelKey, status.labelFallback)}
@@ -915,6 +925,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
       lastMoveByLocation,
       locale,
       lotData,
+      activeWarehouseIds,
       nowMs,
       pageSelectionState.checked,
       pageSelectionState.indeterminate,
@@ -984,6 +995,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
   ]
 
   const isLoading =
+    warehousesQuery.isLoading ||
     lotQuery.isLoading ||
     variantQuery.isLoading ||
     profileQuery.isLoading ||
@@ -991,6 +1003,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     movementsQuery.isLoading
 
   const hasError =
+    warehousesQuery.isError ||
     lotQuery.isError ||
     variantQuery.isError ||
     profileQuery.isError ||
@@ -1165,7 +1178,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
                   ))}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" onClick={handleExportDistributionCsv}>
+                  <Button type="button" variant="outline" size="sm" onClick={handleExportDistributionCsv} disabled={exportingDistribution}>
                     <Download className="size-4" />
                     {t('wms.backend.lot.distribution.actions.exportCsv', 'Export CSV')}
                   </Button>

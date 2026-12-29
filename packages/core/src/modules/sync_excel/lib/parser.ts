@@ -1,10 +1,14 @@
 import { TextDecoder } from 'util'
+import { findDuplicateHeaderLabels, normalizeCsvHeaderLabel } from './source-mapping'
 
 export type CsvPreviewRow = Record<string, string | null>
+
+export type CsvPreviewRowValues = Array<string | null>
 
 export type CsvPreview = {
   headers: string[]
   sampleRows: CsvPreviewRow[]
+  sampleRowValues: CsvPreviewRowValues[]
   totalRows: number
   delimiter: ',' | ';'
   encoding: 'utf-8'
@@ -13,6 +17,7 @@ export type CsvPreview = {
 export type CsvDocument = {
   headers: string[]
   rows: CsvPreviewRow[]
+  rowValues: CsvPreviewRowValues[]
   totalRows: number
   delimiter: ',' | ';'
   encoding: 'utf-8'
@@ -28,6 +33,7 @@ export type CsvStreamMetadata = {
 export type CsvDocumentBatch = {
   headers: string[]
   rows: CsvPreviewRow[]
+  rowValues: CsvPreviewRowValues[]
   rowStart: number
   nextOffset: number
   delimiter: ',' | ';'
@@ -142,16 +148,25 @@ export function parseCsvText(text: string, delimiter: ',' | ';'): string[][] {
 }
 
 function normalizeHeaders(headers: string[]): string[] {
-  return headers.map((header, index) => {
-    const trimmed = header.trim()
-    return trimmed.length > 0 ? trimmed : `Column ${index + 1}`
-  })
+  return headers.map((header, index) => normalizeCsvHeaderLabel(header, index))
+}
+
+function rowsToValueArrays(headers: string[], rows: string[][], maxRows: number): CsvPreviewRowValues[] {
+  return rows.slice(0, maxRows).map((row) =>
+    headers.map((_, index) => {
+      const value = row[index]
+      return typeof value === 'string' && value.length > 0 ? value : null
+    }),
+  )
 }
 
 function rowsToObjects(headers: string[], rows: string[][], maxRows: number): CsvPreviewRow[] {
+  const duplicateLabels = findDuplicateHeaderLabels(headers)
   return rows.slice(0, maxRows).map((row) => {
     const record: CsvPreviewRow = {}
     headers.forEach((header, index) => {
+      // Omit colliding labels from the legacy name-keyed view so callers cannot silently read the last duplicate.
+      if (duplicateLabels.has(header)) return
       const value = row[index]
       record[header] = typeof value === 'string' && value.length > 0 ? value : null
     })
@@ -184,17 +199,21 @@ async function createCsvRowStream(input: AsyncIterable<CsvInputChunk>): Promise<
   const delimiter = detectCsvDelimiter(probeText)
 
   async function* decodedChunks(): AsyncIterable<string> {
-    for (const text of prefixTexts) {
-      yield text
-    }
-    while (true) {
-      const next = await iterator.next()
-      if (next.done) break
-      yield typeof next.value === 'string' ? next.value : decoder.decode(next.value, { stream: true })
-    }
-    const finalChunk = decoder.decode()
-    if (finalChunk.length > 0) {
-      yield finalChunk
+    try {
+      for (const text of prefixTexts) {
+        yield text
+      }
+      while (true) {
+        const next = await iterator.next()
+        if (next.done) break
+        yield typeof next.value === 'string' ? next.value : decoder.decode(next.value, { stream: true })
+      }
+      const finalChunk = decoder.decode()
+      if (finalChunk.length > 0) {
+        yield finalChunk
+      }
+    } finally {
+      await iterator.return?.()
     }
   }
 
@@ -225,6 +244,7 @@ async function* parseCsvRowsFromTextChunks(
   }
 
   for await (const chunk of chunks) {
+    if (isFirstChunk && chunk.length === 0) continue
     const text = isFirstChunk ? stripUtf8Bom(chunk) : chunk
     isFirstChunk = false
 
@@ -355,6 +375,7 @@ export async function* parseCsvDocumentBatches(
       yield {
         headers,
         rows: rowsToObjects(headers, batchRows, batchRows.length),
+        rowValues: rowsToValueArrays(headers, batchRows, batchRows.length),
         rowStart: batchStart,
         nextOffset: rowOffset,
         delimiter: stream.delimiter,
@@ -368,6 +389,7 @@ export async function* parseCsvDocumentBatches(
     yield {
       headers,
       rows: rowsToObjects(headers, batchRows, batchRows.length),
+      rowValues: rowsToValueArrays(headers, batchRows, batchRows.length),
       rowStart: batchStart,
       nextOffset: rowOffset,
       delimiter: stream.delimiter,
@@ -387,6 +409,7 @@ export function parseCsvPreview(buffer: Buffer, options: ParseCsvPreviewOptions 
   return {
     headers,
     sampleRows: rowsToObjects(headers, dataRows, maxRows),
+    sampleRowValues: rowsToValueArrays(headers, dataRows, maxRows),
     totalRows: dataRows.length,
     delimiter,
     encoding: 'utf-8',
@@ -403,6 +426,7 @@ export function parseCsvDocument(buffer: Buffer): CsvDocument {
   return {
     headers,
     rows: rowsToObjects(headers, dataRows, dataRows.length),
+    rowValues: rowsToValueArrays(headers, dataRows, dataRows.length),
     totalRows: dataRows.length,
     delimiter,
     encoding: 'utf-8',

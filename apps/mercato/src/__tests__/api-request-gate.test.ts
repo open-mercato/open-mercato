@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { ApiRouteManifestEntry, HttpMethod } from '@open-mercato/shared/modules/registry'
 import { registerRequestGate, unregisterRequestGate } from '@open-mercato/shared/lib/runtime/request-gate'
 
@@ -96,6 +97,23 @@ describe('API dispatcher request gate', () => {
     expect(seen).toEqual([{ surface: 'api', pathname: '/api/gate/ok', method: 'POST' }])
     const completed = mockEmit.mock.calls.find((call) => (call as unknown[])[0] === 'application.request.completed') as unknown[] | undefined
     expect(completed?.[1]).toMatchObject({ status: 503, pathname: '/gate/ok' })
+  })
+
+  it('preserves a rejected-selection error and read recovery cookie from the handler', async () => {
+    mockHandler.mockRejectedValueOnce(new CrudHttpError(422, {
+      code: 'organization_selection_invalid',
+      error: 'Selected organization is unavailable',
+    }, {
+      headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' },
+    }))
+
+    const response = await GET(request('GET'), context)
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toBe('om_selected_org=; Path=/; Max-Age=0; SameSite=Lax')
+    const completed = mockEmit.mock.calls.find((call) => (call as unknown[])[0] === 'application.request.completed') as unknown[] | undefined
+    expect(completed?.[1]).toMatchObject({ status: 422, pathname: '/gate/ok' })
   })
 
   it('counts an admitted request in flight until the handler settles', async () => {

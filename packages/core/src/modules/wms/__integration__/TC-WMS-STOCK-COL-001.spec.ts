@@ -24,7 +24,7 @@ import {
 import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 
 export const integrationMeta = {
-  dependsOnModules: ['wms', 'sales', 'catalog'],
+  dependsOnModules: ['wms', 'sales', 'catalog', 'wms_sales'],
 }
 
 type SalesOrderListResponse = {

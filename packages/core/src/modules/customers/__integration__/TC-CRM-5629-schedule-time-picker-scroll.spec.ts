@@ -19,6 +19,9 @@ test('wheel-scrolls the schedule dialog time list and restores the saved time on
   let companyId: string | null = null
   let interactionId: string | null = null
 
+  let releaseRefresh!: () => void
+  const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve })
+
   try {
     companyId = await createCompanyFixture(request, token, `Company for ${title}`)
     const created = await apiRequest(request, 'POST', '/api/customers/interactions', {
@@ -60,6 +63,15 @@ test('wheel-scrolls the schedule dialog time list and restores the saved time on
     await laterSlot.click()
     await expect(laterSlot).toHaveAttribute('aria-pressed', 'true')
     await page.locator('[data-slot="time-picker"]').getByRole('button', { name: 'Apply', exact: true }).click()
+    const isHistory = (url: URL) =>
+      url.pathname === '/api/customers/interactions' &&
+      url.searchParams.get('entityId') === companyId &&
+      url.searchParams.get('sortField') === 'activityDate'
+    await page.route(isHistory, async (route) => {
+      await refreshGate
+      await route.continue()
+    })
+    const refreshing = page.waitForRequest((request) => isHistory(new URL(request.url())))
     const updated = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/customers/interactions' && response.request().method() === 'PUT',
     )
@@ -70,6 +82,12 @@ test('wheel-scrolls the schedule dialog time list and restores the saved time on
     activityDate.setUTCHours(15)
     expect(new Date(savedTime).toISOString()).toBe(activityDate.toISOString())
     await expect(dialog).toBeHidden()
+    await refreshing
+    const staleTitle = page.getByText(title, { exact: true }).first()
+    await staleTitle.click()
+    await expect(dialog).toBeHidden()
+    await expect(activity).toHaveCount(0)
+    releaseRefresh()
     await expect(activity).toContainText(/0?3:00\s+PM/i)
 
     await activity.click()
@@ -77,6 +95,7 @@ test('wheel-scrolls the schedule dialog time list and restores the saved time on
     await expect(laterSlot).toHaveAttribute('aria-pressed', 'true')
     await expect(laterSlot).toBeInViewport()
   } finally {
+    releaseRefresh()
     await deleteEntityIfExists(request, token, '/api/customers/interactions', interactionId)
     await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
   }

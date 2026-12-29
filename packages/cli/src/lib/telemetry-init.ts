@@ -530,6 +530,12 @@ function patchDispatcher(appDir: string, options: TelemetryInitOptions): StepRes
   }
   let content = readFileSync(path, 'utf8')
   if (
+    /import\s*\{\s*createApiDispatcher\s*\}\s*from\s*['"]@open-mercato\/core\/api\/dispatcher['"]/.test(content)
+    && /\bcreateApiDispatcher\s*\(/.test(content)
+  ) {
+    return { file, status: 'skipped', detail: 'telemetry provided by the core API dispatcher' }
+  }
+  if (
     content.includes("from '@open-mercato/shared/lib/telemetry/runtime'")
     && content.includes('getTelemetryRuntime()?.recordHttpDuration')
   ) {

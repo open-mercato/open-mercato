@@ -94,6 +94,51 @@ describe('integrity set versioning', () => {
     expect(edited).not.toBe(base)
   })
 
+  it('hashes fromToolResult and fromCitableSources stably across key order and detects config changes', () => {
+    const toolRule = quoteRule({
+      source: {
+        fromToolResult: {
+          tools: ['attachments.get_document_sections'],
+          items: 'items[*]',
+          text: 'content',
+          match: { itemPath: 'sectionId', resultPath: 'id' },
+        },
+      },
+    })
+    const toolBody = integritySetBodyFor({ id: 'test.integrity_agent', integrity: [toolRule] })
+    const toolVersion = integritySetVersionFor(toolBody)
+    expect(toolVersion).toMatch(/^i1-[0-9a-f]{24}$/)
+    expect(integritySetVersionFor(reverseKeys(toolBody) as typeof toolBody)).toBe(toolVersion)
+
+    const changedMatch = integritySetVersionFor(
+      integritySetBodyFor({
+        id: 'test.integrity_agent',
+        integrity: [
+          quoteRule({
+            source: {
+              fromToolResult: {
+                tools: ['attachments.get_document_sections'],
+                items: 'items[*]',
+                text: 'content',
+                match: { itemPath: 'sectionId', resultPath: 'locator' },
+              },
+            },
+          }),
+        ],
+      }),
+    )
+    expect(changedMatch).not.toBe(toolVersion)
+
+    const citableBody = integritySetBodyFor({
+      id: 'test.integrity_agent',
+      integrity: [quoteRule({ source: { fromCitableSources: { sourceKinds: ['document'] } } })],
+    })
+    const citableVersion = integritySetVersionFor(citableBody)
+    expect(citableVersion).toMatch(/^i1-[0-9a-f]{24}$/)
+    expect(integritySetVersionFor(reverseKeys(citableBody) as typeof citableBody)).toBe(citableVersion)
+    expect(citableVersion).not.toBe(toolVersion)
+  })
+
   it('builds the body with the agent id as capability and no untrusted inputs', () => {
     const body = integritySetBodyFor({ id: 'test.integrity_agent', integrity: [quoteRule()] })
     expect(body).toEqual({
@@ -151,6 +196,7 @@ describe('syncIntegritySets', () => {
     expect(rows[0]).toMatchObject({
       tenantId: 'tenant-1',
       organizationId: 'org-1',
+      kind: 'integrity',
       capability: 'test.integrity_agent',
       version: resolveIntegritySet(entry)?.version,
       body: { kind: 'integrity', capability: 'test.integrity_agent' },
@@ -179,10 +225,38 @@ describe('syncIntegritySets', () => {
     expect(resolved?.body).toMatchObject({ kind: 'grounding' })
   })
 
-  it('ignores a non-grounding body stored under the grounding version', async () => {
+  it('isolates grounding and integrity rows of one capability by the kind column, even on a version collision', async () => {
+    const { em, rows } = createFakeEm()
+    const groundingVersion = guardrailSetVersionFor(resolveGroundingSet(GROUNDING_CAPABILITY)!)
+    rows.push({
+      tenantId: SCOPE.tenantId,
+      organizationId: SCOPE.organizationId,
+      kind: 'integrity',
+      capability: GROUNDING_CAPABILITY,
+      version: groundingVersion,
+      body: integritySetBodyFor({ id: GROUNDING_CAPABILITY, integrity: [quoteRule()] }),
+    })
+
+    expect(await resolveCurrentGroundingSet(em, SCOPE, GROUNDING_CAPABILITY)).toBeNull()
+    expect(await syncGroundingSets(em, SCOPE)).toBe(1)
+    expect(rows.map((row) => row.kind)).toEqual(['integrity', 'grounding'])
+    const resolved = await resolveCurrentGroundingSet(em, SCOPE, GROUNDING_CAPABILITY)
+    expect(resolved?.body).toMatchObject({ kind: 'grounding' })
+  })
+
+  it('does not resolve a grounding set for a mismatched tenant', async () => {
+    const { em } = createFakeEm()
+    await syncGroundingSets(em, SCOPE)
+    const mismatchedScope = { ...SCOPE, tenantId: 'tenant-2' }
+    expect(await resolveCurrentGroundingSet(em, mismatchedScope, GROUNDING_CAPABILITY)).toBeNull()
+  })
+
+  it('ignores a non-grounding body stored under the grounding kind and version', async () => {
     const { em, rows } = createFakeEm()
     rows.push({
+      tenantId: SCOPE.tenantId,
       organizationId: SCOPE.organizationId,
+      kind: 'grounding',
       capability: GROUNDING_CAPABILITY,
       version: guardrailSetVersionFor(resolveGroundingSet(GROUNDING_CAPABILITY)!),
       body: integritySetBodyFor({ id: GROUNDING_CAPABILITY, integrity: [quoteRule()] }),

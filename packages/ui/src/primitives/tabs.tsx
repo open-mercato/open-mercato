@@ -126,7 +126,11 @@ export function Tabs({
   )
 }
 
-export type TabsListProps = {
+/** Other HTML attributes (`data-*`, `id`, `title`, …) reach the
+ * `role="tablist"` element. The component keeps its own `role` and
+ * `aria-orientation`; an `onKeyDown` handler runs before the built-in arrow
+ * key navigation, which it can skip with `event.preventDefault()`. */
+export type TabsListProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'children' | 'role' | 'aria-orientation'> & {
   children: React.ReactNode
   className?: string
   /** Accessible name for the `role="tablist"` element. Set it when the
@@ -135,12 +139,12 @@ export type TabsListProps = {
   'aria-label'?: string
 }
 
-export function TabsList({ children, className, 'aria-label': ariaLabel }: TabsListProps) {
+export function TabsList({ children, className, 'aria-label': ariaLabel, onKeyDown, ...rest }: TabsListProps) {
   const { variant, orientation } = useTabsContext()
 
   const baseClasses =
     variant === 'card' || variant === 'list'
-      ? cn('inline-flex items-stretch gap-2 text-muted-foreground', orientation === 'vertical' ? 'flex-col' : 'flex-row', variant === 'card' && 'rounded-xl border border-border bg-background p-2.5 shadow-xs')
+      ? cn('inline-flex items-stretch gap-2 text-muted-foreground', orientation === 'vertical' ? 'flex-col' : 'flex-row', variant === 'card' && 'rounded-xl border border-border bg-background p-2 shadow-xs')
       : variant === 'underline'
       ? // Underline strip — flat, full-width border-bottom for the rail,
         // selected trigger gets its own border-b-2 accent below.
@@ -154,12 +158,15 @@ export function TabsList({ children, className, 'aria-label': ariaLabel }: TabsL
 
   return (
     <div
+      {...rest}
       data-slot="tabs-list"
       className={cn(baseClasses, className)}
       role="tablist"
       aria-label={ariaLabel}
       aria-orientation={orientation}
       onKeyDown={(event) => {
+        onKeyDown?.(event)
+        if (event.defaultPrevented) return
         const previousKey = orientation === 'vertical' ? 'ArrowUp' : 'ArrowLeft'
         const nextKey = orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight'
         if (![previousKey, nextKey, 'Home', 'End'].includes(event.key)) return
@@ -178,7 +185,14 @@ export function TabsList({ children, className, 'aria-label': ariaLabel }: TabsL
   )
 }
 
-export type TabsTriggerProps = {
+/** Other HTML attributes (`data-*`, `title`, …) reach the trigger button.
+ * The component keeps its own `role`, `id`, `type`, `tabIndex`,
+ * `aria-selected` and `aria-controls`; an `onClick` handler runs before the
+ * tab is selected, which it can skip with `event.preventDefault()`. */
+export type TabsTriggerProps = Omit<
+  React.ButtonHTMLAttributes<HTMLButtonElement>,
+  'value' | 'children' | 'type' | 'role' | 'id' | 'tabIndex' | 'aria-selected' | 'aria-controls'
+> & {
   value: string
   children: React.ReactNode
   className?: string
@@ -199,6 +213,8 @@ export function TabsTrigger({
   disabled,
   leading,
   count,
+  onClick,
+  ...rest
 }: TabsTriggerProps) {
   const { value: selectedValue, onValueChange, variant, orientation, baseId, panels } = useTabsContext()
   const isSelected = selectedValue === value
@@ -206,9 +222,15 @@ export function TabsTrigger({
   const panelId = baseId ? `${baseId}-panel-${encodeURIComponent(value)}` : undefined
   const controlledPanelId = isSelected && (!panels || panels.has(value)) ? panelId : undefined
   const tabIndex = isSelected || !selectedValue ? 0 : -1
+  const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    onClick?.(event)
+    if (event.defaultPrevented) return
+    onValueChange(value)
+  }
 
   if (variant === 'card' || variant === 'list') {
     return <Button
+      {...rest}
       type="button"
       variant="ghost"
       role="tab"
@@ -217,21 +239,22 @@ export function TabsTrigger({
       aria-selected={isSelected}
       tabIndex={tabIndex}
       disabled={disabled}
-      onClick={() => onValueChange(value)}
+      onClick={handleClick}
       data-slot="tabs-trigger"
       data-state={isSelected ? 'active' : 'inactive'}
       data-variant={variant}
-      className={cn('h-9 justify-start gap-1.5 rounded-md p-2 text-sm font-medium shadow-none', isSelected ? 'bg-muted text-foreground' : 'bg-background text-muted-foreground hover:bg-muted', className)}
+      className={cn('h-9 justify-start gap-2 rounded-md px-3 text-sm font-medium shadow-none', isSelected ? 'bg-muted text-foreground' : 'bg-background text-muted-foreground hover:bg-muted', className)}
     >
       {leading && <span data-slot="tabs-trigger-leading" aria-hidden="true" className="inline-flex size-5 shrink-0 items-center justify-center [&>svg]:size-5">{leading}</span>}
       <span className="min-w-0 flex-1 truncate text-left">{children}</span>
-      {count !== undefined && <span data-slot="tabs-trigger-count" className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-xs">{count}</span>}
+      {count !== undefined && <span data-slot="tabs-trigger-count" className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-2 text-xs">{count}</span>}
     </Button>
   }
 
   if (variant === 'underline') {
     return (
       <button
+        {...rest}
         type="button"
         role="tab"
         aria-selected={isSelected}
@@ -239,7 +262,7 @@ export function TabsTrigger({
         aria-controls={controlledPanelId}
         tabIndex={tabIndex}
         disabled={disabled}
-        onClick={() => onValueChange(value)}
+        onClick={handleClick}
         data-slot="tabs-trigger"
         data-state={isSelected ? 'active' : 'inactive'}
         data-variant="underline"
@@ -281,7 +304,7 @@ export function TabsTrigger({
           <span
             data-slot="tabs-trigger-count"
             className={cn(
-              'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-xs font-medium',
+              'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-2 text-xs font-medium',
               isSelected
                 ? 'bg-accent-indigo/10 text-accent-indigo'
                 : 'bg-muted text-muted-foreground',
@@ -298,6 +321,7 @@ export function TabsTrigger({
   // with state classes. Backward compatible.
   return (
     <Button
+      {...rest}
       type="button"
       variant="ghost"
       size="sm"
@@ -307,7 +331,7 @@ export function TabsTrigger({
       aria-controls={controlledPanelId}
       tabIndex={tabIndex}
       disabled={disabled}
-      onClick={() => onValueChange(value)}
+      onClick={handleClick}
       data-slot="tabs-trigger"
       data-state={isSelected ? 'active' : 'inactive'}
       data-variant="pill"
@@ -333,7 +357,7 @@ export function TabsTrigger({
         <span
           data-slot="tabs-trigger-count"
           className={cn(
-            'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-xs font-medium',
+            'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-2 text-xs font-medium',
             isSelected
               ? 'bg-accent-indigo/10 text-accent-indigo'
               : 'bg-background/60 text-muted-foreground',
@@ -346,13 +370,19 @@ export function TabsTrigger({
   )
 }
 
-export type TabsContentProps = {
+/** Other HTML attributes (`data-*`, `title`, …) reach the
+ * `role="tabpanel"` element. The component keeps its own `role`, `id`,
+ * `tabIndex` and `aria-labelledby`. */
+export type TabsContentProps = Omit<
+  React.HTMLAttributes<HTMLDivElement>,
+  'children' | 'role' | 'id' | 'tabIndex' | 'aria-labelledby'
+> & {
   value: string
   children: React.ReactNode
   className?: string
 }
 
-export function TabsContent({ value, children, className }: TabsContentProps) {
+export function TabsContent({ value, children, className, ...rest }: TabsContentProps) {
   const { value: selectedValue, orientation, baseId, registerPanel } = useTabsContext()
   const isSelected = selectedValue === value
 
@@ -367,6 +397,7 @@ export function TabsContent({ value, children, className }: TabsContentProps) {
 
   return (
     <div
+      {...rest}
       role="tabpanel"
       id={baseId ? `${baseId}-panel-${encodeURIComponent(value)}` : undefined}
       aria-labelledby={baseId ? `${baseId}-tab-${encodeURIComponent(value)}` : undefined}

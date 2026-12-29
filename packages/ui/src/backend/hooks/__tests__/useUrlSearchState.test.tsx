@@ -106,6 +106,29 @@ describe('useUrlSearchState', () => {
     expect(result.current[0]).toBe('')
     expect(replaceMock).not.toHaveBeenCalled()
   })
+
+  it('UI-14: ignores stale router echoes of earlier local writes while adopting external navigation', () => {
+    activeQuery = 'tab=day'
+    const { result, rerender } = renderHook(() => useUrlSearchState())
+
+    act(() => { result.current[1]('Ju') })
+    act(() => { result.current[1]('June') })
+
+    // Delayed router echo for earlier local write must NOT roll back the newer input
+    activeQuery = 'tab=day&search=Ju'
+    rerender()
+    expect(result.current[0]).toBe('June')
+
+    // Latest echo lands cleanly
+    activeQuery = 'tab=day&search=June'
+    rerender()
+    expect(result.current[0]).toBe('June')
+
+    // External navigation is respected immediately
+    activeQuery = 'tab=week&search=May'
+    rerender()
+    expect(result.current[0]).toBe('May')
+  })
 })
 
 describe('buildUrlWithSearch', () => {

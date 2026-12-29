@@ -54,20 +54,21 @@ import { extensionSpotChildId } from '@open-mercato/shared/modules/widgets/exten
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { DurationInput } from './DurationInput'
 import { reportDetailHref } from './reportLinks'
 import { formatDuration } from '../time-tracking/duration'
 import { parseClock } from '../time-tracking/interval'
-import { applicableRate, DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES, entryAmountExact } from '../time-tracking/cost'
+import { applicableRateExact, DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES, entryAmountExact } from '../time-tracking/cost'
 import { decimalToNumber, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import { roundMinutes, DEFAULT_ROUNDING_SETTINGS, type RoundingSettings } from '../time-tracking/rounding'
 import {
   combineDateAndClock,
   createIntervalState,
+  localizeRateText,
   reduceIntervalState,
   resetIntervalState,
   readRowItems,
@@ -212,12 +213,13 @@ function parseRateText(value: string): string | null {
  * A widget answering `onFieldChange` hands back the float copy of the rate it was
  * given; writing that over the exact digits on screen would truncate the rate.
  */
-function injectedRateText(current: string, value: unknown): string {
+function injectedRateText(current: string, value: unknown, locale: string): string {
   if (typeof value === 'number') {
     const exact = parseRateText(current)
     if (exact !== null && decimalToNumber(exact) === value) return current
+    return localizeRateText(String(value), locale)
   }
-  return typeof value === 'number' || typeof value === 'string' ? String(value) : ''
+  return typeof value === 'string' ? value : ''
 }
 
 /**
@@ -367,6 +369,7 @@ function DefaultTimeEntryDialog({
   mode: modeProp,
 }: TimeEntryDialogProps): React.ReactElement {
   const t = useT()
+  const locale = useLocale()
   const scopeVersion = useOrganizationScopeVersion()
   const { payload } = useBackendChrome()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -738,7 +741,7 @@ function DefaultTimeEntryDialog({
       setIsBillable(seed.isBillable)
       const seededRate = seed.rateOverrideText === null ? null : parseRateText(seed.rateOverrideText)
       setRateOverrideEnabled(seed.rateOverrideText !== null)
-      setRateText(seed.rateOverrideText ?? '')
+      setRateText(seed.rateOverrideText === null ? '' : localizeRateText(seed.rateOverrideText, locale))
       setTagIds(seed.tagIds)
       setOverlaps([])
       setFieldIssues(NO_FIELD_ISSUES)
@@ -764,7 +767,7 @@ function DefaultTimeEntryDialog({
         tagIds: seed.tagIds,
       })
     },
-    [],
+    [locale],
   )
 
   React.useEffect(() => {
@@ -1001,8 +1004,9 @@ function DefaultTimeEntryDialog({
         setRateOverrideEnabled(value === true)
         return
       case 'rateOverrideAmount':
+        if (typeof value === 'number' && !Number.isFinite(value)) return
         injectedFieldWritesRef.current.add(fieldId)
-        setRateText((current) => injectedRateText(current, value))
+        setRateText((current) => injectedRateText(current, value, locale))
         return
       case 'tagIds':
         if (!Array.isArray(value)) return
@@ -1031,7 +1035,7 @@ function DefaultTimeEntryDialog({
         return
       default:
     }
-  }, [isProjectMode, selectProject])
+  }, [isProjectMode, locale, selectProject])
 
   const previousEntryFormValuesRef = React.useRef<FormValues | null>(null)
 
@@ -1077,7 +1081,7 @@ function DefaultTimeEntryDialog({
   ])
   const roundedMinutes = roundMinutes(durationMinutes ?? 0, settings.rounding)
   const projectRate = { hourlyRate: project?.hourlyRateExact ?? project?.hourlyRate ?? null }
-  const rate = applicableRate({ rateOverrideAmount: rateOverrideAmountExact }, projectRate)
+  const rateExact = applicableRateExact({ rateOverrideAmount: rateOverrideAmountExact }, projectRate)
   const cost = entryAmountExact(
     { isBillable, roundedMinutes, rateOverrideAmount: rateOverrideAmountExact },
     projectRate,
@@ -1574,10 +1578,11 @@ function DefaultTimeEntryDialog({
     return tagIds.map((id) => byId.get(id) ?? { id, label: id, color: null })
   }, [tagIds, tagOptions])
 
-  const rateLabel = rate !== null ? formatCurrency(rate, currencyCode) ?? String(rate) : null
+  const rateLabel = rateExact !== null ? formatCurrency(rateExact, currencyCode) ?? rateExact : null
+  const projectRateExact = project?.hourlyRateExact ?? project?.hourlyRate ?? null
   const projectRateLabel =
-    project?.hourlyRate !== null && project?.hourlyRate !== undefined
-      ? formatCurrency(project.hourlyRate, currencyCode) ?? String(project.hourlyRate)
+    projectRateExact !== null
+      ? formatCurrency(projectRateExact, currencyCode) ?? String(projectRateExact)
       : null
 
   const body = (() => {
@@ -2013,16 +2018,25 @@ function DefaultTimeEntryDialog({
 
         <Alert status="information" data-testid="entry-dialog-creator">
           <AlertDescription>
-            {selfQuery.data?.displayName
-              ? t(
-                  'staff.time_tracking.entryDialog.creator',
-                  'Entry author: {name} — assigned automatically and not editable.',
-                  { name: selfQuery.data.displayName },
-                )
-              : t(
-                  'staff.time_tracking.entryDialog.creatorUnknown',
-                  'The entry author is assigned automatically and is not editable.',
-                )}
+            {(() => {
+              const selfDisplayName = selfQuery.data?.displayName?.trim() || null
+              const authorDisplayName = isEdit
+                ? entry?.staffMemberName?.trim() ||
+                  (entry?.staffMemberId && selfQuery.data?.id && entry.staffMemberId === selfQuery.data.id
+                    ? selfDisplayName
+                    : null)
+                : selfDisplayName
+              return authorDisplayName
+                ? t(
+                    'staff.time_tracking.entryDialog.creator',
+                    'Entry author: {name} — assigned automatically and not editable.',
+                    { name: authorDisplayName },
+                  )
+                : t(
+                    'staff.time_tracking.entryDialog.creatorUnknown',
+                    'The entry author is assigned automatically and is not editable.',
+                  )
+            })()}
           </AlertDescription>
         </Alert>
 

@@ -1,4 +1,6 @@
+import type { ResolveOptions } from 'awilix'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type {
   CalculateTaxInput,
@@ -18,9 +20,8 @@ import {
   toDecimal,
   type DecimalValue,
 } from '@open-mercato/shared/lib/decimal'
-import { tryResolve } from './tryResolve'
 
-type ServiceResolver = { resolve: <R = unknown>(name: string) => R }
+type ServiceResolver = { resolve: <R = unknown>(name: string, options?: ResolveOptions) => R }
 
 function roundRate(value: number): number {
   return Math.round(value * 10_000) / 10_000

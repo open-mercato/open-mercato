@@ -38,7 +38,7 @@ import {
   type WaitConfig,
 } from '../data/activity-config-schemas'
 
-const BUILTIN_ACTIVITY_TYPE_IDS = [
+export const BUILTIN_ACTIVITY_TYPE_IDS = [
   'SEND_EMAIL',
   'EMIT_EVENT',
   'UPDATE_ENTITY',
@@ -171,16 +171,22 @@ const agentEnvelopeShape = {
   proposalId: z.string(),
 }
 
-const resolveInvokeAgentOutputContract = (config: unknown): ZodTypeAny | 'unknown' => {
-  if (!boundAgentOutcomeSchemaResolver) return 'unknown'
+export function resolveInvokeAgentOutputContractWith(
+  config: unknown,
+  resolver: AgentOutcomeSchemaResolver | null,
+): ZodTypeAny | 'unknown' {
+  if (!resolver) return 'unknown'
   if (typeof config !== 'object' || config === null) return 'unknown'
   const agentId = (config as Record<string, unknown>).agentId
   if (typeof agentId !== 'string' || agentId.length === 0 || agentId.includes('{{')) return 'unknown'
-  const outcome = boundAgentOutcomeSchemaResolver(agentId)
+  const outcome = resolver(agentId)
   if (outcome === 'unknown') return 'unknown'
   const outcomeKey = outcome.resultKind === 'research' ? 'data' : 'proposalPayload'
   return z.object({ ...agentEnvelopeShape, [outcomeKey]: outcome.schema })
 }
+
+const resolveInvokeAgentOutputContract = (config: unknown): ZodTypeAny | 'unknown' =>
+  resolveInvokeAgentOutputContractWith(config, boundAgentOutcomeSchemaResolver)
 
 /**
  * Would-do mocks receive raw (possibly still-templated) config, so they read
@@ -327,7 +333,7 @@ export function registerBuiltinActivityTypes(): void {
       { id: 'args', component: 'json' },
     ],
     execute: async (config, ctx, deps) =>
-      (await loadExecutor()).executeFunction(config, ctx, deps.container, deps.signal),
+      (await loadExecutor()).executeFunction(config, ctx, deps.container, deps.signal, deps.em),
     async: { capable: true },
     mock: 'refuse',
   })
@@ -341,10 +347,33 @@ export function registerBuiltinActivityTypes(): void {
       { id: 'duration', component: 'duration' },
       { id: 'until', component: 'datetime' },
     ],
-    execute: (config) => {
+    execute: (config, _ctx, deps) => {
       const durationMs = assertInProcessWaitDelay(calculateWaitDelayMs(config))
-      return new Promise((resolve) => {
-        setTimeout(() => resolve({ waited: true, durationMs }), durationMs)
+      return new Promise((resolve, reject) => {
+        const signal = deps.signal
+        const createAbortError = () => {
+          if (signal?.reason instanceof Error) return signal.reason
+          try {
+            return new DOMException('The operation was aborted', 'AbortError')
+          } catch {
+            const error = new Error('The operation was aborted')
+            error.name = 'AbortError'
+            return error
+          }
+        }
+        if (signal?.aborted) {
+          reject(createAbortError())
+          return
+        }
+        const onAbort = () => {
+          clearTimeout(timerId)
+          reject(createAbortError())
+        }
+        const timerId = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve({ waited: true, durationMs })
+        }, durationMs)
+        signal?.addEventListener('abort', onAbort, { once: true })
       })
     },
     executeAsync: async () => ({ waited: true, async: true }),
@@ -371,7 +400,10 @@ export function registerBuiltinActivityTypes(): void {
       { id: 'body', component: 'json' },
       { id: 'validateTenantMatch', component: 'checkbox' },
     ],
-    execute: async (config, ctx, deps) => (await loadExecutor()).executeCallApi(deps.em, config, ctx, deps.container, deps.signal),
+    execute: async (config, ctx, deps) =>
+      (await loadExecutor()).executeCallApi(deps.em, config, ctx, deps.container, deps.signal, {
+        timeoutMs: deps.timeoutMs,
+      }),
     async: { capable: false, reason: 'mintsPerRequestKey' },
     outputContract: resolveCallApiOutputContract,
     mock: 'refuse',

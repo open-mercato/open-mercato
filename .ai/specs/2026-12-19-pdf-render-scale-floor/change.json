@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-19-pdf-render-scale-floor",
+  "title": "PDF page render scale floor defeats MAX_RENDER_PIXELS clamp",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/pdf-render-scale-floor",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T01:43:38.019Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/attachments/lib/__tests__/pdfRenderScale.test.ts",
+    "red": {
+      "state": "9b76316a5246",
+      "code": 1,
+      "at": "2026-12-19T01:42:34.482Z"
+    },
+    "green": {
+      "state": "11be3e43fbbd",
+      "at": "2026-12-19T01:43:45.925Z"
+    }
+  },
+  "gate": {
+    "state": "11be3e43fbbd",
+    "at": "2026-12-19T01:47:29.582Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 12
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 13
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 184
+      }
+    ],
+    "complete": false
+  }
+}

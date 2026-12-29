@@ -4,6 +4,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
@@ -65,6 +66,7 @@ const listSchema = z
     search: z.string().optional(),
     status: z.enum(['pending', 'approved', 'rejected']).optional(),
     memberId: z.string().uuid().optional(),
+    mine: z.string().optional().describe('Limit results to the signed-in user’s leave requests when true.'),
     ids: z.string().optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
@@ -87,13 +89,22 @@ function resolveActorUserId(ctx: { auth?: { sub?: string | null; isApiKey?: bool
   return sub
 }
 
-async function resolveLeaveRequestAccess(ctx: any): Promise<LeaveRequestAccess> {
+function leaveRequestScope(ctx: CrudCtx) {
+  const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
+  const organizationId = ctx.selectedOrganizationId ?? resolveSingleOrganizationIdOrDeny(ctx.organizationScope, ctx.auth)
+  return { tenantId, organizationId }
+}
+
+function isPersonalLeaveRequest(request?: Request): boolean {
+  return request ? parseBooleanToken(new URL(request.url).searchParams.get('mine')) === true : false
+}
+
+async function resolveLeaveRequestAccess(ctx: CrudCtx): Promise<LeaveRequestAccess> {
   const auth = ctx.auth
   if (!auth || !auth.sub || auth.isApiKey) {
     return { canManage: false, canSend: false, canView: false, memberId: null }
   }
-  const tenantId = ctx.organizationScope?.tenantId ?? auth.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? resolveSingleOrganizationIdOrDeny(ctx.organizationScope, auth) ?? null
+  const { tenantId, organizationId } = leaveRequestScope(ctx)
   const rbac = (ctx.container.resolve('rbacService') as RbacService)
   const [canManage, canSendLegacy, canSendSelf, canViewSelf] = await Promise.all([
     rbac.userHasAllFeatures(auth.sub, [MANAGE_FEATURE], { tenantId, organizationId }),
@@ -103,17 +114,31 @@ async function resolveLeaveRequestAccess(ctx: any): Promise<LeaveRequestAccess> 
   ])
   const canSend = canSendLegacy || canSendSelf
   const canView = canManage || canSend || canViewSelf
-  if (!canManage && !canView) {
+  if (!canView || !tenantId || !organizationId) {
     return { canManage, canSend, canView, memberId: null }
   }
   const member = await findOneWithDecryption(
     ctx.container.resolve('em') as EntityManager,
     StaffTeamMember,
-    { userId: auth.sub, deletedAt: null },
+    { userId: auth.sub, tenantId, organizationId, deletedAt: null },
     undefined,
     { tenantId, organizationId },
   )
   return { canManage, canSend, canView, memberId: member?.id ?? null }
+}
+
+async function assertOwnLeaveRequest(ctx: CrudCtx, id: string, memberId: string | null, error: string) {
+  const { tenantId, organizationId } = leaveRequestScope(ctx)
+  const request = memberId && tenantId && organizationId
+    ? await findOneWithDecryption(
+        ctx.container.resolve<EntityManager>('em'),
+        StaffLeaveRequest,
+        { id, member: memberId, tenantId, organizationId, deletedAt: null },
+        { fields: ['id'] },
+        { tenantId, organizationId },
+      )
+    : null
+  if (!request) throw new CrudHttpError(403, { error })
 }
 
 export async function buildLeaveRequestFilters(
@@ -137,6 +162,7 @@ export async function buildLeaveRequestFilters(
     filters[F.member_id] = query.memberId
   }
   const term = sanitizeSearchTerm(query.search)
+  let searchMemberIds: string[] | undefined
   if (term) {
     const like = `%${escapeLikePattern(term)}%`
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -148,6 +174,7 @@ export async function buildLeaveRequestFilters(
       { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
     )
     const memberIds = members.map((member) => member.id)
+    searchMemberIds = memberIds
     if (!memberIds.length) {
       filters[F.id] = NIL_UUID
     } else {
@@ -156,11 +183,18 @@ export async function buildLeaveRequestFilters(
   }
 
   const access = await resolveLeaveRequestAccess(ctx)
-  if (!access.canManage) {
+  const mine = parseBooleanToken(query.mine) === true
+  if (mine || !access.canManage) {
     if (!access.canView || !access.memberId) {
       filters[F.id] = NIL_UUID
     } else {
       filters[F.member_id] = access.memberId
+      if (mine && (
+        (query.memberId && query.memberId.toLowerCase() !== access.memberId) ||
+        (searchMemberIds && !searchMemberIds.includes(access.memberId))
+      )) {
+        filters[F.id] = NIL_UUID
+      }
     }
   }
   return filters
@@ -289,25 +323,12 @@ const crud = makeCrudRoute({
         if (!access.canManage && !access.canSend) {
           throw new CrudHttpError(403, { error: translate('staff.leaveRequests.errors.forbidden', 'Forbidden') })
         }
-        if (!access.canManage) {
-          if (!access.memberId) {
-            throw new CrudHttpError(403, { error: translate('staff.leaveRequests.errors.forbidden', 'Forbidden') })
+        if (!access.canManage || isPersonalLeaveRequest(ctx.request)) {
+          const error = translate('staff.leaveRequests.errors.forbidden', 'Forbidden')
+          if (parsed.memberId && parsed.memberId !== access.memberId) {
+            throw new CrudHttpError(403, { error })
           }
-          const em = (ctx.container.resolve('em') as EntityManager)
-          const request = await findOneWithDecryption(
-            em,
-            StaffLeaveRequest,
-            { id: parsed.id, deletedAt: null },
-            undefined,
-            { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
-          )
-          const memberId = request ? (typeof request.member === 'string' ? request.member : request.member.id) : null
-          if (!request || memberId !== access.memberId) {
-            throw new CrudHttpError(403, { error: translate('staff.leaveRequests.errors.forbidden', 'Forbidden') })
-          }
-          if (parsed.memberId && parsed.memberId !== memberId) {
-            throw new CrudHttpError(403, { error: translate('staff.leaveRequests.errors.forbidden', 'Forbidden') })
-          }
+          await assertOwnLeaveRequest(ctx, parsed.id, access.memberId, error)
         }
         return parsed
       },
@@ -323,22 +344,8 @@ const crud = makeCrudRoute({
         if (!access.canManage && !access.canSend) {
           throw new CrudHttpError(403, { error: translate('staff.leaveRequests.errors.forbidden', 'Forbidden') })
         }
-        if (!access.canManage) {
-          if (!access.memberId) {
-            throw new CrudHttpError(403, { error: translate('staff.leaveRequests.errors.forbidden', 'Forbidden') })
-          }
-          const em = (ctx.container.resolve('em') as EntityManager)
-          const request = await findOneWithDecryption(
-            em,
-            StaffLeaveRequest,
-            { id, deletedAt: null },
-            undefined,
-            { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
-          )
-          const memberId = request ? (typeof request.member === 'string' ? request.member : request.member.id) : null
-          if (!request || memberId !== access.memberId) {
-            throw new CrudHttpError(403, { error: translate('staff.leaveRequests.errors.forbidden', 'Forbidden') })
-          }
+        if (!access.canManage || isPersonalLeaveRequest(ctx.request)) {
+          await assertOwnLeaveRequest(ctx, id, access.memberId, translate('staff.leaveRequests.errors.forbidden', 'Forbidden'))
         }
         return { id }
       },
@@ -403,11 +410,11 @@ export const openApi = createStaffCrudOpenApi({
   update: {
     schema: staffLeaveRequestUpdateSchema,
     responseSchema: defaultOkResponseSchema,
-    description: 'Updates a leave request by id.',
+    description: 'Updates a leave request by id. With mine=true, the request must belong to the signed-in user.',
   },
   del: {
     schema: staffLeaveRequestDecisionSchema.pick({ id: true }),
     responseSchema: defaultOkResponseSchema,
-    description: 'Deletes a leave request by id.',
+    description: 'Deletes a leave request by id. With mine=true, the request must belong to the signed-in user.',
   },
 })

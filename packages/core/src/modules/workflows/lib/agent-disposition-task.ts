@@ -19,6 +19,7 @@
  * `sendSignal`.
  */
 
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { StepInstance, UserTask, WorkflowInstance } from '../data/entities'
@@ -138,6 +139,7 @@ export async function createAgentDispositionTask(
     taskName: options.taskName,
     description: options.description,
     status: 'PENDING',
+    completion: { surface: 'host', href: null },
     formSchema: {
       proposalId: options.proposalId,
       payload: options.proposalPayload,
@@ -312,7 +314,7 @@ async function emitDispositionTaskAssigned(
         tenantId: instance.tenantId,
         organizationId: instance.organizationId ?? null,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(instance) },
     )
   } catch (error) {
     logger.error('Failed to emit workflows.task.assigned for an agent disposition task', {

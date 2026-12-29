@@ -27,16 +27,7 @@ const OTHER_ORG = '44444444-4444-4444-8444-444444444444'
 const RUN_ID = '33333333-3333-4333-8333-333333333333'
 const RAW_KEY = 'agent-trace-artifacts/raw-output-key.json'
 
-const RUN = { id: RUN_ID, tenantId: TENANT, organizationId: ORG, outputArtifactKey: null }
-const CHECKS = [
-  { id: 'check-schema', agentRunId: RUN_ID, kind: 'schema', evidence: null },
-  {
-    id: 'check-quote',
-    agentRunId: RUN_ID,
-    kind: 'evidence_quote',
-    evidence: { ruleId: 'quotes', rawOutput: { key: RAW_KEY, status: 'stored' } },
-  },
-]
+const RUN = { id: RUN_ID, tenantId: TENANT, organizationId: ORG, outputArtifactKey: null, rawOutputKey: RAW_KEY }
 
 function makeRequest(key: string, kind = 'raw_output') {
   const query = new URLSearchParams({ key, kind })
@@ -45,12 +36,11 @@ function makeRequest(key: string, kind = 'raw_output') {
 
 const params = Promise.resolve({ id: RUN_ID })
 
-async function setup(options: { run?: unknown; orgId?: string; checks?: unknown[] } = {}) {
+async function setup(options: { run?: unknown; orgId?: string } = {}) {
   const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
   const { findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user', tenantId: TENANT, orgId: options.orgId ?? ORG })
-  ;(findWithDecryption as jest.Mock).mockResolvedValue(options.checks ?? CHECKS)
   const findOne = jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
     const run = options.run === undefined ? RUN : options.run
     if (!run) return null
@@ -73,7 +63,7 @@ describe('GET /api/agent_orchestrator/runs/:id/artifact — kind=raw_output', ()
     expect(metadata.GET.requireFeatures).toEqual(['agent_orchestrator.trace.view'])
   })
 
-  it('returns the decrypted raw output when the key is referenced by a check row of the run', async () => {
+  it('returns the decrypted raw output when the key is the run\'s raw_output_key', async () => {
     const rawObject = { kind: 'proposal', proposal: { evidence: [{ quote: 'free shipping forever' }] } }
     getArtifactMock.mockResolvedValue(rawObject)
     const { findWithDecryption } = await setup()
@@ -82,9 +72,7 @@ describe('GET /api/agent_orchestrator/runs/:id/artifact — kind=raw_output', ()
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ key: RAW_KEY, kind: 'raw_output', payload: rawObject })
-    const [, , where, , scope] = findWithDecryption.mock.calls[0]
-    expect(where).toEqual({ agentRunId: RUN_ID, tenantId: TENANT, organizationId: ORG })
-    expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
+    expect(findWithDecryption).not.toHaveBeenCalled()
     expect(getArtifactMock).toHaveBeenCalledWith(
       expect.anything(),
       { tenantId: TENANT, organizationId: ORG },
@@ -93,7 +81,7 @@ describe('GET /api/agent_orchestrator/runs/:id/artifact — kind=raw_output', ()
     )
   })
 
-  it('returns 404 for a key no check row of this run references', async () => {
+  it('returns 404 for a key that is not the run\'s raw_output_key', async () => {
     await setup()
 
     const res = await GET(makeRequest('agent-trace-artifacts/someone-else.json'), { params })
@@ -102,13 +90,21 @@ describe('GET /api/agent_orchestrator/runs/:id/artifact — kind=raw_output', ()
     expect(getArtifactMock).not.toHaveBeenCalled()
   })
 
-  it('returns 404 when the run belongs to another organization', async () => {
-    const { findWithDecryption } = await setup({ orgId: OTHER_ORG })
+  it('returns 404 when the run has no raw output', async () => {
+    await setup({ run: { ...RUN, rawOutputKey: null } })
 
     const res = await GET(makeRequest(RAW_KEY), { params })
 
     expect(res.status).toBe(404)
-    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(getArtifactMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 when the run belongs to another organization', async () => {
+    await setup({ orgId: OTHER_ORG })
+
+    const res = await GET(makeRequest(RAW_KEY), { params })
+
+    expect(res.status).toBe(404)
     expect(getArtifactMock).not.toHaveBeenCalled()
   })
 

@@ -1,17 +1,24 @@
+import { createActorPrivacyHandler } from './lib/actorPrivacy.js'
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { asClass } from 'awilix'
 import { asScopedService, defineProcessDiRegistrar, registerCallerSetup, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { runInRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/core'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createQueue } from '@open-mercato/queue'
 import { SchedulerService } from './services/schedulerService.js'
 import { BullMQSchedulerService } from './services/bullmqSchedulerService.js'
-import { LocalSchedulerService } from './services/localSchedulerService.js'
+import { LocalSchedulerService, resolveLocalSchedulerPollIntervalMs } from './services/localSchedulerService.js'
 import { ScheduledJobSubscriber } from './lib/scheduledJobSubscriber.js'
+import { readScheduledJobOptimisticLockUpdatedAt } from './lib/optimisticLockReader.js'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+
+registerOptimisticLockReaders({
+  'scheduler.job': readScheduledJobOptimisticLockUpdatedAt,
+})
 
 const logger = createLogger('scheduler')
 
@@ -104,7 +111,7 @@ function registerLegacy(container: AppContainer) {
           queueFactory,
           rbacService: container.resolve('rbacService'),
           config: {
-            pollIntervalMs: parseInt(process.env.SCHEDULER_POLL_INTERVAL_MS || '30000', 10),
+            pollIntervalMs: resolveLocalSchedulerPollIntervalMs(process.env.SCHEDULER_POLL_INTERVAL_MS),
           },
         })),
     })
@@ -112,6 +119,9 @@ function registerLegacy(container: AppContainer) {
 
   // Register common API service
   container.register({
+    schedulerActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     schedulerService: asClass(SchedulerService)
       .singleton()
       .inject(() => ({
@@ -119,6 +129,7 @@ function registerLegacy(container: AppContainer) {
         bullmqService: queueStrategy === 'async' 
           ? container.resolve('bullmqSchedulerService')
           : undefined,
+        container,
       })),
   })
 }
@@ -147,14 +158,18 @@ export const register = defineProcessDiRegistrar((container: AppContainer) => {
         () => scope.resolve<EntityManager>('em'),
         (name: string) => createQueue(name, 'local'),
         scope.resolve('rbacService'),
-        { pollIntervalMs: parseInt(process.env.SCHEDULER_POLL_INTERVAL_MS || '30000', 10) },
+        { pollIntervalMs: resolveLocalSchedulerPollIntervalMs(process.env.SCHEDULER_POLL_INTERVAL_MS) },
       )).disposer((service) => service.stop()),
     })
   }
   container.register({
+    schedulerActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     schedulerService: asScopedService((scope) => new SchedulerService(
       () => scope.resolve<EntityManager>('em'),
       queueStrategy === 'async' ? scope.resolve<BullMQSchedulerService>('bullmqSchedulerService') : undefined,
+      scope,
     )),
   })
 }, { legacy: registerLegacy })

@@ -1,6 +1,10 @@
 import type { ConfigScope, ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { EmbeddingProviderConfig, EmbeddingProviderId } from '../../../vector'
 import { EMBEDDING_CONFIG_KEY, EMBEDDING_PROVIDERS, DEFAULT_EMBEDDING_CONFIG } from '../../../vector'
+import {
+  assertTenantOllamaBaseUrl,
+  UnsafeOllamaBaseUrlError,
+} from '../../../vector/lib/ollama-url-safety'
 
 export { EMBEDDING_CONFIG_KEY }
 
@@ -121,11 +125,28 @@ type Resolver = {
   resolve: <T = unknown>(name: string) => T
 }
 
-export async function resolveEmbeddingConfig(
+function enforcePersistedTenantDestinationPolicy(
+  config: EmbeddingProviderConfig | null,
+  source: EmbeddingConfigSource,
+): void {
+  if (source !== 'tenant' || !config || config.providerId !== 'ollama' || config.baseUrl == null) {
+    return
+  }
+  assertTenantOllamaBaseUrl(config.baseUrl)
+}
+
+type EmbeddingConfigResolutionOptions = {
+  defaultValue?: EmbeddingProviderConfig | null
+  scope?: ConfigScope
+  /** Allow reading a pre-existing disallowed tenant URL solely so admins can inspect/replace it. */
+  allowDisallowedPersistedTenantBaseUrl?: boolean
+}
+
+export async function resolveEmbeddingRuntimeConfig(
   resolver: Resolver,
-  options?: { defaultValue?: EmbeddingProviderConfig | null; scope?: ConfigScope }
-): Promise<EmbeddingProviderConfig | null> {
-  const fallback = options?.defaultValue ?? null
+  options?: EmbeddingConfigResolutionOptions,
+): Promise<{ config: EmbeddingProviderConfig | null; source: EmbeddingConfigSource }> {
+  const fallback = { config: options?.defaultValue ?? null, source: 'env' as const }
   let service: ModuleConfigService
   try {
     service = resolver.resolve<ModuleConfigService>('moduleConfigService')
@@ -133,14 +154,36 @@ export async function resolveEmbeddingConfig(
     return fallback
   }
   try {
-    const value = await service.getValue<EmbeddingProviderConfig>('vector', EMBEDDING_CONFIG_KEY, {
-      defaultValue: fallback,
+    if (typeof service.getRecord === 'function') {
+      const record = await service.getRecord('vector', EMBEDDING_CONFIG_KEY, options?.scope)
+      if (!record || !record.value) return fallback
+      const config = record.value as EmbeddingProviderConfig
+      if (!options?.allowDisallowedPersistedTenantBaseUrl) {
+        enforcePersistedTenantDestinationPolicy(config, record.source)
+      }
+      return { config, source: record.source }
+    }
+    const config = await service.getValue<EmbeddingProviderConfig>('vector', EMBEDDING_CONFIG_KEY, {
+      defaultValue: fallback.config,
       scope: options?.scope,
     })
-    return value
-  } catch {
+    const source = options?.scope?.tenantId ? 'tenant' : 'instance'
+    if (!options?.allowDisallowedPersistedTenantBaseUrl) {
+      enforcePersistedTenantDestinationPolicy(config, source)
+    }
+    return { config, source }
+  } catch (error) {
+    if (error instanceof UnsafeOllamaBaseUrlError) throw error
     return fallback
   }
+}
+
+export async function resolveEmbeddingConfig(
+  resolver: Resolver,
+  options?: EmbeddingConfigResolutionOptions,
+): Promise<EmbeddingProviderConfig | null> {
+  const { config } = await resolveEmbeddingRuntimeConfig(resolver, options)
+  return config
 }
 
 export async function saveEmbeddingConfig(
@@ -154,9 +197,15 @@ export async function saveEmbeddingConfig(
   } catch {
     throw new Error('Configuration service unavailable')
   }
+  const current = await service.getValue<EmbeddingProviderConfig>('vector', EMBEDDING_CONFIG_KEY, {
+    defaultValue: null,
+    scope: options?.scope,
+  })
+  const previousVersion = Date.parse(current?.updatedAt ?? '')
+  const nextVersion = Math.max(Date.now(), Number.isFinite(previousVersion) ? previousVersion + 1 : 0)
   await service.setValue('vector', EMBEDDING_CONFIG_KEY, {
     ...config,
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date(nextVersion).toISOString(),
   }, options?.scope)
 }
 

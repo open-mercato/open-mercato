@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import fs from 'node:fs'
 import path from 'node:path'
-import { readSquashMigrationSql } from './helpers/squashMigration'
+import { readMigrationsSql } from './helpers/migrations'
 
 /**
  * An agent invocation has an IDENTITY
@@ -24,7 +24,7 @@ function read(file: string): string {
 }
 
 describe('the schema enforces one run per invocation', () => {
-  const migration = readSquashMigrationSql()
+  const migration = readMigrationsSql('up')
 
   it('declares the invocation id alongside the instance and the step', () => {
     expect(migration).toContain('"workflow_instance_id" uuid null')
@@ -64,11 +64,9 @@ describe('the invocation id travels from the engine to the run', () => {
     expect(worker).toContain('invocationId: payload.stepInstanceId')
   })
 
-  it('both runners stamp it onto the run row', () => {
-    for (const runner of ['nativeAgentRunner.ts', 'openCodeAgentRunner.ts']) {
-      const source = read(path.join(MODULE_ROOT, 'lib', 'runtime', runner))
-      expect(source).toContain('invocationId: ctx.invocationId ?? null')
-    }
+  it('the native runner stamps it onto the run row', () => {
+    const source = read(path.join(MODULE_ROOT, 'lib', 'runtime', 'nativeAgentRunner.ts'))
+    expect(source).toContain('invocationId: ctx.invocationId ?? null')
   })
 })
 

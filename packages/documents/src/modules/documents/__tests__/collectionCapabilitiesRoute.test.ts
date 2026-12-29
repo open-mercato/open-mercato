@@ -114,7 +114,7 @@ describe('GET /api/documents collection capabilities', () => {
       organizations: null,
     })
     mockGetVisibleDocumentPage.mockResolvedValue({
-      rows: [{ id: documentId, relationshipTier: 'viewer', total: 1 }],
+      rows: [{ id: documentId, relationshipTier: 'viewer', total: 1, lastActivityAt: new Date('2026-07-14T11:00:00.000Z') }],
       total: 1,
     })
     queryEngine.query.mockResolvedValue({
@@ -148,6 +148,10 @@ describe('GET /api/documents collection capabilities', () => {
     expect(response.status).toBe(200)
     expect(body.items?.[0]?.sharedWithCount).toBe(27)
     expect(body.items?.[0]?.createdAt).toBe('2026-07-10T10:00:00.000Z')
+    expect(body.items?.[0]).toMatchObject({
+      updatedAt: '2026-07-10T10:00:00.000Z',
+      lastActivityAt: '2026-07-14T11:00:00.000Z',
+    })
     expect(queryEngine.query).toHaveBeenCalledWith('documents:document', expect.objectContaining({
       filters: { id: { $in: [documentId] } },
       page: { page: 1, pageSize: 1 },

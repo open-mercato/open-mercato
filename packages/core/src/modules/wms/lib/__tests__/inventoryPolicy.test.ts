@@ -77,6 +77,18 @@ describe('wms inventory policy helpers', () => {
     ])
   })
 
+  it.each([null, new Date('2027-01-01')])('uses receipt order for FEFO ties with expiry %s', (lotExpiresAt) => {
+    const common = { warehouseId: 'warehouse', catalogVariantId: 'variant', lotExpiresAt }
+    const march = makeBucket({ ...common, locationId: 'first', createdAt: new Date('2026-01-01') })
+    const february = makeBucket({ ...common, locationId: 'second', createdAt: new Date('2026-01-02') })
+    const receiptMap = new Map([
+      ['warehouse::first::variant::::', new Date('2026-03-01')],
+      ['warehouse::second::variant::::', new Date('2026-02-01')],
+    ])
+
+    expect(sortBucketsForStrategy([march, february], 'fefo', receiptMap)).toEqual([february, march])
+  })
+
   it('forces FEFO when expiration tracking is enabled and otherwise respects explicit strategy', () => {
     expect(
       resolveReservationStrategyFromProfile(
@@ -103,6 +115,12 @@ describe('wms inventory policy helpers', () => {
     expect(isLotEligible({ status: 'quarantine', expiresAt: null }, now)).toBe(false)
     expect(isLotEligible({ status: 'expired', expiresAt: null }, now)).toBe(false)
     expect(isLotEligible({ status: 'available', expiresAt: new Date('2026-06-01T00:00:00.000Z') }, now)).toBe(false)
+  })
+
+  it('refuses a soft-deleted lot like the read path does', () => {
+    const now = new Date('2026-06-15T00:00:00.000Z')
+    expect(isLotEligible({ status: 'available', expiresAt: null, deletedAt: new Date('2026-06-10T00:00:00.000Z') }, now)).toBe(false)
+    expect(isLotEligible({ status: 'available', expiresAt: null, deletedAt: null }, now)).toBe(true)
   })
 
   it('treats staging and dock location types as non-reservable', () => {

@@ -1,8 +1,7 @@
 /**
  * B-3: a file agent's GOVERNANCE.json reaches its registry entry and its native
  * definition exactly as `defineAgent` keys do, and fails closed when it cannot
- * be honoured — an invalid declaration, or governance the OpenCode runtime cannot
- * enforce on an agent that has to run there.
+ * be honoured (an invalid declaration or unsupported artifact kind).
  */
 const registerRuntimeAiAgents = jest.fn(async (definitions: Array<{ id: string }>) =>
   definitions.map((definition) => definition.id),
@@ -88,10 +87,15 @@ jest.mock('../generated/file-agents.generated', () => ({
       outcomeSchema: undefined,
       governance: { principal: { roleFeatures: ['customers.deals.view'], toolAcl: 'intersect' } },
     }),
-    descriptor('gov.artifact_caller_principal', {
+    descriptor('gov.artifact_default_principal', {
       resultKind: 'artifact',
       outcomeSchema: undefined,
       governance: { principal: { roleFeatures: ['customers.deals.view'] } },
+    }),
+    descriptor('gov.artifact_caller_principal', {
+      resultKind: 'artifact',
+      outcomeSchema: undefined,
+      governance: { principal: { roleFeatures: ['customers.deals.view'], toolAcl: 'caller' } },
     }),
     descriptor('gov.ungoverned'),
     descriptor('gov.parent', {
@@ -152,15 +156,11 @@ test.each(['gov.invalid_integrity', 'gov.invalid_principal', 'gov.invalid_model_
   },
 )
 
-test('an OpenCode-only agent declaring governance OpenCode cannot enforce is not registered', () => {
+test('file agents declaring resultKind artifact are skipped fail-closed regardless of governance', () => {
   expect(getAgentEntry('gov.artifact_model_settings')).toBeUndefined()
   expect(getAgentEntry('gov.artifact_intersect')).toBeUndefined()
-})
-
-test('an OpenCode-only agent whose governance OpenCode can honour still registers', () => {
-  const entry = getAgentEntry('gov.artifact_caller_principal')
-  expect(entry?.runtime).toBe('opencode')
-  expect(entry?.principal).toEqual({ roleFeatures: ['customers.deals.view'] })
+  expect(getAgentEntry('gov.artifact_default_principal')).toBeUndefined()
+  expect(getAgentEntry('gov.artifact_caller_principal')).toBeUndefined()
 })
 
 test('an agent without GOVERNANCE.json is unchanged', () => {

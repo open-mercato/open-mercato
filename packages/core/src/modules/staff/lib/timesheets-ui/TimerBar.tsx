@@ -108,6 +108,7 @@ async function resolveWithin<T>(work: Promise<T>, timeoutMs: number): Promise<T 
   }
 }
 
+// The browser-zone day: the timer's `date` must match the clock its start instant is read back in.
 function getToday(): string {
   const now = new Date()
   const year = now.getFullYear()

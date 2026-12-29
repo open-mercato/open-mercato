@@ -1,5 +1,5 @@
 import { parseDecimal, toDecimal, type DecimalValue } from '@open-mercato/shared/lib/decimal'
-import { isClosedDealStatus, isWonDealStatus } from './dealStatus'
+import { isClosedDealStatus, isWonDealStatus, type DealStatusVocabulary } from './dealStatus'
 import type { DealTimelineCurrencyTotal } from './dealsTimelineTypes'
 
 export type DealTimelineAmountRow = {
@@ -34,10 +34,14 @@ function clampProbability(value: number | null): number {
  * probability-weighted `weighted`; won deals feed `won`; lost/closed deals and deals
  * without a value are ignored. A value without a currency is kept under `''`.
  */
-export function addTimelineAmount(accumulator: DealTimelineAmountAccumulator, row: DealTimelineAmountRow): void {
+export function addTimelineAmount(
+  accumulator: DealTimelineAmountAccumulator,
+  row: DealTimelineAmountRow,
+  vocabulary?: DealStatusVocabulary,
+): void {
   const status = row.status?.toLowerCase() ?? null
-  const won = isWonDealStatus(status)
-  if (!won && isClosedDealStatus(status)) return
+  const won = isWonDealStatus(status, vocabulary)
+  if (!won && isClosedDealStatus(status, vocabulary)) return
   const amount = parseDecimal(row.valueAmount)
   if (!amount) return
   const currency = normalizeCurrency(row.valueCurrency)

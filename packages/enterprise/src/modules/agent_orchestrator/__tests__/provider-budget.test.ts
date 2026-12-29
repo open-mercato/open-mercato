@@ -164,6 +164,58 @@ describe('retry on 429/overloaded with backoff', () => {
     await expect(failed).rejects.toThrow('schema exploded')
     expect(attempts).toBe(1)
   })
+
+  it('aborts queued slot wait immediately and keeps the slot usable for other callers', async () => {
+    process.env.OM_AGENT_PROVIDER_MAX_CONCURRENT = '1'
+    let releaseFirst: (() => void) | null = null
+    const first = runWithProviderBudget({ providerId: 'prov-a', deadlineAtMs: farDeadline() }, () => {
+      return new Promise<string>((resolve) => {
+        releaseFirst = () => resolve('first')
+      })
+    })
+    for (let i = 0; i < 50 && releaseFirst === null; i += 1) await delay(1)
+
+    const controller = new AbortController()
+    const queued = runWithProviderBudget(
+      { providerId: 'prov-a', deadlineAtMs: farDeadline(), abortSignal: controller.signal },
+      async () => 'never',
+    )
+    controller.abort(new Error('mcp timeout'))
+    await expect(queued).rejects.toThrow('mcp timeout')
+
+    releaseFirst!()
+    await expect(first).resolves.toBe('first')
+    await expect(
+      runWithProviderBudget({ providerId: 'prov-a', deadlineAtMs: farDeadline() }, async () => 'third'),
+    ).resolves.toBe('third')
+  })
+
+  it('aborts during 429 retry backoff sleep and releases the provider slot immediately', async () => {
+    process.env.OM_AGENT_PROVIDER_MAX_CONCURRENT = '1'
+    process.env.OM_AGENT_PROVIDER_RETRY_BASE_MS = '10000'
+    jest.spyOn(Math, 'random').mockReturnValue(0.5) // 5000ms backoff
+    const controller = new AbortController()
+    let attempts = 0
+
+    const pending = runWithProviderBudget(
+      { providerId: 'prov-a', deadlineAtMs: farDeadline(), abortSignal: controller.signal },
+      async () => {
+        attempts += 1
+        throw throttlingError(429)
+      },
+    )
+    await delay(15)
+    expect(attempts).toBe(1)
+
+    controller.abort(new Error('client disconnected'))
+    await expect(pending).rejects.toThrow('client disconnected')
+    expect(attempts).toBe(1)
+
+    // Slot must be released immediately after abort during backoff.
+    await expect(
+      runWithProviderBudget({ providerId: 'prov-a', deadlineAtMs: farDeadline() }, async () => 'next-ok'),
+    ).resolves.toBe('next-ok')
+  })
 })
 
 describe('isRetryableProviderError', () => {

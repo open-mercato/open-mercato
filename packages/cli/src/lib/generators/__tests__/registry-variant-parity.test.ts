@@ -102,7 +102,7 @@ function scaffoldFixture(): ModuleEntry[] {
   touchFile(pkgModulePath('orders', 'backend', 'page.tsx'), 'export default function OrdersBackendPage() { return null }\n')
   touchFile(
     pkgModulePath('orders', 'api', 'orders', 'route.ts'),
-    "export const metadata = { path: '/orders' }\nexport function GET() { return new Response('ok') }\n",
+    "export const metadata = { path: '/orders', GET: { requireFeatures: ['sales.orders.view'], legacyRequireFeatures: [['catalog.view']] } }\nexport function GET() { return new Response('ok') }\n",
   )
   touchFile(
     pkgModulePath('orders', 'subscribers', 'on-created.ts'),
@@ -261,6 +261,11 @@ describe('module registry variant parity', () => {
     expect(ids).toEqual(['bare', 'orders', 'shop', 'upgrade_actions'])
     expect([...runtimeVariant.keys()].sort()).toEqual(ids)
     expect([...appVariant.keys()].sort()).toEqual(ids)
+  })
+
+  it('preserves the method-specific legacy feature alternatives in the lazy runtime registry', () => {
+    const metadata = { GET: { requireFeatures: ['sales.orders.view'], legacyRequireFeatures: [['catalog.view']] } }
+    expect(readGenerated('modules.runtime.generated.ts')).toContain(JSON.stringify(metadata))
   })
 
   it.each(['orders', 'bare'])('main and app variants agree on the shared properties of "%s"', (moduleId) => {

@@ -1,4 +1,9 @@
+import { acceptsMcpRequest, bindMcpRequestScope } from './mcp-request-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  API_KEY_VERIFICATION_THROTTLE_HEADER,
+  ApiKeyVerificationRateLimitError,
+} from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -11,11 +16,18 @@ import { authenticateMcpRequest, extractApiKeyFromHeaders } from './auth'
 import {
   assertValidMcpExposureConfig,
   buildDirectMutationModeWarning,
+  buildMcpPerToolOverrideStartupNotice,
   describeMcpExposureConfig,
   filterToolsForCaller,
+  isToolExposed,
   resolveMcpExposureConfig,
+  type McpEffectivePolicyContext,
   type McpExposureConfig,
 } from './mcp-exposure'
+import {
+  loadEffectiveMcpPolicyContext,
+  resolveLiveToolMutationMode,
+} from './mcp-tool-policies'
 import { jsonSchemaToZod } from './schema-utils'
 import { buildMcpToolAnnotations } from './mcp-tool-annotations'
 import {
@@ -28,9 +40,12 @@ import {
 } from './mcp-agent-tool-results'
 import { getApiKeyFromMcpJson } from './mcp-dev-key-resolution'
 import {
+  CORRELATION_ID_HEADER,
   EMPTY_MCP_AUDIT_IDENTITY,
   attachCorrelationMeta,
+  extractSafeApiKeyPrefix,
   isMutationTool,
+  logTransportAuthRejection,
   mapToolResultToAuditOutcome,
   recordMcpToolCall,
   resolveAuditActorUserId,
@@ -40,12 +55,14 @@ import {
 } from './mcp-audit'
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
 import { createMcpSdkRefusalAudit } from './mcp-sdk-refusal-audit'
+import { reportAiAssistantError } from './report-ai-assistant-error'
 import type { McpToolContext, McpToolDefinition } from './types'
 import type { SearchService } from '@open-mercato/search/service'
 
 const logger = createLogger('ai_assistant')
 
 const DEFAULT_PORT = 3001
+const SHUTDOWN_GRACE_MS = 1_000
 
 const log = (message: string, ...args: unknown[]) => {
   logger.info(message, args.length > 0 ? { details: args.map((arg) => String(arg)).join(' ') } : undefined)
@@ -102,13 +119,14 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
     req.on('data', (chunk: Buffer) => {
       totalSize += chunk.length
       if (totalSize > MAX_BODY_SIZE) {
-        req.destroy()
+        chunks.length = 0
         reject(new Error('Request payload too large'))
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (totalSize > MAX_BODY_SIZE) return
       try {
         const body = Buffer.concat(chunks).toString('utf-8')
         resolve(body ? JSON.parse(body) : undefined)
@@ -119,6 +137,7 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
     req.on('error', reject)
   })
 }
+
 
 /**
  * Create MCP server with tools pre-authenticated for dev use.
@@ -131,7 +150,8 @@ export function createDevMcpServer(
   debug: boolean,
   exposureConfig: McpExposureConfig = resolveMcpExposureConfig(process.env),
   auditIdentity: McpAuditIdentity = EMPTY_MCP_AUDIT_IDENTITY,
-  candidateTools?: McpToolDefinition[]
+  candidateTools?: McpToolDefinition[],
+  listPolicy?: McpEffectivePolicyContext,
 ): McpServer {
   const server = new McpServer(
     { name: 'open-mercato-mcp-dev', version: '0.1.0' },
@@ -141,7 +161,13 @@ export function createDevMcpServer(
   const registry = getToolRegistry()
   const tools = candidateTools ?? Array.from(registry.getTools().values())
 
-  const accessibleTools = filterToolsForCaller(tools, exposureConfig, { features: authFeatures, isSuperAdmin })
+  const effectiveListConfig = listPolicy ? listPolicy.envConfig : exposureConfig
+  const accessibleTools = filterToolsForCaller(
+    tools,
+    effectiveListConfig,
+    { features: authFeatures, isSuperAdmin },
+    listPolicy,
+  )
 
   if (debug) {
     log(`Registering ${accessibleTools.length}/${tools.length} tools (filtered by exposure config and API key permissions)`)
@@ -180,7 +206,7 @@ export function createDevMcpServer(
     let safeSchema: ZodType | undefined
     if (tool.inputSchema) {
       try {
-        const jsonSchema = z.toJSONSchema(tool.inputSchema, { unrepresentable: 'any' }) as Record<string, unknown>
+        const jsonSchema = z.toJSONSchema(tool.inputSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
         const converted = jsonSchemaToZod(jsonSchema)
         safeSchema = (converted as z.ZodObject<any>).passthrough()
       } catch (error) {
@@ -211,7 +237,7 @@ export function createDevMcpServer(
           const startedAt = Date.now()
 
           if (debug) {
-            log(`Calling tool: ${tool.name}`, JSON.stringify(toolArgs))
+            log(`Calling tool: ${tool.name}`, Object.keys(toolArgs ?? {}))
           }
 
           const audit = (
@@ -239,11 +265,33 @@ export function createDevMcpServer(
               args: toolArgs,
             })
 
+          const livePolicy = await resolveLiveToolMutationMode(toolContext.container, tool, {
+            tenantId: toolContext.tenantId,
+            organizationId: toolContext.organizationId,
+            envConfig: exposureConfig,
+          })
+          if (!isToolExposed(tool, livePolicy.policy.envConfig, livePolicy.policy)) {
+            await audit('denied', 'NOT_FOUND')
+            return attachCorrelationMeta(
+              {
+                content: [
+                  {
+                    type: 'text' as const,
+                    text: JSON.stringify({ error: `Tool "${tool.name}" not found`, code: 'NOT_FOUND' }),
+                  },
+                ],
+                isError: true,
+              },
+              correlationId
+            )
+          }
+
           let result: Awaited<ReturnType<typeof executeTool>>
           try {
             result = await executeTool(tool.name, toolArgs, toolContext, {
               channel: 'mcp',
-              mutationMode: exposureConfig.mutationMode,
+              mutationMode: livePolicy.effectiveModeForExecutor,
+              ...(livePolicy.explicitDirectMode ? { explicitDirectMode: true } : {}),
               requester: {
                 userId: resolveAuditActorUserId(auditIdentity),
                 apiKeyId: auditIdentity.apiKeyId,
@@ -321,11 +369,9 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
   const exposureConfig = options.exposureConfig ?? resolveMcpExposureConfig(process.env, options.cliArgs ?? {})
   const apiKey = await getApiKeyFromMcpJson()
   const port = parseInt(process.env.MCP_DEV_PORT ?? '', 10) || DEFAULT_PORT
-  // Loopback by default: this server authenticates once at startup and reuses a single,
-  // superadmin-equivalent context for every request for the life of the process (no
-  // per-request ACL re-resolution), so exposing it beyond loopback turns a leaked/brute-forced
-  // API key into admin-equivalent access to tenant data. Opt in explicitly if the dev port
-  // genuinely needs to be reachable off-host (e.g. a Docker bridge).
+  // Loopback by default: exposing the dev server beyond loopback turns a leaked or
+  // brute-forced API key into access scoped to that key's current ACL. Opt in explicitly
+  // if the dev port genuinely needs to be reachable off-host (e.g. a Docker bridge).
   const host = resolveMcpHost(undefined, process.env.MCP_DEV_HOST)
   const debug = process.env.MCP_DEBUG === 'true'
 
@@ -387,6 +433,10 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
   if (directMutationWarning) {
     logger.warn(directMutationWarning)
   }
+  const perToolNotice = buildMcpPerToolOverrideStartupNotice(exposureConfig)
+  if (perToolNotice) {
+    logger.info(perToolNotice)
+  }
 
   // Generate and cache entity graph
   try {
@@ -443,10 +493,16 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
   const devSessionId = 'dev_' + randomBytes(8).toString('hex')
   log(`Session ID: ${devSessionId} (stable for this server instance)`)
 
-  // Create tool context from auth result
-  const toolContext = buildDevToolContext(authResult, container, apiKey, devSessionId)
+
+  let shuttingDown = false
+  const activeRequests = new Set<() => Promise<void>>()
 
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    if (!acceptsMcpRequest(req, host)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Forbidden' }))
+      return
+    }
     const url = new URL(req.url || '/', `http://localhost:${port}`)
 
     // Health check endpoint
@@ -456,7 +512,6 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
         status: 'ok',
         mode: 'development',
         tools: getToolRegistry().listToolNames().length,
-        tenant: authResult.tenantId,
         timestamp: new Date().toISOString(),
       }))
       return
@@ -474,8 +529,18 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
       headers[key] = Array.isArray(value) ? value[0] : value
     }
 
+    const correlationId = resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+    const remoteAddress = req.socket?.remoteAddress ?? null
+
     const providedApiKey = extractApiKeyFromHeaders(headers)
     if (!providedApiKey) {
+      logTransportAuthRejection({
+        reason: 'api_key_missing',
+        keyPrefix: null,
+        remoteAddress,
+        correlationId,
+        mcpServer: 'dev',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'API key required (x-api-key header)' }))
       return
@@ -483,61 +548,151 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
 
     // Validate against the configured API key (constant-time; see isMatchingApiKey)
     if (!isMatchingApiKey(apiKey, providedApiKey)) {
+      logTransportAuthRejection({
+        reason: 'invalid_or_expired',
+        keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+        remoteAddress,
+        correlationId,
+        mcpServer: 'dev',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'Invalid API key' }))
       return
     }
+
+    // Re-authenticate on every request so revocation, expiration, deletion, and ACL changes
+    // take effect immediately without reusing the startup auth result.
+    const requestContainer = bindMcpRequestScope(container, res)
+    let requestAuth: Awaited<ReturnType<typeof authenticateMcpRequest>>
+    try {
+      requestAuth = await authenticateMcpRequest(apiKey, requestContainer)
+    } catch (error) {
+      if (shuttingDown || res.destroyed) {
+        res.destroy()
+        return
+      }
+      if (error instanceof ApiKeyVerificationRateLimitError) {
+        logTransportAuthRejection({
+          reason: 'throttled',
+          keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+          remoteAddress,
+          correlationId,
+          mcpServer: 'dev',
+        })
+        res.writeHead(429, {
+          'Content-Type': 'application/json',
+          'Retry-After': String(Math.ceil(error.retryAfterMs / 1000)),
+          [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1',
+        })
+        res.end(JSON.stringify({ error: 'API-key verification is temporarily rate limited' }))
+        return
+      }
+      logger.error('MCP dev authentication lookup failed', { err: error })
+      reportAiAssistantError(error, 'ai_assistant.mcp_dev_auth_lookup_failed')
+      res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' })
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          error: { code: -32603, message: 'Service temporarily unavailable' },
+          id: null,
+        })
+      )
+      return
+    }
+
+    if (shuttingDown || res.destroyed) {
+      res.destroy()
+      return
+    }
+
+    if (!requestAuth.success) {
+      if (requestAuth.error === 'Authentication failed') {
+        res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' })
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            error: { code: -32603, message: 'Service temporarily unavailable' },
+            id: null,
+          })
+        )
+        return
+      }
+      logTransportAuthRejection({
+        reason: 'invalid_or_expired',
+        keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+        remoteAddress,
+        correlationId,
+        mcpServer: 'dev',
+      })
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Invalid or expired API key' }))
+      return
+    }
+
+    const toolContext = buildDevToolContext(requestAuth, requestContainer, apiKey, devSessionId)
 
     if (debug) {
       log(`Authenticated request (${req.method})`)
     }
 
     try {
-      // Create stateless transport
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-        enableJsonResponse: req.method === 'POST',
-      })
-
-      // Create server with pre-authenticated context (no session tokens needed)
+      // Create server with the fresh per-request context (no session tokens needed)
       const runnableTools = await filterRunnableAgentTools(
         Array.from(getToolRegistry().getTools().values()),
         toolContext.container
       )
+      if (shuttingDown || res.destroyed) {
+        res.destroy()
+        return
+      }
+
+      const listPolicy = await loadEffectiveMcpPolicyContext(requestContainer, {
+        tenantId: toolContext.tenantId,
+        organizationId: toolContext.organizationId,
+        envConfig: exposureConfig,
+        bypassCache: false,
+      })
+
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: req.method === 'POST',
+      })
       const mcpServer = createDevMcpServer(
         toolContext,
-        authResult.features,
-        authResult.isSuperAdmin,
+        requestAuth.features,
+        requestAuth.isSuperAdmin,
         debug,
         exposureConfig,
         {
-          apiKeyId: authResult.keyId,
-          apiKeySessionUserId: authResult.keySessionUserId ?? null,
-          apiKeyCreatedBy: authResult.keyCreatedBy ?? null,
+          apiKeyId: requestAuth.keyId,
+          apiKeySessionUserId: requestAuth.keySessionUserId ?? null,
+          apiKeyCreatedBy: requestAuth.keyCreatedBy ?? null,
           sessionUserId: null,
         },
-        runnableTools
+        runnableTools,
+        listPolicy.policy,
       )
 
-      // Connect server to transport
-      await mcpServer.connect(transport)
-
-      // Handle the request
-      if (req.method === 'POST') {
-        const body = await parseJsonBody(req)
-        await transport.handleRequest(req, res, body)
-      } else {
-        await transport.handleRequest(req, res)
+      let closing: Promise<void> | undefined
+      const closeRequest = () => {
+        closing ??= mcpServer.close().catch((error) => {
+          reportAiAssistantError(error, 'ai_assistant.mcp_dev_request_close_failed')
+        }).finally(() => {
+          activeRequests.delete(closeRequest)
+          if (debug) {
+            log('Request completed, cleaned up')
+          }
+        })
+        return closing
       }
+      activeRequests.add(closeRequest)
+      res.once('close', () => void closeRequest())
 
-      // Cleanup after response finishes
-      res.on('finish', () => {
-        transport.close()
-        mcpServer.close()
-        if (debug) {
-          log(`Request completed, cleaned up`)
-        }
-      })
+      await mcpServer.connect(transport)
+      if (closing) return
+
+      const body = req.method === 'POST' ? await parseJsonBody(req) : undefined
+      if (!closing) await transport.handleRequest(req, res, body)
     } catch (error) {
       log('Error handling request:', error)
       if (!res.headersSent) {
@@ -547,13 +702,18 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
           return
         }
 
+        if (error instanceof SyntaxError) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Invalid JSON' }))
+          return
+        }
         res.writeHead(500, { 'Content-Type': 'application/json' })
         res.end(
           JSON.stringify({
             jsonrpc: '2.0',
             error: {
               code: -32603,
-              message: `Internal server error: ${error instanceof Error ? error.message : String(error)}`,
+              message: 'Internal server error',
             },
             id: null,
           })
@@ -569,7 +729,7 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
   log(`Health: http://localhost:${port}/health`)
   log(`Mode: Development (API key auth, no session tokens)`)
   if (!isLoopbackHost(host)) {
-    log(`WARNING: binding to ${host} instead of loopback — this server grants admin-equivalent access to any caller who passes the single API-key check`)
+    log(`WARNING: binding to ${host} instead of loopback — this dev server authenticates callers with a single API key and grants that key's current permissions`)
   }
 
   return new Promise<void>((resolve) => {
@@ -579,11 +739,29 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
     })
 
     const shutdown = async () => {
+      if (shuttingDown) return
+      shuttingDown = true
       log('Shutting down...')
-      httpServer.close(() => {
-        log('Server closed')
-        resolve()
+      const closed = new Promise<void>((complete) => {
+        httpServer.close(() => complete())
       })
+      let deadline: NodeJS.Timeout | undefined
+      await Promise.race([
+        Promise.all([closed, ...Array.from(activeRequests, (closeRequest) => closeRequest())]),
+        new Promise<void>((complete) => {
+          deadline = setTimeout(() => {
+            httpServer.closeAllConnections()
+            complete()
+          }, SHUTDOWN_GRACE_MS)
+        }),
+      ])
+      clearTimeout(deadline)
+      await closed
+      await container.dispose().catch(error => reportAiAssistantError(error, 'ai_assistant.mcp_dev_dispose_failed'))
+      process.off('SIGINT', shutdown)
+      process.off('SIGTERM', shutdown)
+      log('Server closed')
+      resolve()
     }
 
     process.on('SIGINT', shutdown)

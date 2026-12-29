@@ -1,13 +1,25 @@
+import { createAgentOrchestratorKmsReadinessStub } from './lib/kmsReadinessStub'
+import { kmsReadinessSourceKey } from '@open-mercato/shared/lib/encryption/kmsReadiness'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue, asFunction } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CacheStrategy } from '@open-mercato/cache'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import {
+  createAgentDefinitionsPrivacyHandler,
+  createAgentDelegationsPrivacyHandler,
+  createAgentOrchestratorPrivacyHandler,
+  type WorkflowTerminalDeleter,
+} from './lib/privacy'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import {
   AgentRun,
+  AgentRunArtifact,
   AgentProposal,
   AgentSpan,
   AgentToolCall,
   AgentCorrection,
+  AgentDefinition,
   AgentEvalCase,
   AgentEvalAssertion,
   AgentEvalCaseRun,
@@ -38,17 +50,32 @@ import {
   verifyIdJagAssertion,
 } from './lib/identity/agentAuthMdService'
 import { AgentRuntimeService } from './lib/runtime/agentRuntime'
+import { AGENT_REGISTRY_DI_KEY, createAgentRegistryService } from './lib/sdk/agentRegistry'
 import { createAiAgentRunDispatcher } from './lib/runtime/aiAgentRunDispatcher'
 import { AI_AGENT_RUN_DISPATCHER_DI_KEY } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-run-dispatcher'
 import { warnIfAgentInvokeEnforcementDisabled } from './lib/access/agentInvokeAccess'
 import { warnIfAgentIntegrityShadowMode } from './lib/guardrails/integrity/integritySets'
 import { GuardrailService } from './lib/guardrails/guardrailService'
-import { DbAgentRunSessionStore } from './lib/runtime/agentRunSessionStore'
-import { createMcpToolObservationBinder } from './lib/runtime/mcpToolObservationBinder'
-import { MCP_TOOL_EXECUTION_OBSERVER_DI_KEY } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-tool-execution-observer'
-import { AgentWorkspaceManager } from './lib/runtime/agentWorkspaceManager'
+import { deleteArtifactBytes } from './lib/runtime/artifactFileStore'
+import { deleteArtifact } from './lib/trace/artifactStore'
+import {
+  AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY,
+  createAgentArtifactDataExitService,
+} from './lib/runtime/artifactDataExitService'
+import {
+  AGENT_EXTERNAL_TOOL_GATEWAY_DI_KEY,
+  createAgentExternalToolGateway,
+} from './lib/runtime/externalToolGateway'
 import { DispositionServiceImpl } from './lib/disposition/dispositionService'
 import { AgentWorkflowBridgeService } from './lib/runtime/invokeAgentForWorkflow'
+import {
+  AGENT_EXTERNAL_RUN_SERVICE_DI_KEY,
+  createAgentExternalRunService,
+} from './lib/runtime/agentExternalRunService'
+import {
+  AGENT_RUNTIME_RUNNER_REGISTRY_DI_KEY,
+  agentRuntimeRunnerRegistry,
+} from './lib/runtime/runnerRegistry'
 import { ContextResolverImpl } from './lib/context/contextResolver'
 import { DocumentIngestServiceImpl } from './lib/context/documentIngest'
 import { resolveDefaultOcrProvider } from './lib/context/documentOcrProvider'
@@ -85,10 +112,12 @@ function registerLegacy(container: AppContainer) {
   warnIfAgentIntegrityShadowMode()
   container.register({
     AgentRun: asValue(AgentRun),
+    AgentRunArtifact: asValue(AgentRunArtifact),
     AgentProposal: asValue(AgentProposal),
     AgentSpan: asValue(AgentSpan),
     AgentToolCall: asValue(AgentToolCall),
     AgentCorrection: asValue(AgentCorrection),
+    AgentDefinition: asValue(AgentDefinition),
     AgentEvalCase: asValue(AgentEvalCase),
     AgentEvalAssertion: asValue(AgentEvalAssertion),
     AgentEvalSuiteRun: asValue(AgentEvalSuiteRun),
@@ -139,6 +168,15 @@ function registerLegacy(container: AppContainer) {
       verifyAssertion: verifyIdJagAssertion,
       register: registerAgentViaIdJag.bind(null, container),
     })).scoped()).resolve(container)),
+    // Scoped async agent registry (UI-defined agents spec Phase 0): wraps static
+    // code/file agents today and merges org-scoped DB definitions in Phase 1+.
+    // Lazy getters ensure zero DB queries or timers run during DI registration.
+    [AGENT_REGISTRY_DI_KEY]: asScopedService((scope) =>
+      createAgentRegistryService({
+        getEm: () => scope.resolve<EntityManager>('em', { allowUnregistered: true }) ?? null,
+        getCache: () => scope.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
+      }),
+    ),
     // CLASSIC injection mode resolves deps by parameter name — destructure the
     // real dependency names (not a `cradle` param) and use .proxy() so the
     // cradle is passed and deps resolve lazily (matches sales/di.ts).
@@ -153,16 +191,10 @@ function registerLegacy(container: AppContainer) {
     // Phase 1 runtime guardrails: deterministic output schema + tool-scope
     // backstop checks. Pure/stateless aside from the container it persists through.
     guardrailService: asScopedService((container) => (asFunction(() => new GuardrailService(container)).scoped()).resolve(container)),
-    // Cross-process correlation store for OpenCode file-agent runs. Built from
-    // each process's own container (app + the separate mcp:serve-http process),
-    // both backed by the same DB — the in-process Map seam does not work because
-    // the runner and the submit_outcome MCP tool run in different processes.
-    agentRunSessionStore: asScopedService((container) => (asFunction(() => new DbAgentRunSessionStore(container)).scoped()).resolve(container)),
-    [MCP_TOOL_EXECUTION_OBSERVER_DI_KEY]: asScopedService((scope) => createMcpToolObservationBinder(scope)),
-    // File plane (#12): per-run sandbox lifecycle + serialized container lease.
-    // SINGLETON so the concurrency semaphore (OM_OPENCODE_POOL_SIZE, default 1) is
-    // process-wide — every tool-enabled OpenCode run shares the one shared container.
-    agentWorkspaceManager: asFunction(() => new AgentWorkspaceManager()).singleton(),
+    // External runtime tool channel (ElevenLabs spec, Phase 1 step 5): runs an
+    // allow-listed, externally exposed tool for a `waiting_external` run as the
+    // run's agent principal, with idempotent replay and a tool span per call.
+    [AGENT_EXTERNAL_TOOL_GATEWAY_DI_KEY]: asScopedService((scope) => createAgentExternalToolGateway(scope)),
     // Context overlay (Phase 1): hybrid TDCR resolver. Resolves the per-capability
     // ContextModule (code-first registry, fails closed), reads the mandatory floor
     // via the queryEngine (org-scoped query_index), packs under a token budget, and
@@ -197,20 +229,53 @@ function registerLegacy(container: AppContainer) {
           dispositionService,
         }),
     ).proxy().scoped()).resolve(container)),
+    [AGENT_RUNTIME_RUNNER_REGISTRY_DI_KEY]: asValue(agentRuntimeRunnerRegistry),
+    [AGENT_EXTERNAL_RUN_SERVICE_DI_KEY]: asScopedService((scope) => createAgentExternalRunService(scope)),
+    agentOrchestratorPrivacyHandler: asScopedService((scope) =>
+      createAgentOrchestratorPrivacyHandler(scope.resolve<EntityManager>('em'), {
+        workflowPrivacyService:
+          scope.resolve<WorkflowTerminalDeleter>('workflowPrivacyService', { allowUnregistered: true }) ?? null,
+        artifactStorage: {
+          async remove(artifactScope, storageKey) {
+            if (!artifactScope.organizationId) throw new Error('[internal] agent_artifact_storage_scope_missing')
+            await deleteArtifactBytes(scope, {
+              tenantId: artifactScope.tenantId,
+              organizationId: artifactScope.organizationId,
+            }, storageKey)
+          },
+        },
+        traceArtifactStorage: {
+          async remove(artifactScope, storageKey) {
+            if (!artifactScope.organizationId) {
+              throw new Error('[internal] agent_trace_artifact_storage_scope_missing')
+            }
+            const outcome = await deleteArtifact(
+              scope,
+              {
+                tenantId: artifactScope.tenantId,
+                organizationId: artifactScope.organizationId,
+              },
+              storageKey,
+            )
+            return outcome.status
+          },
+        },
+        cache: scope.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
+      }),
+    ),
+    agentDelegationsPrivacyHandler: asScopedService((scope) =>
+      createAgentDelegationsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    agentDefinitionsPrivacyHandler: asScopedService((scope) =>
+      createAgentDefinitionsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    [AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY]: asScopedService((scope) =>
+      createAgentArtifactDataExitService(scope),
+    ),
+    [kmsReadinessSourceKey('agent_orchestrator')]: asValue(createAgentOrchestratorKmsReadinessStub()),
   })
-}
-
-const WORKSPACE_MANAGER_KEY = Symbol.for('@open-mercato/agent-orchestrator/workspace-manager')
-type WorkspaceManagerGlobals = typeof globalThis & {
-  [WORKSPACE_MANAGER_KEY]?: AgentWorkspaceManager
 }
 
 export const register = defineProcessDiRegistrar((container: AppContainer) => {
   registerLegacy(container)
-  container.register({
-    agentWorkspaceManager: asFunction(() => {
-      const globals = globalThis as WorkspaceManagerGlobals
-      return globals[WORKSPACE_MANAGER_KEY] ??= new AgentWorkspaceManager()
-    }).singleton(),
-  })
 }, { legacy: registerLegacy })

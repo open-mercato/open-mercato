@@ -4,12 +4,13 @@
  * Finalizes an anonymous (token) or customer-session submission.
  *
  * For token-authorized submits the order is load-bearing for atomic cap
- * enforcement (R-2d-5): FIRST reserve a response slot on the distribution
- * (derived from the invitation), and only if that succeeds proceed to submit,
- * then mark the invitation submitted. A capped distribution returns 410 BEFORE
- * any submission state changes. Customer-session submits skip the
- * reserve/mark-invitation steps — those are anonymous-distribution concerns.
- * A customer-session submit of a submission the caller started themselves
+ * enforcement (R-2d-5): reserve a response slot on the distribution (derived
+ * from the invitation) INSIDE the submit transaction after submission checks
+ * succeed, then mark the invitation submitted. A capped distribution returns
+ * 410 without mutating the submission, and rejected submits (409 STALE_BASE,
+ * 422 INVALID_STATUS, etc.) never consume a response slot. Customer-session
+ * submits skip the reserve/mark-invitation steps — those are anonymous-distribution
+ * concerns. A customer-session submit of a submission the caller started themselves
  * must carry their own subject (`lib/portal-subject-policy.ts`).
  */
 
@@ -18,7 +19,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import type { SubmissionService } from '../../../../../services/submission-service'
+import { executeSubmissionCommand, submissionContext } from '../../../../../lib/submission-commands'
 import type { DistributionService } from '../../../../../services/distribution-service'
 import { FormDistribution, FormInvitation } from '../../../../../data/entities'
 import { submissionSubmitInputSchema } from '../../../../../data/validators'
@@ -66,12 +67,12 @@ export async function POST(
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
-  const service = container.resolve('formsSubmissionService') as SubmissionService
 
   const principal = await resolveRuntimePrincipal({ req, submissionId, em })
   if (!principal) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
   try {
+    const ctx = submissionContext(container, req, principal)
     let distribution: FormDistribution | null = null
 
     if (principal.source === 'token') {
@@ -92,16 +93,18 @@ export async function POST(
       })
 
       const distributionService = container.resolve('formsDistributionService') as DistributionService
-      // Reserve BEFORE submitting — a capped distribution must 410 without
-      // mutating the submission.
-      await distributionService.reserveResponseSlot({
+      // Reserve inside the submit transaction after submission checks succeed —
+      // a capped distribution returns 410 without mutating the submission, and
+      // rejected submits (409 STALE_BASE, 422 INVALID_STATUS, etc.) roll back
+      // or never touch the response counter.
+      ctx.beforeSubmissionCommit = (trx) => distributionService.reserveResponseSlot({
         distributionId: invitation.distributionId,
         organizationId: principal.organizationId,
         tenantId: principal.tenantId,
-      })
+      }, trx)
     }
 
-    const submission = await service.submit({
+    const submission = await executeSubmissionCommand(ctx, 'submit', {
       organizationId: principal.organizationId,
       tenantId: principal.tenantId,
       submissionId,
@@ -144,7 +147,7 @@ const responseSchema = z.object({
 
 const postMethodDoc: OpenApiMethodDoc = {
   summary: 'Submit a public submission',
-  description: 'Finalizes the submission named in the access token / session, enforcing the distribution response cap atomically before submitting.',
+  description: 'Finalizes the submission named in the access token / session, enforcing the distribution response cap atomically inside the submit transaction.',
   tags: ['Forms Public Runtime'],
   requestBody: { schema: submissionSubmitInputSchema },
   responses: [{ status: 200, description: 'Submission submitted', schema: responseSchema }],

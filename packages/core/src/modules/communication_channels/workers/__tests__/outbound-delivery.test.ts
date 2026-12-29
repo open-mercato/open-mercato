@@ -1,3 +1,4 @@
+import { asValue, createContainer } from 'awilix'
 import handler, {
   OUTBOUND_DELIVERY_MAX_ATTEMPTS,
   metadata,
@@ -18,7 +19,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 // Mock the queue helper so the worker doesn't actually re-enqueue to a real queue
 // in unit tests. We assert the helper is invoked with the right shape.
-const enqueueMock = jest.fn(async () => 'next-job-id')
+type OutboundEnqueue = ReturnType<typeof import('../../lib/queue').getCommunicationChannelsQueue>['enqueue']
+const enqueueMock = jest.fn<ReturnType<OutboundEnqueue>, Parameters<OutboundEnqueue>>(async () => 'next-job-id')
 jest.mock('../../lib/queue', () => {
   const actual = jest.requireActual('../../lib/queue')
   return {
@@ -64,15 +66,14 @@ describe('outbound-delivery worker behaviour', () => {
   }
 
   function makeCtx(execute: jest.Mock, em?: unknown) {
+    const container = createContainer()
+    container.register({ commandBus: asValue({ execute }), em: asValue({ fork: () => em }) })
     return {
       jobId: 'job-1',
       attemptNumber: 1,
       queueName: 'communication-channels-outbound',
-      resolve: ((name: string) => {
-        if (name === 'commandBus') return { execute }
-        if (name === 'em') return { fork: () => em }
-        return null
-      }) as <T>(name: string) => T,
+      container,
+      resolve: container.resolve.bind(container),
     }
   }
 
@@ -152,6 +153,23 @@ describe('outbound-delivery worker behaviour', () => {
     const [payload, options] = enqueueMock.mock.calls[0]
     expect((payload as OutboundDeliveryPayload).attempt).toBe(2)
     expect((options as { delayMs: number })?.delayMs).toBeGreaterThan(0)
+  })
+
+  it('honors a 60-second Graph deadline on a legacy link without participants', async () => {
+    const now = Date.now()
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const execute = jest.fn().mockResolvedValue({
+        result: {
+          status: 'failed', providerKey: 'ms365', error: 'rate limited', transient: true,
+          retryAt: new Date(now + 60_000).toISOString(),
+        },
+      })
+      await handler(makeJob(), makeCtx(execute))
+      expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), { delayMs: 60_000 })
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('does NOT re-enqueue on permanent failure', async () => {
@@ -283,5 +301,81 @@ describe('outbound-delivery worker behaviour', () => {
       handler(makeJob({ attempt: OUTBOUND_DELIVERY_MAX_ATTEMPTS }), makeCtx(execute)),
     ).rejects.toThrow('DB connection lost permanently')
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('re-enqueues at the participants next attempt time, past the short-backoff limit', async () => {
+    const nextAttemptAt = new Date(Date.now() + 300_000).toISOString()
+    const execute = jest.fn(async () => ({
+      result: {
+        status: 'failed' as const,
+        messageId: 'm',
+        channelLinkId: 'l',
+        providerKey: 'p',
+        error: 'rate limited',
+        transient: true,
+        requiresReauth: false,
+        participantDelivery: { nextAttemptAt },
+      },
+      logEntry: null,
+    }))
+    await handler(makeJob({ attempt: OUTBOUND_DELIVERY_MAX_ATTEMPTS + 2 }), makeCtx(execute))
+
+    const commandInput = (execute.mock.calls[0] as unknown as [string, { input: Record<string, unknown> }])[1].input
+    expect(commandInput.transientRetryDelayMs).toBeUndefined()
+    expect(enqueueMock).toHaveBeenCalledTimes(1)
+    const [payload, options] = enqueueMock.mock.calls[0] as unknown as [OutboundDeliveryPayload, { delayMs: number; coalesce?: unknown }]
+    expect(payload.attempt).toBe(OUTBOUND_DELIVERY_MAX_ATTEMPTS + 3)
+    expect(options.coalesce).toBeUndefined()
+    expect(options.delayMs).toBeGreaterThan(295_000)
+    expect(options.delayMs).toBeLessThanOrEqual(301_000)
+  })
+
+  it('passes its short backoff to the command while attempts remain', async () => {
+    const execute = jest.fn(async () => ({
+      result: { status: 'not_due' as const, messageId: 'm', channelLinkId: 'l' },
+      logEntry: null,
+    }))
+    await handler(makeJob({ attempt: 1 }), makeCtx(execute))
+
+    const commandInput = (execute.mock.calls[0] as unknown as [string, { input: Record<string, unknown> }])[1].input
+    expect(commandInput.transientRetryDelayMs).toEqual(expect.any(Number))
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('stops when no participant is left pending', async () => {
+    const execute = jest.fn(async () => ({
+      result: {
+        status: 'failed' as const,
+        messageId: 'm',
+        channelLinkId: 'l',
+        providerKey: 'p',
+        error: 'timeout',
+        transient: true,
+        requiresReauth: false,
+        participantDelivery: { nextAttemptAt: null },
+      },
+      logEntry: null,
+    }))
+    await handler(makeJob({ attempt: 1 }), makeCtx(execute))
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('forces one credential refresh on a reauth failure even after the short-backoff attempts', async () => {
+    const execute = jest.fn(async () => ({
+      result: {
+        status: 'failed' as const,
+        messageId: 'm',
+        channelLinkId: 'l',
+        providerKey: 'p',
+        error: 'requires_reauth',
+        transient: false,
+        requiresReauth: true,
+        participantDelivery: { nextAttemptAt: new Date().toISOString() },
+      },
+      logEntry: null,
+    }))
+    await handler(makeJob({ attempt: OUTBOUND_DELIVERY_MAX_ATTEMPTS }), makeCtx(execute))
+    expect(enqueueMock).toHaveBeenCalledTimes(1)
+    expect((enqueueMock.mock.calls[0] as unknown as [OutboundDeliveryPayload])[0].forceCredentialRefresh).toBe(true)
   })
 })

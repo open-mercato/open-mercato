@@ -53,6 +53,7 @@ type World = {
   order: Record<string, unknown> | null
   orderLines: Array<Record<string, unknown>>
   shippedByLine: Record<string, number>
+  shipmentStatus?: string | null
   restoredHeader: Record<string, unknown> | null
 }
 
@@ -70,6 +71,7 @@ function makeOrderLine(line: WorldLine) {
 function setWorld(options: {
   lines: WorldLine[]
   shippedByLine: Record<string, number>
+  shipmentStatus?: string | null
   orderMissing?: boolean
 }): World {
   const world: World = {
@@ -85,6 +87,7 @@ function setWorld(options: {
         },
     orderLines: options.lines.map(makeOrderLine),
     shippedByLine: options.shippedByLine,
+    shipmentStatus: options.shipmentStatus,
     restoredHeader: null,
   }
   ;(globalThis as any).__restoreWorld = world
@@ -102,7 +105,9 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     const world = (globalThis as any).__restoreWorld as World
     if (entityClass === SalesOrderLine) return world.orderLines
     if (entityClass === SalesShipment) {
-      return Object.keys(world.shippedByLine).length ? [{ id: SHIPMENT_ID }] : []
+      return Object.keys(world.shippedByLine).length
+        ? [{ id: SHIPMENT_ID, status: world.shipmentStatus ?? null }]
+        : []
     }
     if (entityClass === SalesShipmentItem) {
       return Object.entries(world.shippedByLine).map(([orderLineId, quantity]) => ({
@@ -139,7 +144,7 @@ function makeEm() {
 
 function makeCtx(em: unknown) {
   const calc = {
-    calculateDocumentTotals: jest.fn(async () => ({ totals: {}, lines: [{}] })),
+    calculateDocumentTotals: jest.fn(async () => ({ currencyCode: 'USD', totals: {}, lines: [{ line: { currencyCode: 'USD' } }] })),
   }
   const dataEngine = { markOrmEntityChange: jest.fn() }
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
@@ -243,6 +248,24 @@ describe('restoring a return re-checks the currently returnable quantity', () =>
       expectNoRestoreWrites(em, calc, dataEngine)
     })
 
+    it('refuses to restore credits against a computed order with foreign-currency lines', async () => {
+      const world = setWorld({
+        lines: [{ id: LINE_A, quantity: '5', returnedQuantity: '0' }],
+        shippedByLine: { [LINE_A]: 5 },
+      })
+      world.orderLines[0].currencyCode = 'EUR'
+      const { em } = makeEm()
+      const { ctx, calc } = makeCtx(em)
+
+      const error = await captureError(runRestore(path, makeSnapshot([{ orderLineId: LINE_A, quantity: 1 }]), ctx))
+
+      expect(isCrudHttpError(error)).toBe(true)
+      expect((error as CrudHttpError).status).toBe(400)
+      expect(calc.calculateDocumentTotals).not.toHaveBeenCalled()
+      expect(em.commit).not.toHaveBeenCalled()
+      expect(em.rollback).toHaveBeenCalled()
+    })
+
     it('refuses when the shipment no longer exists', async () => {
       const world = setWorld({
         lines: [{ id: LINE_A, quantity: '5', returnedQuantity: '0' }],
@@ -258,6 +281,26 @@ describe('restoring a return re-checks the currently returnable quantity', () =>
       expect(world.orderLines[0].returnedQuantity).toBe('0')
       expectNoRestoreWrites(em, calc, dataEngine)
     })
+
+    it.each(['canceled', 'cancelled', 'pending', 'packed'])(
+      'refuses when the only shipment is %s (issue #3530)',
+      async (shipmentStatus) => {
+        const world = setWorld({
+          lines: [{ id: LINE_A, quantity: '5', returnedQuantity: '0' }],
+          shippedByLine: { [LINE_A]: 5 },
+          shipmentStatus,
+        })
+        const { em } = makeEm()
+        const { ctx, calc, dataEngine } = makeCtx(em)
+
+        const err = await captureError(runRestore(path, makeSnapshot([{ orderLineId: LINE_A, quantity: 5 }]), ctx))
+
+        expect(isCrudHttpError(err)).toBe(true)
+        expect((err as CrudHttpError).status).toBe(409)
+        expect(world.orderLines[0].returnedQuantity).toBe('0')
+        expectNoRestoreWrites(em, calc, dataEngine)
+      },
+    )
 
     it('refuses when the snapshot order line no longer exists instead of restoring an empty return', async () => {
       setWorld({ lines: [], shippedByLine: { [LINE_A]: 5 } })

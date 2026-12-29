@@ -50,4 +50,8 @@ export interface RateLimitGlobalConfig {
   redisUrl?: string
   /** Number of trusted reverse proxies for X-Forwarded-For IP extraction (default: 0) */
   trustProxyDepth: number
+  /** Optional opt-in rate-limit provider ID selected via `OM_RATE_LIMIT_PROVIDER`. */
+  providerId?: string
+  /** Deployment-scoped namespace selected via `OM_RATE_LIMIT_NAMESPACE` when a provider is active. */
+  namespace?: string
 }

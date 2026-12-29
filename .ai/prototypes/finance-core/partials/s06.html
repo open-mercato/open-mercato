@@ -1,0 +1,142 @@
+<!--meta
+{
+  "id": "s06", "order": 6, "label": "06 Plan kont",
+  "title": "Plan kont",
+  "task": "Główna księgowa przegląda strukturę kont pogrupowaną w klasy, sprawdza salda i wchodzi do konta, aby zobaczyć historię zapisów.",
+  "nav": "ledger", "crumb": "Plan kont", "url": "/backend/finance/accounts",
+  "refs": ["SPEC-024 §Chart of Accounts", "Figma 14:33416"],
+  "notes": [
+    "Grupy (Aktywa, Pasywa i kapitał, Przychody) są zwijane; nagłówek grupy pokazuje sumę sald i liczbę kont. Zakładki filtrują po stronie bilansu.",
+    "Nazwa konta prowadzi do ekranu salda i zapisów (18). Ołówek otwiera edycję konta (06b), \"Dodaj konto\" otwiera formularz nowego konta (06a), \"Importuj plan\" uruchamia import CSV/XLSX (06c)."
+  ],
+  "height": 964,
+  "icons": {
+    "notebook-text": "<path d=\"M2 6h4\"/><path d=\"M2 10h4\"/><path d=\"M2 14h4\"/><path d=\"M2 18h4\"/><rect width=\"16\" height=\"20\" x=\"4\" y=\"2\" rx=\"2\"/><path d=\"M9.5 8h5\"/><path d=\"M9.5 12H16\"/><path d=\"M9.5 16H14\"/>",
+    "caret-up": "<path d=\"m7 15 5-6 5 6z\" fill=\"currentColor\" stroke=\"none\"/>",
+    "caret-down": "<path d=\"m7 9 5 6 5-6z\" fill=\"currentColor\" stroke=\"none\"/>",
+    "circle-check-solid": "<circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"currentColor\" stroke=\"none\"/><path d=\"m8.5 12.5 2.5 2.5 5-5\" style=\"stroke:var(--background)\" stroke-width=\"2.5\"/>"
+  }
+}
+meta-->
+<div class="s-registry fin-stack">
+<div class="fin-head">
+  <div class="fin-head-text"><span class="fin-head-icon" aria-hidden="true"><svg><use href="#ic-notebook-text"/></svg></span><div><h1>Plan kont</h1></div></div>
+  <div class="fin-head-actions">
+    <button class="btn btn-outline" type="button" data-goto="s06-import"><svg><use href="#ic-upload"/></svg> Importuj plan</button>
+    <button class="btn btn-primary" type="button" data-goto="s06-dodaj"><svg><use href="#ic-plus"/></svg> Dodaj konto</button>
+  </div>
+</div>
+
+<div class="fin-toolbar">
+  <div class="fin-tabs" role="tablist">
+    <button type="button" role="tab" aria-selected="true">Wszystkie</button>
+    <button type="button" role="tab" aria-selected="false">Aktywa</button>
+    <button type="button" role="tab" aria-selected="false">Pasywa</button>
+  </div>
+  <div class="fin-toolbar-right">
+    <div class="fin-search w"><svg><use href="#ic-search"/></svg><span>Szukaj konta</span><kbd>⌘1</kbd></div>
+    <button class="btn btn-outline" type="button"><svg><use href="#ic-list-filter"/></svg> Filtry</button>
+  </div>
+</div>
+
+<div class="reg-table">
+<table class="fin-table">
+  <thead>
+    <tr>
+      <th class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz wszystkie"><svg><use href="#ic-check"/></svg></button></th>
+      <th><span class="sort">Konto <svg class="caret"><use href="#ic-caret-up"/></svg></span></th>
+      <th class="val"><span class="sort">Saldo PLN <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c3"><span class="sort">Typ konta <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c4"><span class="sort">Strona salda <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c5"><span class="sort">Status <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="act"></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr class="group">
+      <td class="cb" colspan="2"><span class="caret"><svg><use href="#ic-caret-down"/></svg>Aktywa</span></td>
+      <td class="val num">1 706 280 zł</td>
+      <td class="count" colspan="4">4 konta</td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s18" data-goto="s18">101-01 Kasa PLN</a></td>
+      <td class="val num">18 450 zł</td>
+      <td class="c3">Aktywa</td>
+      <td class="c4">Winien</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywne</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj konto" data-goto="s06-edytuj"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s18" data-goto="s18">131-01 Rachunek bankowy</a></td>
+      <td class="val num">824 180 zł</td>
+      <td class="c3">Aktywa</td>
+      <td class="c4">Winien</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywne</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj konto"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s18" data-goto="s18">201-01 Odbiorcy</a></td>
+      <td class="val num">218 450 zł</td>
+      <td class="c3">Aktywa</td>
+      <td class="c4">Winien</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywne</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj konto"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s18" data-goto="s18">300-01 Towary</a></td>
+      <td class="val num">645 200 zł</td>
+      <td class="c3">Aktywa</td>
+      <td class="c4">Winien</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywne</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj konto"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr class="group">
+      <td class="cb" colspan="2"><span class="caret"><svg><use href="#ic-caret-down"/></svg>Pasywa i kapitał</span></td>
+      <td class="val num">842 870 zł</td>
+      <td class="count" colspan="4">2 konta</td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s18" data-goto="s18">202-01 Dostawcy</a></td>
+      <td class="val num">342 870 zł</td>
+      <td class="c3">Pasywa</td>
+      <td class="c4">Ma</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywne</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj konto"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s18" data-goto="s18">800-01 Kapitał podstawowy</a></td>
+      <td class="val num">500 000 zł</td>
+      <td class="c3">Pasywa</td>
+      <td class="c4">Ma</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywne</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj konto"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr class="group">
+      <td class="cb" colspan="2"><span class="caret"><svg><use href="#ic-caret-down"/></svg>Przychody</span></td>
+      <td class="val num">2 481 900 zł</td>
+      <td class="count" colspan="4">1 konto</td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s18" data-goto="s18">700-01 Przychody ze sprzedaży</a></td>
+      <td class="val num">2 481 900 zł</td>
+      <td class="c3">Przychody</td>
+      <td class="c4">Ma</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywne</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj konto"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+  </tbody>
+</table>
+<div class="fin-table-foot">
+  <span>Wyświetlono 7 kont</span>
+  <span>Wszystkie wyniki</span>
+  <button class="btn btn-outline" type="button">Zaznaczone rekordy</button>
+</div>
+</div>
+</div>

@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useSearchParams } from 'next/navigation'
-import { Play, Plug, RotateCw, Server, ShieldAlert, SquareCode } from 'lucide-react'
+import { Play, RotateCw, Server, ShieldAlert } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
@@ -23,6 +23,7 @@ import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { SectionHeader, CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { ProposeOnlyNotice } from '../../components/ProposeOnlyNotice'
@@ -34,6 +35,8 @@ import { toolPanelStateFromResponse, type ToolPanelState } from '../../component
 import { runErrorStateFromBody } from '../../components/playgroundRunError'
 import { Chip, TYPE_ICON, RUNTIME_ICON, resolveAgentIcon } from '../../components/agentChips'
 import { PlaygroundEvalPanel } from './PlaygroundEvalPanel'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { extensionPoints } from '../../extension-points'
 import {
   EMPTY_PLAYGROUND_CALL_SETTINGS,
   buildPlaygroundCallSettings,
@@ -56,14 +59,13 @@ type AgentsResponse = { items?: Array<Record<string, unknown>> }
 type AgentResult =
   | { kind: 'research'; data: unknown }
   | { kind: 'proposal'; proposal: unknown }
+  | { kind: 'pending'; runId: string; externalRunId: string; expiresAt: string }
 
 type AgentRunResponse = AgentResult & { runId?: string | null; proposalId?: string | null }
 
-// Connectivity states derived from the ai_assistant health endpoint — the same
-// source the AI assistant settings page reads. Three independent signals:
-//   • opencode   — the OpenCode container is up (GET /global/health)
-//   • mcpBridge  — OpenCode has bound to the MCP server (GET /mcp)
-//   • mcpServer  — the MCP HTTP server itself is healthy (GET {mcpUrl}/health)
+// Connectivity state derived from the ai_assistant health endpoint — the same
+// source the AI assistant settings page reads:
+//   • mcpServer — the MCP HTTP server is healthy (GET {mcpUrl}/health)
 // `hidden` covers callers without `ai_assistant.view`.
 type ConnState = 'ok' | 'warn' | 'down' | 'unknown'
 
@@ -72,18 +74,12 @@ type ConnectionsState =
   | { mode: 'hidden' }
   | {
       mode: 'ready'
-      opencode: ConnState
-      opencodeVersion: string | null
-      mcpBridge: ConnState
-      mcpBridgeServers: Array<{ name: string; status: string }>
       mcpServer: ConnState
       mcpServerTools: number | null
     }
 
 type HealthResponse = {
   status?: 'ok' | 'error'
-  opencode?: { healthy?: boolean; version?: string }
-  mcp?: Record<string, { status?: string; error?: string }>
   mcpHealth?: { healthy?: boolean; status?: string; tools?: number }
 }
 
@@ -95,28 +91,12 @@ const CONN_VARIANT: Record<ConnState, StatusBadgeVariant> = {
 }
 
 function connectionsFromHealth(result: HealthResponse | null): Omit<Extract<ConnectionsState, { mode: 'ready' }>, 'mode'> {
-  const opencodeHealthy = result?.opencode?.healthy === true
-  const mcpEntries = Object.entries(result?.mcp ?? {}).map(([name, value]) => ({
-    name,
-    status: typeof value?.status === 'string' ? value.status : 'unknown',
-  }))
-  const mcpBridge: ConnState = mcpEntries.some((entry) => entry.status === 'connected')
-    ? 'ok'
-    : mcpEntries.some((entry) => entry.status === 'connecting')
-      ? 'warn'
-      : mcpEntries.length > 0
-        ? 'down'
-        : 'unknown'
   const mcpServer: ConnState = result?.mcpHealth
     ? result.mcpHealth.healthy === true
       ? 'ok'
       : 'down'
     : 'unknown'
   return {
-    opencode: opencodeHealthy ? 'ok' : 'down',
-    opencodeVersion: typeof result?.opencode?.version === 'string' ? result.opencode.version : null,
-    mcpBridge,
-    mcpBridgeServers: mcpEntries,
     mcpServer,
     mcpServerTools: typeof result?.mcpHealth?.tools === 'number' ? result.mcpHealth.tools : null,
   }
@@ -124,10 +104,14 @@ function connectionsFromHealth(result: HealthResponse | null): Omit<Extract<Conn
 
 function ConnectionBadges() {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const requestSeqRef = React.useRef(0)
   const [state, setState] = React.useState<ConnectionsState>({ mode: 'loading' })
 
   const load = React.useCallback(async () => {
+    const seq = ++requestSeqRef.current
     const call = await apiCall<HealthResponse>('/api/ai_assistant/health', undefined, { fallback: null })
+    if (seq !== requestSeqRef.current) return
     if (!call.ok) {
       // 401/403 → the caller cannot read health at all; hide instead of guessing.
       if (call.status === 401 || call.status === 403) {
@@ -136,10 +120,6 @@ function ConnectionBadges() {
       }
       setState({
         mode: 'ready',
-        opencode: 'down',
-        opencodeVersion: null,
-        mcpBridge: 'unknown',
-        mcpBridgeServers: [],
         mcpServer: 'unknown',
         mcpServerTools: null,
       })
@@ -150,7 +130,10 @@ function ConnectionBadges() {
 
   React.useEffect(() => {
     void load()
-  }, [load])
+    return () => {
+      requestSeqRef.current += 1
+    }
+  }, [load, scopeVersion])
 
   if (state.mode === 'hidden') return null
   if (state.mode === 'loading') {
@@ -172,14 +155,6 @@ function ConnectionBadges() {
           ? t('agent_orchestrator.playground.connections.disconnected', 'Not connected')
           : t('agent_orchestrator.playground.connections.unknown', 'Status unknown')
 
-  const opencodeTooltip =
-    state.opencode === 'ok' && state.opencodeVersion
-      ? `${stateLabel(state.opencode)} · ${t('agent_orchestrator.playground.connections.version', 'Version {version}', { version: state.opencodeVersion })}`
-      : stateLabel(state.opencode)
-  const mcpBridgeTooltip =
-    state.mcpBridgeServers.length > 0
-      ? state.mcpBridgeServers.map((server) => `${server.name}: ${server.status}`).join(' · ')
-      : stateLabel(state.mcpBridge)
   const mcpServerTooltip =
     state.mcpServer === 'ok' && state.mcpServerTools !== null
       ? `${stateLabel(state.mcpServer)} · ${t('agent_orchestrator.playground.connections.tools', '{count} tools', { count: state.mcpServerTools })}`
@@ -187,22 +162,6 @@ function ConnectionBadges() {
 
   return (
     <div className="flex items-center gap-1.5">
-      <SimpleTooltip content={opencodeTooltip}>
-        <span>
-          <StatusBadge variant={CONN_VARIANT[state.opencode]} dot className="gap-1.5">
-            <SquareCode className="size-3.5 shrink-0" aria-hidden />
-            {t('agent_orchestrator.playground.connections.opencode', 'OpenCode')}
-          </StatusBadge>
-        </span>
-      </SimpleTooltip>
-      <SimpleTooltip content={mcpBridgeTooltip}>
-        <span>
-          <StatusBadge variant={CONN_VARIANT[state.mcpBridge]} dot className="gap-1.5">
-            <Plug className="size-3.5 shrink-0" aria-hidden />
-            {t('agent_orchestrator.playground.connections.mcpBridge', 'MCP ↔ OpenCode')}
-          </StatusBadge>
-        </span>
-      </SimpleTooltip>
       <SimpleTooltip content={mcpServerTooltip}>
         <span>
           <StatusBadge variant={CONN_VARIANT[state.mcpServer]} dot className="gap-1.5">
@@ -231,6 +190,8 @@ function ConnectionBadges() {
 export default function AgentPlaygroundPage() {
   const t = useT()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const { payload: chromePayload } = useBackendChrome()
   // The automation CTAs are hidden, not disabled, for a runner who cannot author
   // one — a dead button teaches nothing.
@@ -249,11 +210,31 @@ export default function AgentPlaygroundPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setAgents([])
+      setAgentId('')
+      setInput('{\n  \n}')
+      setModelSettings(EMPTY_PLAYGROUND_CALL_SETTINGS)
+      setRunning(false)
+      setResult(null)
+      setRunId(null)
+      setProposalId(null)
+      setToolPanel({ mode: 'idle' })
+      setError(null)
+      setGuardrailBlock(null)
+    }
     async function load() {
       const call = await apiCall<AgentsResponse>('/api/agent_orchestrator/agents', undefined, {
         fallback: { items: [] },
       })
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setAgents([])
+        setAgentId('')
+        return
+      }
       const items = Array.isArray(call.result?.items) ? call.result!.items : []
       const mapped = items
         .map((item) => mapAgent(item as Record<string, unknown>))
@@ -265,13 +246,15 @@ export default function AgentPlaygroundPage() {
         setAgentId(requested)
       } else if (firstInvocable) {
         setAgentId(firstInvocable.id)
+      } else {
+        setAgentId('')
       }
     }
     load()
     return () => {
       cancelled = true
     }
-  }, [searchParams])
+  }, [searchParams, scopeVersion])
 
   const selectedAgent = React.useMemo(
     () => agents.find((agent) => agent.id === agentId) ?? null,
@@ -296,7 +279,7 @@ export default function AgentPlaygroundPage() {
       setError(t('agent_orchestrator.playground.invalidJson'))
       return
     }
-    const settingsSupported = selectedAgent?.runtime !== 'opencode'
+    const settingsSupported = selectedAgent?.runtime !== 'external'
     const builtSettings = settingsSupported
       ? buildPlaygroundCallSettings(modelSettings)
       : { ok: true as const, callSettings: null }
@@ -304,6 +287,7 @@ export default function AgentPlaygroundPage() {
       setError(t('agent_orchestrator.playground.modelSettings.invalid'))
       return
     }
+    const runScope = lastScopeVersionRef.current
     setError(null)
     setGuardrailBlock(null)
     setRunning(true)
@@ -323,6 +307,7 @@ export default function AgentPlaygroundPage() {
         },
         { fallback: null },
       )
+      if (runScope !== lastScopeVersionRef.current) return
       if (!call.ok || !call.result) {
         // A guardrail block is a policy verdict with a typed reason — surface
         // it as its own alert, never the generic run-failed message (§3.6).
@@ -343,9 +328,10 @@ export default function AgentPlaygroundPage() {
       setRunId(typeof data.runId === 'string' ? data.runId : null)
       setProposalId(typeof data.proposalId === 'string' ? data.proposalId : null)
     } catch (err) {
+      if (runScope !== lastScopeVersionRef.current) return
       setError(err instanceof Error ? err.message : t('agent_orchestrator.playground.error'))
     } finally {
-      setRunning(false)
+      if (runScope === lastScopeVersionRef.current) setRunning(false)
     }
   }, [agentId, input, modelSettings, selectedAgent, t])
 
@@ -354,7 +340,10 @@ export default function AgentPlaygroundPage() {
   // `agents.run`; a 403 (or any failure) degrades to the declared-tools list
   // under a "Declared tools" heading — never the false "Tools used" framing.
   React.useEffect(() => {
-    if (!runId) return
+    if (!runId) {
+      setToolPanel({ mode: 'idle' })
+      return
+    }
     let cancelled = false
     async function loadToolCalls(id: string) {
       setToolPanel({ mode: 'loading' })
@@ -491,7 +480,7 @@ export default function AgentPlaygroundPage() {
                 title={t('agent_orchestrator.playground.modelSettings.title')}
                 defaultCollapsed
               >
-                {selectedAgent?.runtime === 'opencode' ? (
+                {selectedAgent?.runtime === 'external' ? (
                   <p className="text-xs text-muted-foreground">
                     {t('agent_orchestrator.playground.modelSettings.unsupported')}
                   </p>
@@ -626,6 +615,12 @@ export default function AgentPlaygroundPage() {
                 <ProposalCard adHoc={mapAdHocProposal(agentId, result.proposal)} agentLabel={selectedAgent?.label} />
               ) : null}
 
+              {result?.kind === 'pending' ? (
+                <Alert status="information" style="light">
+                  {t('agent_orchestrator.playground.result.waitingExternal')}
+                </Alert>
+              ) : null}
+
               {result?.kind === 'research' ? (
                 <section className="space-y-2">
                   <SectionHeader title={t('agent_orchestrator.playground.result.research')} />
@@ -707,7 +702,21 @@ export default function AgentPlaygroundPage() {
             it stays readable afterwards as the record of which sources answered. */}
         <WebSearchActivity className="mt-4" />
 
-        {result && runId ? (
+        <div className="mt-4 empty:hidden">
+          <InjectionSpot
+            spotId={extensionPoints.hosts.playgroundPanels.spotId}
+            context={{
+              agentId,
+              runtime: selectedAgent?.runtime ?? null,
+              externalRunner: selectedAgent?.externalRunner ?? null,
+              runId,
+              resultKind: result?.kind ?? null,
+            }}
+            data={result}
+          />
+        </div>
+
+        {result && runId && result.kind !== 'pending' ? (
           <div className="mt-4">
             <PlaygroundEvalPanel runId={runId} agentId={agentId} />
           </div>

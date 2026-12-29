@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mockup 01 — Self-Service Report Builder Workspace</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-subtle: #fafafa;
+    --sidebar: #fafafa;
+    --card: #ffffff;
+    --fg: #171717;
+    --muted: #f5f5f5;
+    --muted-fg: #6b7280;
+    --border: #e5e5e5;
+    --input: #e5e5e5;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --accent-indigo: #6366f1;
+    --accent-indigo-bg: rgba(99, 102, 241, 0.06);
+    --accent-indigo-border: rgba(99, 102, 241, 0.35);
+    --chart-blue: #2563eb;
+    --chart-blue-prev: #bfdbfe;
+    --chart-emerald: #10b981;
+    --chart-amber: #f59e0b;
+    --chart-violet: #8b5cf6;
+    --chart-cyan: #06b6d4;
+    --status-success-bg: #f0fdf4;
+    --status-success-text: #14532d;
+    --status-success-border: #bbf7d0;
+    --status-error-bg: #fef2f2;
+    --status-error-text: #7f1d1d;
+    --status-error-border: #fecaca;
+    --status-info-bg: #eef2ff;
+    --status-info-text: #312e81;
+    --status-info-border: #c7d2fe;
+    --status-neutral-bg: #f5f5f5;
+    --status-neutral-text: #404040;
+    --status-neutral-border: #e5e5e5;
+    --brand-violet: #7d52f4;
+    --brand-violet-bg: rgba(125, 82, 244, 0.08);
+    --brand-violet-border: rgba(125, 82, 244, 0.25);
+    --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.05);
+    --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.08), 0 1px 2px rgba(16, 24, 40, 0.06);
+    --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08);
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background: #f3f4f6;
+    color: var(--fg);
+    padding: 20px;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .doc-header { max-width: 1400px; margin: 0 auto 14px; }
+  .doc-title { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; color: var(--fg); }
+  .doc-sub { font-size: 13px; color: var(--muted-fg); margin-top: 2px; }
+  .tag-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .meta-tag {
+    font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px;
+    background: #ffffff; border: 1px solid var(--border); color: var(--muted-fg);
+  }
+  .browser-frame {
+    max-width: 1400px; margin: 0 auto; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 12px;
+    overflow: hidden; box-shadow: var(--shadow-md);
+  }
+  .browser-bar {
+    height: 36px; background: #f8f9fa; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; padding: 0 14px; gap: 10px;
+  }
+  .dots { display: flex; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #d4d4d8; }
+  .url-pill {
+    background: #fff; border: 1px solid var(--border); border-radius: 6px;
+    padding: 3px 10px; font-family: var(--font-mono); font-size: 11px; color: #52525b;
+  }
+  .shell { display: grid; grid-template-columns: 224px 1fr; min-height: 820px; }
+  .sidebar {
+    background: var(--sidebar); border-right: 1px solid var(--border);
+    padding: 16px 12px; display: flex; flex-direction: column; gap: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 999px; background: #0c0c0c; color: #fff;
+    font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  }
+  .brand-name { font-weight: 700; font-size: 14px; }
+  .sidebar-search {
+    background: #fff; border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px; font-size: 12px; color: var(--muted-fg); display: flex; align-items: center; gap: 6px;
+  }
+  .nav-group-label {
+    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--muted-fg); padding: 0 8px; margin-bottom: 4px;
+  }
+  .nav-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 8px; font-size: 13px; color: #404040; text-decoration: none;
+  }
+  .nav-item.active {
+    background: #efefef; color: var(--fg); font-weight: 600;
+  }
+  .nav-badge {
+    font-size: 11px; color: var(--muted-fg); background: #fff; border: 1px solid var(--border);
+    padding: 0 6px; border-radius: 999px;
+  }
+  .main { display: flex; flex-direction: column; background: var(--bg); }
+  .topbar {
+    height: 52px; border-bottom: 1px solid var(--border); padding: 0 24px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .breadcrumbs { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-fg); }
+  .breadcrumbs strong { color: var(--fg); font-weight: 600; }
+  .topbar-right { display: flex; align-items: center; gap: 12px; }
+  .avatar {
+    width: 30px; height: 30px; border-radius: 999px; background: #f3f4f6; border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700;
+  }
+  .content { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; background: var(--bg-subtle); flex: 1; }
+  .page-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px;
+    box-shadow: var(--shadow-xs);
+  }
+  .title-block { display: flex; flex-direction: column; gap: 4px; }
+  .title-row { display: flex; align-items: center; gap: 10px; }
+  .report-title { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
+    padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
+  }
+  .badge-info { background: var(--status-info-bg); color: var(--status-info-text); border-color: var(--status-info-border); }
+  .badge-success { background: var(--status-success-bg); color: var(--status-success-text); border-color: var(--status-success-border); }
+  .badge-error { background: var(--status-error-bg); color: var(--status-error-text); border-color: var(--status-error-border); }
+  .badge-neutral { background: var(--status-neutral-bg); color: var(--status-neutral-text); border-color: var(--status-neutral-border); }
+  .badge-violet { background: var(--brand-violet-bg); color: var(--brand-violet); border-color: var(--brand-violet-border); }
+  .header-actions { display: flex; align-items: center; gap: 8px; }
+  .btn {
+    height: 36px; padding: 0 13px; border-radius: 8px; font-size: 13px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border);
+    background: #fff; color: var(--fg); box-shadow: var(--shadow-xs);
+  }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .kbd {
+    font-family: var(--font-mono); font-size: 10px; padding: 1px 5px; border-radius: 4px;
+    background: rgba(255,255,255,0.18); color: #fff;
+  }
+  .workspace { display: grid; grid-template-columns: 344px 1fr; gap: 16px; align-items: start; }
+  .config-rail {
+    background: #fff; border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: var(--shadow-xs); overflow: hidden;
+  }
+  .config-section { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+  .config-section:last-child { border-bottom: 0; }
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--muted-fg); margin-bottom: 10px;
+  }
+  .field-group { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+  .field-group:last-child { margin-bottom: 0; }
+  .field-label { font-size: 12px; font-weight: 500; color: #3f3f46; display: flex; justify-content: space-between; }
+  .select-box {
+    height: 34px; padding: 0 10px; border: 1px solid var(--input); border-radius: 8px;
+    background: #fff; display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px; color: var(--fg);
+  }
+  .select-box.accent {
+    border-color: var(--accent-indigo); background: var(--accent-indigo-bg);
+  }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .rel-chip {
+    font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--muted);
+    border: 1px solid var(--border); color: #3f3f46; font-weight: 500;
+  }
+  .filter-card {
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    background: var(--bg-subtle); display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px;
+  }
+  .filter-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; }
+  .filter-val { font-size: 12px; color: var(--muted-fg); display: flex; align-items: center; gap: 6px; }
+  .code-pill {
+    font-family: var(--font-mono); font-size: 11px; background: #fff; border: 1px solid var(--border);
+    padding: 1px 6px; border-radius: 5px; color: var(--fg);
+  }
+  .add-link {
+    font-size: 12px; font-weight: 600; color: var(--accent-indigo); display: inline-flex; align-items: center; gap: 4px;
+  }
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--accent-indigo-border);
+    background: var(--accent-indigo-bg); margin-top: 8px;
+  }
+  .switch {
+    width: 34px; height: 20px; border-radius: 999px; background: var(--accent-indigo);
+    position: relative; flex-shrink: 0;
+  }
+  .switch::after {
+    content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; top: 3px; right: 3px;
+  }
+  .seg-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; background: var(--muted); padding: 3px; border-radius: 8px; }
+  .seg-btn {
+    text-align: center; padding: 6px 2px; border-radius: 6px; font-size: 11px; font-weight: 600; color: var(--muted-fg);
+  }
+  .seg-btn.active { background: #fff; color: var(--fg); box-shadow: var(--shadow-xs); }
+
+  /* Right preview canvas */
+  .canvas { display: flex; flex-direction: column; gap: 14px; }
+  .kpi-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .kpi-card {
+    background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+    box-shadow: var(--shadow-xs);
+  }
+  .kpi-label { font-size: 12px; font-weight: 500; color: var(--muted-fg); }
+  .kpi-val-row { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; }
+  .kpi-val { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+  .kpi-sub { font-size: 12px; color: var(--muted-fg); margin-top: 4px; }
+
+  .chart-card {
+    background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px;
+    box-shadow: var(--shadow-xs);
+  }
+  .chart-card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px;
+  }
+  .chart-card-title { font-size: 15px; font-weight: 600; }
+  .chart-legend { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--muted-fg); }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .legend-swatch { width: 10px; height: 10px; border-radius: 3px; }
+  .hint-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: var(--status-info-bg); border: 1px solid var(--status-info-border);
+    color: var(--status-info-text); border-radius: 8px; padding: 8px 12px;
+    font-size: 12px; margin-bottom: 14px;
+  }
+  .bar-chart-area { position: relative; padding: 12px 0 6px; }
+  .chart-tooltip {
+    position: absolute; top: 4px; left: 196px; background: #fff; border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 12px; box-shadow: var(--shadow-md); width: 224px; z-index: 5;
+  }
+  .tt-title { font-size: 12px; font-weight: 700; margin-bottom: 6px; display: flex; justify-content: space-between; }
+  .tt-row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
+  .tt-cta {
+    margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border);
+    font-size: 11px; font-weight: 600; color: var(--accent-indigo);
+  }
+
+  .summary-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .summary-table th {
+    text-align: left; font-size: 12px; font-weight: 600; color: var(--muted-fg);
+    padding: 8px 10px; border-bottom: 1px solid var(--border);
+  }
+  .summary-table th.num, .summary-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .summary-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  .summary-table tr:last-child td { border-bottom: 0; }
+  .summary-table tr.selected-row { background: var(--accent-indigo-bg); }
+  .row-link { color: var(--accent-indigo); font-weight: 600; font-size: 12px; }
+
+  .footnotes { max-width: 1400px; margin: 14px auto 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #3f3f46; }
+  .fn { display: flex; align-items: baseline; gap: 8px; }
+  .fn-num {
+    width: 18px; height: 18px; border-radius: 999px; background: #171717; color: #fff;
+    font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+  <div class="doc-header">
+    <div class="doc-title">1. Self-Service Report Builder — Orders Value by Account Owner (Germany, vs. Previous Month)</div>
+    <div class="doc-sub">Split-pane workspace reusing Open Mercato's registered analytics catalog, Recharts chart primitives, and semantic DS tokens — no custom charting engine or arbitrary SQL joins.</div>
+    <div class="tag-row">
+      <span class="meta-tag">Proposal Mockup</span>
+      <span class="meta-tag">/backend/dashboards/reports/new</span>
+      <span class="meta-tag">Phase 1 + Phase 2</span>
+      <span class="meta-tag">Registered Relations (2-hop safe)</span>
+    </div>
+  </div>
+
+  <div class="browser-frame">
+    <div class="browser-bar">
+      <div class="dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+      <div class="url-pill">/backend/dashboards/reports/rpt-de-orders-by-owner</div>
+    </div>
+
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">OM</div>
+          <div class="brand-name">Open Mercato</div>
+        </div>
+        <div class="sidebar-search">🔍 Search navigation…</div>
+        <div>
+          <div class="nav-group-label">Analytics</div>
+          <div class="nav-item"><span>🏠 Dashboard</span></div>
+          <div class="nav-item active"><span>📊 Reports</span><span class="nav-badge">6</span></div>
+        </div>
+        <div>
+          <div class="nav-group-label">Sales</div>
+          <div class="nav-item"><span>📦 Orders</span><span class="nav-badge">214</span></div>
+          <div class="nav-item"><span>📄 Quotes</span></div>
+          <div class="nav-item"><span>🛒 Channels</span></div>
+        </div>
+        <div>
+          <div class="nav-group-label">Customers</div>
+          <div class="nav-item"><span>🏢 Companies</span></div>
+          <div class="nav-item"><span>👤 People</span></div>
+          <div class="nav-item"><span>💼 Deals</span></div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="breadcrumbs">
+            <span>🏠</span><span>›</span><span>Dashboards</span><span>›</span><span>Reports</span><span>›</span>
+            <strong>Order Value by Account Owner — Germany</strong>
+          </div>
+          <div class="topbar-right">
+            <span class="badge badge-neutral">Org: Mercato EU</span>
+            <div class="avatar">PK</div>
+          </div>
+        </header>
+
+        <div class="content">
+          <!-- Report Header Bar -->
+          <div class="page-header">
+            <div class="title-block">
+              <div class="title-row">
+                <div class="report-title">Order Value by Account Owner — Germany (MoM)</div>
+                <span class="badge badge-info">Shared — 2 roles, 1 user</span>
+                <span class="badge badge-neutral">EUR</span>
+              </div>
+              <div style="font-size:12px;color:var(--muted-fg);">
+                Dataset: <strong>Sales Orders</strong> — Sum of Gross Total by Customer Account Owner — Filtered to Country = DE
+              </div>
+            </div>
+            <div class="header-actions">
+              <div class="btn">👥 Share</div>
+              <div class="btn">📌 Pin to dashboard</div>
+              <div class="btn btn-primary">Save report <span class="kbd">⌘↵</span></div>
+            </div>
+          </div>
+
+          <div class="workspace">
+            <!-- Left Config Rail -->
+            <div class="config-rail">
+              <div class="config-section">
+                <div class="sec-head"><span>1. Dataset</span><span class="badge badge-neutral">Registered</span></div>
+                <div class="field-group">
+                  <div class="field-label"><span>Source dataset</span><span style="color:var(--muted-fg);">sales:orders</span></div>
+                  <div class="select-box"><span>Sales Orders</span><span>▾</span></div>
+                  <div class="chip-row">
+                    <span class="rel-chip">↳ Customer</span>
+                    <span class="rel-chip">↳ Primary Address</span>
+                    <span class="rel-chip">↳ Sales Channel</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="config-section">
+                <div class="sec-head"><span>2. Metric</span></div>
+                <div class="two-col">
+                  <div class="field-group">
+                    <div class="field-label">Aggregate</div>
+                    <div class="select-box"><span>Sum</span><span>▾</span></div>
+                  </div>
+                  <div class="field-group">
+                    <div class="field-label">Field</div>
+                    <div class="select-box"><span>Gross Total</span><span>▾</span></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="config-section">
+                <div class="sec-head"><span>3. Group by</span></div>
+                <div class="field-group">
+                  <div class="field-label"><span>Dimension</span><span style="color:var(--accent-indigo);font-weight:600;">via Customer</span></div>
+                  <div class="select-box accent"><span>Customer → Account Owner</span><span>▾</span></div>
+                </div>
+                <div class="two-col">
+                  <div class="field-group">
+                    <div class="field-label">Top N buckets</div>
+                    <div class="select-box"><span>10</span><span>▾</span></div>
+                  </div>
+                  <div class="field-group">
+                    <div class="field-label">Sort order</div>
+                    <div class="select-box"><span>Value ↓</span><span>▾</span></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="config-section">
+                <div class="sec-head"><span>4. Filters (2)</span><span class="add-link">+ Add filter</span></div>
+                <div class="filter-card">
+                  <div class="filter-top">
+                    <span>Customer → Primary Address → Country</span>
+                    <span style="color:var(--muted-fg);cursor:pointer;">×</span>
+                  </div>
+                  <div class="filter-val">
+                    <span>equals</span>
+                    <span class="code-pill">DE — Germany</span>
+                  </div>
+                </div>
+                <div class="filter-card">
+                  <div class="filter-top">
+                    <span>Order Status</span>
+                    <span style="color:var(--muted-fg);cursor:pointer;">×</span>
+                  </div>
+                  <div class="filter-val">
+                    <span>not equals</span>
+                    <span class="code-pill">cancelled</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="config-section">
+                <div class="sec-head"><span>5. Date range & Comparison</span></div>
+                <div class="field-group">
+                  <div class="field-label">Date field & preset</div>
+                  <div class="select-box"><span>Placed At — This Month</span><span>▾</span></div>
+                </div>
+                <div class="toggle-row">
+                  <div>
+                    <div style="font-size:12px;font-weight:600;">Compare with previous period</div>
+                    <div style="font-size:11px;color:var(--muted-fg);">Dec 2026 vs. Nov 2026 (per group)</div>
+                  </div>
+                  <div class="switch"></div>
+                </div>
+              </div>
+
+              <div class="config-section">
+                <div class="sec-head"><span>6. Presentation</span></div>
+                <div class="seg-grid">
+                  <div class="seg-btn active">Bar</div>
+                  <div class="seg-btn">Line</div>
+                  <div class="seg-btn">Donut</div>
+                  <div class="seg-btn">KPI</div>
+                  <div class="seg-btn">Table</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Live Preview Canvas -->
+            <div class="canvas">
+              <div class="kpi-strip">
+                <div class="kpi-card">
+                  <div class="kpi-label">Total Order Value (This Month)</div>
+                  <div class="kpi-val-row">
+                    <div class="kpi-val">€186,400</div>
+                    <span class="badge badge-success">↑ +16.8%</span>
+                  </div>
+                  <div class="kpi-sub">vs. €159,600 in Previous Month</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">Matching Orders</div>
+                  <div class="kpi-val-row">
+                    <div class="kpi-val">64</div>
+                    <span class="badge badge-success">↑ +10.3%</span>
+                  </div>
+                  <div class="kpi-sub">5 account owners — Country = DE</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">Avg Order Value (DE)</div>
+                  <div class="kpi-val-row">
+                    <div class="kpi-val">€2,912</div>
+                    <span class="badge badge-success">↑ +5.8%</span>
+                  </div>
+                  <div class="kpi-sub">Uniform currency: EUR</div>
+                </div>
+              </div>
+
+              <div class="chart-card">
+                <div class="chart-card-head">
+                  <div>
+                    <div class="chart-card-title">Gross Order Value by Account Owner</div>
+                    <div style="font-size:12px;color:var(--muted-fg);">Grouped BarChart — Recharts (@open-mercato/ui/backend/charts)</div>
+                  </div>
+                  <div class="chart-legend">
+                    <span class="legend-item"><span class="legend-swatch" style="background:var(--chart-blue);"></span>This Month (Dec 2026)</span>
+                    <span class="legend-item"><span class="legend-swatch" style="background:var(--chart-blue-prev);"></span>Previous Month (Nov 2026)</span>
+                  </div>
+                </div>
+
+                <div class="hint-bar">
+                  <span>💡 <strong>Interactive drill-down:</strong> Click any bar or owner row below to inspect the matching German orders and open them in Sales Orders.</span>
+                  <span style="font-weight:600;white-space:nowrap;flex-shrink:0;">64 records</span>
+                </div>
+
+                <div class="bar-chart-area">
+                  <!-- Floating tooltip over Anna Nowak -->
+                  <div class="chart-tooltip">
+                    <div class="tt-title"><span>Anna Nowak</span><span class="badge badge-success">+14.2%</span></div>
+                    <div class="tt-row"><span style="color:var(--muted-fg);">This Month</span><strong>€48,200</strong></div>
+                    <div class="tt-row"><span style="color:var(--muted-fg);">Previous Month</span><span>€42,200</span></div>
+                    <div class="tt-cta">Click to view 18 matching orders →</div>
+                  </div>
+
+                  <svg viewBox="0 0 740 235" width="100%" height="235" style="display:block;">
+                    <!-- Gridlines -->
+                    <g stroke="#e5e5e5" stroke-dasharray="3 3" stroke-width="1">
+                      <line x1="56" y1="20" x2="720" y2="20" />
+                      <line x1="56" y1="62" x2="720" y2="62" />
+                      <line x1="56" y1="104" x2="720" y2="104" />
+                      <line x1="56" y1="146" x2="720" y2="146" />
+                      <line x1="56" y1="188" x2="720" y2="188" />
+                    </g>
+                    <!-- Y axis labels -->
+                    <g fill="#6b7280" font-size="11" text-anchor="end">
+                      <text x="48" y="24">€50k</text>
+                      <text x="48" y="66">€40k</text>
+                      <text x="48" y="108">€30k</text>
+                      <text x="48" y="150">€20k</text>
+                      <text x="48" y="192">€0</text>
+                    </g>
+                    <!-- Highlighted hover band on Anna Nowak -->
+                    <rect x="74" y="16" width="112" height="174" rx="8" fill="rgba(99,102,241,0.07)" stroke="rgba(99,102,241,0.35)" stroke-dasharray="3 2" />
+
+                    <!-- 1. Anna Nowak: 48.2k vs 42.2k -->
+                    <rect x="92" y="26" width="34" height="162" rx="4" fill="#2563eb" />
+                    <rect x="130" y="46" width="34" height="142" rx="4" fill="#bfdbfe" />
+                    <text x="128" y="210" text-anchor="middle" font-size="12" font-weight="700" fill="#171717">Anna Nowak</text>
+                    <text x="128" y="225" text-anchor="middle" font-size="10" font-weight="600" fill="#15803d">+14.2%</text>
+
+                    <!-- 2. Lukas Weber: 41.8k vs 34.1k -->
+                    <rect x="224" y="48" width="34" height="140" rx="4" fill="#2563eb" />
+                    <rect x="262" y="74" width="34" height="114" rx="4" fill="#bfdbfe" />
+                    <text x="260" y="210" text-anchor="middle" font-size="12" fill="#404040">Lukas Weber</text>
+                    <text x="260" y="225" text-anchor="middle" font-size="10" font-weight="600" fill="#15803d">+22.6%</text>
+
+                    <!-- 3. Marek Kowalski: 36.5k vs 38.1k -->
+                    <rect x="356" y="66" width="34" height="122" rx="4" fill="#2563eb" />
+                    <rect x="394" y="60" width="34" height="128" rx="4" fill="#bfdbfe" />
+                    <text x="392" y="210" text-anchor="middle" font-size="12" fill="#404040">Marek Kowalski</text>
+                    <text x="392" y="225" text-anchor="middle" font-size="10" font-weight="600" fill="#b91c1c">-4.1%</text>
+
+                    <!-- 4. Elena Richter: 33.4k vs 25.5k -->
+                    <rect x="488" y="76" width="34" height="112" rx="4" fill="#2563eb" />
+                    <rect x="526" y="102" width="34" height="86" rx="4" fill="#bfdbfe" />
+                    <text x="524" y="210" text-anchor="middle" font-size="12" fill="#404040">Elena Richter</text>
+                    <text x="524" y="225" text-anchor="middle" font-size="10" font-weight="600" fill="#15803d">+31.0%</text>
+
+                    <!-- 5. Tomasz Zielinski: 26.5k vs 19.7k -->
+                    <rect x="620" y="99" width="34" height="89" rx="4" fill="#2563eb" />
+                    <rect x="658" y="122" width="34" height="66" rx="4" fill="#bfdbfe" />
+                    <text x="656" y="210" text-anchor="middle" font-size="12" fill="#404040">Tomasz Zieliński</text>
+                    <text x="656" y="225" text-anchor="middle" font-size="10" font-weight="600" fill="#15803d">+34.5%</text>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="chart-card" style="padding:14px 18px;">
+                <div class="chart-card-head" style="margin-bottom:8px;">
+                  <div class="chart-card-title" style="font-size:14px;">Breakdown by Account Owner</div>
+                  <span style="font-size:12px;color:var(--muted-fg);">TopNTable — Click any row to drill down</span>
+                </div>
+                <table class="summary-table">
+                  <thead>
+                    <tr>
+                      <th>Account Owner</th>
+                      <th class="num">This Month</th>
+                      <th class="num">Previous Month</th>
+                      <th class="num">Change</th>
+                      <th class="num">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr class="selected-row">
+                      <td><strong>Anna Nowak</strong></td>
+                      <td class="num"><strong>€48,200</strong></td>
+                      <td class="num">€42,200</td>
+                      <td class="num"><span class="badge badge-success">↑ +14.2%</span></td>
+                      <td class="num"><span class="row-link">View 18 orders →</span></td>
+                    </tr>
+                    <tr>
+                      <td>Lukas Weber</td>
+                      <td class="num">€41,800</td>
+                      <td class="num">€34,100</td>
+                      <td class="num"><span class="badge badge-success">↑ +22.6%</span></td>
+                      <td class="num"><span class="row-link">View 15 orders →</span></td>
+                    </tr>
+                    <tr>
+                      <td>Marek Kowalski</td>
+                      <td class="num">€36,500</td>
+                      <td class="num">€38,100</td>
+                      <td class="num"><span class="badge badge-error">↓ -4.1%</span></td>
+                      <td class="num"><span class="row-link">View 13 orders →</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footnotes">
+    <div class="fn"><span class="fn-num">1</span><span><strong>Allowlisted relations only (Q3):</strong> Grouping by <code>customer.ownerUserId</code> and filtering by <code>customer.primaryAddress.country = DE</code> use registered <code>many_to_one</code> / <code>one_to_one</code> joins declared in <code>sales/analytics.ts</code> and <code>customers/analytics.ts</code> — zero arbitrary SQL joins, zero 1-to-N sum inflation.</span></div>
+    <div class="fn"><span class="fn-num">2</span><span><strong>Per-bucket MoM comparison:</strong> Extends <code>WidgetDataService</code>'s existing parallel comparison query so every group bucket returns current value, previous-period value, and percentage delta without an extra DB roundtrip.</span></div>
+    <div class="fn"><span class="fn-num">3</span><span><strong>Encryption & currency safety:</strong> Encrypted <code>country</code> and <code>users.name</code> decrypt via <code>TenantDataEncryptionService</code> (bounded 20k scan, fail-closed 422/503), while mixed currencies automatically surface <code>&lt;UnlabelledAmountNotice&gt;</code>.</span></div>
+  </div>
+</body>
+</html>

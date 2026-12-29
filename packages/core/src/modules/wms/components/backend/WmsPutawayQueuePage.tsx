@@ -15,9 +15,11 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -41,6 +43,7 @@ import {
 } from './CompletePutawayTaskDialog'
 import {
   canShowPutawayCompleteAction,
+  canShowPutawayStartAction,
   formatAgingLabel,
   mapPutawayQueueSortDir,
   mapPutawayQueueSortField,
@@ -50,8 +53,8 @@ import { applyPutawayLockTokenFromConflict } from './putawayQueueOptimisticLock'
 import { MoveInventoryDialog } from './MoveInventoryDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
 import {
-  resolveCatalogVariantLabel,
-  resolveLocationLabel,
+  resolveCatalogVariantLabels,
+  resolveLocationLabels,
 } from './inventoryMutationLoaders'
 
 type PutawayTaskRow = {
@@ -83,6 +86,11 @@ function toNumber(value: string | number | null | undefined): number {
 }
 
 export default function WmsPutawayQueuePage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedPutawayQueue key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
   const t = useT()
   const access = useWmsInventoryMutationAccess()
   const queryClient = useQueryClient()
@@ -108,25 +116,35 @@ export default function WmsPutawayQueuePage() {
   const [assignTask, setAssignTask] = React.useState<PutawayAssignTarget | null>(null)
   const [manualPutawayOpen, setManualPutawayOpen] = React.useState(false)
   const [labelCache, setLabelCache] = React.useState<Record<string, string>>({})
+  const requestedLabelIdsRef = React.useRef<Set<string>>(new Set())
+  const mountedRef = React.useRef(true)
   const [nowMs, setNowMs] = React.useState(() => Date.now())
   /** Fresh If-Match tokens after 409; ref so guarded retry reads latest without re-seed. */
   const lockTokensRef = React.useRef<Record<string, string>>({})
   const [lockOverrides, setLockOverrides] = React.useState<Record<string, string>>({})
 
   React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  React.useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 60_000)
     return () => window.clearInterval(timer)
   }, [])
 
-  const queryKey = React.useMemo(
-    () => ['wms-putaway-queue', page, statusFilter, sorting],
-    [page, sorting, statusFilter],
+  const queueQueryKey = React.useMemo(() => ['wms-putaway-queue', scopeVersion], [scopeVersion])
+  const refreshTasks = React.useCallback(
+    () => queryClient.invalidateQueries({ queryKey: queueQueryKey }),
+    [queryClient, queueQueryKey],
   )
 
   const tasksQuery = useQuery({
-    queryKey,
+    queryKey: [...queueQueryKey, page, statusFilter, sorting],
     placeholderData: keepPreviousData,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const sortCol = sorting[0]
       const base = {
         page: String(page),
@@ -139,6 +157,7 @@ export default function WmsPutawayQueuePage() {
         if (status) params.set('status', status)
         const call = await apiCall<PagedResponse<PutawayTaskRow>>(
           `/api/wms/putaway-tasks?${params.toString()}`,
+          { signal },
         )
         if (!call.ok) {
           await raiseCrudError(
@@ -156,38 +175,68 @@ export default function WmsPutawayQueuePage() {
     },
   })
 
+  /**
+   * Keeps requestedLabelIdsRef as the in-flight/resolved dedup set: a transient
+   * failure (ok:false, no label) is dropped so the next refetch retries it, while a
+   * 403 permission gap stays suppressed so it isn't retried and re-flashed every refetch.
+   */
   React.useEffect(() => {
-    const ids = new Set<string>()
+    const missingVariantIds = new Set<string>()
+    const missingLocationIds = new Set<string>()
     for (const row of tasksQuery.data?.items ?? []) {
-      if (row.catalog_variant_id) ids.add(row.catalog_variant_id)
-      if (row.source_location_id) ids.add(row.source_location_id)
-      if (row.target_location_id) ids.add(row.target_location_id)
+      if (row.catalog_variant_id && !requestedLabelIdsRef.current.has(row.catalog_variant_id)) {
+        missingVariantIds.add(row.catalog_variant_id)
+      }
+      if (row.source_location_id && !requestedLabelIdsRef.current.has(row.source_location_id)) {
+        missingLocationIds.add(row.source_location_id)
+      }
+      if (row.target_location_id && !requestedLabelIdsRef.current.has(row.target_location_id)) {
+        missingLocationIds.add(row.target_location_id)
+      }
     }
-    const missing = [...ids].filter((id) => !labelCache[id])
-    if (missing.length === 0) return
-    let cancelled = false
-    void Promise.all(
-      missing.map(async (id) => {
-        const [variant, location] = await Promise.all([
-          resolveCatalogVariantLabel(id),
-          resolveLocationLabel(id),
-        ])
-        return [id, variant || location] as const
-      }),
-    ).then((entries) => {
-      if (cancelled) return
-      setLabelCache((prev) => {
-        const next = { ...prev }
-        for (const [id, label] of entries) {
-          if (label) next[id] = label
+    const batches: Array<{
+      ids: string[]
+      resolve: (ids: string[]) => Promise<Record<string, string>>
+    }> = []
+    if (missingVariantIds.size > 0) {
+      batches.push({ ids: [...missingVariantIds], resolve: resolveCatalogVariantLabels })
+    }
+    if (missingLocationIds.size > 0) {
+      batches.push({ ids: [...missingLocationIds], resolve: resolveLocationLabels })
+    }
+    if (batches.length === 0) return
+    for (const batch of batches) {
+      for (const id of batch.ids) requestedLabelIdsRef.current.add(id)
+    }
+    void Promise.allSettled(
+      batches.map(async (batch) => batch.resolve(batch.ids)),
+    ).then((results) => {
+      if (!mountedRef.current) return
+      const resolvedLabels: Record<string, string> = {}
+      let hasLabels = false
+      results.forEach((result, index) => {
+        const { ids } = batches[index]
+        if (result.status === 'fulfilled') {
+          const labels = result.value
+          for (const id of ids) {
+            const label = labels[id] ?? labels[id.trim()]
+            if (label) {
+              resolvedLabels[id] = label
+              hasLabels = true
+            } else {
+              requestedLabelIdsRef.current.delete(id)
+            }
+          }
+          return
         }
-        return next
+        if (!(result.reason instanceof ForbiddenError)) {
+          for (const id of ids) requestedLabelIdsRef.current.delete(id)
+        }
       })
+      if (!hasLabels) return
+      setLabelCache((prev) => ({ ...prev, ...resolvedLabels }))
     })
-    return () => {
-      cancelled = true
-    }
-  }, [labelCache, tasksQuery.data?.items])
+  }, [tasksQuery.data?.items, tasksQuery.dataUpdatedAt])
 
   const applyLockTokenFromConflict = React.useCallback(
     (taskId: string, status: number, body: unknown) => {
@@ -198,7 +247,7 @@ export default function WmsPutawayQueuePage() {
       if (!refreshed) return
       setLockOverrides((prev) => ({ ...prev, [taskId]: refreshed }))
       queryClient.setQueriesData<PagedResponse<PutawayTaskRow>>(
-        { queryKey: ['wms-putaway-queue'] },
+        { queryKey: queueQueryKey },
         (previous) => {
           if (!previous?.items) return previous
           return {
@@ -210,7 +259,7 @@ export default function WmsPutawayQueuePage() {
         },
       )
     },
-    [queryClient],
+    [queryClient, queueQueryKey],
   )
 
   const postTaskAction = React.useCallback(
@@ -242,7 +291,7 @@ export default function WmsPutawayQueuePage() {
           if (!call.ok) {
             const refreshLockFromConflict = () => {
               applyLockTokenFromConflict(taskId, call.status, call.result)
-              void queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] })
+              void refreshTasks()
             }
             if (
               surfaceRecordConflict({ status: call.status, body: call.result }, t, {
@@ -264,10 +313,10 @@ export default function WmsPutawayQueuePage() {
         mutationPayload: body,
       })
       if (conflictHandled) return 'conflict'
-      await queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] })
+      await refreshTasks()
       return 'ok'
     },
-    [applyLockTokenFromConflict, mutationContext, queryClient, runMutation, t],
+    [applyLockTokenFromConflict, mutationContext, refreshTasks, runMutation, t],
   )
 
   const resolveRowUpdatedAt = React.useCallback(
@@ -300,15 +349,14 @@ export default function WmsPutawayQueuePage() {
 
   const handleStart = React.useCallback(
     async (row: PutawayTaskRow) => {
-      if (!access.organizationId || !access.tenantId) return
+      const body: Record<string, unknown> = {}
+      if (access.organizationId) body.organizationId = access.organizationId
+      if (access.tenantId) body.tenantId = access.tenantId
       try {
         const result = await postTaskAction(
           row.id,
           'start',
-          {
-            organizationId: access.organizationId,
-            tenantId: access.tenantId,
-          },
+          body,
           resolveRowUpdatedAt(row),
         )
         if (result === 'conflict') return
@@ -317,7 +365,7 @@ export default function WmsPutawayQueuePage() {
         flashMutationError(error, t('wms.backend.putaway.errors.action', 'Failed to update putaway task.'), t)
       }
     },
-    [access, postTaskAction, resolveRowUpdatedAt, t],
+    [access.organizationId, access.tenantId, postTaskAction, resolveRowUpdatedAt, t],
   )
 
   const handleCancel = React.useCallback(
@@ -470,12 +518,17 @@ export default function WmsPutawayQueuePage() {
       if (status !== 'open' && status !== 'in_progress') return null
 
       const isAssignee = Boolean(access.userId && row.assigned_to === access.userId)
+      const canStart = canShowPutawayStartAction({
+        canManagePutaway: access.canManagePutaway,
+        canAdjustInventory: access.canAdjust,
+        isAssignee,
+      })
       const canComplete = canShowPutawayCompleteAction({
         canManagePutaway: access.canManagePutaway,
         canAdjustInventory: access.canAdjust,
         isAssignee,
       })
-      if (!access.canManagePutaway && !canComplete) return null
+      if (!access.canManagePutaway && !canStart && !canComplete) return null
 
       const items = []
       if (access.canManagePutaway) {
@@ -491,13 +544,13 @@ export default function WmsPutawayQueuePage() {
             onSelect: () => void handleAssignSelf(row),
           })
         }
-        if (status === 'open') {
-          items.push({
-            id: 'start',
-            label: t('wms.backend.putaway.actions.start', 'Start'),
-            onSelect: () => void handleStart(row),
-          })
-        }
+      }
+      if (status === 'open' && canStart) {
+        items.push({
+          id: 'start',
+          label: t('wms.backend.putaway.actions.start', 'Start'),
+          onSelect: () => void handleStart(row),
+        })
       }
       if (canComplete) {
         items.push({
@@ -606,39 +659,41 @@ export default function WmsPutawayQueuePage() {
               </Select>
             </div>
 
-            <DataTable
-              embedded
-              columns={columns}
-              data={tasksQuery.data.items}
-              isLoading={tasksQuery.isLoading || (tasksQuery.isPlaceholderData && tasksQuery.isFetching)}
-              entityId={E.wms.putaway_task}
-              sortable
-              manualSorting
-              sorting={sorting}
-              onSortingChange={(next) => {
-                setSorting(next)
-                setPage(1)
-              }}
-              rowActions={rowActions}
-              pagination={{
-                page,
-                pageSize: 50,
-                total: tasksQuery.data.total,
-                totalPages: tasksQuery.data.totalPages,
-                totalIsCapped: tasksQuery.data?.totalIsCapped === true,
-                onPageChange: setPage,
-              }}
-              perspective={{ tableId: extensionPoints.hosts.putawayTasksTable.tableId }}
-              emptyState={
-                <EmptyState
-                  title={t('wms.backend.putaway.empty.title', 'No putaway tasks')}
-                  description={t(
-                    'wms.backend.putaway.empty.description',
-                    'Tasks appear after ASN lines are received with QC pass.',
-                  )}
-                />
-              }
-            />
+            <div className="min-w-0 overflow-x-auto" data-testid="putaway-tasks-table-scroll">
+              <DataTable
+                embedded
+                columns={columns}
+                data={tasksQuery.data.items}
+                isLoading={tasksQuery.isLoading || (tasksQuery.isPlaceholderData && tasksQuery.isFetching)}
+                entityId={E.wms.putaway_task}
+                sortable
+                manualSorting
+                sorting={sorting}
+                onSortingChange={(next) => {
+                  setSorting(next)
+                  setPage(1)
+                }}
+                rowActions={rowActions}
+                pagination={{
+                  page,
+                  pageSize: 50,
+                  total: tasksQuery.data.total,
+                  totalPages: tasksQuery.data.totalPages,
+                  totalIsCapped: tasksQuery.data?.totalIsCapped === true,
+                  onPageChange: setPage,
+                }}
+                perspective={{ tableId: extensionPoints.hosts.putawayTasksTable.tableId }}
+                emptyState={
+                  <EmptyState
+                    title={t('wms.backend.putaway.empty.title', 'No putaway tasks')}
+                    description={t(
+                      'wms.backend.putaway.empty.description',
+                      'Tasks appear after ASN lines are received with QC pass.',
+                    )}
+                  />
+                }
+              />
+            </div>
           </section>
         ) : null}
       </PageBody>
@@ -652,16 +707,16 @@ export default function WmsPutawayQueuePage() {
           onConflict={(taskId, status, body) => {
             applyLockTokenFromConflict(taskId, status, body)
           }}
-          onSuccess={() => void tasksQuery.refetch()}
+          onSuccess={() => void refreshTasks()}
         />
       ) : null}
-      {access.canAdjust ? (
+      {access.canManagePutaway || access.canAdjust ? (
         <CompletePutawayTaskDialog
           open={completeOpen}
           onOpenChange={setCompleteOpen}
           access={access}
           task={activeTask}
-          onSuccess={() => void tasksQuery.refetch()}
+          onSuccess={() => void refreshTasks()}
         />
       ) : null}
       {access.canMove ? (

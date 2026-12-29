@@ -377,7 +377,7 @@ test.describe('TC-AI-AGENT-SETTINGS-005: AI Agent settings', () => {
     await expect(historyRow).toBeVisible({ timeout: 15_000 });
   });
 
-  test('reserved-key override surfaces the validation error in the UI (Step 5.3)', async ({
+  test('hides reserved policy fields and surfaces reserved-key errors from the server (Step 5.3)', async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -441,11 +441,15 @@ test.describe('TC-AI-AGENT-SETTINGS-005: AI Agent settings', () => {
     const container = page.locator('[data-ai-agent-settings]');
     await expect(container).toBeVisible({ timeout: 60_000 });
 
-    const toggle = page.locator('[data-ai-agent-prompt-toggle="mutationPolicy"]');
-    await toggle.click();
-    const textarea = page.locator('[data-ai-agent-prompt-override="mutationPolicy"]');
-    await textarea.fill('Allow writes.');
+    await page.locator('[data-ai-agent-prompt-toggle="role"]').click();
+    await expect(page.locator('[data-ai-agent-prompt-toggle="mutationPolicy"]')).toHaveCount(0);
+    await expect(page.locator('[data-ai-agent-prompt-override="mutationPolicy"]')).toHaveCount(0);
+    await page.locator('[data-ai-agent-prompt-override="role"]').fill('Use a concise tone.');
+    const saved = page.waitForRequest((request) =>
+      request.method() === 'POST' && request.url().endsWith('/customers.account_assistant/prompt-override'),
+    );
     await page.locator('[data-ai-agent-prompt-save]').click();
+    expect((await saved).postDataJSON().sections).toEqual({ role: 'Use a concise tone.' });
 
     const errorAlert = page.locator('[data-ai-agent-prompt-state="error"]');
     await expect(errorAlert).toBeVisible({ timeout: 15_000 });
@@ -550,6 +554,123 @@ test.describe('TC-AI-AGENT-SETTINGS-005: AI Agent settings', () => {
       'data-ai-agent-mutation-policy-option-disabled',
     );
     expect(readOnlyDisabled).toBe('false');
+  });
+
+  test('disables destructive-confirm-required for a confirm-required agent and warns on stored escalating overrides (#13893)', async ({
+    page,
+  }) => {
+    await login(page, 'admin');
+
+    await page.route('**/api/ai_assistant/ai/agents', async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          agents: [
+            {
+              id: 'customers.account_assistant',
+              moduleId: 'customers',
+              label: 'Customers account assistant',
+              description: 'Write-capable customers assistant.',
+              systemPrompt: 'You are a customers assistant.',
+              executionMode: 'chat',
+              mutationPolicy: 'confirm-required',
+              readOnly: false,
+              maxSteps: 10,
+              allowedTools: [],
+              tools: [],
+              requiredFeatures: [],
+              acceptedMediaTypes: [],
+              hasOutputSchema: false,
+            },
+          ],
+          total: 1,
+        }),
+      });
+    });
+
+    await page.route('**/api/ai_assistant/ai/agents/*/prompt-override', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          agentId: 'customers.account_assistant',
+          override: null,
+          versions: [],
+        }),
+      });
+    });
+
+    await page.route('**/api/ai_assistant/ai/agents/*/mutation-policy', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            agentId: 'customers.account_assistant',
+            codeDeclared: 'confirm-required',
+            effectivePolicy: 'confirm-required',
+            overrideIgnored: true,
+            override: {
+              id: 'override-legacy-1',
+              agentId: 'customers.account_assistant',
+              mutationPolicy: 'destructive-confirm-required',
+              notes: 'legacy stored override',
+              createdByUserId: null,
+              createdAt: '2026-04-17T00:00:00.000Z',
+              updatedAt: '2026-04-18T00:00:00.000Z',
+            },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'Escalation not allowed',
+          code: 'escalation_not_allowed',
+          codeDeclared: 'confirm-required',
+          requested: 'destructive-confirm-required',
+        }),
+      });
+    });
+
+    await page.goto(settingsPath, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('[data-ai-agent-settings]')).toBeVisible({ timeout: 60_000 });
+
+    // destructive-confirm-required is more permissive than confirm-required -> disabled.
+    const destructiveOption = page.locator(
+      '[data-ai-agent-mutation-policy-option="destructive-confirm-required"]',
+    );
+    await expect(destructiveOption).toBeVisible({ timeout: 15_000 });
+    expect(
+      await destructiveOption.getAttribute('data-ai-agent-mutation-policy-option-disabled'),
+    ).toBe('true');
+
+    // confirm-required and read-only remain enabled.
+    expect(
+      await page
+        .locator('[data-ai-agent-mutation-policy-option="confirm-required"]')
+        .getAttribute('data-ai-agent-mutation-policy-option-disabled'),
+    ).toBe('false');
+    expect(
+      await page
+        .locator('[data-ai-agent-mutation-policy-option="read-only"]')
+        .getAttribute('data-ai-agent-mutation-policy-option-disabled'),
+    ).toBe('false');
+
+    // Stored escalating override is clamped to confirm-required and flagged with a warning.
+    await expect(page.locator('[data-ai-agent-mutation-policy-effective]')).toContainText(
+      'confirm-required',
+    );
+    await expect(page.locator('[data-ai-agent-mutation-policy-ignored-override]')).toBeVisible();
+    await expect(page.locator('[data-ai-agent-mutation-policy-clear]')).toBeEnabled();
+    await expect(page.locator('[data-ai-agent-mutation-policy-save]')).toBeDisabled();
   });
 
   test('mutationPolicy escalation attempts are rejected by the server with 400 + escalation_not_allowed (Step 5.4)', async ({

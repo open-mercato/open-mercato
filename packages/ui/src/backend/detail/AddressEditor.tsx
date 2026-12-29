@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { Plus, Settings } from 'lucide-react'
@@ -85,6 +86,7 @@ type AddressEditorProps<C = unknown> = {
   t: Translator
   labelPrefix?: string
   disabled?: boolean
+  readOnly?: boolean
   errors?: Partial<Record<AddressEditorField, string>>
   hidePrimaryToggle?: boolean
   showFormatHint?: boolean
@@ -94,6 +96,7 @@ type AddressEditorProps<C = unknown> = {
   showPhoneField?: boolean
   addressTypesAdapter?: AddressTypesAdapter<C>
   addressTypesContext?: C
+  children?: React.ReactNode
 }
 
 export function AddressEditor<C = unknown>({
@@ -102,7 +105,8 @@ export function AddressEditor<C = unknown>({
   format,
   t,
   labelPrefix = 'customers.people.detail.addresses',
-  disabled = false,
+  disabled: disabledProp = false,
+  readOnly: readOnlyProp = false,
   errors = {},
   hidePrimaryToggle = false,
   showFormatHint = true,
@@ -111,7 +115,10 @@ export function AddressEditor<C = unknown>({
   showPhoneField = false,
   addressTypesAdapter,
   addressTypesContext,
+  children,
 }: AddressEditorProps<C>) {
+  const effectiveReadOnly = useEffectiveDetailReadOnly(readOnlyProp)
+  const disabled = disabledProp || effectiveReadOnly
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const label = React.useCallback(
@@ -197,11 +204,12 @@ export function AddressEditor<C = unknown>({
 
   const update = React.useCallback(
     (key: keyof AddressEditorDraft, nextValue: string | boolean) => {
+      if (disabled) return
       const next = { ...currentRef.current, [key]: nextValue }
       currentRef.current = next
       onChange(next)
     },
-    [onChange],
+    [disabled, onChange],
   )
 
   const filteredCountryOptions = React.useMemo(() => {
@@ -223,13 +231,23 @@ export function AddressEditor<C = unknown>({
     return query.length ? `${pathname}?${query}` : pathname
   }, [pathname, searchParams])
   const manageAddressTypesHref = React.useMemo(
-    () => buildHrefWithReturnTo(addressTypesAdapter?.manageHref ?? '/backend/config/dictionaries', returnTo),
+    () => {
+      const rawHref = addressTypesAdapter?.manageHref?.trim()
+      return rawHref ? buildHrefWithReturnTo(rawHref, returnTo) : null
+    },
     [addressTypesAdapter?.manageHref, returnTo],
   )
+
+  React.useEffect(() => {
+    if (!disabled) return
+    setTypeDialogOpen(false)
+    setCountryDialogOpen(false)
+  }, [disabled])
 
   const handleTypeSubmit = React.useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {
       event.preventDefault()
+      if (disabled) return
       const trimmed = typeValue.trim()
       if (!trimmed.length) {
         setTypeFormError(label('types.emptyError', 'Please provide a value'))
@@ -248,13 +266,13 @@ export function AddressEditor<C = unknown>({
       setTypeDialogOpen(false)
       setTypeValue('')
     },
-    [addressTypesAdapter, addressTypesContext, label, typeValue],
+    [addressTypesAdapter, addressTypesContext, disabled, label, typeValue],
   )
 
   const inputClass = (field: AddressEditorField) =>
     [
       'w-full rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-      errors[field] ? 'border-red-500 aria-invalid:ring-destructive' : 'border-input bg-background',
+      errors[field] ? 'border-destructive aria-invalid:ring-destructive' : 'border-input bg-background',
     ].join(' ')
 
   return (
@@ -276,6 +294,7 @@ export function AddressEditor<C = unknown>({
           >
             <SelectTrigger
               className={cn('min-w-0 flex-1', errors.purpose && 'border-status-error-border')}
+              aria-label={label('fields.type', 'Address type')}
               aria-invalid={errors.purpose ? 'true' : undefined}
             >
               <SelectValue
@@ -294,10 +313,18 @@ export function AddressEditor<C = unknown>({
               ))}
             </SelectContent>
           </Select>
-          {addressTypesAdapter?.create ? (
-            <Dialog open={typeDialogOpen} onOpenChange={setTypeDialogOpen}>
+          {addressTypesAdapter?.create && !effectiveReadOnly ? (
+            <Dialog open={typeDialogOpen} onOpenChange={(next) => { if (!disabled) setTypeDialogOpen(next) }}>
               <DialogTrigger asChild>
-                <Button type="button" variant="outline" size="icon" className="shrink-0" disabled={disabled}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="shrink-0"
+                  disabled={disabled}
+                  title={label('types.add', 'Add address type')}
+                  aria-label={label('types.add', 'Add address type')}
+                >
                   <Plus className="h-4 w-4" />
                 </Button>
               </DialogTrigger>
@@ -333,22 +360,37 @@ export function AddressEditor<C = unknown>({
               </DialogContent>
             </Dialog>
           ) : null}
-          <Button
-            asChild
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="shrink-0"
-            disabled={disabled}
-            title={label('types.manage', 'Manage address types')}
-          >
-            <Link
-              href={manageAddressTypesHref}
-              aria-label={label('types.manage', 'Manage address types')}
-            >
-              <Settings className="h-4 w-4" />
-            </Link>
-          </Button>
+          {manageAddressTypesHref && !effectiveReadOnly ? (
+            disabled ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="shrink-0"
+                disabled
+                title={label('types.manage', 'Manage address types')}
+                aria-label={label('types.manage', 'Manage address types')}
+              >
+                <Settings className="h-4 w-4" />
+              </Button>
+            ) : (
+              <Button
+                asChild
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="shrink-0"
+                title={label('types.manage', 'Manage address types')}
+              >
+                <Link
+                  href={manageAddressTypesHref}
+                  aria-label={label('types.manage', 'Manage address types')}
+                >
+                  <Settings className="h-4 w-4" />
+                </Link>
+              </Button>
+            )
+          ) : null}
         </div>
       </div>
       {errors.purpose ? <p className="text-xs text-destructive">{errors.purpose}</p> : null}
@@ -457,9 +499,9 @@ export function AddressEditor<C = unknown>({
           disabled={disabled}
           aria-invalid={errors.postalCode ? 'true' : undefined}
         />
-        <Dialog open={countryDialogOpen} onOpenChange={setCountryDialogOpen}>
+        <Dialog open={countryDialogOpen} onOpenChange={(next) => { if (!disabled) setCountryDialogOpen(next) }}>
           <DialogTrigger asChild>
-            <Button type="button" variant="ghost" className={cn(inputClass('country'), 'cursor-pointer')} disabled={disabled}>
+            <Button type="button" variant="ghost" className={cn(inputClass('country'), disabled ? 'cursor-not-allowed' : 'cursor-pointer')} disabled={disabled}>
               {selectedCountry?.label ?? label('fields.country', 'Country')}
             </Button>
           </DialogTrigger>
@@ -473,16 +515,20 @@ export function AddressEditor<C = unknown>({
                 placeholder={label('country.search', 'Search countries')}
                 value={countryQuery}
                 onChange={(evt) => setCountryQuery(evt.target.value)}
+                disabled={disabled}
               />
               <div className="max-h-64 overflow-auto rounded-md border border-border/70">
                 <ul className="divide-y divide-border/50">
                   {filteredCountryOptions.map((option) => (
                     <li key={option.code}>
                       <Button
+                        type="button"
                         variant="ghost"
                         size="sm"
                         className="w-full justify-between font-normal rounded-none"
+                        disabled={disabled}
                         onClick={() => {
+                          if (disabled) return
                           update('country', option.code)
                           setCountryDialogOpen(false)
                         }}
@@ -579,6 +625,7 @@ export function AddressEditor<C = unknown>({
           {label('fields.primary', 'Primary address')}
         </label>
       ) : null}
+      {children}
     </div>
   )
 }

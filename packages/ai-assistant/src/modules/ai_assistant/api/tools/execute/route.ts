@@ -1,8 +1,9 @@
+import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
+import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { executeTool } from '../../../lib/tool-executor'
 import { loadAllModuleTools } from '../../../lib/tool-loader'
@@ -15,7 +16,11 @@ import {
   resolveCorrelationId,
   type McpAuditOutcome,
 } from '../../../lib/mcp-audit'
-import { resolveMcpExposureConfig, type McpMutationMode } from '../../../lib/mcp-exposure'
+import {
+  resolveClampedDeploymentMutationMode,
+  resolveMcpExposureConfig,
+  type McpMutationMode,
+} from '../../../lib/mcp-exposure'
 import {
   resolveAgentToolAuditIds,
   resolveAgentToolPendingActionIds,
@@ -54,13 +59,24 @@ export const openApi: OpenApiRouteDoc = {
   },
 }
 
-let cachedMutationMode: { raw: string | undefined; mode: McpMutationMode } | null = null
+let cachedMutationMode: {
+  rawMode: string | undefined
+  rawMaxMode: string | undefined
+  mode: McpMutationMode
+} | null = null
 
 function resolveToolsApiMutationMode(): McpMutationMode {
-  const raw = process.env.OM_MCP_MUTATION_MODE
-  if (cachedMutationMode && cachedMutationMode.raw === raw) return cachedMutationMode.mode
-  const mode = resolveMcpExposureConfig(process.env, {}).mutationMode
-  cachedMutationMode = { raw, mode }
+  const rawMode = process.env.OM_MCP_MUTATION_MODE
+  const rawMaxMode = process.env.OM_MCP_MAX_MUTATION_MODE
+  if (
+    cachedMutationMode &&
+    cachedMutationMode.rawMode === rawMode &&
+    cachedMutationMode.rawMaxMode === rawMaxMode
+  ) {
+    return cachedMutationMode.mode
+  }
+  const mode = resolveClampedDeploymentMutationMode(resolveMcpExposureConfig(process.env, {})).mode
+  cachedMutationMode = { rawMode, rawMaxMode, mode }
   return mode
 }
 
@@ -69,7 +85,7 @@ export const metadata = {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
 
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -79,7 +95,7 @@ export async function POST(req: NextRequest) {
   const startedAt = Date.now()
   let auditedToolName: string | null = null
   let auditedArgs: unknown = {}
-  let auditContainer: Awaited<ReturnType<typeof createRequestContainer>> | null = null
+  let auditContainer: Awaited<ReturnType<typeof getAiRequestContainer>> | null = null
   let auditRecorded = false
 
   const audit = (
@@ -113,17 +129,19 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = await req.json()
-    const { toolName, args = {} } = body
-
-    if (!toolName || typeof toolName !== 'string') {
-      return NextResponse.json({ error: 'toolName is required' }, { status: 400 })
+    const parsed = z.object({
+      toolName: z.string().trim().min(1).max(256),
+      args: z.record(z.string(), z.unknown()).default({}),
+    }).safeParse(await req.json().catch(() => null))
+    if (!parsed.success) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('ai_assistant.errors.invalidToolRequest') }, { status: 400 })
     }
-
+    const { toolName, args } = parsed.data
     auditedToolName = toolName
     auditedArgs = args
 
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     auditContainer = container
     const rbacService = container.resolve<RbacService>('rbacService')
 
@@ -155,6 +173,7 @@ export async function POST(req: NextRequest) {
       userFeatures: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
       ...(await resolveToolPrincipalIds(container, auth)),
+      abortSignal: req.signal,
     }
 
     // Execute the tool
@@ -214,6 +233,7 @@ export async function POST(req: NextRequest) {
       result: agentPayload ?? result.result,
     })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.tools_execute_post_failed')
     logger.error('AI Tools — Error executing tool', { err: error, correlationId })
     await audit('error', 'EXCEPTION')
     return NextResponse.json(

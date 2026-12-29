@@ -18,13 +18,27 @@ const forbiddenStarterStatusColor =
   /\b(?:(?:hover:|dark:hover:)?(?:bg|border|text)|(?:dark:)?marker:text|dark:(?:bg|border|text))-(?:amber|blue|emerald|slate)-\d+(?:\/\d+)?/g
 
 describe('starter chrome design-system coverage', () => {
-  it.each(componentPairs)('%s StartPageContent and GlobalNoticeBars use semantic status tokens', (_label, componentsDir) => {
-    for (const fileName of ['StartPageContent.tsx', 'GlobalNoticeBars.tsx']) {
+  it.each(componentPairs)('%s StartPageContent, GlobalNoticeBars and EnterpriseGdprNotice use semantic status tokens', (_label, componentsDir) => {
+    for (const fileName of ['StartPageContent.tsx', 'GlobalNoticeBars.tsx', 'EnterpriseGdprNotice.tsx']) {
       const filePath = path.join(componentsDir, fileName)
       const source = fs.readFileSync(filePath, 'utf8')
 
       expect(source.match(forbiddenStarterStatusColor) ?? []).toEqual([])
     }
+  })
+
+  it.each(componentPairs)('%s EnterpriseGdprNotice uses button primitives instead of raw buttons', (_label, componentsDir) => {
+    const source = fs.readFileSync(path.join(componentsDir, 'EnterpriseGdprNotice.tsx'), 'utf8')
+
+    expect(source).not.toMatch(/<button\b/)
+  })
+
+  it('keeps the app and template EnterpriseGdprNotice byte-identical', () => {
+    const [[, appDir], [, templateDir]] = componentPairs
+
+    expect(fs.readFileSync(path.join(templateDir, 'EnterpriseGdprNotice.tsx'), 'utf8')).toBe(
+      fs.readFileSync(path.join(appDir, 'EnterpriseGdprNotice.tsx'), 'utf8'),
+    )
   })
 
   it.each(componentPairs)('%s OrganizationSwitcher uses button primitives instead of raw buttons', (_label, componentsDir) => {

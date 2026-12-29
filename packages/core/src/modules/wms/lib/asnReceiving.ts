@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { decimalToNumber, subtractDecimals } from '@open-mercato/shared/lib/decimal'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AsnStatus, ReceivingLineQcStatus } from '../data/entities'
 
@@ -138,13 +139,42 @@ export function resolveAsnReceiveAttempt(input: {
     throw new CrudHttpError(422, { error: 'target_received_qty_required' })
   }
   const targetReceivedQty = Number(input.targetReceivedQty)
-  const applyQty = Math.max(0, targetReceivedQty - input.priorReceivedQty)
+  const applyQty = Math.max(0, decimalToNumber(subtractDecimals(targetReceivedQty, input.priorReceivedQty)))
   // Always include absolute target so same idempotencyKey + higher target cannot
   // reuse the first movement referenceId / putaway_key while applyQty > 0.
   const attemptKey = idempotencyKey
     ? ['wms:asn-receive-idemp', input.lineId, idempotencyKey, String(targetReceivedQty)].join(':')
     : ['wms:asn-receive-target', input.lineId, String(targetReceivedQty)].join(':')
   return { attemptKey, targetReceivedQty, applyQty }
+}
+
+const MAX_APPLIED_RECEIVE_ATTEMPT_KEYS = 32
+
+export function readAppliedReceiveAttemptKeys(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+}
+
+/** True when this client attempt id already committed a receipt on the line. */
+export function hasAppliedReceiveAttempt(
+  keys: unknown,
+  idempotencyKey: string | null | undefined,
+): boolean {
+  const key = idempotencyKey?.trim()
+  if (!key) return false
+  return readAppliedReceiveAttemptKeys(keys).includes(key)
+}
+
+/** Append a committed attempt id. The same id stays a replay even if a later request raises the target. */
+export function rememberAppliedReceiveAttempt(
+  keys: unknown,
+  idempotencyKey: string | null | undefined,
+): string[] | null {
+  const key = idempotencyKey?.trim()
+  if (!key) return null
+  const next = readAppliedReceiveAttemptKeys(keys).filter((item) => item !== key)
+  next.push(key)
+  return next.slice(-MAX_APPLIED_RECEIVE_ATTEMPT_KEYS)
 }
 
 /** Deterministic movement referenceId so client retries reuse inventory idempotency. */

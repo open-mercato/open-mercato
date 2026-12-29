@@ -95,3 +95,9 @@ Use this mode for destructive resets in development. **Never run it against prod
 - **Missing `DATABASE_URL`** — the command aborts before performing database work. Export the variable or place it in `.env`.
 - **Dependency install fails** — run `yarn install` manually to inspect the error, then re-run `yarn initialize`.
 - **Migrations fail** — confirm the database credentials and ensure the target user can create tables. The CLI stops on the first failure so you can address the issue before re-running.
+
+## Reinstall confirmation and compatibility
+
+Reinstall previews the redacted PostgreSQL target, schema and table count. In a terminal, enter the exact database name or pass `--yes`. With no terminal, existing invocations without `--yes` continue with a deprecation warning throughout 0.12.x. This legacy implicit approval can still erase the displayed target. Add `--yes` only after verifying the intended database in automation; implicit approval may be removed no earlier than 0.13.0 after the minor bridge release.
+
+Use `mercato init --reinstall --yes` directly, `yarn reinstall -- --yes` in the monorepo, or `yarn reinstall --yes` / `yarn setup --reinstall --yes` in a standalone app. Redis cleanup uses the selected logical database, or the configured per-app prefix within it.

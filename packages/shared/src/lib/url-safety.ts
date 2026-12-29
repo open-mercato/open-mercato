@@ -100,10 +100,16 @@ export function assertStaticallySafeOutboundUrl(
   }
 }
 
+export const DEFAULT_OUTBOUND_DNS_TIMEOUT_MS = 10_000
+
 export type AssertSafeOutboundUrlOptions = AssertStaticUrlOptions & {
   lookupHost?: HostLookup
   /** Resolve and return DNS answers even when private addresses are explicitly allowed. */
   pinAllowedPrivate?: boolean
+  /** Optional abort signal propagated into DNS resolution so hung resolvers respect caller deadlines. */
+  signal?: AbortSignal
+  /** Optional DNS lookup timeout in ms (defaults to 10_000ms; pass 0 or Infinity to disable). */
+  dnsTimeoutMs?: number
 }
 
 export async function assertSafeOutboundUrl(
@@ -166,8 +172,14 @@ export async function resolveSafeOutboundUrl(
 
   let addresses: ReadonlyArray<ResolvedHostAddress>
   try {
-    addresses = await resolver(hostname)
+    addresses = await resolveHostWithAbortAndTimeout(hostname, resolver, {
+      signal: options.signal,
+      timeoutMs: options.dnsTimeoutMs === undefined ? DEFAULT_OUTBOUND_DNS_TIMEOUT_MS : options.dnsTimeoutMs,
+    })
   } catch (error) {
+    if (isAbortError(error)) {
+      throw error
+    }
     throw factory(
       'dns_resolution_failed',
       `${subject} host "${hostname}" could not be resolved: ${
@@ -212,8 +224,8 @@ export type PinnedFetch = (
 ) => Promise<Response>
 
 /**
- * Validates an outbound URL and performs `fetch()` with the connection pinned to a
- * pre-validated IP address, so DNS cannot be re-resolved between validation and connect
+ * Validates an outbound URL and performs `fetch()` with the connection pinned to the
+ * pre-validated IP addresses, so DNS cannot be re-resolved between validation and connect
  * (DNS rebinding). Always defaults to `redirect: 'manual'` — callers MUST decide what to
  * do with 3xx responses (re-validate the redirect target before following).
  *
@@ -225,7 +237,11 @@ export async function safeOutboundFetch(
   init: RequestInit = {},
   options: SafeOutboundFetchOptions = {},
 ): Promise<Response> {
-  const { url, hostname, addresses } = await resolveSafeOutboundUrl(rawUrl, options)
+  const effectiveSignal = options.signal ?? init.signal ?? undefined
+  const { url, hostname, addresses } = await resolveSafeOutboundUrl(rawUrl, {
+    ...options,
+    signal: effectiveSignal,
+  })
   void url
 
   const mergedInit: RequestInit = {
@@ -242,9 +258,13 @@ export async function safeOutboundFetch(
     return globalThis.fetch(rawUrl, mergedInit)
   }
 
+  const pinnedLookup = createPinnedLookup(hostname, addresses[0], addresses.slice(1))
   const dispatcher: Dispatcher = new Agent({
+    autoSelectFamily: true,
     connect: {
-      lookup: createPinnedDnsLookup(hostname, addresses[0]),
+      lookup: (host, opts, callback) => {
+        process.nextTick(pinnedLookup, host, opts, callback)
+      },
     },
   })
 
@@ -268,13 +288,19 @@ export type PinnedDnsLookup = (
 
 /**
  * Builds a `dns.lookup`-shaped callback that always returns the supplied pre-validated
- * address for the expected hostname, and refuses to resolve any other hostname. Used as
- * `Agent.connect.lookup` to bind an outbound TCP connect to an IP that has already been
- * validated, so attacker-controlled DNS cannot rebind between validation and connect.
+ * address for the expected hostname, and refuses to resolve any other hostname.
  */
 export function createPinnedDnsLookup(
   expectedHostname: string,
   pinned: ResolvedHostAddress,
+): PinnedDnsLookup {
+  return createPinnedLookup(expectedHostname, pinned, [])
+}
+
+function createPinnedLookup(
+  expectedHostname: string,
+  firstAddress: ResolvedHostAddress,
+  otherAddresses: ReadonlyArray<ResolvedHostAddress>,
 ): PinnedDnsLookup {
   return (host, opts, cb) => {
     if (host !== expectedHostname) {
@@ -286,9 +312,90 @@ export function createPinnedDnsLookup(
       return
     }
     if (opts.all) {
-      cb(null, [pinned])
+      cb(null, [firstAddress, ...otherAddresses])
       return
     }
-    cb(null, pinned.address, pinned.family)
+    cb(null, firstAddress.address, firstAddress.family)
+  }
+}
+
+function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error && reason.name === 'AbortError') {
+    return reason
+  }
+  const message = typeof reason === 'string' && reason.trim().length > 0
+    ? reason
+    : reason instanceof Error && reason.message
+      ? reason.message
+      : 'The operation was aborted'
+  const error = new Error(message)
+  error.name = 'AbortError'
+  return error
+}
+
+function isAbortError(error: unknown): boolean {
+  return Boolean(
+    error
+    && typeof error === 'object'
+    && 'name' in error
+    && (error as { name?: unknown }).name === 'AbortError',
+  )
+}
+
+async function resolveHostWithAbortAndTimeout(
+  hostname: string,
+  resolver: HostLookup,
+  options: { signal?: AbortSignal; timeoutMs: number },
+): Promise<ReadonlyArray<ResolvedHostAddress>> {
+  const { signal, timeoutMs } = options
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason)
+  }
+
+  const hasTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0
+  if (!signal && !hasTimeout) {
+    return resolver(hostname)
+  }
+
+  const lookupPromise = Promise.resolve().then(() => resolver(hostname))
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
+
+  try {
+    return await new Promise<ReadonlyArray<ResolvedHostAddress>>((resolve, reject) => {
+      let settled = false
+      const settleResolve = (value: ReadonlyArray<ResolvedHostAddress>) => {
+        if (settled) return
+        settled = true
+        resolve(value)
+      }
+      const settleReject = (error: unknown) => {
+        if (settled) return
+        settled = true
+        reject(error)
+      }
+
+      // Observe late lookup failures even if cancellation or the timer settles this request first.
+      lookupPromise.then(settleResolve, settleReject)
+
+      if (signal) {
+        onAbort = () => settleReject(createAbortError(signal.reason))
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+
+      if (hasTimeout) {
+        timer = setTimeout(() => {
+          settleReject(new Error(`DNS lookup timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+      }
+    })
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
   }
 }

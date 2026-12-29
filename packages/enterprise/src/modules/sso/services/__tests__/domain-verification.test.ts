@@ -49,7 +49,7 @@ function createFakeEm(configs: SsoConfig[], proofs: SsoDomainProof[] = []) {
     flush: jest.fn(async () => {
       for (const row of rows(SsoDomainProof)) row.updatedAt = new Date()
     }),
-    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    execute: jest.fn(async () => []),
     transactional: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
       transactionDepth += 1
       try {
@@ -91,10 +91,13 @@ function buildService(em: ReturnType<typeof createFakeEm>, resolver?: DnsTxtReso
   const provider = { validateConfig: jest.fn().mockResolvedValue({ ok: true }) }
   return new SsoConfigService(
     em as unknown as EntityManager,
-    {} as never,
     { resolve: () => provider } as never,
     {
       assertConfiguration: jest.fn(async (txEm: { isInTransaction: () => boolean }) => {
+        if (!txEm.isInTransaction()) throw Object.assign(new Error('[internal] authorization requires a transaction'), { status: 403 })
+        return 'tenant-1'
+      }),
+      assertFeature: jest.fn(async (txEm: { isInTransaction: () => boolean }) => {
         if (!txEm.isInTransaction()) throw Object.assign(new Error('[internal] authorization requires a transaction'), { status: 403 })
         return 'tenant-1'
       }),

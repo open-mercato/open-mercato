@@ -89,6 +89,10 @@ for (const relPath of COMPOSE_FILES) {
     assert.match(sidecar, /DOCUMENTS_COLLAB_REDIS_URL:/)
     assert.match(sidecar, /DOCUMENTS_COLLAB_REDIS_PREFIX:/)
     assert.match(sidecar, /DOCUMENTS_COLLAB_APP_ROOT:/)
+    assert.match(sidecar, /healthz.*statusCode===200\?0:1/)
+    assert.ok(content.includes('DOCUMENTS_COLLAB_URL: ${DOCUMENTS_COLLAB_URL:-}'))
+    assert.ok(content.includes('DOCUMENTS_COLLAB_MODE: ${DOCUMENTS_COLLAB_MODE:-}'))
+    assert.ok(content.includes('DOCUMENTS_COLLAB_DEV_AUTO: "false"'))
   })
 
   test(`${relPath} mirrors app encryption and Redis env into the sidecar`, () => {

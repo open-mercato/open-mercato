@@ -26,6 +26,8 @@ const dict = {
   'ai_assistant.chat.mutation_cards.result.failureBody': 'The mutation could not be applied.',
   'ai_assistant.chat.mutation_cards.result.cancelledTitle': 'Proposal cancelled',
   'ai_assistant.chat.mutation_cards.result.cancelledBody': 'You cancelled this proposed change. No changes were made.',
+  'ai_assistant.chat.mutation_cards.confirmation.invalidStatusTitle': 'Action already resolved',
+  'ai_assistant.chat.mutation_cards.confirmation.invalidStatusBody': 'This action has already been confirmed, cancelled, or executed.',
 }
 
 function baseAction(
@@ -228,6 +230,32 @@ describe('MutationResultCard', () => {
     expect(
       screen.queryByText('You cancelled this proposed change. No changes were made.'),
     ).toBeNull()
+    expect(document.querySelector('[data-ai-mutation-result-fix]')).toBeNull()
+  })
+
+  it('renders a warning already-resolved card with the returned message when confirm lost a claim race to expiry', () => {
+    installPollingMock(
+      baseAction({
+        status: 'expired',
+        executionResult: {
+          error: {
+            code: 'invalid_status',
+            message: 'Ta akcja została już potwierdzona, anulowana lub wykonana.',
+          },
+        },
+      }),
+    )
+    renderWithProviders(
+      <MutationResultCard componentId="mutation-result-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+    expect(document.querySelector('[data-ai-mutation-result="already-resolved"]')).not.toBeNull()
+    expect(document.querySelector('[data-ai-mutation-result="failure"]')).toBeNull()
+    expect(screen.getByText('Action already resolved')).toBeInTheDocument()
+    expect(
+      screen.getByText('Ta akcja została już potwierdzona, anulowana lub wykonana.'),
+    ).toBeInTheDocument()
+    expect(document.querySelector('[data-ai-mutation-result-code]')).toBeNull()
     expect(document.querySelector('[data-ai-mutation-result-fix]')).toBeNull()
   })
 })

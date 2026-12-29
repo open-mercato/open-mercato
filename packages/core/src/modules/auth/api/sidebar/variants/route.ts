@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -119,7 +120,6 @@ export async function POST(req: Request) {
       variant: serializeVariant(variant),
     })
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
     // MikroORM throws UniqueConstraintViolationException for unique conflicts.
     // The constraint name embeds the columns: (user_id, tenant_id, locale, name).
     if (err instanceof Error && err.constructor?.name === 'UniqueConstraintViolationException') {
@@ -129,7 +129,11 @@ export async function POST(req: Request) {
       )
     }
     logger.error('Sidebar variants update failed', { err })
-    return NextResponse.json({ error: message }, { status: 500 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'auth',
+      code: 'auth.sidebar_variant_save_failed',
+    })
   }
 }
 

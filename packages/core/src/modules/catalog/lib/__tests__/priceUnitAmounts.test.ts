@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { asFunction, asValue, createContainer } from 'awilix'
 import { DefaultTaxCalculationService } from '@open-mercato/core/modules/sales/services/taxCalculationService'
 import { calculatePriceUnitAmounts, calculateUnitAmountsLocally } from '../priceUnitAmounts'
 
@@ -13,11 +14,7 @@ const scope = {
   tenantId: '22222222-2222-4222-8222-222222222222',
 }
 
-const containerWithoutSales = {
-  resolve: <R,>(name: string): R => {
-    throw new Error(`[internal] Could not resolve '${name}'`)
-  },
-}
+const containerWithoutSales = createContainer()
 
 describe('calculateUnitAmountsLocally', () => {
   const salesService = new DefaultTaxCalculationService({} as EntityManager, null)
@@ -47,15 +44,21 @@ describe('calculatePriceUnitAmounts', () => {
   it('delegates to the sales tax calculation service when it is registered', async () => {
     const result = { netAmount: 1, grossAmount: 2, taxAmount: 1, taxRate: 100 }
     const calculateUnitAmounts = jest.fn().mockResolvedValue(result)
-    const container = {
-      resolve: <R,>(name: string): R => {
-        if (name !== 'taxCalculationService') throw new Error(`[internal] unexpected ${name}`)
-        return { calculateUnitAmounts } as R
-      },
-    }
+    const container = createContainer().register('taxCalculationService', asValue({ calculateUnitAmounts }))
     const input = { amount: 1, mode: 'net' as const, taxRateId: '55555555-5555-4555-8555-555555555555', ...scope }
     await expect(calculatePriceUnitAmounts(container, input)).resolves.toBe(result)
     expect(calculateUnitAmounts).toHaveBeenCalledWith(input)
+  })
+
+  it('propagates a registered tax service factory failure instead of calculating locally', async () => {
+    const failure = new Error('[internal] tax provider initialization failed')
+    const container = createContainer().register('taxCalculationService', asFunction(() => {
+      throw failure
+    }))
+
+    await expect(
+      calculatePriceUnitAmounts(container, { amount: 100, mode: 'net', taxRate: 23, ...scope }),
+    ).rejects.toBe(failure)
   })
 
   it('calculates locally when the sales module is disabled', async () => {

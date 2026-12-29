@@ -4,17 +4,23 @@ import * as React from 'react'
 import Link from 'next/link'
 import { Save, Trash2, Users, Workflow } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
+import { Badge } from '@open-mercato/ui/primitives/badge'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 import { ObjectHistoryButton } from './ObjectHistoryButton'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { formatFallbackLabel } from './utils'
+import type { DealStatusVocabulary } from '../../lib/dealStatus'
 import { isTerminalPipelineOutcomeLabel } from './pipelineStageUtils'
+import { formatCalendarDay } from '../../lib/displayDate'
 import { StageSelectMenu, type StageSelectOption } from './StageSelectMenu'
 import { CreatedByFact } from './CreatedByFact'
+import { LastContactedFact } from './LastContactedFact'
+import { dealValueSource, type DealLineParent } from '../dealLines/dealLineRows'
 
 type DealAssociation = {
   id: string
@@ -24,6 +30,7 @@ type DealAssociation = {
 }
 
 type DealDetailHeaderProps = {
+  vocabulary?: DealStatusVocabulary
   deal: {
     id: string
     title: string
@@ -31,13 +38,19 @@ type DealDetailHeaderProps = {
     pipelineStage: string | null
     valueAmount: string | null
     valueCurrency: string | null
+    valueMode?: DealLineParent['valueMode']
+    calculatedValue?: DealLineParent['calculatedValue']
     expectedCloseAt: string | null
+    lastContactedAt?: string | null
     createdAt: string
     closureOutcome: 'won' | 'lost' | null
     organizationId: string | null
   }
   owner?: { id: string; name: string; email: string } | null
   createdByUserId?: string | null
+  createdByName?: string | null
+  lastContactedUnavailable?: boolean
+  onRetry?: () => void
   people: DealAssociation[]
   companies: DealAssociation[]
   pipelineName?: string | null
@@ -58,6 +71,9 @@ type DealDetailHeaderProps = {
   /** @deprecated See `stageOptions`. */
   isStageSaving?: boolean
   canManage?: boolean
+  canSendMessage?: boolean
+  canViewHistory?: boolean
+  canViewCompanies?: boolean
   onSave: () => void
   onDelete: () => Promise<void> | void
   isDirty: boolean
@@ -77,11 +93,9 @@ function formatCurrency(amount: string | null, currency: string | null): string 
   }
 }
 
-function formatDate(value: string | null): string | null {
+function formatDate(value: string | null, locale: string): string | null {
   if (!value) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+  return formatDisplayDate(value, locale)
 }
 
 type HeaderChipVariant = 'info' | 'warning' | 'success' | 'error' | 'neutral'
@@ -124,9 +138,13 @@ function HeaderChip({
 }
 
 export function DealDetailHeader({
+  vocabulary,
   deal,
   owner,
   createdByUserId,
+  createdByName,
+  lastContactedUnavailable,
+  onRetry,
   people,
   companies,
   pipelineName,
@@ -137,6 +155,9 @@ export function DealDetailHeader({
   onStageChange,
   isStageSaving = false,
   canManage = true,
+  canSendMessage = true,
+  canViewHistory = true,
+  canViewCompanies = true,
   onSave,
   onDelete,
   isDirty,
@@ -144,12 +165,15 @@ export function DealDetailHeader({
   actions,
 }: DealDetailHeaderProps) {
   const t = useT()
+  const locale = useLocale()
   const amountLabel = React.useMemo(
     () => formatCurrency(deal.valueAmount, deal.valueCurrency),
     [deal.valueAmount, deal.valueCurrency],
   )
-  const createdAtLabel = React.useMemo(() => formatDate(deal.createdAt), [deal.createdAt])
-  const expectedCloseLabel = React.useMemo(() => formatDate(deal.expectedCloseAt), [deal.expectedCloseAt])
+  const valueSource = dealValueSource(deal)
+  const usesLines = valueSource !== null || Boolean(deal.calculatedValue)
+  const createdAtLabel = React.useMemo(() => formatDate(deal.createdAt, locale), [deal.createdAt, locale])
+  const expectedCloseLabel = React.useMemo(() => formatCalendarDay(deal.expectedCloseAt, locale), [deal.expectedCloseAt, locale])
   const { data: statusDictionary } = useCustomerDictionary('deal-statuses', 0, deal.organizationId ?? null)
   const statusEntry = deal.status ? statusDictionary?.map?.[deal.status] : null
   const companyLabel = React.useMemo(() => {
@@ -165,11 +189,11 @@ export function DealDetailHeader({
   }, [deal.closureOutcome, deal.expectedCloseAt])
   const primaryCompany = companies[0] ?? null
   const statusLabel = statusEntry?.label ?? (deal.status ? formatFallbackLabel(deal.status) : null)
-  const showStatusChip = statusLabel && (!deal.closureOutcome || !isTerminalPipelineOutcomeLabel(deal.status))
+  const showStatusChip = statusLabel && (!deal.closureOutcome || !isTerminalPipelineOutcomeLabel(deal.status, vocabulary))
   const pipelineBadgeLabel = pipelineName ?? null
   const legacyStageMenu = canManage && stageOptions.length > 0 && !deal.closureOutcome && typeof onStageChange === 'function' ? (
     <StageSelectMenu
-      stages={stageOptions}
+      stages={stageOptions.filter((stage) => !isTerminalPipelineOutcomeLabel(stage.label, vocabulary))}
       currentStageId={currentStageId}
       onStageChange={onStageChange}
       disabled={isDirty || isSaving}
@@ -190,15 +214,26 @@ export function DealDetailHeader({
           </h1>
           <dl className="flex flex-wrap gap-x-10 gap-y-3 pt-1">
             {amountLabel ? (
-              <HeaderFact label={t('customers.deals.detail.facts.value', 'Value')}>
-                <span className="text-xl leading-tight tabular-nums">{amountLabel}</span>
+              <HeaderFact label={usesLines ? t('customers.deals.lineItems.netValue') : t('customers.deals.detail.facts.value', 'Value')}>
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-xl leading-tight tabular-nums">{amountLabel}</span>
+                  {valueSource ? (
+                    <Badge variant={valueSource === 'override' ? 'warning' : 'muted'}>
+                      {t(`customers.deals.lineItems.source.${valueSource}`)}
+                    </Badge>
+                  ) : null}
+                </span>
               </HeaderFact>
             ) : null}
             {primaryCompany ? (
               <HeaderFact label={t('customers.deals.detail.facts.company', 'Company')}>
-                <Link href={`/backend/customers/companies-v2/${primaryCompany.id}`} className="hover:underline">
-                  {companyLabel}
-                </Link>
+                {canViewCompanies ? (
+                  <Link href={`/backend/customers/companies-v2/${primaryCompany.id}`} className="hover:underline">
+                    {companyLabel}
+                  </Link>
+                ) : (
+                  <span>{companyLabel}</span>
+                )}
               </HeaderFact>
             ) : null}
             {owner ? (
@@ -211,8 +246,15 @@ export function DealDetailHeader({
             ) : null}
             <CreatedByFact
               createdByUserId={createdByUserId}
+              createdByName={createdByName}
               ownerUserId={owner?.id}
               ownerName={owner?.name}
+            />
+            <LastContactedFact
+              variant="header"
+              value={deal.lastContactedAt}
+              unavailable={lastContactedUnavailable}
+              onRetry={onRetry}
             />
             {expectedCloseLabel ? (
               <HeaderFact label={t('customers.deals.detail.facts.expectedClose', 'Expected close')}>
@@ -250,28 +292,32 @@ export function DealDetailHeader({
           {extraActions}
           {actions}
           {legacyStageMenu}
-          <SendObjectMessageDialog
-            object={{
-              entityModule: 'customers',
-              entityType: 'deal',
-              entityId: deal.id,
-              previewData: {
-                title: deal.title || t('customers.deals.detail.untitled', 'Untitled deal'),
-                subtitle: messageSubtitle,
-              },
-            }}
-            viewHref={`/backend/customers/deals/${deal.id}`}
-            buttonVariant="outline"
-            buttonSize="icon"
-            buttonClassName={HEADER_ICON_BUTTON_CLASS}
-            buttonLabel={t('customers.deals.detail.actions.sendMessage', 'Send message')}
-          />
-          <ObjectHistoryButton
-            resourceKind="customers.deal"
-            resourceId={deal.id}
-            organizationId={deal.organizationId ?? undefined}
-            includeRelated
-          />
+          {canSendMessage ? (
+            <SendObjectMessageDialog
+              object={{
+                entityModule: 'customers',
+                entityType: 'deal',
+                entityId: deal.id,
+                previewData: {
+                  title: deal.title || t('customers.deals.detail.untitled', 'Untitled deal'),
+                  subtitle: messageSubtitle,
+                },
+              }}
+              viewHref={`/backend/customers/deals/${deal.id}`}
+              buttonVariant="outline"
+              buttonSize="icon"
+              buttonClassName={HEADER_ICON_BUTTON_CLASS}
+              buttonLabel={t('customers.deals.detail.actions.sendMessage', 'Send message')}
+            />
+          ) : null}
+          {canViewHistory ? (
+            <ObjectHistoryButton
+              resourceKind="customers.deal"
+              resourceId={deal.id}
+              organizationId={deal.organizationId ?? undefined}
+              includeRelated
+            />
+          ) : null}
           {canManage ? (
             <>
               <IconButton

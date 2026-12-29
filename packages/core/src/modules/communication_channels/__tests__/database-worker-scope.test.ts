@@ -19,6 +19,15 @@ it('owns the actual queue and rejects unrelated queues', () => {
   expect(provider.matches({ queue, workerIds: [], payload: {} })).toBe(true)
   expect(provider.matches({ queue: `${queue}-other`, workerIds: [], payload: {} })).toBe(false)
 })
+it('owns the Gmail watch renewal queue, including targeted reconcile jobs with only a nested scope', async () => {
+  const renewQueue = 'communication-channels-gmail-renew-watch'
+  expect(provider.matches({ queue: renewQueue, workerIds: [], payload: {} })).toBe(true)
+  await expect(provider.resolve({
+    queue: renewQueue,
+    workerIds: [],
+    payload: { scope: { tenantId, organizationId }, channelId: '44444444-4444-4444-8444-444444444444' },
+  })).resolves.toMatchObject({ kind: 'tenant', tenantId })
+})
 it('accepts a nested scope from a manual enqueue after persisted binding validation', async () => {
   await expect(resolve({ scope: { tenantId, organizationId } })).resolves.toMatchObject({ kind: 'tenant', tenantId })
   expect(validateDeclaredDatabaseBinding).toHaveBeenCalledWith({ context: expect.objectContaining({ tenantId }), organization: { id: organizationId } }, { requireValidator: true })

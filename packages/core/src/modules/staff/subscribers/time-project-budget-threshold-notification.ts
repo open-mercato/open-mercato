@@ -8,6 +8,7 @@ import {
 } from '../../notifications/lib/notificationBuilder'
 import { notificationTypes } from '../notifications'
 import { emitStaffEvent } from '../events'
+import { matchingOrganizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { MANAGE_PROJECTS_FEATURE } from '../lib/time-tracking/access'
 import {
   computeProjectFinancials,
@@ -62,6 +63,8 @@ export type TimeEntryWritePayload = {
 
 type ResolverContext = {
   resolve: <T = unknown>(name: string) => T
+  tenantId?: string | null
+  organizationId?: string | null
 }
 
 export function buildBudgetThresholdLinkHref(timeProjectId: string): string {
@@ -168,7 +171,7 @@ export default async function handle(payload: TimeEntryWritePayload, ctx: Resolv
         budgetKind: evaluation.kind,
         ...(budgetIsMoney ? {} : { budgetValue: evaluation.budgetValue, usedValue: evaluation.usedValue }),
       },
-      { persistent: true },
+      { persistent: true, ...matchingOrganizationEventScope(ctx, { tenantId, organizationId }) },
     )
 
     const notificationService = resolveNotificationService(ctx)

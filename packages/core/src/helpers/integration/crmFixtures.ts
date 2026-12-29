@@ -98,11 +98,12 @@ export async function createDealFixture(
   input: {
     title: string;
     description?: string;
+    dealType?: string | null;
     companyIds?: string[];
     personIds?: string[];
     pipelineId?: string;
     pipelineStageId?: string;
-    valueAmount?: number;
+    valueAmount?: number | string;
     valueCurrency?: string;
     // Optional deal lifecycle fields — all valid on `dealCreateSchema`. Forwarded so KPI/summary
     // tests can seed won/lost/overdue/owned deals across quarters (see TC-CRM-082). `status` is a
@@ -115,6 +116,7 @@ export async function createDealFixture(
   },
 ): Promise<string> {
   const data: Record<string, unknown> = { title: input.title };
+  if (input.dealType !== undefined) data.dealType = input.dealType;
   if (input.description !== undefined) data.description = input.description;
   if (input.companyIds?.length) data.companyIds = input.companyIds;
   if (input.personIds?.length) data.personIds = input.personIds;

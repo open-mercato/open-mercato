@@ -9,6 +9,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { getAuthFromCookies, getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -62,6 +63,136 @@ function resolveApiKeyId(auth: Exclude<AuthContext, null>): string | null {
 
 function uniqueFeatures(features: readonly string[]): string[] {
   return Array.from(new Set(features))
+}
+
+type AccessLogWriter = {
+  log(input: {
+    tenantId: string
+    organizationId: string | null
+    actorUserId: string | null
+    resourceKind: string
+    resourceId: string
+    accessType: string
+    context: Record<string, unknown>
+  }): Promise<unknown>
+}
+
+function resolveRequestPathname(url: string): string {
+  try {
+    return new URL(url).pathname
+  } catch {
+    return url.split('?')[0] || '/api/database_usage'
+  }
+}
+
+function resolveDatabaseUsageAccessTarget(
+  pathname: string,
+  requiredFeatures: readonly string[],
+): { resourceKind: string; resourceId: string; accessType: string } {
+  if (requiredFeatures.includes(DATABASE_USAGE_REFRESH_FEATURE) || /\/refresh\/?$/i.test(pathname)) {
+    return {
+      resourceKind: 'database_usage.refresh',
+      resourceId: 'installation',
+      accessType: 'refresh',
+    }
+  }
+  const entityMatch = /\/entities\/([^/]+)\/?$/i.exec(pathname)
+  if (entityMatch) {
+    const rawSegment = entityMatch[1].trim().slice(0, 120)
+    return {
+      resourceKind: 'database_usage.entity',
+      resourceId: rawSegment.length > 0 ? rawSegment : 'installation',
+      accessType: 'read:item',
+    }
+  }
+  return {
+    resourceKind: 'database_usage.overview',
+    resourceId: 'installation',
+    accessType: 'read:list',
+  }
+}
+
+function resolveAuditActorUserId(
+  auth: Exclude<AuthContext, null>,
+  principalKind: DatabaseUsagePrincipalKind,
+): string | null {
+  if (principalKind === 'api_key') {
+    return readTrimmedString(auth.userId)
+  }
+  return readTrimmedString(auth.sub)
+}
+
+export async function recordDatabaseUsageAccess(params: {
+  container: AppContainer
+  result: Extract<DatabaseUsageAuthorizationResult, { ok: true }>
+  req: Request
+  requiredFeatures: readonly string[]
+}): Promise<void> {
+  const { container, result, req, requiredFeatures } = params
+  const auth = result.auth as Exclude<AuthContext, null>
+  const path = resolveRequestPathname(req.url)
+  const target = resolveDatabaseUsageAccessTarget(path, requiredFeatures)
+  const apiKeyId = result.principalKind === 'api_key' ? resolveApiKeyId(auth) : null
+  const actorUserId = resolveAuditActorUserId(auth, result.principalKind)
+
+  let accessLogService: AccessLogWriter | undefined
+  try {
+    accessLogService = tryResolve<AccessLogWriter>(container, 'accessLogService')
+  } catch (error) {
+    logger.warn('Failed to resolve accessLogService for database usage access', {
+      path,
+      principalKind: result.principalKind,
+      err: error,
+    })
+    reportTelemetryError(error, {
+      module: 'database_usage',
+      code: 'database_usage.access_log_resolve_failed',
+      attributes: { path, principalKind: result.principalKind, resourceKind: target.resourceKind },
+    })
+    return
+  }
+
+  if (!accessLogService || typeof accessLogService.log !== 'function') {
+    logger.warn('Database usage access log skipped: accessLogService unavailable', {
+      path,
+      principalKind: result.principalKind,
+    })
+    reportTelemetryError(new Error('Database usage access log service is unavailable'), {
+      module: 'database_usage',
+      code: 'database_usage.access_log_unavailable',
+      attributes: { path, principalKind: result.principalKind, resourceKind: target.resourceKind },
+    })
+    return
+  }
+
+  try {
+    await accessLogService.log({
+      tenantId: result.ownerTenantId,
+      organizationId: null,
+      actorUserId,
+      resourceKind: target.resourceKind,
+      resourceId: target.resourceId,
+      accessType: target.accessType,
+      context: {
+        principalKind: result.principalKind,
+        path,
+        method: req.method,
+        apiKeyId,
+      },
+    })
+  } catch (error) {
+    logger.warn('Failed to write database usage access log', {
+      path,
+      principalKind: result.principalKind,
+      resourceKind: target.resourceKind,
+      err: error,
+    })
+    reportTelemetryError(error, {
+      module: 'database_usage',
+      code: 'database_usage.access_log_failed',
+      attributes: { path, principalKind: result.principalKind, resourceKind: target.resourceKind },
+    })
+  }
 }
 
 async function authorizeBoundApiKeyPrincipal(params: {
@@ -182,11 +313,14 @@ export async function authorizeDatabaseUsageRequest(
   }
   const container = await createRequestContainer()
   const result = await authorizeDatabaseUsagePrincipal({ auth, container, requiredFeatures })
-  if (result.ok && result.principalKind === 'api_key') {
-    logger.info('Database usage machine access granted', {
-      keyId: resolveApiKeyId(result.auth as Exclude<AuthContext, null>),
-      path: new URL(req.url).pathname,
-    })
+  if (result.ok) {
+    if (result.principalKind === 'api_key') {
+      logger.info('Database usage machine access granted', {
+        keyId: resolveApiKeyId(result.auth as Exclude<AuthContext, null>),
+        path: resolveRequestPathname(req.url),
+      })
+    }
+    await recordDatabaseUsageAccess({ container, result, req, requiredFeatures })
   }
   return result
 }

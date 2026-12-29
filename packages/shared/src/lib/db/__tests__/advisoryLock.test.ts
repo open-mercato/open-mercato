@@ -1,6 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   AdvisoryLockUnavailableError,
+  acquireAdvisoryXactLock,
+  tryAcquireAdvisoryXactLock,
   withAdvisoryXactLock,
   type AdvisoryLockWaitResult,
 } from '../advisoryLock'
@@ -560,5 +562,83 @@ describe('withAdvisoryXactLock', () => {
       expect((await first.done).value).toBe('held')
       expect((await second.done).value).toBe('held')
     })
+  })
+})
+
+describe('acquireAdvisoryXactLock and tryAcquireAdvisoryXactLock', () => {
+  const BLOCKING_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
+
+  function createTransactionEm(options: { inTransaction: boolean; rows?: unknown[]; error?: unknown }) {
+    const execute = jest.fn(async () => {
+      if (options.error !== undefined) throw options.error
+      return options.rows ?? []
+    })
+    const isInTransaction = jest.fn(() => options.inTransaction)
+    const txEm = { execute, isInTransaction } as unknown as EntityManager
+    return { txEm, execute, isInTransaction }
+  }
+
+  it('takes the blocking transaction lock on the caller transaction with the shared 64-bit hash', async () => {
+    const { txEm, execute } = createTransactionEm({ inTransaction: true })
+
+    await expect(acquireAdvisoryXactLock(txEm, 'stock:warehouse-1:sku-1')).resolves.toBeUndefined()
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith(BLOCKING_LOCK_SQL, ['stock:warehouse-1:sku-1'])
+  })
+
+  it.each([
+    ['held', [{ locked: true }], true],
+    ['taken elsewhere', [{ locked: false }], false],
+    ['missing row', [], false],
+  ])('returns the try-lock result on the caller transaction (%s)', async (_label, rows, expected) => {
+    const { txEm, execute } = createTransactionEm({ inTransaction: true, rows })
+
+    await expect(tryAcquireAdvisoryXactLock(txEm, 'stock:sku-1')).resolves.toBe(expected)
+
+    expect(execute).toHaveBeenCalledWith(LOCK_SQL, ['stock:sku-1'])
+  })
+
+  it.each([
+    ['acquireAdvisoryXactLock', acquireAdvisoryXactLock],
+    ['tryAcquireAdvisoryXactLock', tryAcquireAdvisoryXactLock],
+  ])('%s throws without a query when the EntityManager is not in a transaction', async (_name, lock) => {
+    const { txEm, execute } = createTransactionEm({ inTransaction: false })
+
+    await expect(lock(txEm, 'stock:sku-1')).rejects.toThrow(/inside a transaction/)
+
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each(['', 'no_separator', 'Upper:x', '1abc:x', 'a-b:x', ':x', 'abc:', ' abc:x'])(
+    'rejects the malformed key %p with TypeError before touching the EntityManager',
+    async (key) => {
+      const { txEm, execute, isInTransaction } = createTransactionEm({ inTransaction: true })
+
+      await expect(acquireAdvisoryXactLock(txEm, key)).rejects.toThrow(TypeError)
+      await expect(tryAcquireAdvisoryXactLock(txEm, key)).rejects.toThrow(TypeError)
+
+      expect(isInTransaction).not.toHaveBeenCalled()
+      expect(execute).not.toHaveBeenCalled()
+    },
+  )
+
+  it('propagates a database error from the lock query unchanged', async () => {
+    const lockTimeout = Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
+    const { txEm } = createTransactionEm({ inTransaction: true, error: lockTimeout })
+
+    await expect(acquireAdvisoryXactLock(txEm, 'stock:sku-1')).rejects.toBe(lockTimeout)
+    await expect(tryAcquireAdvisoryXactLock(txEm, 'stock:sku-1')).rejects.toBe(lockTimeout)
+  })
+
+  it('takes a second key on the txEm given to withAdvisoryXactLock fn', async () => {
+    const database = createFakeDatabase()
+    const second = await withAdvisoryXactLock(database.em, 'stock:first', async (txEm) => {
+      Object.assign(txEm, { isInTransaction: () => true })
+      return tryAcquireAdvisoryXactLock(txEm, 'stock:second')
+    })
+
+    expect(second).toBe(true)
+    expect(database.lockQueries.map((query) => query.params[0])).toEqual(['stock:first', 'stock:second'])
   })
 })

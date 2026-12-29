@@ -108,6 +108,7 @@ const crud = makeCrudRoute({
       response: ({ result }) => ({
         id: result?.paymentId ?? null,
         orderTotals: result?.orderTotals ?? null,
+        ...(result?.duplicate ? { duplicate: true } : {}),
       }),
       status: 201,
     },
@@ -270,6 +271,7 @@ const orderTotalsSchema = z.object({
 const paymentActionResponseSchema = z.object({
   id: z.string().uuid().nullable(),
   orderTotals: orderTotalsSchema.nullable().optional(),
+  duplicate: z.boolean().optional().describe('Set on a create replayed with an already-recorded operationKey: the existing payment id, nothing written.'),
 })
 
 export const openApi = createSalesCrudOpenApi({

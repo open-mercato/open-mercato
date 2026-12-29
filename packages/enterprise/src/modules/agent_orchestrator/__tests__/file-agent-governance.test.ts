@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { AgentRegistryEntry } from '../lib/sdk/defineAgent'
-import { applyFileAgentGovernance, listOpenCodeUnsupportedGovernance } from '../lib/sdk/fileAgentGovernance'
+import { applyFileAgentGovernance } from '../lib/sdk/fileAgentGovernance'
 
 function entry(overrides: Partial<AgentRegistryEntry> = {}): AgentRegistryEntry {
   return {
@@ -51,39 +51,14 @@ describe('applyFileAgentGovernance', () => {
       applyFileAgentGovernance(entry(), { principal: { roleFeatures: ['customers.deals.view'], isSuperAdmin: true } }, { hasSkills: false }),
     ).toThrow(/invalid principal/)
   })
-})
-
-describe('listOpenCodeUnsupportedGovernance', () => {
-  it('names every declaration OpenCode cannot enforce', () => {
+  it('parses outputRepair boolean opt-out and rejects non-boolean values', () => {
     const target = entry()
-    applyFileAgentGovernance(
-      target,
-      {
-        principal: { roleFeatures: ['customers.deals.view'], toolAcl: 'intersect' },
-        integrity: [enforcedRule('customers.get_deal')],
-        untrustedInputs: [{ label: 'notes', path: 'notes' }],
-        modelSettings: { temperature: 0 },
-      },
-      { hasSkills: false },
-    )
-    expect(listOpenCodeUnsupportedGovernance(target)).toEqual([
-      'untrustedInputs',
-      'modelSettings',
-      'principal.toolAcl=intersect',
-      'integrity.enforce=prepare_step',
-    ])
-  })
+    applyFileAgentGovernance(target, { outputRepair: false }, { hasSkills: false })
+    expect(target.outputRepair).toBe(false)
 
-  it('accepts a caller-mode principal and post-hoc integrity rules', () => {
-    const target = entry()
-    applyFileAgentGovernance(
-      target,
-      {
-        principal: { roleFeatures: ['customers.deals.view'], toolAcl: 'caller' },
-        integrity: [{ id: 'consulted', kind: 'tool_consulted', cites: 'data.ids[*]', tools: ['customers.get_deal'], matchArgs: true }],
-      },
-      { hasSkills: false },
-    )
-    expect(listOpenCodeUnsupportedGovernance(target)).toEqual([])
+    const bad = entry()
+    expect(() =>
+      applyFileAgentGovernance(bad, { outputRepair: 'no' }, { hasSkills: false }),
+    ).toThrow(/invalid outputRepair/)
   })
 })

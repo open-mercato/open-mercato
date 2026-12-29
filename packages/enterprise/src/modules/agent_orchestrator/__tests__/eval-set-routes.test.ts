@@ -68,6 +68,14 @@ function matchesValue(actual: unknown, expected: unknown): boolean {
   return (actual ?? null) === expected
 }
 
+function matchesWhere(row: Row, where: Row): boolean {
+  return Object.entries(where).every(([key, value]) =>
+    key === '$or'
+      ? (value as Row[]).some((branch) => matchesWhere(row, branch))
+      : matchesValue(row[key], value),
+  )
+}
+
 function createFakeEm() {
   const stores = new Map<unknown, Row[]>()
   const pending: Row[] = []
@@ -89,7 +97,7 @@ function createFakeEm() {
       }
     },
     async find(entity: unknown, where: Row) {
-      return storeFor(entity).filter((row) => Object.entries(where).every(([key, value]) => matchesValue(row[key], value)))
+      return storeFor(entity).filter((row) => matchesWhere(row, where))
     },
   }
   return { em: em as unknown as EntityManager, storeFor }
@@ -262,7 +270,31 @@ describe('POST /api/agent_orchestrator/eval-sets/import', () => {
     ].join('\n')
     const response = await POST(importRequest({ text: yamlText }))
     expect(response.status).toBe(200)
-    expect((await response.json()).created).toEqual({ cases: 1, assertions: 0 })
+    const body = await response.json()
+    expect(body.created).toEqual({ cases: 1, assertions: 0 })
+    expect(body.omitted).toEqual({ fixtures: [], mocks: [] })
+    expect(body.warnings).toEqual([])
+  })
+
+  it('returns additive omitted and warnings fields when cases declare file-only fixtures or mocks', async () => {
+    const file = sampleFile({
+      cases: [
+        {
+          key: 'with-both',
+          input: { content: 'test' },
+          fixtures: { tools: 'fixtures/with-both.tools.json' },
+          mocks: { match: 'any', tools: [{ tool: 'catalog.get_stock', output: { qty: 1 } }] },
+        },
+      ],
+    })
+    const response = await POST(importRequest({ file }))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.omitted).toEqual({ fixtures: ['with-both'], mocks: ['with-both'] })
+    expect(body.warnings).toEqual([
+      expect.objectContaining({ code: 'fixtures_omitted', caseKeys: ['with-both'] }),
+      expect.objectContaining({ code: 'mocks_omitted', caseKeys: ['with-both'] }),
+    ])
   })
 
   it('returns 422 with field-level issues for an invalid file', async () => {

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
 import { invalidateDefinitionsCache } from './definitions.cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -11,6 +12,7 @@ import {
   FIELD_DEFINITION_RESOURCE_KIND,
 } from './definitions.mutation-guard'
 import { createExactDefinitionWhere, resolveDefinitionMutationScope } from '../lib/definition-scope'
+import { isAddressCustomFieldHost, isSupportedAddressCustomField } from '../lib/addressCustomFieldPolicy'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['entities.definitions.manage'] },
@@ -47,6 +49,10 @@ export async function POST(req: Request) {
     mutationPayload: { entityId, key },
   })
   if (guard.blockedResponse) return guard.blockedResponse
+  if (isAddressCustomFieldHost(entityId) && !isSupportedAddressCustomField(def.key, def.kind)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('entities.customFields.address.unsupportedDefinition', 'This field name or type is unavailable for addresses.') }, { status: 400 })
+  }
 
   ;(def as any).deletedAt = null
   ;(def as any).isActive = true

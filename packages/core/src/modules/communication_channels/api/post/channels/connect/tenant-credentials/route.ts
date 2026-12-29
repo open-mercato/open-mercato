@@ -10,6 +10,12 @@ import {
   type ConnectCredentialChannelResult,
 } from '../../../../../commands/connect-credential-channel'
 import type { ChannelAdapterRegistry } from '../../../../../lib/registry'
+import {
+  buildChannelCommandOrgContext,
+  organizationAccessDeniedResponse,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
 export const metadata = {
@@ -43,6 +49,11 @@ export async function POST(req: Request): Promise<Response> {
   const body = parsed.data
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return organizationAccessDeniedResponse()
+  }
 
   // Reject providers that are NOT tenant-scoped so an admin can't force a
   // per-user provider (Gmail/IMAP) into a shared tenant-wide channel. Push
@@ -68,7 +79,7 @@ export async function POST(req: Request): Promise<Response> {
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, orgScope.organizationId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: `new:${body.providerKey}`,
@@ -83,7 +94,7 @@ export async function POST(req: Request): Promise<Response> {
   if ('response' in guard) return guard.response
 
   const commandBus = container.resolve('commandBus') as CommandBus
-  const orgId = (auth as { orgId?: string | null }).orgId ?? null
+  const orgId = orgScope.organizationId
 
   const input: ConnectCredentialChannelInput = {
     providerKey: body.providerKey,
@@ -106,9 +117,7 @@ export async function POST(req: Request): Promise<Response> {
     ctx: {
       container,
       auth: auth as never,
-      organizationScope: null,
-      selectedOrganizationId: orgId,
-      organizationIds: orgId ? [orgId] : null,
+      ...buildChannelCommandOrgContext(orgScope, orgId),
     },
   })
 
@@ -162,8 +171,9 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 201, description: 'Channel connected' },
-        { status: 400, description: 'Provider is not tenant-scoped' },
+        { status: 400, description: 'Invalid organization scope or provider is not tenant-scoped' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied' },
         { status: 404, description: 'Unknown provider' },
         { status: 422, description: 'Invalid body or credential validation failed' },
       ],

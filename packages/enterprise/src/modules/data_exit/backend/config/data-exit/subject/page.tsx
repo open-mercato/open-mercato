@@ -3,7 +3,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { ArrowLeft, Search, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, Eraser, Search, ShieldCheck, Trash2, UserCheck } from 'lucide-react'
 import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
@@ -38,10 +38,13 @@ import {
   ArchivePasswordFields,
   validateArchivePasswordInputs,
 } from '../../../../components/ArchivePasswordFields'
+import { SubjectErasureConfirmDialog } from '../../../../components/SubjectErasureConfirmDialog'
+import { SubjectErasurePreviewPanel } from '../../../../components/SubjectErasurePreviewPanel'
 import { formatNumber } from '../../../../components/format'
 import type {
   DataExitOptions,
   ResolvedSubjectCandidate,
+  SubjectErasurePreviewResponse,
   SubjectEstimateResponse,
   SubjectIdentifierKindItem,
   SubjectResolveResponse,
@@ -50,6 +53,16 @@ import type {
 const ALL_ORGANIZATIONS_VALUE = '__all__'
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const PHONE_PATTERN = /^[+\d][\d\s().-]{5,}$/
+const TICKET_REF_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
+
+type SubjectActionMode = 'export' | 'anonymize' | 'hard_delete'
+type HardDeletePolicyUi = 'strict' | 'fallback_anonymize'
+type ErasureReasonCodeUi =
+  | 'dsr_art17_request'
+  | 'retention_review'
+  | 'account_closure'
+  | 'duplicate_cleanup'
+  | 'other'
 
 function subjectKey(subject: { kind: string; id: string }): string {
   return `${subject.kind}::${subject.id}`
@@ -203,8 +216,37 @@ function GdprSubjectExportWorkbench({
 
   const [identifierKind, setIdentifierKind] = React.useState(defaultKind)
   const [identifierValue, setIdentifierValue] = React.useState('')
+
+  const canExport = Boolean(activeOptions.capabilities.subjectExport)
+  const canAnonymize = Boolean(activeOptions.capabilities.subjectAnonymize)
+  const canHardDelete = Boolean(activeOptions.capabilities.subjectDelete)
+
+  const [actionMode, setActionMode] = React.useState<SubjectActionMode>(() => {
+    if (initialOptions.capabilities.subjectExport) return 'export'
+    if (initialOptions.capabilities.subjectAnonymize) return 'anonymize'
+    if (initialOptions.capabilities.subjectDelete) return 'hard_delete'
+    return 'export'
+  })
+  const [hardDeletePolicy, setHardDeletePolicy] = React.useState<HardDeletePolicyUi>('strict')
+  const [reasonCode, setReasonCode] = React.useState<ErasureReasonCodeUi>('dsr_art17_request')
+  const [ticketRef, setTicketRef] = React.useState('')
+  const [ticketRefError, setTicketRefError] = React.useState<string | null>(null)
+
+  const canTenantWideForMode =
+    actionMode === 'export'
+      ? Boolean(activeOptions.capabilities.subjectExportTenantWide)
+      : actionMode === 'anonymize'
+        ? Boolean(activeOptions.capabilities.subjectAnonymizeTenantWide)
+        : Boolean(activeOptions.capabilities.subjectDeleteTenantWide)
+
   const [organizationValue, setOrganizationValue] = React.useState<string>(() => {
-    if (initialOptions.capabilities.subjectExportTenantWide) return ALL_ORGANIZATIONS_VALUE
+    if (
+      initialOptions.capabilities.subjectExportTenantWide ||
+      initialOptions.capabilities.subjectAnonymizeTenantWide ||
+      initialOptions.capabilities.subjectDeleteTenantWide
+    ) {
+      return ALL_ORGANIZATIONS_VALUE
+    }
     return initialOptions.organizations[0]?.id ?? ALL_ORGANIZATIONS_VALUE
   })
 
@@ -218,10 +260,12 @@ function GdprSubjectExportWorkbench({
   const [runningDryRun, setRunningDryRun] = React.useState(false)
   const [estimating, setEstimating] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
+  const [confirmDialogOpen, setConfirmDialogOpen] = React.useState(false)
 
   const [resolveResult, setResolveResult] = React.useState<SubjectResolveResponse | null>(null)
   const [selectedKeys, setSelectedKeys] = React.useState<Set<string>>(() => new Set())
   const [estimateResult, setEstimateResult] = React.useState<SubjectEstimateResponse | null>(null)
+  const [erasurePreview, setErasurePreview] = React.useState<SubjectErasurePreviewResponse | null>(null)
   const [resolvedSignature, setResolvedSignature] = React.useState<string | null>(null)
   const estimateSeqRef = React.useRef(0)
 
@@ -333,6 +377,71 @@ function GdprSubjectExportWorkbench({
     [t],
   )
 
+  const runErasurePreview = React.useCallback(
+    async (
+      subjectsToPreview: ResolvedSubjectCandidate[],
+      lookup: { kind: string; value: string },
+      scope: { tenantId?: string; organizationId: string | null },
+      modeOverride?: 'anonymize' | 'hard_delete',
+      policyOverride?: HardDeletePolicyUi,
+    ) => {
+      const seq = ++estimateSeqRef.current
+      if (subjectsToPreview.length === 0) {
+        setErasurePreview(null)
+        setEstimating(false)
+        return
+      }
+      const mode = modeOverride ?? (actionMode === 'hard_delete' ? 'hard_delete' : 'anonymize')
+      const policy = policyOverride ?? hardDeletePolicy
+      setEstimating(true)
+      try {
+        const call = await apiCall<SubjectErasurePreviewResponse>(
+          '/api/data_exit/subjects/erasure/preview',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
+              organizationId: scope.organizationId,
+              mode,
+              hardDeletePolicy: policy,
+              target: {
+                subjects: subjectsToPreview.map((entry) => ({
+                  kind: entry.kind,
+                  id: entry.id,
+                  maskedLabel: entry.maskedLabel,
+                })),
+                verifiedIdentifiers: [lookup],
+              },
+            }),
+          },
+          { fallback: null },
+        )
+        if (seq !== estimateSeqRef.current) return
+        if (call.ok && call.result) {
+          setErasurePreview(call.result)
+        } else {
+          setErasurePreview(null)
+          setActionError(
+            resolveApiErrorMessage(
+              call.result,
+              t('data_exit.erasure.previewFailed', 'Could not preview erasure impact. Try again later.'),
+              t,
+            ),
+          )
+        }
+      } catch {
+        if (seq === estimateSeqRef.current) {
+          setErasurePreview(null)
+          setActionError(t('data_exit.erasure.previewFailed', 'Could not preview erasure impact. Try again later.'))
+        }
+      } finally {
+        if (seq === estimateSeqRef.current) setEstimating(false)
+      }
+    },
+    [actionMode, hardDeletePolicy, t],
+  )
+
   const handleDryRun = React.useCallback(async () => {
     const validationError = validateIdentifierInput(identifierKind, selectedKindMeta?.normalize, identifierValue, t)
     setFieldError(validationError)
@@ -359,6 +468,7 @@ function GdprSubjectExportWorkbench({
           body: JSON.stringify({
             ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
             organizationId: scope.organizationId,
+            ...(actionMode !== 'export' ? { intent: actionMode } : {}),
             identifiers: [{ kind: identifierKind, value: trimmedValue }],
           }),
         },
@@ -368,6 +478,7 @@ function GdprSubjectExportWorkbench({
       if (!resolveCall.ok || !resolveCall.result) {
         setResolveResult(null)
         setEstimateResult(null)
+        setErasurePreview(null)
         setResolvedSignature(null)
         setActionError(
           resolveApiErrorMessage(
@@ -388,7 +499,13 @@ function GdprSubjectExportWorkbench({
       setResolvedSignature(currentSignature)
 
       const defaultSubjects = resolved.subjects.filter((subject) => nextSelected.has(subjectKey(subject)))
-      await runEstimate(defaultSubjects, { kind: identifierKind, value: trimmedValue }, scope)
+      if (actionMode === 'export') {
+        setErasurePreview(null)
+        await runEstimate(defaultSubjects, { kind: identifierKind, value: trimmedValue }, scope)
+      } else {
+        setEstimateResult(null)
+        await runErasurePreview(defaultSubjects, { kind: identifierKind, value: trimmedValue }, scope)
+      }
     } catch {
       setActionError(
         t('data_exit.subject.errors.resolveFailed', 'Could not resolve matching people. Try again later.'),
@@ -397,11 +514,13 @@ function GdprSubjectExportWorkbench({
       setRunningDryRun(false)
     }
   }, [
+    actionMode,
     activeOptions.isSuperAdmin,
     currentSignature,
     identifierKind,
     identifierValue,
     resolvedOrganizationId,
+    runErasurePreview,
     runEstimate,
     selectedKindMeta?.normalize,
     t,
@@ -419,24 +538,189 @@ function GdprSubjectExportWorkbench({
       setSelectedKeys(next)
       setActionError(null)
       const nextSubjects = resolveResult.subjects.filter((entry) => next.has(subjectKey(entry)))
-      void runEstimate(
-        nextSubjects,
-        { kind: identifierKind, value: identifierValue.trim() },
-        {
-          tenantId: activeOptions.isSuperAdmin ? tenantId : undefined,
-          organizationId: resolvedOrganizationId,
-        },
-      )
+      const scope = {
+        tenantId: activeOptions.isSuperAdmin ? tenantId : undefined,
+        organizationId: resolvedOrganizationId,
+      }
+      if (actionMode === 'export') {
+        void runEstimate(nextSubjects, { kind: identifierKind, value: identifierValue.trim() }, scope)
+      } else {
+        void runErasurePreview(nextSubjects, { kind: identifierKind, value: identifierValue.trim() }, scope)
+      }
     },
     [
+      actionMode,
       activeOptions.isSuperAdmin,
       identifierKind,
       identifierValue,
       resolveResult,
       resolvedOrganizationId,
+      runErasurePreview,
       runEstimate,
       selectedKeys,
       tenantId,
+    ],
+  )
+
+  const handleActionModeChange = React.useCallback(
+    (nextMode: SubjectActionMode) => {
+      setActionMode(nextMode)
+      setActionError(null)
+      if (resolveResult && selectedSubjects.length > 0 && !stale) {
+        const scope = {
+          tenantId: activeOptions.isSuperAdmin ? tenantId : undefined,
+          organizationId: resolvedOrganizationId,
+        }
+        const lookup = { kind: identifierKind, value: identifierValue.trim() }
+        if (nextMode === 'export') {
+          setErasurePreview(null)
+          void runEstimate(selectedSubjects, lookup, scope)
+        } else {
+          setEstimateResult(null)
+          void runErasurePreview(selectedSubjects, lookup, scope, nextMode, hardDeletePolicy)
+        }
+      }
+    },
+    [
+      activeOptions.isSuperAdmin,
+      hardDeletePolicy,
+      identifierKind,
+      identifierValue,
+      resolveResult,
+      resolvedOrganizationId,
+      runErasurePreview,
+      runEstimate,
+      selectedSubjects,
+      stale,
+      tenantId,
+    ],
+  )
+
+  const handlePolicyChange = React.useCallback(
+    (nextPolicy: HardDeletePolicyUi) => {
+      setHardDeletePolicy(nextPolicy)
+      setActionError(null)
+      if (actionMode === 'hard_delete' && resolveResult && selectedSubjects.length > 0 && !stale) {
+        void runErasurePreview(
+          selectedSubjects,
+          { kind: identifierKind, value: identifierValue.trim() },
+          {
+            tenantId: activeOptions.isSuperAdmin ? tenantId : undefined,
+            organizationId: resolvedOrganizationId,
+          },
+          'hard_delete',
+          nextPolicy,
+        )
+      }
+    },
+    [
+      actionMode,
+      activeOptions.isSuperAdmin,
+      identifierKind,
+      identifierValue,
+      resolveResult,
+      resolvedOrganizationId,
+      runErasurePreview,
+      selectedSubjects,
+      stale,
+      tenantId,
+    ],
+  )
+
+  const handleSubmitErasure = React.useCallback(
+    async (confirmationText: string) => {
+      if (!erasurePreview || selectedSubjects.length === 0 || stale) return
+      const trimmedTicket = ticketRef.trim()
+      if (trimmedTicket && !TICKET_REF_PATTERN.test(trimmedTicket)) {
+        setTicketRefError(
+          t('data_exit.erasure.errors.invalidTicketRef', 'Use 1–64 letters, numbers, dots, underscores, or dashes.'),
+        )
+        setConfirmDialogOpen(false)
+        return
+      }
+
+      const fallback = t('data_exit.erasure.submitFailed', 'Could not submit the GDPR erasure request.')
+      let runId: string | undefined
+      let runStatus: string | undefined
+      setSubmitting(true)
+      setActionError(null)
+      try {
+        await runMutation({
+          context: { retryLastMutation },
+          mutationPayload: {
+            kind: erasurePreview.mode === 'hard_delete' ? 'subject_delete' : 'subject_anonymize',
+            mode: erasurePreview.mode,
+            hardDeletePolicy: erasurePreview.hardDeletePolicy,
+            organizationId: resolvedOrganizationId,
+            ...(activeOptions.isSuperAdmin ? { tenantId } : {}),
+            subjectCount: selectedSubjects.length,
+            identifierKinds: [identifierKind],
+            reasonCode,
+          },
+          headerMode: 'request-local',
+          operation: async (requestHeaders) => {
+            const headers = new Headers(requestHeaders)
+            headers.set('content-type', 'application/json')
+            const call = await apiCall<{ runId?: string; status?: string }>(
+              '/api/data_exit/subjects/erasure',
+              {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  ...(activeOptions.isSuperAdmin ? { tenantId } : {}),
+                  organizationId: resolvedOrganizationId,
+                  mode: erasurePreview.mode,
+                  hardDeletePolicy: erasurePreview.hardDeletePolicy,
+                  target: {
+                    subjects: selectedSubjects.map(({ kind, id, maskedLabel }) => ({ kind, id, maskedLabel })),
+                    verifiedIdentifiers: [{ kind: identifierKind, value: identifierValue.trim() }],
+                  },
+                  planHash: erasurePreview.planHash,
+                  confirmationText,
+                  reasonCode,
+                  ...(trimmedTicket ? { ticketRef: trimmedTicket } : {}),
+                }),
+              },
+              { fallback: null, inheritScopedHeaders: false },
+            )
+            if (!call.ok || !call.result?.runId) throw new Error(resolveApiErrorMessage(call.result, fallback, t))
+            runId = call.result.runId
+            runStatus = call.result.status
+          },
+          onSuccess: () => {
+            if (!runId) return
+            setConfirmDialogOpen(false)
+            flash(
+              runStatus === 'pending_approval'
+                ? t('data_exit.erasure.flash.pendingApproval', 'GDPR erasure submitted for two-person approval.')
+                : t('data_exit.erasure.flash.queued', 'GDPR erasure queued.'),
+              'success',
+            )
+            router.push(`/backend/config/data-exit/${encodeURIComponent(runId)}`)
+          },
+        })
+      } catch (error) {
+        setConfirmDialogOpen(false)
+        setActionError(error instanceof Error && error.message ? error.message : fallback)
+      } finally {
+        setSubmitting(false)
+      }
+    },
+    [
+      activeOptions.isSuperAdmin,
+      erasurePreview,
+      identifierKind,
+      identifierValue,
+      reasonCode,
+      resolvedOrganizationId,
+      retryLastMutation,
+      router,
+      runMutation,
+      selectedSubjects,
+      stale,
+      t,
+      tenantId,
+      ticketRef,
     ],
   )
 
@@ -544,6 +828,8 @@ function GdprSubjectExportWorkbench({
     !estimateResult.classes.some((entry) => entry.status === 'failed')
   const exportButtonLabel = formatExportPeopleLabel(selectedSubjects.length, locale, t)
 
+  const showActionTabs = canAnonymize || canHardDelete
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-2">
@@ -556,15 +842,74 @@ function GdprSubjectExportWorkbench({
           </Button>
         </div>
         <h1 className="text-2xl font-semibold tracking-tight">
-          {t('data_exit.subject.title', 'GDPR subject export')}
+          {showActionTabs
+            ? t('data_exit.subject.requestsTitle', 'GDPR subject requests')
+            : t('data_exit.subject.title', 'GDPR subject export')}
         </h1>
         <p className="text-sm text-muted-foreground">
-          {t(
-            'data_exit.subject.subtitle',
-            'Export every record held for one person (data subject access request). Confirm matched people and review counts per module before queueing the archive.',
-          )}
+          {actionMode === 'export'
+            ? t(
+                'data_exit.subject.subtitle',
+                'Export every record held for one person (data subject access request). Confirm matched people and review counts per module before queueing the archive.',
+              )
+            : t(
+                'data_exit.erasure.subtitle',
+                'Resolve matching subjects, review the three-stage impact preview, and execute irreversible GDPR Art. 17 anonymization or permanent deletion.',
+              )}
         </p>
       </div>
+
+      {showActionTabs ? (
+        <div
+          role="tablist"
+          aria-label={t('data_exit.erasure.modeTabsLabel', 'GDPR subject action mode')}
+          className="inline-flex flex-wrap gap-1 rounded-lg border border-border bg-muted/40 p-1"
+          data-testid="subject-mode-tabs"
+        >
+          {canExport ? (
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={actionMode === 'export'}
+              size="sm"
+              variant={actionMode === 'export' ? 'default' : 'ghost'}
+              onClick={() => handleActionModeChange('export')}
+              data-testid="subject-mode-export"
+            >
+              <UserCheck className="mr-1.5 size-4" aria-hidden="true" />
+              {t('data_exit.erasure.modes.export', 'Export (Art. 15 / 20)')}
+            </Button>
+          ) : null}
+          {canAnonymize ? (
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={actionMode === 'anonymize'}
+              size="sm"
+              variant={actionMode === 'anonymize' ? 'default' : 'ghost'}
+              onClick={() => handleActionModeChange('anonymize')}
+              data-testid="subject-mode-anonymize"
+            >
+              <Eraser className="mr-1.5 size-4" aria-hidden="true" />
+              {t('data_exit.erasure.modes.anonymize', 'Anonymize (Art. 17)')}
+            </Button>
+          ) : null}
+          {canHardDelete ? (
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={actionMode === 'hard_delete'}
+              size="sm"
+              variant={actionMode === 'hard_delete' ? 'destructive-solid' : 'ghost'}
+              onClick={() => handleActionModeChange('hard_delete')}
+              data-testid="subject-mode-hard_delete"
+            >
+              <Trash2 className="mr-1.5 size-4" aria-hidden="true" />
+              {t('data_exit.erasure.modes.hard_delete', 'Permanent Delete (Art. 17)')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       <section
         className="rounded-lg border border-border bg-card p-6 space-y-5"
@@ -650,7 +995,7 @@ function GdprSubjectExportWorkbench({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {activeOptions.capabilities.subjectExportTenantWide ? (
+                {canTenantWideForMode ? (
                   <SelectItem value={ALL_ORGANIZATIONS_VALUE}>
                     {t('data_exit.subject.allOrganizations', 'All organizations')}
                   </SelectItem>
@@ -665,22 +1010,106 @@ function GdprSubjectExportWorkbench({
           </FormField>
         </div>
 
-        <div className="rounded-md border border-border bg-muted/40 px-4 py-3 text-sm">
-          <div className="flex items-start gap-2.5">
-            <ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <div className="space-y-0.5">
-              <div className="font-medium text-foreground">
-                {t('data_exit.subject.formatLabel', 'Format')}
+        {actionMode === 'export' ? (
+          <div className="rounded-md border border-border bg-muted/40 px-4 py-3 text-sm">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <div className="space-y-0.5">
+                <div className="font-medium text-foreground">
+                  {t('data_exit.subject.formatLabel', 'Format')}
+                </div>
+                <p className="text-muted-foreground">
+                  {t(
+                    'data_exit.subject.formatNote',
+                    'JSON, decrypted (the person’s own data), files included. Plain mode is required for a readable subject data copy.',
+                  )}
+                </p>
               </div>
-              <p className="text-muted-foreground">
-                {t(
-                  'data_exit.subject.formatNote',
-                  'JSON, decrypted (the person’s own data), files included. Plain mode is required for a readable subject data copy.',
-                )}
-              </p>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-12" data-testid="erasure-options-fields">
+            {actionMode === 'hard_delete' ? (
+              <FormField
+                label={t('data_exit.erasure.policyLabel', 'Hard-delete policy')}
+                className="md:col-span-4"
+              >
+                <Select
+                  value={hardDeletePolicy}
+                  onValueChange={(value) => handlePolicyChange(value as HardDeletePolicyUi)}
+                >
+                  <SelectTrigger
+                    aria-label={t('data_exit.erasure.policyLabel', 'Hard-delete policy')}
+                    data-testid="erasure-policy-select"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="strict">
+                      {t('data_exit.erasure.policies.strict', 'Strict (fail-closed)')}
+                    </SelectItem>
+                    {canAnonymize ? (
+                      <SelectItem value="fallback_anonymize">
+                        {t('data_exit.erasure.policies.fallback_anonymize', 'Fallback to anonymize for retained records')}
+                      </SelectItem>
+                    ) : null}
+                  </SelectContent>
+                </Select>
+              </FormField>
+            ) : null}
+
+            <FormField
+              label={t('data_exit.erasure.reasonLabel', 'Reason')}
+              className={actionMode === 'hard_delete' ? 'md:col-span-4' : 'md:col-span-6'}
+            >
+              <Select
+                value={reasonCode}
+                onValueChange={(value) => setReasonCode(value as ErasureReasonCodeUi)}
+              >
+                <SelectTrigger
+                  aria-label={t('data_exit.erasure.reasonLabel', 'Reason')}
+                  data-testid="erasure-reason-select"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="dsr_art17_request">
+                    {t('data_exit.erasure.reasons.dsr_art17_request', 'GDPR Art. 17 erasure request')}
+                  </SelectItem>
+                  <SelectItem value="retention_review">
+                    {t('data_exit.erasure.reasons.retention_review', 'Retention review')}
+                  </SelectItem>
+                  <SelectItem value="account_closure">
+                    {t('data_exit.erasure.reasons.account_closure', 'Account closure')}
+                  </SelectItem>
+                  <SelectItem value="duplicate_cleanup">
+                    {t('data_exit.erasure.reasons.duplicate_cleanup', 'Duplicate cleanup')}
+                  </SelectItem>
+                  <SelectItem value="other">
+                    {t('data_exit.erasure.reasons.other', 'Other')}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </FormField>
+
+            <FormField
+              label={t('data_exit.erasure.ticketRefLabel', 'Ticket reference (optional)')}
+              error={ticketRefError ?? undefined}
+              className={actionMode === 'hard_delete' ? 'md:col-span-4' : 'md:col-span-6'}
+            >
+              <Input
+                value={ticketRef}
+                placeholder="DSR-2026-001"
+                aria-label={t('data_exit.erasure.ticketRefLabel', 'Ticket reference (optional)')}
+                data-testid="erasure-ticket-ref-input"
+                onChange={(event) => {
+                  setTicketRef(event.target.value)
+                  if (ticketRefError) setTicketRefError(null)
+                }}
+              />
+            </FormField>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-3">
           <Button
@@ -698,10 +1127,15 @@ function GdprSubjectExportWorkbench({
             {t('data_exit.subject.dryRunButton', 'Dry run')}
           </Button>
           <span className="text-sm text-muted-foreground">
-            {t(
-              'data_exit.subject.dryRunHelp',
-              'Finds matching people and counts records per module. Nothing is exported.',
-            )}
+            {actionMode === 'export'
+              ? t(
+                  'data_exit.subject.dryRunHelp',
+                  'Finds matching people and counts records per module. Nothing is exported.',
+                )
+              : t(
+                  'data_exit.erasure.dryRunHelp',
+                  'Finds matching subjects and previews three-stage erasure impact. Nothing is modified.',
+                )}
           </span>
         </div>
 
@@ -768,7 +1202,9 @@ function GdprSubjectExportWorkbench({
         <section className="rounded-lg border border-border bg-card p-6 space-y-6">
           <div className="space-y-3" data-testid="subject-matched-people">
             <h2 className="text-base font-semibold text-foreground">
-              {t('data_exit.subject.matchedTitle', 'Matched people — confirm before exporting')}
+              {actionMode === 'export'
+                ? t('data_exit.subject.matchedTitle', 'Matched people — confirm before exporting')
+                : t('data_exit.erasure.matchedTitle', 'Matched subjects — confirm selection')}
             </h2>
             <div className="overflow-x-auto rounded-md border border-border">
               <Table>
@@ -834,7 +1270,7 @@ function GdprSubjectExportWorkbench({
             ) : null}
           </div>
 
-          {selectedSubjects.length > 0 ? (
+          {selectedSubjects.length > 0 && actionMode === 'export' ? (
             <div className="space-y-3" data-testid="subject-dry-run-table">
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold text-foreground">
@@ -922,45 +1358,111 @@ function GdprSubjectExportWorkbench({
             </div>
           ) : null}
 
-          <ArchivePasswordFields
-            enabled={archiveEncrypted}
-            password={archivePassword}
-            confirmPassword={archivePasswordConfirm}
-            passwordError={archivePasswordError}
-            confirmError={archivePasswordConfirmError}
-            disabled={submitting}
-            onEnabledChange={(next) => {
-              setArchiveEncrypted(next)
-              setArchivePasswordError(null)
-              setArchivePasswordConfirmError(null)
-            }}
-            onPasswordChange={(next) => {
-              setArchivePassword(next)
-              if (archivePasswordError) setArchivePasswordError(null)
-            }}
-            onConfirmPasswordChange={(next) => {
-              setArchivePasswordConfirm(next)
-              if (archivePasswordConfirmError) setArchivePasswordConfirmError(null)
-            }}
-          />
+          {actionMode === 'export' ? (
+            <>
+              <ArchivePasswordFields
+                enabled={archiveEncrypted}
+                password={archivePassword}
+                confirmPassword={archivePasswordConfirm}
+                passwordError={archivePasswordError}
+                confirmError={archivePasswordConfirmError}
+                disabled={submitting}
+                onEnabledChange={(next) => {
+                  setArchiveEncrypted(next)
+                  setArchivePasswordError(null)
+                  setArchivePasswordConfirmError(null)
+                }}
+                onPasswordChange={(next) => {
+                  setArchivePassword(next)
+                  if (archivePasswordError) setArchivePasswordError(null)
+                }}
+                onConfirmPasswordChange={(next) => {
+                  setArchivePasswordConfirm(next)
+                  if (archivePasswordConfirmError) setArchivePasswordConfirmError(null)
+                }}
+              />
 
-          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-border">
-            <Button
-              type="button"
-              onClick={() => void handleExport()}
-              disabled={selectedSubjects.length === 0 || submitting || estimating || stale || emptyEstimate}
-              data-testid="subject-export-button"
-            >
-              {submitting ? <Spinner className="mr-2 size-4" /> : null}
-              {exportButtonLabel}
-            </Button>
-            <span className="text-sm text-muted-foreground">
-              {t(
-                'data_exit.subject.exportHelp',
-                'Queued in the background; the archive appears in Data exit.',
-              )}
-            </span>
-          </div>
+              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-border">
+                <Button
+                  type="button"
+                  onClick={() => void handleExport()}
+                  disabled={selectedSubjects.length === 0 || submitting || estimating || stale || emptyEstimate}
+                  data-testid="subject-export-button"
+                >
+                  {submitting ? <Spinner className="mr-2 size-4" /> : null}
+                  {exportButtonLabel}
+                </Button>
+                <span className="text-sm text-muted-foreground">
+                  {t(
+                    'data_exit.subject.exportHelp',
+                    'Queued in the background; the archive appears in Data exit.',
+                  )}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-4">
+              {estimating ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Spinner className="size-4" />
+                  {t('data_exit.erasure.previewing', 'Computing three-stage erasure impact…')}
+                </div>
+              ) : null}
+
+              {erasurePreview && selectedSubjects.length > 0 ? (
+                <SubjectErasurePreviewPanel
+                  preview={erasurePreview}
+                  canSwitchToAnonymize={canAnonymize}
+                  canUseFallbackPolicy={canAnonymize && canHardDelete}
+                  onSwitchToAnonymize={() => handleActionModeChange('anonymize')}
+                  onUseFallbackPolicy={() => handlePolicyChange('fallback_anonymize')}
+                />
+              ) : null}
+
+              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-border">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  onClick={() => setConfirmDialogOpen(true)}
+                  disabled={
+                    selectedSubjects.length === 0 ||
+                    !erasurePreview?.canApply ||
+                    submitting ||
+                    estimating ||
+                    stale
+                  }
+                  data-testid="subject-erasure-confirm-trigger"
+                >
+                  {actionMode === 'hard_delete'
+                    ? t('data_exit.erasure.actions.reviewHardDelete', 'Review & permanently delete')
+                    : t('data_exit.erasure.actions.reviewAnonymize', 'Review & anonymize')}
+                </Button>
+                <span className="text-sm text-muted-foreground">
+                  {activeOptions.requireTwoPersonErasureApproval
+                    ? t(
+                        'data_exit.erasure.approvalRequiredHint',
+                        'Two-person approval is enabled: submission creates a pending approval request for a second administrator.',
+                      )
+                    : t(
+                        'data_exit.erasure.directSubmitHint',
+                        'Typed confirmation is required before queueing the irreversible erasure run.',
+                      )}
+                </span>
+              </div>
+
+              {erasurePreview ? (
+                <SubjectErasureConfirmDialog
+                  open={confirmDialogOpen}
+                  onOpenChange={setConfirmDialogOpen}
+                  preview={erasurePreview}
+                  maskedLabels={selectedSubjects.map((s) => s.maskedLabel)}
+                  requiresApproval={Boolean(activeOptions.requireTwoPersonErasureApproval)}
+                  submitting={submitting}
+                  onConfirm={handleSubmitErasure}
+                />
+              ) : null}
+            </div>
+          )}
         </section>
       ) : null}
     </div>

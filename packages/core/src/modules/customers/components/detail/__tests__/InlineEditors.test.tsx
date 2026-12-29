@@ -3,7 +3,6 @@
  */
 import * as React from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
 import { InlineMultilineEditor, InlineNextInteractionEditor, InlineTextEditor, renderMultilineMarkdownDisplay } from '../InlineEditors'
 
 // jsdom does not provide requestAnimationFrame by default.
@@ -50,6 +49,7 @@ jest.mock('@tanstack/react-query', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => (key: string, fallback?: string) => fallback ?? key,
 }))
 
@@ -63,10 +63,6 @@ jest.mock('../../../utils/phoneDuplicates', () => ({
 
 jest.mock('@open-mercato/core/modules/dictionaries/components/AppearanceSelector', () => ({
   AppearanceSelector: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-}))
-
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
 }))
 
 describe('Inline next interaction editor', () => {
@@ -88,7 +84,7 @@ describe('Inline next interaction editor', () => {
       />,
     )
 
-    expect(screen.getByText(formatDateTime(scheduledAt))).toBeInTheDocument()
+    expect(screen.getByText(new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(scheduledAt)))).toBeInTheDocument()
     expect(screen.getByText(activityName)).toBeInTheDocument()
     expect(screen.queryByText(referenceId, { exact: false })).not.toBeInTheDocument()
 

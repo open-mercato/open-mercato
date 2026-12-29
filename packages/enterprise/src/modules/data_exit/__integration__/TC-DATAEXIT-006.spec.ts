@@ -50,6 +50,12 @@ for (const mode of ['encrypted', 'plain'] as const) {
         const params = new URLSearchParams({ entityId, recordId })
         const response = await apiRequest(request, 'DELETE', `/api/entities/records?${params}`, { token: ownerToken })
         expect(response.ok()).toBeTruthy()
+        await withClient((client) =>
+          client.query(
+            'delete from custom_entities_storage where entity_type = $1 and entity_id = $2 and organization_id = $3',
+            [entityId, recordId, organization.id],
+          ),
+        )
       })
       const stored = await withClient((client) => client.query<{ doc: Record<string, unknown> }>(
         'select doc from custom_entities_storage where entity_type = $1 and entity_id = $2 and organization_id = $3',

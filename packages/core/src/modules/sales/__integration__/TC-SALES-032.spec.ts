@@ -1,6 +1,7 @@
 import { expect, test, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
+import { expectOperation, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 
 /**
  * TC-SALES-032: Invoice create / read / update / delete and totals verification via API.
@@ -11,11 +12,8 @@ import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integratio
  * Invoices are a standalone sales document (`/api/sales/invoices`, gated by
  * `sales.invoices.manage`). The create command returns `{ invoiceId }`, so fields are read
  * back via GET. This spec snapshots the order grand total, creates an invoice with the same
- * totals, and verifies the invoice persists them (the totals-verification intent).
- *
- * Scope notes (pre-existing defects tracked separately so this coverage stays green):
- *  - `orderId` is validated on create (unknown order → 400, covered below) but the order
- *    relation is not persisted (`order_id` reads back null), so linkage is not asserted.
+ * totals, and verifies the invoice persists them (the totals-verification intent), and that
+ * an invoice created from an order keeps that order link.
  */
 
 type JsonRecord = Record<string, unknown>
@@ -33,7 +31,8 @@ async function readJson(response: APIResponse): Promise<JsonRecord> {
 }
 
 function listItems(body: JsonRecord): JsonRecord[] {
-  return Array.isArray(body.items) ? (body.items as JsonRecord[]) : []
+  expect(body.items).toEqual(expect.any(Array))
+  return body.items as JsonRecord[]
 }
 
 function num(value: unknown): number {
@@ -72,7 +71,16 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
 
       const createResponse = await apiRequest(request, 'POST', '/api/sales/invoices', {
         token,
-        data: { orderId, currencyCode: 'USD', grandTotalNetAmount: 100, grandTotalGrossAmount: 100 },
+        data: {
+          orderId,
+          currencyCode: 'USD',
+          grandTotalNetAmount: 100,
+          grandTotalGrossAmount: 100,
+          lines: [{
+            currencyCode: 'USD', quantity: 1, name: 'Invoice line',
+            unitPriceNet: 100, unitPriceGross: 100, totalNetAmount: 100, totalGrossAmount: 100,
+          }],
+        },
       })
       expect(createResponse.status(), 'POST /api/sales/invoices should be 201').toBe(201)
       invoiceId = (await readJson(createResponse)).invoiceId as string
@@ -82,16 +90,13 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
         await readJson(await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })),
       ).find((row) => row.id === invoiceId) ?? {}
       expect(created.id).toBe(invoiceId)
+      expect(created.created_at).toEqual(expect.any(String))
       expect(created.currency_code).toBe('USD')
       expect(typeof created.invoice_number).toBe('string')
       expect((created.invoice_number as string).length).toBeGreaterThan(0)
       // The invoice preserves the totals it was created with (matching the order).
       expect(num(created.grand_total_gross_amount)).toBe(orderGross)
-      // Characterization of a known gap (tracked separately): `orderId` is validated on
-      // create (see the unknown-order case below) but the order relation is not persisted,
-      // so `order_id` reads back null. This pins current behavior and will fail — by design —
-      // once the link is persisted, prompting a flip to `expect(created.order_id).toBe(orderId)`.
-      expect(created.order_id).toBeNull()
+      expect(created.order_id).toBe(orderId)
 
       const updatedDueDate = '2030-06-15T00:00:00.000Z'
       const updatedGrossTotal = 125.5
@@ -116,11 +121,28 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
         { token },
       )
       expect(deleteResponse.status(), 'DELETE /api/sales/invoices should be 200').toBe(200)
-      const afterDelete = listItems(
-        await readJson(await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })),
-      )
+      const deleted = await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
+      expect(deleted.status()).toBe(200)
+      const afterDelete = listItems(await readJson(deleted))
       expect(afterDelete.some((row) => row.id === invoiceId)).toBeFalsy()
-      invoiceId = null
+      const operation = expectOperation(deleteResponse, 'invoice deletion')
+      expect(operation.commandId).toBe('sales.invoices.delete')
+
+      const undo = await undoByToken(request, token, operation.undoToken)
+      expect(undo.status(), await undo.text()).toBe(200)
+      const restored = await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
+      expect(restored.status()).toBe(200)
+      expect(listItems(await readJson(restored))).toEqual([
+        expect.objectContaining({ id: invoiceId, order_id: orderId, created_at: created.created_at }),
+      ])
+
+      const secondDelete = await apiRequest(request, 'DELETE', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
+      expect(secondDelete.status()).toBe(200)
+      const staleUndo = await undoByToken(request, token, operation.undoToken)
+      expect(staleUndo.status()).toBe(400)
+      const stillDeleted = await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
+      expect(stillDeleted.status()).toBe(200)
+      expect(listItems(await readJson(stillDeleted))).toEqual([])
     } finally {
       await deleteSalesEntityIfExists(request, token, '/api/sales/invoices', invoiceId)
       await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)

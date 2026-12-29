@@ -72,6 +72,7 @@ function makeCtx(em: ReturnType<typeof makeEm>, de: ReturnType<typeof makeDataEn
   return {
     container: {
       resolve: (token: string) => {
+        if (token === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: true }) }
         if (token === 'em') return em
         if (token === 'dataEngine') return de
         if (token === 'tenantEncryptionService') return { requireWriteDek: async () => null }

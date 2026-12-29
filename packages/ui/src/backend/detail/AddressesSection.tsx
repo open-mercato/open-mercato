@@ -9,8 +9,10 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import AddressTiles, { type AddressInput, type AddressValue } from './AddressTiles'
 import type { AddressTypesAdapter } from './AddressEditor'
 import type { AddressFormatStrategy } from './addressFormat'
+import type { AddressTileCustomFields } from './AddressCustomFields'
 import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '../injection/useRegisteredComponent'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 
 type Translator = (key: string, fallback?: string, params?: Record<string, string | number>) => string
 
@@ -46,6 +48,7 @@ export type AddressSummary = {
   longitude?: number | null
   isPrimary?: boolean
   updatedAt?: string | null
+  customValues?: Record<string, unknown>
 }
 
 export type AddressDataAdapter<C = unknown> = {
@@ -72,6 +75,7 @@ export type AddressesSectionProps<C = unknown> = {
   formatContext?: C
   labelPrefix?: string
   showCoordinateFields?: boolean
+  customFields?: AddressTileCustomFields
   showRecipientNameField?: boolean
   showPhoneField?: boolean
 }
@@ -89,7 +93,7 @@ function AddressesSectionImpl<C = unknown>({
   onActionChange,
   translator,
   onLoadingChange,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   dataAdapter,
   dataContext,
   addressTypesAdapter,
@@ -98,9 +102,11 @@ function AddressesSectionImpl<C = unknown>({
   formatContext,
   labelPrefix = 'customers.people.detail.addresses',
   showCoordinateFields = false,
+  customFields,
   showRecipientNameField = false,
   showPhoneField = false,
 }: AddressesSectionProps<C>) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const tHook = useT()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
   const t = translator ?? fallbackTranslator
@@ -164,6 +170,7 @@ function AddressesSectionImpl<C = unknown>({
 
   const handleCreate = React.useCallback(
     async (payload: AddressInput) => {
+      if (readOnly) return
       if (!normalizedEntityId) {
         throw new Error(label('error', 'Failed to save address.'))
       }
@@ -193,6 +200,7 @@ function AddressesSectionImpl<C = unknown>({
           latitude: payload.latitude ?? null,
           longitude: payload.longitude ?? null,
           isPrimary: payload.isPrimary ?? false,
+          ...(payload.customValues ? { customValues: payload.customValues } : {}),
         }
         setAddresses((prev) => {
           const existing = payload.isPrimary ? prev.map((addr) => ({ ...addr, isPrimary: false })) : prev
@@ -203,7 +211,7 @@ function AddressesSectionImpl<C = unknown>({
       } catch (err) {
         const message =
           err instanceof Error && err.message ? err.message : label('error', 'Failed to save address.')
-        const error = new Error(message) as Error & { details?: unknown }
+        const error = new Error(message, { cause: err }) as Error & { details?: unknown }
         if (err && typeof err === 'object' && (err as { details?: unknown }).details) {
           error.details = (err as { details?: unknown }).details
         }
@@ -213,11 +221,12 @@ function AddressesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [dataAdapter, dataContext, label, loadAddresses, normalizedEntityId, popLoading, pushLoading],
+    [dataAdapter, dataContext, label, loadAddresses, normalizedEntityId, popLoading, pushLoading, readOnly],
   )
 
   const handleUpdate = React.useCallback(
     async (id: string, payload: AddressInput) => {
+      if (readOnly) return
       if (!normalizedEntityId) {
         throw new Error(label('error', 'Failed to save address.'))
       }
@@ -259,7 +268,7 @@ function AddressesSectionImpl<C = unknown>({
         const message = isConflict
           ? t('ui.forms.flash.recordModified')
           : err instanceof Error && err.message ? err.message : label('error', 'Failed to save address.')
-        const error = new Error(message) as Error & { details?: unknown }
+        const error = new Error(message, { cause: err }) as Error & { details?: unknown }
         if (err && typeof err === 'object' && (err as { details?: unknown }).details) {
           error.details = (err as { details?: unknown }).details
         }
@@ -269,11 +278,12 @@ function AddressesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [addresses, dataAdapter, dataContext, label, loadAddresses, normalizedEntityId, popLoading, pushLoading, t],
+    [addresses, dataAdapter, dataContext, label, loadAddresses, normalizedEntityId, popLoading, pushLoading, readOnly, t],
   )
 
   const handleDelete = React.useCallback(
     async (id: string) => {
+      if (readOnly) return
       if (!normalizedEntityId) {
         throw new Error(label('error', 'Failed to delete address.'))
       }
@@ -297,7 +307,7 @@ function AddressesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [addresses, dataAdapter, dataContext, label, normalizedEntityId, popLoading, pushLoading, t],
+    [addresses, dataAdapter, dataContext, label, normalizedEntityId, popLoading, pushLoading, readOnly, t],
   )
 
   const displayAddresses = React.useMemo<AddressValue[]>(() => {
@@ -319,6 +329,7 @@ function AddressesSectionImpl<C = unknown>({
       latitude: address.latitude ?? undefined,
       longitude: address.longitude ?? undefined,
       isPrimary: address.isPrimary ?? false,
+      ...(address.customValues ? { customValues: address.customValues } : {}),
     }))
   }, [addresses])
 
@@ -338,13 +349,14 @@ function AddressesSectionImpl<C = unknown>({
     if (!onActionChange) return
     if (readOnly || !addAction || addresses.length === 0) {
       onActionChange(null)
-      return
+      return () => onActionChange(null)
     }
     onActionChange({
       label: addActionLabel,
       onClick: addAction.openCreateForm,
       disabled: addAction.addDisabled,
     })
+    return () => onActionChange(null)
   }, [addAction, addActionLabel, addresses.length, onActionChange, readOnly])
 
   return (
@@ -378,6 +390,7 @@ function AddressesSectionImpl<C = unknown>({
           addressTypesContext={addressTypesContext}
           loadFormat={loadFormat}
           formatContext={formatContext}
+          customFields={customFields}
         />
       )}
     </div>

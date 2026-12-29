@@ -30,6 +30,7 @@ export type AttachmentServiceErrorCode =
   | 'TOO_LARGE'
   | 'DISALLOWED_TYPE'
   | 'SCAN_REJECTED'
+  | 'SUBMISSION_ERASED'
 
 /**
  * `Symbol.for` so the brand survives module duplication across bundle
@@ -120,6 +121,13 @@ export class AttachmentService {
   async storeUpload(args: StoreUploadArgs): Promise<StoredAttachment> {
     const em = this.emFactory()
     const submission = await this.findScopedSubmission(em, args)
+    if (submission.erasedAt) {
+      throw new AttachmentServiceError(
+        'SUBMISSION_ERASED',
+        'Submission has been erased and cannot accept uploads.',
+        409,
+      )
+    }
 
     const sizeBytes = args.bytes.length
     const gate = evaluateUploadGate({
@@ -178,6 +186,9 @@ export class AttachmentService {
   async readUpload(args: ReadAttachmentArgs): Promise<ReadAttachmentResult> {
     const em = this.emFactory()
     const submission = await this.findScopedSubmission(em, args)
+    if (submission.erasedAt) {
+      throw new AttachmentServiceError('NOT_FOUND', 'Attachment not found.', 404)
+    }
 
     const attachment = await em.findOne(FormAttachment, {
       id: args.attachmentId,

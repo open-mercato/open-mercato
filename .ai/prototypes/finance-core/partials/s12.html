@@ -1,0 +1,139 @@
+<!--meta
+{
+  "id": "s12", "order": 12, "label": "12 Dziennik audytu",
+  "title": "Dziennik audytu",
+  "task": "Audytor lub główna księgowa sprawdza, kto i kiedy wykonał operację finansową, i przechodzi do powiązanego dokumentu.",
+  "nav": "ledger", "crumb": "Dziennik audytu", "url": "/backend/finance/audit",
+  "refs": ["SPEC-024 §Audit Trail", "Figma 14:34171"],
+  "notes": [
+    "Zdarzenia są grupowane po dniu; grupy można zwijać. Zakładki filtrują po typie zdarzenia (zmiany / akceptacje), \"Zakres dat\" dodaje filtr czasu.",
+    "Nazwa zdarzenia i ikona podglądu otwierają szczegóły zdarzenia (12a) z przejściem do powiązanego dokumentu. \"Eksportuj log\" otwiera wybór formatu i zakresu (12b) i kończy się potwierdzeniem (12c)."
+  ],
+  "height": 964,
+  "icons": {
+    "notebook-text": "<path d=\"M2 6h4\"/><path d=\"M2 10h4\"/><path d=\"M2 14h4\"/><path d=\"M2 18h4\"/><rect width=\"16\" height=\"20\" x=\"4\" y=\"2\" rx=\"2\"/><path d=\"M9.5 8h5\"/><path d=\"M9.5 12H16\"/><path d=\"M9.5 16H14\"/>",
+    "caret-up": "<path d=\"m7 15 5-6 5 6z\" fill=\"currentColor\" stroke=\"none\"/>",
+    "caret-down": "<path d=\"m7 9 5 6 5-6z\" fill=\"currentColor\" stroke=\"none\"/>",
+    "circle-check-solid": "<circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"currentColor\" stroke=\"none\"/><path d=\"m8.5 12.5 2.5 2.5 5-5\" style=\"stroke:var(--background)\" stroke-width=\"2.5\"/>"
+  }
+}
+meta-->
+<div class="s-registry fin-stack">
+<div class="fin-head">
+  <div class="fin-head-text"><span class="fin-head-icon" aria-hidden="true"><svg><use href="#ic-notebook-text"/></svg></span><div><h1>Dziennik audytu</h1></div></div>
+  <div class="fin-head-actions">
+    <button class="btn btn-outline" type="button" data-goto="s12-eksport"><svg><use href="#ic-upload"/></svg> Eksportuj log</button>
+    <button class="btn btn-primary" type="button"><svg><use href="#ic-plus"/></svg> Zakres dat</button>
+  </div>
+</div>
+
+<div class="fin-toolbar">
+  <div class="fin-tabs" role="tablist">
+    <button type="button" role="tab" aria-selected="true">Wszystkie</button>
+    <button type="button" role="tab" aria-selected="false">Zmiany</button>
+    <button type="button" role="tab" aria-selected="false">Akceptacje</button>
+  </div>
+  <div class="fin-toolbar-right">
+    <div class="fin-search w"><svg><use href="#ic-search"/></svg><span>Szukaj zdarzenia</span><kbd>⌘1</kbd></div>
+    <button class="btn btn-outline" type="button"><svg><use href="#ic-list-filter"/></svg> Filtry</button>
+  </div>
+</div>
+
+<div class="reg-table">
+<table class="fin-table">
+  <thead>
+    <tr>
+      <th class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz wszystkie"><svg><use href="#ic-check"/></svg></button></th>
+      <th><span class="sort">Zdarzenie <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="val"><span class="sort">Godzina <svg class="caret"><use href="#ic-caret-down"/></svg></span></th>
+      <th class="c3"><span class="sort">Użytkownik <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c4"><span class="sort">Obiekt <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c5"><span class="sort">Wynik <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="act"></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr class="group">
+      <td class="cb" colspan="2"><span class="caret"><svg><use href="#ic-caret-down"/></svg>25 września 2026</span></td>
+      <td class="count val" colspan="5">4 zdarzenia</td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a class="u" href="#s12-zdarzenie" data-goto="s12-zdarzenie">Zaksięgowano PK/09/2026/042</a></td>
+      <td class="val num">14:42</td>
+      <td class="c3">Anna Kowalska</td>
+      <td class="c4">Zapis księgowy</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Zapisano</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Szczegóły zdarzenia" data-goto="s12-zdarzenie"><svg><use href="#ic-eye"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a class="u" href="#s06" data-goto="s06">Zmieniono konto 202-04</a></td>
+      <td class="val num">13:18</td>
+      <td class="c3">Piotr Nowak</td>
+      <td class="c4">Plan kont</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Zapisano</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Szczegóły zdarzenia"><svg><use href="#ic-eye"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a class="u" href="#s07" data-goto="s07">Zaakceptowano FV/88</a></td>
+      <td class="val num">11:05</td>
+      <td class="c3">Anna Kowalska</td>
+      <td class="c4">Faktura zakupu</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Zatwierdzono</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Szczegóły zdarzenia"><svg><use href="#ic-eye"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a class="u" href="#s04" data-goto="s04">Uzgodniono rachunek PLN</a></td>
+      <td class="val num">09:24</td>
+      <td class="c3">Marta Wiśniewska</td>
+      <td class="c4">Wyciąg bankowy</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Zapisano</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Szczegóły zdarzenia"><svg><use href="#ic-eye"/></svg></button></td>
+    </tr>
+    <tr class="group">
+      <td class="cb" colspan="2"><span class="caret"><svg><use href="#ic-caret-down"/></svg>24 września 2026</span></td>
+      <td class="count val" colspan="5">2 zdarzenia</td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a class="u" href="#s03" data-goto="s03">Dodano fakturę FV/88</a></td>
+      <td class="val num">16:30</td>
+      <td class="c3">Piotr Nowak</td>
+      <td class="c4">Zobowiązania</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Zapisano</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Szczegóły zdarzenia"><svg><use href="#ic-eye"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a class="u" href="#s15" data-goto="s15">Zmieniono kurs EUR</a></td>
+      <td class="val num">12:06</td>
+      <td class="c3">Anna Kowalska</td>
+      <td class="c4">Waluty</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Zapisano</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Szczegóły zdarzenia"><svg><use href="#ic-eye"/></svg></button></td>
+    </tr>
+    <tr class="group">
+      <td class="cb" colspan="2"><span class="caret"><svg><use href="#ic-caret-down"/></svg>23 września 2026</span></td>
+      <td class="count val" colspan="5">1 zdarzenie</td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a class="u" href="#s05" data-goto="s05">Zamknięto okres sierpień</a></td>
+      <td class="val num">17:41</td>
+      <td class="c3">Marta Wiśniewska</td>
+      <td class="c4">Okres księgowy</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Zatwierdzono</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Szczegóły zdarzenia"><svg><use href="#ic-eye"/></svg></button></td>
+    </tr>
+  </tbody>
+</table>
+<div class="fin-table-foot">
+  <span>Wyświetlono 7 zdarzeń</span>
+  <span>Wszystkie wyniki</span>
+  <button class="btn btn-outline" type="button">Zaznaczone rekordy</button>
+</div>
+</div>
+</div>

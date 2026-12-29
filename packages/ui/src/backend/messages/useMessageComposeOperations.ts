@@ -34,15 +34,14 @@ type ComposeOperationParams = {
   priority: MessagePriority
   visibility: 'public' | 'internal'
   externalEmail: string
+  externalEmails: string[]
+  sendSeparately: boolean
   recipientIds: string[]
   subject: string
   body: string
   bodyFormat: 'text' | 'markdown'
   sendViaEmail: boolean
-  /**
-   * Chosen alternative sender, or empty for the platform sender. Sent only on a
-   * real send: a draft is not delivered, so routing it is meaningless.
-   */
+  /** Chosen mailbox, or empty for the platform sender. */
   senderChannelId: string
   attachmentRecordId?: string
   contextObject: MessageComposerContextObject | null
@@ -62,6 +61,9 @@ type ReplyOperationParams = {
   replyAll: boolean
   recipientIds: string[]
   sendViaEmail: boolean
+  /** Reply-all external addressees pre-filled from the source message's participants. */
+  externalEmails: string[]
+  sendSeparately: boolean
 }
 
 type ForwardOperationParams = {
@@ -76,7 +78,7 @@ type ForwardOperationParams = {
 type DraftOperationParams = Omit<ComposeOperationParams, 'createableMessageTypes'>
   & { messageId?: string }
 
-function isValidEmailAddress(value: string): boolean {
+export function isValidEmailAddress(value: string): boolean {
   const email = value.trim()
   if (!email || email.length > 254) return false
 
@@ -110,8 +112,22 @@ function buildComposePayload(
   params: ComposeOperationParams | DraftOperationParams,
   input: { attachmentIds: string[]; isDraft: boolean },
 ): Record<string, unknown> {
+  const preserveStoredVisibility = Boolean(
+    'messageId' in params
+    && params.messageId
+    && params.defaultValues
+    && 'visibility' in params.defaultValues
+    && params.defaultValues.visibility === undefined
+    && params.visibility === 'internal',
+  )
   const publicMessage = params.visibility === 'public'
-  const senderChannelId = !input.isDraft && publicMessage ? params.senderChannelId || undefined : undefined
+  const editingDraft = 'messageId' in params && Boolean(params.messageId)
+  const savingDraft = editingDraft && input.isDraft
+  const switchingToInternal = editingDraft && params.defaultValues?.visibility === 'public' && !publicMessage
+  const externalEmails = publicMessage && (params.externalEmails.length > 0 || savingDraft) ? params.externalEmails : undefined
+  const senderChannelId = publicMessage && params.senderChannelId
+    ? params.senderChannelId
+    : editingDraft && params.defaultValues?.senderChannelId ? null : undefined
   const sourceEntityType = params.contextObject?.sourceEntityType ?? params.defaultValues?.sourceEntityType
   const sourceEntityId = params.contextObject?.sourceEntityId ?? params.defaultValues?.sourceEntityId
   const selectedContextActionOption = params.contextActionOptions.find((option) => option.id === params.contextActionType)
@@ -138,8 +154,9 @@ function buildComposePayload(
   return {
     type: params.messageType,
     priority: params.priority,
-    visibility: params.visibility,
-    externalEmail: publicMessage ? params.externalEmail.trim() : undefined,
+    visibility: preserveStoredVisibility ? undefined : params.visibility,
+    externalEmails: switchingToInternal ? [] : externalEmails,
+    sendSeparately: publicMessage ? params.sendSeparately : undefined,
     externalName: undefined,
     recipients: publicMessage ? [] : mapRecipients(params.recipientIds),
     subject: params.subject.trim(),
@@ -149,10 +166,11 @@ function buildComposePayload(
     sourceEntityId: sourceEntityId ?? undefined,
     objects: contextObjects,
     attachmentIds: input.attachmentIds.length > 0 ? input.attachmentIds : undefined,
-    ...(senderChannelId && input.attachmentIds.length ? { attachmentRecordId: params.attachmentRecordId } : {}),
+    ...(senderChannelId && !input.isDraft && input.attachmentIds.length ? { attachmentRecordId: params.attachmentRecordId } : {}),
     sendViaEmail: params.sendViaEmail,
     senderChannelId,
     isDraft: input.isDraft,
+    ...(savingDraft && params.defaultValues?.scheduledAt ? { scheduledAt: null } : {}),
   }
 }
 
@@ -162,7 +180,10 @@ export function useComposeSendOperation(params: ComposeOperationParams): BaseOpe
       if (params.visibility !== 'public' && params.recipientIds.length === 0) {
         return params.t('messages.errors.noRecipients', 'Please add at least one recipient.')
       }
-      if (params.visibility === 'public' && !isValidEmailAddress(params.externalEmail.trim())) {
+      if (
+        params.visibility === 'public'
+        && (params.externalEmails.length === 0 || !params.externalEmails.every(isValidEmailAddress))
+      ) {
         return params.t('messages.errors.noExternalEmail', 'Please enter a valid external email.')
       }
       if (!params.subject.trim()) {
@@ -245,6 +266,9 @@ export function useReplySubmitOperation(params: ReplyOperationParams): BaseOpera
         body: params.body,
         bodyFormat: params.bodyFormat,
         replyAll: params.replyAll,
+        ...(params.replyAll && params.externalEmails.length > 0
+          ? { externalEmails: params.externalEmails, sendSeparately: params.sendSeparately }
+          : {}),
         recipients: params.recipientIds.length > 0 ? mapRecipients(params.recipientIds) : undefined,
         attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
         sendViaEmail: params.sendViaEmail,
@@ -292,7 +316,10 @@ export function useSendDraftOperation(params: SendDraftOperationParams): BaseOpe
       if (params.visibility !== 'public' && params.recipientIds.length === 0) {
         return params.t('messages.errors.noRecipients', 'Please add at least one recipient.')
       }
-      if (params.visibility === 'public' && !isValidEmailAddress(params.externalEmail.trim())) {
+      if (
+        params.visibility === 'public'
+        && (params.externalEmails.length === 0 || !params.externalEmails.every(isValidEmailAddress))
+      ) {
         return params.t('messages.errors.noExternalEmail', 'Please enter a valid external email.')
       }
       if (!params.subject.trim()) {
@@ -332,3 +359,31 @@ export function useUpdateDraftOperation(params: UpdateDraftOperationParams): Bas
 }
 
 export type MessageComposeSubmitOperation = BaseOperation
+
+export type ReplyAllSource = {
+  externalEmail?: string | null
+  externalParticipants?: Array<{ role: 'to' | 'cc' | 'bcc'; email: string }> | null
+}
+
+/**
+ * Reply-all addressees: the source's counterpart plus its "to"/"cc" participants
+ * (never "bcc"), without the replying user's own mailbox addresses, de-duplicated.
+ */
+export function buildReplyAllExternalEmails(source: ReplyAllSource, ownAddresses: string[] = []): string[] {
+  const excluded = new Set(ownAddresses.map((address) => address.trim().toLowerCase()).filter(Boolean))
+  const candidates = [
+    source.externalEmail ?? '',
+    ...(source.externalParticipants ?? [])
+      .filter((participant) => participant.role === 'to' || participant.role === 'cc')
+      .map((participant) => participant.email),
+  ]
+  const result: string[] = []
+  for (const candidate of candidates) {
+    const address = candidate.trim()
+    const key = address.toLowerCase()
+    if (!address || excluded.has(key) || !isValidEmailAddress(address)) continue
+    excluded.add(key)
+    result.push(address)
+  }
+  return result
+}

@@ -31,13 +31,15 @@ export const AI_RAW_TOOL_AGENT_ID = 'ai_assistant.raw_tool'
 
 export const AI_PENDING_ACTION_APPROVE_FEATURE = 'ai_assistant.pending_actions.approve'
 
+export const NO_RESOLVER_SIDE_EFFECTS_MESSAGE =
+  'Tool did not declare a field-diff resolver; action will proceed without a preview.'
+
 /**
  * Allowed state-machine edges for `AiPendingAction.status`:
  *
  * ```
- *     pending ──┬─▶ confirmed ──▶ executing ──▶ failed
- *               │                        └──▶ (terminal success keeps status = 'confirmed'
- *               │                               and stores executionResult.recordId)
+ *     pending ──┬─▶ confirmed ──▶ executing ──┬─▶ failed
+ *               │                             └─▶ confirmed (terminal success with executionResult)
  *               ├─▶ cancelled
  *               └─▶ expired
  * ```
@@ -48,7 +50,7 @@ export const AI_PENDING_ACTION_ALLOWED_TRANSITIONS: Record<
   AiPendingActionStatus,
   ReadonlyArray<AiPendingActionStatus>
 > = {
-  pending: ['confirmed', 'cancelled', 'expired'],
+  pending: ['executing', 'confirmed', 'cancelled', 'expired'],
   confirmed: ['executing'],
   executing: ['confirmed', 'failed'],
   cancelled: [],
@@ -97,29 +99,26 @@ export type AiPendingActionFieldDiff = {
 }
 
 /**
- * Structured error context the confirm-executor stamps on
- * `executionResult.error` when a tool handler throws. Additive — every
- * field is optional so older serialized snapshots remain valid.
- *
- *  - `details`: free-form structured payload extracted from the thrown
- *    error (e.g. ZodError `issues`, `cause`, custom error properties).
- *    Forwarded verbatim to the operator's "Fix with AI" prompt so the
- *    model can correct the call instead of staring at "Invalid input".
- *  - `input`: a JSON-serializable echo of the arguments the handler was
- *    invoked with. Lets the model compare what it sent vs. what the
- *    schema expected. PII-redaction is the caller's responsibility (the
- *    confirm-executor passes through `normalizedInput` which has already
- *    been Zod-parsed and stripped of unknown keys).
- *  - `name`: the constructor name of the thrown error (e.g. `ZodError`,
- *    `TypeError`) — useful when the message is generic.
- *  - `stack`: short stack snippet for handler-side diagnostics. Kept off
- *    by default (only populated when `OM_AI_INCLUDE_HANDLER_STACK=1`).
+ * Structured context for Fix with AI. The server projects bounded validation
+ * paths, issue codes, and type names at write and read time. Legacy responses
+ * retain input and stack keys as empty placeholders. Never include a raw tool
+ * input, stack, cause, or arbitrary diagnostic value in a client response.
  */
 export type AiPendingActionExecutionErrorDetails = {
-  issues?: Array<{ path?: (string | number)[]; message?: string; code?: string }>
+  issues?: Array<{ path?: (string | number)[]; message?: string; code?: string; expected?: string; received?: string }>
   fieldErrors?: Record<string, string[]>
   cause?: unknown
   [key: string]: unknown
+}
+
+export type AiPendingActionReconciliationOutcome = 'applied' | 'not_applied'
+
+export type AiPendingActionReconciliationMetadata = {
+  outcome: AiPendingActionReconciliationOutcome
+  auditVerified: true
+  reconciledByUserId: string
+  reconciledAt: string
+  reason?: string
 }
 
 export type AiPendingActionExecutionResult = {
@@ -133,6 +132,7 @@ export type AiPendingActionExecutionResult = {
     input?: unknown
     stack?: string
   }
+  reconciliation?: AiPendingActionReconciliationMetadata
 }
 
 /**
@@ -224,6 +224,26 @@ export function resolveMcpPendingActionTtlSeconds(
   const parsed = Number.parseInt(String(raw), 10)
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return MCP_PENDING_ACTION_DEFAULT_TTL_SECONDS
+  }
+  return parsed
+}
+
+/**
+ * Conservative default age threshold before an unresolved `executing` pending
+ * action becomes eligible for explicit, audit-verified operator reconciliation.
+ * Elapsed time alone never transitions, expires, cancels, or replays a row.
+ */
+export const AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS = 1800
+export const AI_PENDING_ACTION_EXECUTING_STALE_ENV_VAR = 'AI_PENDING_ACTION_EXECUTING_STALE_SECONDS'
+
+export function resolveAiPendingActionExecutingStaleSeconds(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const raw = env[AI_PENDING_ACTION_EXECUTING_STALE_ENV_VAR]
+  if (raw == null) return AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS
+  const parsed = Number.parseInt(String(raw), 10)
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS
   }
   return parsed
 }

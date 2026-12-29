@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createFixedTemplateInput,
   deleteCheckoutEntityIfExists,
@@ -124,6 +125,72 @@ test.describe('TC-CHKT-044: Link/template save rejects providers whose required 
     } finally {
       await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
       await deleteCheckoutEntityIfExists(request, token, 'links', unaffectedLinkId)
+    }
+  })
+
+  test('template changes preserve payer requirements on a linked provider override', async ({ request }) => {
+    let token: string | null = null
+    let templateId: string | null = null
+    let linkId: string | null = null
+    try {
+      token = await getAuthToken(request)
+      const templateInput = {
+        ...createFixedTemplateInput(),
+        customerFieldsSchema: DEFAULT_CUSTOMER_FIELDS,
+      }
+      const template = await postCheckout(request, token, 'templates', templateInput)
+      expect(template.status).toBe(201)
+      templateId = template.body?.id ?? null
+      expect(templateId).toBeTruthy()
+      const link = await postCheckout(request, token, 'links', {
+        ...templateInput,
+        name: `Linked payer regression ${Date.now()}`,
+        templateId,
+      })
+      expect(link.status).toBe(201)
+      linkId = link.body?.id ?? null
+      expect(linkId).toBeTruthy()
+      expect((await updateLink(request, token, linkId!, {
+        gatewayProviderKey: PAYER_REQUIRED_PROVIDER,
+        status: 'active',
+      })).status()).toBe(200)
+
+      expect((await updateTemplate(request, token, templateId!, {
+        collectCustomerDetails: false,
+        title: 'Synced title',
+      })).status()).toBe(200)
+
+      const detail = await apiRequest(request, 'GET', `/api/checkout/links/${linkId}`, { token })
+      expect(detail.status()).toBe(200)
+      const record = await readJsonSafe<{ collectCustomerDetails: boolean; customerFieldsSchema: unknown; gatewayProviderKey: string; status: string; title: string }>(detail)
+      expect(record).toMatchObject({
+        collectCustomerDetails: true,
+        gatewayProviderKey: PAYER_REQUIRED_PROVIDER,
+        status: 'active',
+        title: 'Synced title',
+      })
+      expect(record?.customerFieldsSchema).toEqual(DEFAULT_CUSTOMER_FIELDS)
+      expect((await updateLink(request, token, linkId!, { name: 'Renamed safely' })).status()).toBe(200)
+
+      const { tenantId, organizationId } = getTokenContext(token)
+      await withClient(async (client) => {
+        const updated = await client.query(
+          'UPDATE checkout_links SET collect_customer_details = false WHERE id = $1 AND tenant_id = $2 AND organization_id = $3',
+          [linkId, tenantId, organizationId],
+        )
+        expect(updated.rowCount).toBe(1)
+      })
+      await expectPayerFieldsRejected(await updateLink(request, token, linkId!, { name: 'Rejected legacy edit' }))
+      expect((await updateLink(request, token, linkId!, { status: 'inactive' })).status()).toBe(200)
+      const inactive = await apiRequest(request, 'GET', `/api/checkout/links/${linkId}`, { token })
+      expect(await readJsonSafe(inactive)).toMatchObject({
+        status: 'inactive',
+        name: 'Renamed safely',
+        collectCustomerDetails: false,
+      })
+    } finally {
+      await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
+      await deleteCheckoutEntityIfExists(request, token, 'templates', templateId)
     }
   })
 })

@@ -1,31 +1,30 @@
 # CODEOWNERS — requires explicit approval from named owners for sensitive paths.
-# Changes to auth, CI, and publish infrastructure must be reviewed by a maintainer
+# Changes to CI, infrastructure, and publish tooling must be reviewed by a maintainer
 # even if another reviewer has already approved the PR.
 #
-# Configure the @open-mercato/maintainers team at:
-# https://github.com/open-mercato/open-mercato/settings/teams
+# The deploy admins own workflows, actions, the scripts privileged workflows run and this
+# file. The core team owns the other maintainer rules below.
 
 # CI/CD and publish pipeline — any change requires maintainer sign-off
-.github/workflows/                     @open-mercato/maintainers
-scripts/publish-packages.sh            @open-mercato/maintainers
-scripts/release-line.mts               @open-mercato/maintainers
-scripts/lib/release-line.mts           @open-mercato/maintainers
-scripts/lib/github-api.mts             @open-mercato/maintainers
-.github/release.yml                    @open-mercato/maintainers
-.github/core-team.json                 @open-mercato/maintainers
-scripts/release-snapshot.sh            @open-mercato/maintainers
+.github/workflows/                     @open-mercato/deploy-admins
+.github/actions/                       @open-mercato/deploy-admins
+.github/scripts/                       @open-mercato/deploy-admins
+scripts/ci/                            @open-mercato/deploy-admins
+scripts/lib/                           @open-mercato/deploy-admins
+scripts/check-version-alignment.sh     @open-mercato/deploy-admins
+scripts/publish-packages.sh            @open-mercato/deploy-admins
+scripts/release-line.mts               @open-mercato/deploy-admins
+scripts/release-snapshot.sh            @open-mercato/deploy-admins
+.github/release.yml                    @open-mercato/core-team
+.github/core-team.json                 @open-mercato/core-team
 
 # Container and infrastructure definitions
-Dockerfile                             @open-mercato/maintainers
-docker-compose.fullapp.yml             @open-mercato/maintainers
-
-# Authentication and authorization modules
-packages/core/src/modules/auth/        @open-mercato/maintainers
-packages/core/src/modules/customer_accounts/  @open-mercato/maintainers
+Dockerfile                             @open-mercato/core-team
+docker-compose.fullapp.yml             @open-mercato/core-team
 
 # Security policy and tooling
-SECURITY.md                            @open-mercato/maintainers
-.github/CODEOWNERS                     @open-mercato/maintainers
+SECURITY.md                            @open-mercato/core-team
+.github/CODEOWNERS                     @open-mercato/deploy-admins
 
 # Design-system governance — changes require the design owner's review.
 # These files encode how the design system is governed (rules, tokens, lint
@@ -40,11 +39,7 @@ packages/eslint-plugin-ds/             @zielivia
 apps/mercato/src/app/globals.css       @zielivia
 packages/create-app/template/src/app/globals.css  @zielivia
 
-# Certified partner gate. These two files decide who may run `/label` on pull
-# requests, so each one needs sign-off from @matgren specifically — a single
-# owner, because any owner on a line can approve alone.
-#
-# Listed last on purpose: CODEOWNERS applies the LAST matching pattern, so these
-# lines must stay below the `.github/workflows/` rule above to take effect.
-.github/certified-partners.yml         @matgren
-.github/workflows/community-labels.yml @matgren
+# Certified partner gate: this registry decides who may run `/label` on pull requests.
+# The workflow that reads it is covered by the `.github/workflows/` rule above;
+# CODEOWNERS applies the LAST matching pattern, so do not add a narrower rule for a workflow.
+.github/certified-partners.yml         @open-mercato/deploy-admins

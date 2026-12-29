@@ -1,3 +1,5 @@
+import type { TenantBranding } from '../../lib/branding/projection'
+
 export type BackendChromePageContext = 'main' | 'admin' | 'settings' | 'profile'
 
 export type BackendChromeNavItem = {
@@ -57,6 +59,11 @@ export type BackendChromeBrand = {
     alt?: string
     preserveAspectRatio?: boolean
   } | null
+  darkLogo?: {
+    src: string
+    alt?: string
+    preserveAspectRatio?: boolean
+  } | null
 }
 
 /**
@@ -81,6 +88,13 @@ export type BackendChromePayload = {
   grantedFeatures: string[]
   enabledModuleIds?: string[]
   roles: string[]
+  /**
+   * True when the current interactive session passed the server-side live
+   * installation superadmin check. Omitted or false for non-superadmins so
+   * deployment-only UI panels avoid mounting and issuing spurious 403 fetches.
+   */
+  canAccessInstallationAdmin?: boolean
   brand?: BackendChromeBrand | null
+  tenantBranding?: TenantBranding | null
   currentOrganization?: BackendChromeCurrentOrganization | null
 }

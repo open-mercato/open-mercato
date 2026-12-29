@@ -4,6 +4,14 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { ChannelThreadMapping } from '../../../../../data/entities'
+import {
+  buildChannelCommandOrgContext,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
 import {
   COMMUNICATION_CHANNELS_REASSIGN_CONVERSATION_COMMAND_ID,
   type ReassignConversationInput,
@@ -51,10 +59,34 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   }
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: await resolveThreadNotFoundMessage() }, { status: 404 })
+  }
+  const { orgFilter, organizationId } = orgScope
+
+  const em = container.resolve('em') as EntityManager
+  const mapping = await findOneWithDecryption(
+    em,
+    ChannelThreadMapping,
+    {
+      messageThreadId: threadId,
+      tenantId: auth.tenantId,
+      ...orgFilter.where,
+    },
+    { orderBy: { createdAt: 'asc', id: 'asc' } },
+    { tenantId: auth.tenantId, organizationId },
+  )
+  if (!mapping) {
+    return NextResponse.json({ error: await resolveThreadNotFoundMessage() }, { status: 404 })
+  }
+  const targetOrganizationId = (mapping as { organizationId?: string | null }).organizationId ?? null
+
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, targetOrganizationId),
     input: {
       resourceKind: 'communication_channels.thread',
       resourceId: threadId,
@@ -71,7 +103,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     assignedUserId: body.assignedUserId,
     scope: {
       tenantId: auth.tenantId,
-      organizationId: (auth as { orgId?: string | null }).orgId ?? null,
+      organizationId: targetOrganizationId,
     },
   }
   const { result } = await commandBus.execute<
@@ -82,11 +114,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     ctx: {
       container,
       auth: auth as never,
-      organizationScope: null,
-      selectedOrganizationId: (auth as { orgId?: string | null }).orgId ?? null,
-      organizationIds: (auth as { orgId?: string | null }).orgId
-        ? [(auth as { orgId?: string | null }).orgId!]
-        : null,
+      ...buildChannelCommandOrgContext(orgScope, targetOrganizationId),
     },
   })
 
@@ -122,7 +150,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 200, description: 'Conversation reassigned (or unchanged)' },
-        { status: 400, description: 'Invalid threadId' },
+        { status: 400, description: 'Invalid threadId or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Conversation not channel-linked, or its channel is a personal mailbox owned by another user' },
         { status: 422, description: 'Invalid request body' },

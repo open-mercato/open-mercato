@@ -6,15 +6,21 @@ import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/run
  * from cookies — analogous to `getAuthFromCookies()` for staff auth.
  */
 
-import { cookies } from 'next/headers'
+import { cookies, headers } from 'next/headers'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { verifyAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
+import {
+  CUSTOMER_AUTH_COOKIE_NAME,
+  readUniqueSessionCookieFromStore,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { CUSTOMER_JWT_AUDIENCE, CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 import { tryNormalizeHostname } from '@open-mercato/core/modules/customer_accounts/lib/hostname'
 import { platformDomains } from '@open-mercato/core/modules/customer_accounts/lib/platformDomains'
 import { CustomerAuthUnavailableError, validateUserState, type CustomerAuthResolution } from './customerAuth'
 import type { CustomerAuthContext } from './customerAuth'
+import { isCustomerPortalAccessError } from './portalAccess'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customer_accounts').child({ component: 'customer-auth-server' })
@@ -50,9 +56,14 @@ async function findSessionStillActive(input: {
 async function readCustomerAuthFromCookies(
   options?: { expectedTenantId?: string },
 ): Promise<CustomerAuthContext | null> {
+  const rawCookieHeader = (await headers()).get('cookie')
+  if (readUniqueSessionCookieFromHeader(rawCookieHeader, CUSTOMER_AUTH_COOKIE_NAME).status === 'duplicate') {
+    return null
+  }
   const cookieStore = await cookies()
-  const token = cookieStore.get('customer_auth_token')?.value
-  if (!token) return null
+  const tokenCookie = readUniqueSessionCookieFromStore(cookieStore, CUSTOMER_AUTH_COOKIE_NAME)
+  if (tokenCookie.status !== 'present') return null
+  const token = tokenCookie.value
 
   try {
     const payload = verifyAudienceJwt(CUSTOMER_JWT_AUDIENCE, token) as Record<string, unknown> | null
@@ -106,6 +117,7 @@ async function readCustomerAuthFromCookies(
             isPortalAdmin: userState.isPortalAdmin,
           }
         } catch (error) {
+          if (isCustomerPortalAccessError(error) && error.status === 403) return null
           throw new CustomerAuthUnavailableError(error)
         }
       },

@@ -95,3 +95,25 @@ describe('PortalProvider profile enrichment', () => {
     expect(apiCallMock).not.toHaveBeenCalled()
   })
 })
+
+function TenantProbe() {
+  const { tenant } = usePortalContext()
+  return <div data-testid="tenant-state">{JSON.stringify(tenant)}</div>
+}
+
+it.each([
+  [{}, false, 'portal.org.invalid'],
+  [{ tenantId: 't-1' }, false, 'portal.org.invalid'],
+  [{ organizationId: 'o-1' }, false, 'portal.org.invalid'],
+  [{ tenantId: 't-1', organizationId: 'o-1' }, false, null],
+  [undefined, true, null],
+] as const)('initializes server organization state without an auth-scope fallback: %j', (initialTenant, loading, error) => {
+  const { getByTestId } = render(
+    <PortalProvider orgSlug="missing" initialAuth={null} initialTenant={initialTenant}>
+      <TenantProbe />
+    </PortalProvider>,
+  )
+  expect(JSON.parse(getByTestId('tenant-state').textContent!)).toEqual({
+    ...initialTenant, loading, error,
+  })
+})

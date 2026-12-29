@@ -3,7 +3,7 @@ import type {
   ConvertOutboundInput,
 } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import {
-  assembleRfc2822,
+  composeEmailMessage,
   escapeQuotes,
   generateMessageId,
   htmlToText,
@@ -62,7 +62,7 @@ export async function convertOutboundForMs365(
   const html = input.bodyFormat === 'html' ? input.body : undefined
   const text = input.bodyFormat === 'html' ? htmlToText(input.body) : input.body
 
-  const rawMessage = assembleRfc2822({
+  const rawMessage = await composeEmailMessage({
     from: input.fromName ? `"${escapeQuotes(input.fromName)}" <${input.fromAddress}>` : input.fromAddress,
     to,
     cc,

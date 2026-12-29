@@ -8,16 +8,25 @@ import { webhookCreateSchema, webhookUpdateSchema, webhookListQuerySchema } from
 import { generateWebhookSecret } from '@open-mercato/shared/lib/webhooks'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { WebhookCreateInput, WebhookUpdateInput } from '../../data/validators'
 import { invalidateWebhookSubscriptionCacheFor } from '../../lib/subscription-cache'
 import { applyWebhookActiveState } from '../../lib/activation'
 import { planWebhookCustomHeadersUpdate } from '../../lib/custom-headers'
+import { WEBHOOK_REDACTED_URL } from '../../lib/destination-redaction'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { canRevealWebhookCredentialHeaders, translateWebhookCustomHeadersRejection } from '../helpers'
+import { cacheWebhookSecretAccess, canRevealWebhookCredentialHeaders, serializeWebhookListItem, translateWebhookCustomHeadersRejection } from '../helpers'
 
 type WebhookCrudCtx = CrudCtx & {
   __webhookSecret?: string
+  __revealDestination?: boolean
+}
+
+type CreatedWebhook = WebhookEntity & {
+  __revealSecret?: string
+  __revealDestination?: boolean
 }
 
 function json(payload: unknown, init: ResponseInit = { status: 200 }) {
@@ -105,11 +114,11 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
         tenantId: ctx.auth?.tenantId ?? '',
       }
     },
-    response: (entity) => ({
+    response: (entity: CreatedWebhook) => ({
       id: entity.id,
       name: entity.name,
-      url: entity.url,
-      secret: (entity as WebhookEntity & { __revealSecret?: string }).__revealSecret ?? '***',
+      url: entity.__revealDestination ? entity.url : WEBHOOK_REDACTED_URL,
+      secret: entity.__revealSecret ?? '***',
       subscribedEvents: entity.subscribedEvents,
       isActive: entity.isActive,
     }),
@@ -147,6 +156,7 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
       if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      const { tenantId } = auth
 
       const page = Math.max(parseInt(query.page ?? '1', 10) || 1, 1)
       const pageSize = Math.min(Math.max(parseInt(query.pageSize ?? '20', 10) || 20, 1), 100)
@@ -160,22 +170,14 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       const em = ctx.container.resolve('em') as EntityManager
       const qb = em.createQueryBuilder(WebhookEntity, 'w')
       qb.where({ deletedAt: null })
-      qb.andWhere({ tenantId: auth.tenantId })
+      qb.andWhere({ tenantId })
 
-      if (organizationIds && organizationIds.length > 0) {
-        qb.andWhere({ organizationId: { $in: organizationIds } })
-      } else if (auth.orgId) {
-        qb.andWhere({ organizationId: auth.orgId })
-      }
-
-      if (search) {
-        const pattern = `%${escapeLikePattern(search)}%`
-        qb.andWhere({
-          $or: [
-            { name: { $ilike: pattern } },
-            { url: { $ilike: pattern } },
-          ],
-        })
+      const selectedId = ctx.organizationScope ? ctx.selectedOrganizationId : auth.orgId
+      const scopedOrganizationIds = organizationIds
+        ?? ctx.organizationScope?.filterIds
+        ?? (selectedId ? [selectedId] : ctx.organizationScope?.allowedIds ?? null)
+      if (scopedOrganizationIds) {
+        qb.andWhere({ organizationId: { $in: scopedOrganizationIds } })
       }
 
       if (query.isActive !== undefined && query.isActive !== '') {
@@ -185,27 +187,39 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
         }
       }
 
+      const canRevealSecrets = cacheWebhookSecretAccess(ctx.container, auth)
+
+      if (search) {
+        const searchableOrganizations = scopedOrganizationIds ?? (
+          await qb.clone().select('organizationId', true).execute<Pick<WebhookEntity, 'organizationId'>[]>('all')
+        ).map((item) => item.organizationId)
+        const access = await Promise.all(searchableOrganizations.map((organizationId) =>
+          canRevealSecrets({ tenantId, organizationId }),
+        ))
+        const urlSearchOrganizations = searchableOrganizations.filter((_, index) => access[index])
+        const pattern = { $ilike: `%${escapeLikePattern(search)}%` }
+        qb.andWhere(urlSearchOrganizations.length > 0
+          ? {
+            $or: [
+              { name: pattern },
+              { organizationId: { $in: urlSearchOrganizations }, url: pattern },
+            ],
+          }
+          : { name: pattern })
+      }
+
+      qb.select([
+        'id', 'tenantId', 'organizationId', 'name', 'description', 'url', 'subscribedEvents', 'httpMethod', 'isActive',
+        'deliveryStrategy', 'maxRetries', 'consecutiveFailures', 'lastSuccessAt', 'lastFailureAt', 'createdAt', 'updatedAt',
+      ])
       qb.orderBy({ createdAt: 'desc', id: 'desc' })
       qb.limit(pageSize).offset((page - 1) * pageSize)
       const [items, total] = await qb.getResultAndCount()
 
       const payload = {
-        items: items.map((item) => ({
-          id: item.id,
-          name: item.name,
-          description: item.description ?? null,
-          url: item.url,
-          subscribedEvents: item.subscribedEvents,
-          httpMethod: item.httpMethod,
-          isActive: item.isActive,
-          deliveryStrategy: item.deliveryStrategy,
-          maxRetries: item.maxRetries,
-          consecutiveFailures: item.consecutiveFailures,
-          lastSuccessAt: item.lastSuccessAt?.toISOString() ?? null,
-          lastFailureAt: item.lastFailureAt?.toISOString() ?? null,
-          createdAt: item.createdAt.toISOString(),
-          updatedAt: item.updatedAt.toISOString(),
-        })),
+        items: await Promise.all(items.map(async (item) =>
+          serializeWebhookListItem(item, await canRevealSecrets(item)),
+        )),
         total,
         page,
         pageSize,
@@ -221,6 +235,10 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       if (!auth?.orgId) throw json({ error: translate('webhooks.errors.orgRequired', 'Organization context required') }, { status: 400 })
 
       const scopedCtx = ctx as WebhookCrudCtx
+      scopedCtx.__revealDestination = await canRevealWebhookCredentialHeaders(ctx.container, auth, {
+        tenantId: auth.tenantId,
+        organizationId: ctx.selectedOrganizationId ?? auth.orgId,
+      })
       scopedCtx.__webhookSecret = generateWebhookSecret()
 
       return input
@@ -228,7 +246,9 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
     afterCreate: async (entity, ctx) => {
       const scopedCtx = ctx as WebhookCrudCtx
       if (scopedCtx.__webhookSecret) {
-        ;(entity as WebhookEntity & { __revealSecret?: string }).__revealSecret = scopedCtx.__webhookSecret
+        const created = entity as CreatedWebhook
+        created.__revealSecret = scopedCtx.__webhookSecret
+        created.__revealDestination = scopedCtx.__revealDestination
       }
       await invalidateWebhookSubscriptionCacheFor(ctx.container, resolveTenantIdForInvalidation(entity, ctx))
     },
@@ -242,17 +262,33 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
       if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
-
-      const em = ctx.container.resolve('em') as EntityManager
-      const record = await em.findOne(WebhookEntity, { id, deletedAt: null, tenantId: auth.tenantId })
-      if (!record) throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
-
-      const allowedIds = ctx.organizationScope?.allowedIds ?? null
-      if (record.organizationId && Array.isArray(allowedIds) && allowedIds.length > 0) {
-        if (!allowedIds.includes(record.organizationId)) {
-          throw json({ error: translate('webhooks.errors.forbidden', 'Forbidden') }, { status: 403 })
-        }
+      if (!isGuidShape(id)) {
+        throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
       }
+
+      const organizationIds = Array.isArray(ctx.organizationIds) ? ctx.organizationIds : null
+      if (organizationIds && organizationIds.length === 0) {
+        throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
+      }
+
+      const selectedId = ctx.organizationScope ? ctx.selectedOrganizationId : auth.orgId
+      const scopedOrganizationIds = organizationIds
+        ?? ctx.organizationScope?.filterIds
+        ?? (selectedId ? [selectedId] : ctx.organizationScope?.allowedIds ?? null)
+      const em = ctx.container.resolve('em') as EntityManager
+      const record = await findOneWithDecryption(
+        em,
+        WebhookEntity,
+        {
+          id,
+          deletedAt: null,
+          tenantId: auth.tenantId,
+          ...(scopedOrganizationIds ? { organizationId: { $in: scopedOrganizationIds } } : {}),
+        },
+        {},
+        { tenantId: auth.tenantId, organizationId: selectedId ?? null },
+      )
+      if (!record) throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
     },
   },
 })

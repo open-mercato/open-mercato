@@ -15,6 +15,8 @@ const events = [
   { id: 'auth.role.created', label: 'Role Created', entity: 'role', category: 'crud' },
   { id: 'auth.role.updated', label: 'Role Updated', entity: 'role', category: 'crud' },
   { id: 'auth.role.deleted', label: 'Role Deleted', entity: 'role', category: 'crud' },
+  { id: 'auth.role_acl.updated', label: 'Role Permissions Updated', category: 'lifecycle', excludeFromTriggers: true },
+  { id: 'auth.user_acl.updated', label: 'User Permissions Updated', category: 'lifecycle', excludeFromTriggers: true },
 
   // Authentication events
   { id: 'auth.login.success', label: 'Login Successful', category: 'lifecycle' },
@@ -38,6 +40,10 @@ const events = [
   // emails link to /reset/<token> and post to the same confirm endpoint, so
   // those completions arrive with no preceding `auth.password.reset.requested`.
   { id: 'auth.password.reset.completed', label: 'Password Reset Completed', category: 'lifecycle' },
+
+  // Consent evidence events
+  { id: 'auth.consent.granted', label: 'Consent Granted', entity: 'consent', category: 'lifecycle' },
+  { id: 'auth.consent.withdrawn', label: 'Consent Withdrawn', entity: 'consent', category: 'lifecycle' },
 ] as const
 
 export const eventsConfig = createModuleEvents({

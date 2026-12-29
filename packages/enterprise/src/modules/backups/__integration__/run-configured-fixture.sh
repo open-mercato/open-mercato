@@ -91,4 +91,14 @@ else
   yarn workspace @open-mercato/enterprise build
 fi
 
-yarn test:integration:ephemeral --no-reuse-env 'TC-BACKUPS-UI-00[12]'
+scenario='TC-BACKUPS-UI-00[12]'
+if [[ "${1:-}" == "--multi-destination" ]]; then
+  scenario='TC-BACKUPS-MULTI-DEST-001'
+  mkdir "$fixture_dir/local"
+  unset OM_BACKUP_OUTPUT_DIR
+  export OM_BACKUP_DESTINATIONS=local-disk,archive-disk OM_BACKUP_DEFAULT_DESTINATION=local-disk
+  export OM_BACKUP_DEST_LOCAL_DISK_PROVIDER=open-mercato/directory OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR="$fixture_dir/local"
+  export OM_BACKUP_DEST_ARCHIVE_DISK_PROVIDER=open-mercato/directory OM_BACKUP_DEST_ARCHIVE_DISK_OUTPUT_DIR="$fixture_dir/archive"
+fi
+
+yarn test:integration:ephemeral --no-reuse-env "$scenario"

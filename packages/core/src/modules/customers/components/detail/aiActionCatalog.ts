@@ -62,7 +62,7 @@ export const AI_CARD_ACTIONS_BY_TYPE: Record<string, AiActionKey[]> = {
 /** Per-activity-type action keys in timeline (inline) layout. */
 export const AI_TIMELINE_ACTIONS_BY_TYPE: Record<string, AiActionKey[]> = {
   call: ['summarize', 'replay', 'transcription', 'actionItems'],
-  email: ['summarize', 'showEmail', 'reply', 'sentiment'],
+  email: ['reply'],
   meeting: ['summarize', 'replay', 'actionItems', 'leadScore'],
   note: ['expand', 'bulletize', 'translate'],
 }

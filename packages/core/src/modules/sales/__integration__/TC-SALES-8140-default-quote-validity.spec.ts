@@ -26,13 +26,13 @@ async function readSettings(request: APIRequestContext, token: string, headers?:
 }
 
 const test = base.extend<{ validity: { token: string; original: QuoteValiditySettings } }>({
-  validity: async ({ request }, use) => {
+  validity: async ({ request }, provideFixture) => {
     const token = await getAuthToken(request, 'admin')
     const original = await readSettings(request, token)
     try {
       const response = await apiRequest(request, 'PUT', settingsPath, { token, data: { defaultQuoteValidityDays: 30 } })
       expect(response.status()).toBe(200)
-      await use({ token, original })
+      await provideFixture({ token, original })
     } finally {
       const restored = await apiRequest(request, 'PUT', settingsPath, { token, data: { defaultQuoteValidityDays: original.defaultQuoteValidityDays } })
       expect(restored.status()).toBe(200)

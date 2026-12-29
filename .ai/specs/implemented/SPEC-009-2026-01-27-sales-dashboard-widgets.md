@@ -951,7 +951,7 @@ const widget: DashboardWidgetModule<SalesNewOrdersSettings> = {
     id: 'sales.dashboard.newOrders',
     title: 'New Orders',
     description: 'Displays recently created sales orders',
-    features: ['dashboards.view', 'sales.widgets.new-orders'],
+    features: ['dashboards.view', 'sales.widgets.new-orders', 'sales.orders.view'],
     defaultSize: 'md',
     defaultEnabled: true,
     defaultSettings: DEFAULT_SETTINGS,
@@ -986,7 +986,7 @@ const widget: DashboardWidgetModule<SalesNewQuotesSettings> = {
     id: 'sales.dashboard.newQuotes',
     title: 'New Quotes',
     description: 'Displays recently created sales quotes',
-    features: ['dashboards.view', 'sales.widgets.new-quotes'],
+    features: ['dashboards.view', 'sales.widgets.new-quotes', 'sales.quotes.view'],
     defaultSize: 'md',
     defaultEnabled: true,
     defaultSettings: DEFAULT_SETTINGS,
@@ -1013,6 +1013,11 @@ export default widget
 ## Configuration
 
 ### Access Control Features
+
+Widget visibility and each widget's API require `dashboards.view`, the widget's
+own feature, and the corresponding sales document read feature
+(`sales.orders.view` or `sales.quotes.view`). An explicit organization filter
+checks those same grants in the requested organization.
 
 Both widgets require the following features to be added to the sales module ACL:
 
@@ -1046,6 +1051,13 @@ const salesWidgetFeatures = [
 No new environment variables are required. Widgets use existing infrastructure:
 - `DATABASE_URL` - Database connection
 - Multi-tenant scope from auth context
+
+### Migration & Backward Compatibility
+
+The existing widget IDs, API URLs, response schemas, and feature IDs are
+preserved. Default sales roles already have the applicable document read
+grants. For custom roles intended to view a widget, grant the corresponding
+sales document read feature after reviewing the role's intended access.
 
 ### Generator Discovery
 
@@ -1113,6 +1125,10 @@ npm run modules:prepare
 ---
 
 ## Testing Strategy
+
+`TC-SALES-WIDGET-ACCESS` verifies both widget endpoints and dashboard visibility
+with scoped roles that have only one of the two document read grants. It also
+covers independent grants across organizations for explicit organization selection.
 
 ### Unit Tests
 

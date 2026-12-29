@@ -117,6 +117,40 @@ describe('BasicQueryEngine aggregated decrypt-refusal warning (#5430)', () => {
     expect(warnings[0][1]).toMatchObject({ refusedRows: 3 })
   })
 
+  test('the sort-candidate scan decrypts each row under its own scope and never opens a refused row (#11486)', async () => {
+    const opened: Array<[string | null | undefined, string | null | undefined, unknown]> = []
+    const engine = new BasicQueryEngine({} as any, () => createFakeDb([
+      { id: '1', tenant_id: 'tenant-a', organization_id: 'org1', display_name: 'cipher-1' },
+      { id: '2', tenant_id: 'tenant-a', organization_id: 'org2', display_name: 'cipher-2' },
+      { id: '3', tenant_id: 'tenant-b', organization_id: 'org1', display_name: 'cipher-3' },
+      { id: '4', tenant_id: null, organization_id: null, display_name: 'cipher-4' },
+    ]) as any, () => ({
+      isEnabled: () => true,
+      getEncryptedFieldNames: async () => ['display_name'],
+      decryptEntityPayload: async () => ({ display_name: 'PLAINTEXT' }),
+      createFieldDecryptor: async (_entityId, tenantId, organizationId) => ({
+        decrypt: (payload) => {
+          opened.push([tenantId, organizationId, payload.id])
+          return { payload: { display_name: 'PLAINTEXT' }, needsSlowPath: false }
+        },
+      }),
+    }))
+    const result = await engine.query<{ id: string; display_name: string }>('customers:customer_entity', {
+      tenantId: 'tenant-a',
+      fields: ['id', 'display_name'],
+      sort: [{ field: 'display_name', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 10 },
+    })
+    expect(opened).toEqual([
+      ['tenant-a', 'org1', '1'],
+      ['tenant-a', 'org2', '2'],
+      ['tenant-a', null, '4'],
+    ])
+    expect(result.items.find((item) => item.id === '3')?.display_name).toBe('cipher-3')
+    expect(refusalWarnings()).toHaveLength(1)
+    expect(refusalWarnings()[0][1]).toMatchObject({ refusedRows: 1, rowTenantIds: ['tenant-b'] })
+  })
+
   test('warns once when a declined query sorts on an encrypted field', async () => {
     await engineFor([
       { id: '1', tenant_id: 'tenant-a', organization_id: 'org1', display_name: 'cipher-1' },

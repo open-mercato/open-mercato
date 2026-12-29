@@ -79,7 +79,9 @@ export function resolveIntegritySet(entry: IntegritySetSource): ResolvedIntegrit
 
 async function ensureRow(em: EntityManager, scope: SyncScope, resolved: ResolvedIntegritySet): Promise<boolean> {
   const existing = await em.findOne(AgentGuardrailSet, {
+    tenantId: scope.tenantId,
     organizationId: scope.organizationId,
+    kind: 'integrity',
     capability: resolved.body.capability,
     version: resolved.version,
   })
@@ -88,6 +90,7 @@ async function ensureRow(em: EntityManager, scope: SyncScope, resolved: Resolved
     em.create(AgentGuardrailSet, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
+      kind: 'integrity',
       capability: resolved.body.capability,
       version: resolved.version,
       body: resolved.body,
@@ -98,7 +101,7 @@ async function ensureRow(em: EntityManager, scope: SyncScope, resolved: Resolved
 
 /**
  * Sync the integrity sets of the given agents into `agent_guardrail_sets`,
- * append-only per `(organizationId, capability, version)`: an unchanged rule set
+ * append-only per `(organizationId, kind='integrity', capability, version)`: an unchanged rule set
  * is a no-op, a changed one appends a new version. Returns the rows written.
  */
 export async function syncIntegritySets(

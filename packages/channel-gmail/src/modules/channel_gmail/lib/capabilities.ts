@@ -19,4 +19,5 @@ export const gmailCapabilities: ChannelCapabilities = {
   fileSharing: true,
   // Gmail supports moving a message to Trash via the API.
   deleteMessage: true,
+  inboundSources: true,
 }

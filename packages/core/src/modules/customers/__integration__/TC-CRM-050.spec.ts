@@ -49,7 +49,7 @@ test.describe('TC-CRM-050: Collapsed rail icons navigate to form sections', () =
       await expect(layout).toHaveAttribute('data-zone-layout-mode', 'collapsed')
 
       // The Contact icon must exist in the rail and be a real button (not just a div).
-      const contactIcon = page.getByRole('button', { name: 'Contact' })
+      const contactIcon = page.getByRole('button', { name: 'Contact', exact: true })
       await expect(contactIcon).toBeVisible()
 
       await contactIcon.click()

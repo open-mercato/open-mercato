@@ -3,7 +3,8 @@ import { POST as sendQuote } from '@open-mercato/core/modules/sales/api/quotes/s
 import { GET as getPublicQuote } from '@open-mercato/core/modules/sales/api/quotes/public/[token]/route'
 import { POST as acceptQuote } from '@open-mercato/core/modules/sales/api/quotes/accept/route'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
-import { SalesOrder, SalesQuote, SalesSettings } from '@open-mercato/core/modules/sales/data/entities'
+import { SalesOrder, SalesQuote, SalesQuoteAdjustment, SalesQuoteLine, SalesQuoteRecurrence, SalesSettings } from '@open-mercato/core/modules/sales/data/entities'
+import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { LockMode } from '@mikro-orm/core'
@@ -12,12 +13,14 @@ import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ReactElement } from 'react'
 import { createSalesDocumentLockKyselyFixture } from '../../commands/__tests__/salesDocumentLockFixture'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 
 const registeredGuards: MutationGuard[] = []
 const mockReportError = jest.fn()
 const mockInvalidateCrudCache = jest.fn()
 const mockCommandBus = { execute: jest.fn() }
 const mockRateLimiterService = { trustProxyDepth: 1, consume: jest.fn() }
+const mockApprovalService = { getApproval: jest.fn() }
 const mockEm: Record<string, jest.Mock> = {
   fork: jest.fn(),
   findOne: jest.fn(),
@@ -35,12 +38,25 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
 }))
 
+let approvalServiceAvailable = true
+const approvalFactoryEms: unknown[] = []
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => {
       if (token === 'commandBus') return mockCommandBus
       if (token === 'em') return mockEm
       if (token === 'accessLogService') return null
+      if (token === 'customerPurchaseApprovalService') {
+        throw new Error('[test] the request-root approval service must not be used by quote acceptance')
+      }
+      if (token === 'customerPurchaseApprovalServiceFactory') {
+        if (!approvalServiceAvailable) return null
+        return (em: unknown) => {
+          approvalFactoryEms.push(em)
+          return mockApprovalService
+        }
+      }
       return null
     },
   })),
@@ -97,6 +113,11 @@ function makeAcceptRequest(body: unknown) {
   })
 }
 
+afterAll(async () => {
+  const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
+  setRateLimiterResolver(null)
+})
+
 describe('quote send + accept flow', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
@@ -105,6 +126,7 @@ describe('quote send + accept flow', () => {
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
     const { resolveOrganizationScopeForRequest } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
       sub: 'user-1',
@@ -113,6 +135,7 @@ describe('quote send + accept flow', () => {
       roles: ['admin'],
     })
     ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
     ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
       selectedId: '11111111-1111-4111-8111-111111111111',
       filterIds: ['11111111-1111-4111-8111-111111111111'],
@@ -163,6 +186,105 @@ describe('quote send + accept flow', () => {
     // Send-state is now persisted inside em.transactional (committed before the email), not via a bare em.flush.
     expect(mockEm.transactional).toHaveBeenCalled()
     expect(mockEm.persist).toHaveBeenCalledWith(quote)
+  })
+
+  test('formats the quote total for the email locale without losing precision', async () => {
+    const quote = {
+      id: '22222222-2222-4222-8222-222222222222',
+      tenantId: '00000000-0000-4000-8000-000000000000',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      quoteNumber: 'SQ-8420',
+      currencyCode: 'EUR',
+      grandTotalGrossAmount: '9007199254740993.9994',
+      status: 'draft',
+      metadata: { customerEmail: 'customer@example.com' },
+    }
+    mockEm.findOne.mockImplementation(async (entity: unknown) => {
+      if (entity === SalesQuote) return quote
+      if (entity === Dictionary) return { id: 'dict-1' }
+      if (entity === DictionaryEntry) return { id: 'entry-sent' }
+      return null
+    })
+
+    const { detectLocale, resolveTranslations } = await import('@open-mercato/shared/lib/i18n/server')
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce(translations).mockResolvedValueOnce({
+      ...translations,
+      translate: (key, fallback, params) => key === 'sales.quotes.email.total'
+        ? `Suma: ${params?.amount} ${params?.currency}`
+        : translations.translate(key, fallback, params),
+    })
+    jest.mocked(detectLocale).mockResolvedValueOnce('pl')
+
+    const response = await sendQuote(makeRequest({ quoteId: quote.id, validForDays: 14 }))
+
+    expect(response.status).toBe(200)
+    const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+    const message = jest.mocked(sendEmail).mock.calls[0][0]
+    const markup = renderToStaticMarkup(message.react as ReactElement).replace(/[\u00a0\u202f]/g, ' ')
+    expect(markup).toContain('Suma: 9 007 199 254 740 993,9994 EUR')
+  })
+
+  test('delivers the committed quote to the customer selected while send waits for the row lock', async () => {
+    const staleQuote = {
+      id: '22222222-2222-4222-8222-222222222222',
+      tenantId: '00000000-0000-4000-8000-000000000000',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      quoteNumber: 'SQ-1',
+      currencyCode: 'USD',
+      grandTotalGrossAmount: '10',
+      status: 'draft',
+      metadata: { customerEmail: 'previous@example.com' },
+    }
+    const updatedQuote = {
+      ...staleQuote,
+      grandTotalGrossAmount: '25',
+      metadata: { customerEmail: 'current@example.com' },
+    }
+    mockEm.findOne.mockImplementation(async (entity: unknown, _where: unknown, options?: { refresh?: boolean }) => {
+      if (entity === SalesQuote) return options?.refresh ? updatedQuote : staleQuote
+      if (entity === SalesQuoteRecurrence) {
+        return { frequency: 'quarterly', startsOn: '2099-10-01', anchorDay: null, periodCount: 4 }
+      }
+      if (entity === Dictionary) return { id: 'dict-1' }
+      if (entity === DictionaryEntry) return { id: 'entry-sent' }
+      return null
+    })
+
+    mockEm.count = jest.fn().mockResolvedValue(1)
+    const { resolveTranslations } = await import('@open-mercato/shared/lib/i18n/server')
+    const translations = await resolveTranslations()
+    const interpolatedTranslations: typeof translations = {
+      ...translations,
+      translate: (key, fallback, params) => (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) => (
+        String(params?.[name] ?? match)
+      )),
+    }
+    jest.mocked(resolveTranslations)
+      .mockResolvedValueOnce(interpolatedTranslations)
+      .mockResolvedValueOnce(interpolatedTranslations)
+
+    const response = await sendQuote(makeRequest({
+      quoteId: staleQuote.id,
+      validForDays: 14,
+      cc: ['current@example.com', 'cc@example.com'],
+    }))
+
+    expect(response.status).toBe(200)
+    expect(staleQuote.status).toBe('draft')
+    expect(mockEm.persist).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'sent',
+      metadata: { customerEmail: 'current@example.com', recipients: { cc: ['cc@example.com'] } },
+    }))
+    const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+    expect(sendEmail).toHaveBeenCalledTimes(2)
+    expect(sendEmail).toHaveBeenNthCalledWith(1, expect.objectContaining({ to: 'current@example.com' }))
+    expect(sendEmail).toHaveBeenNthCalledWith(2, expect.objectContaining({ to: 'cc@example.com' }))
+    const primaryMessage = jest.mocked(sendEmail).mock.calls[0][0]
+    const markup = renderToStaticMarkup(primaryMessage.react as ReactElement)
+    expect(markup).toContain('/quote/')
+    expect(markup).toContain('Total: 25 USD (per quarter)')
+    expect(markup).toContain('Quarterly from Oct 1, 2099, 4 payments')
   })
 
   test('sends to the document\'s "Send to" address ahead of the snapshot contact (#8459)', async () => {
@@ -569,12 +691,12 @@ describe('quote send + accept flow', () => {
       grandTotalNetAmount: '0',
       grandTotalGrossAmount: '0',
     }
-    mockEm.findOne.mockResolvedValue(quote)
+    mockEm.findOne.mockImplementation(async (entity: unknown) => entity === SalesQuote ? quote : null)
     mockEm.find.mockResolvedValue([])
     const res = await getPublicQuote(new Request('http://localhost/api/sales/quotes/public/x'), { params: { token: '00000000-0000-4000-8000-000000000000' } } as any)
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(body.isExpired).toBe(true)
+    expect(body).toMatchObject({ isExpired: true, isRecurrenceStarted: false })
   })
 
   test('accept converts quote to order', async () => {
@@ -681,7 +803,7 @@ describe('public view - tenant isolation (fix: cross-tenant auth returns 404)', 
   beforeEach(async () => {
     jest.clearAllMocks()
     mockEm.fork.mockReturnValue(mockEm)
-    mockEm.findOne.mockResolvedValue({ ...baseQuote })
+    mockEm.findOne.mockImplementation(async (entity: unknown) => entity === SalesQuote ? { ...baseQuote } : null)
     mockEm.find.mockResolvedValue([])
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
@@ -840,8 +962,10 @@ describe('accept - TOCTOU concurrency guard', () => {
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
     ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
   })
 
   test('accept uses pessimistic write lock and transaction to prevent TOCTOU', async () => {
@@ -920,8 +1044,10 @@ describe('accept - atomic conversion (fix: #1415, #2114)', () => {
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
     ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
   })
 
   test('runs the conversion inside the locking transaction with no out-of-band compensating write on failure', async () => {
@@ -1361,6 +1487,355 @@ describe('quote editing invalidates sent token', () => {
     expect(quote.acceptanceToken).toBeNull()
     expect(quote.sentAt).toBeNull()
     expect(quote.status).toBe('draft')
+    expect(quote.statusEntryId).toBe('entry-draft')
+  })
+
+  const TENANT_ID = '00000000-0000-4000-8000-000000000000'
+  const ORG_ID = '11111111-1111-4111-8111-111111111111'
+  const QUOTE_ID = '33333333-3333-4333-8333-333333333333'
+  const LINE_ID = '55555555-5555-4555-8555-555555555555'
+  const ADJUSTMENT_ID = '66666666-6666-4666-8666-666666666666'
+
+  function createGraphTestFixture(status: string | null = 'sent') {
+    const initialUpdatedAt = new Date('2026-08-01T10:00:00.000Z')
+    const quote = Object.assign(new SalesQuote(), {
+      id: QUOTE_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      quoteNumber: 'SQ-13942',
+      status,
+      statusEntryId: status === 'sent' ? 'entry-sent' : `entry-${status ?? 'none'}`,
+      acceptanceToken: status === 'sent' ? 'hashed-customer-token' : null,
+      sentAt: status === 'sent' ? new Date('2026-08-01T09:00:00.000Z') : null,
+      currencyCode: 'USD',
+      subtotalNetAmount: '100',
+      subtotalGrossAmount: '100',
+      discountTotalAmount: '0',
+      taxTotalAmount: '0',
+      grandTotalNetAmount: '100',
+      grandTotalGrossAmount: '100',
+      lineItemCount: 1,
+      updatedAt: initialUpdatedAt,
+    })
+    const existingLine = Object.assign(new SalesQuoteLine(), {
+      id: LINE_ID,
+      quote,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      lineNumber: 1,
+      kind: 'product',
+      name: 'Original item',
+      quantity: '1',
+      currencyCode: 'USD',
+      unitPriceNet: '100',
+      unitPriceGross: '100',
+      discountAmount: '0',
+      discountPercent: '0',
+      taxRate: '0',
+      taxAmount: '0',
+      totalNetAmount: '100',
+      totalGrossAmount: '100',
+    })
+    const existingAdjustment = Object.assign(new SalesQuoteAdjustment(), {
+      id: ADJUSTMENT_ID,
+      quote,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      scope: 'order',
+      kind: 'surcharge',
+      label: 'Handling',
+      rate: '0',
+      amountNet: '10',
+      amountGross: '10',
+      currencyCode: 'USD',
+      position: 0,
+    })
+    const graphEm: any = {
+      fork: () => graphEm,
+      begin: jest.fn(async () => {}),
+      commit: jest.fn(async () => {}),
+      rollback: jest.fn(async () => {}),
+      isInTransaction: () => true,
+      findOne: jest.fn(async (cls: any, where: any) => {
+        if (cls === SalesQuote) return where?.id === QUOTE_ID ? quote : null
+        if (cls === Dictionary) return { id: 'dict-1' }
+        if (cls === DictionaryEntry) return { id: 'entry-draft' }
+        return null
+      }),
+      find: jest.fn(async (cls: any) => {
+        if (cls === SalesQuoteLine) return [existingLine]
+        if (cls === SalesQuoteAdjustment) return [existingAdjustment]
+        return []
+      }),
+      getKysely: () => createSalesDocumentLockKyselyFixture(QUOTE_ID),
+      count: jest.fn(async () => 0),
+      create: jest.fn((cls: any, data: Record<string, unknown>) => Object.assign(new cls(), data)),
+      persist: jest.fn(),
+      remove: jest.fn(),
+      flush: jest.fn(async () => {}),
+      clear: jest.fn(),
+    }
+    const calcService = new DefaultSalesCalculationService(null)
+    const ctx: any = {
+      container: {
+        resolve: (token: string) => {
+          if (token === 'em') return graphEm
+          if (token === 'salesCalculationService') return calcService
+          if (token === 'dataEngine') return { markOrmEntityChange: jest.fn() }
+          if (token === 'eventBus') return { emitEvent: jest.fn(async () => {}) }
+          return null
+        },
+      },
+      auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID },
+      organizationScope: null,
+      selectedOrganizationId: ORG_ID,
+      organizationIds: [ORG_ID],
+    }
+    return { quote, initialUpdatedAt, ctx }
+  }
+
+  test.each([
+    [
+      'line create (sales.quotes.lines.upsert)',
+      'sales.quotes.lines.upsert',
+      {
+        body: {
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          currencyCode: 'USD',
+          kind: 'product',
+          name: 'Added item',
+          quantity: 1,
+          unitPriceNet: 800,
+          unitPriceGross: 800,
+          taxRate: 0,
+        },
+      },
+    ],
+    [
+      'line update (sales.quotes.lines.upsert)',
+      'sales.quotes.lines.upsert',
+      {
+        body: {
+          id: LINE_ID,
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          currencyCode: 'USD',
+          kind: 'product',
+          name: 'Repriced item',
+          quantity: 1,
+          unitPriceNet: 900,
+          unitPriceGross: 900,
+          taxRate: 0,
+        },
+      },
+    ],
+    [
+      'line delete (sales.quotes.lines.delete)',
+      'sales.quotes.lines.delete',
+      { body: { id: LINE_ID, quoteId: QUOTE_ID } },
+    ],
+    [
+      'adjustment create (sales.quotes.adjustments.upsert)',
+      'sales.quotes.adjustments.upsert',
+      {
+        body: {
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          scope: 'order',
+          kind: 'surcharge',
+          label: 'Rush fee',
+          amountNet: 50,
+          amountGross: 50,
+          currencyCode: 'USD',
+        },
+      },
+    ],
+    [
+      'adjustment update (sales.quotes.adjustments.upsert)',
+      'sales.quotes.adjustments.upsert',
+      {
+        body: {
+          id: ADJUSTMENT_ID,
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          scope: 'order',
+          kind: 'surcharge',
+          label: 'Higher handling fee',
+          amountNet: 75,
+          amountGross: 75,
+          currencyCode: 'USD',
+        },
+      },
+    ],
+    [
+      'adjustment delete (sales.quotes.adjustments.delete)',
+      'sales.quotes.adjustments.delete',
+      { body: { id: ADJUSTMENT_ID, quoteId: QUOTE_ID } },
+    ],
+  ])('%s invalidates a sent quote acceptance token, reverts status to draft, and advances updatedAt', async (_label, commandId, input) => {
+    await import('@open-mercato/core/modules/sales/commands/documents')
+    const handler = commandRegistry.get<any, any>(commandId)
+    expect(handler).toBeTruthy()
+
+    const { quote, initialUpdatedAt, ctx } = createGraphTestFixture('sent')
+    await handler!.execute(input, ctx)
+
+    expect(quote.acceptanceToken).toBeNull()
+    expect(quote.sentAt).toBeNull()
+    expect(quote.status).toBe('draft')
+    expect(quote.statusEntryId).toBe('entry-draft')
+    expect(quote.updatedAt.getTime()).toBeGreaterThan(initialUpdatedAt.getTime())
+  })
+
+  test('line edit on a non-sent quote keeps its existing status intact', async () => {
+    await import('@open-mercato/core/modules/sales/commands/documents')
+    const handler = commandRegistry.get<any, any>('sales.quotes.lines.upsert')
+    expect(handler).toBeTruthy()
+
+    const { quote, ctx } = createGraphTestFixture('approved')
+    await handler!.execute(
+      {
+        body: {
+          id: LINE_ID,
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          currencyCode: 'USD',
+          kind: 'product',
+          name: 'Updated while approved',
+          quantity: 1,
+          unitPriceNet: 120,
+          unitPriceGross: 120,
+          taxRate: 0,
+        },
+      },
+      ctx,
+    )
+
+    expect(quote.status).toBe('approved')
+    expect(quote.statusEntryId).toBe('entry-approved')
+    expect(quote.acceptanceToken).toBeNull()
+  })
+})
+
+describe('public quote updatedAt and accept version check (#13942)', () => {
+  const ACCEPTANCE_TOKEN = '00000000-0000-4000-8000-000000013942'
+  const VIEWED_AT = new Date('2026-12-27T04:00:00.000Z')
+  const UPDATED_AT = new Date('2026-12-27T04:05:00.000Z')
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    mockEm.fork.mockReturnValue(mockEm)
+    mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
+    ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
+  })
+
+  function makeVersionedQuote(updatedAt: Date = VIEWED_AT) {
+    return {
+      id: '99999999-9999-4999-8999-000000013942',
+      tenantId: '00000000-0000-4000-8000-000000000000',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      quoteNumber: 'SQ-13942',
+      currencyCode: 'USD',
+      validFrom: null,
+      validUntil: new Date(Date.now() + 60_000),
+      status: 'sent',
+      statusEntryId: 'entry-sent',
+      subtotalNetAmount: '100.00',
+      subtotalGrossAmount: '100.00',
+      discountTotalAmount: '0.00',
+      taxTotalAmount: '0.00',
+      grandTotalNetAmount: '100.00',
+      grandTotalGrossAmount: '100.00',
+      updatedAt,
+    }
+  }
+
+  test('GET /api/sales/quotes/public/[token] returns quote.updatedAt as an ISO string', async () => {
+    const quote = makeVersionedQuote(VIEWED_AT)
+    mockEm.findOne.mockImplementation(async (cls: any) => (cls === SalesQuote ? quote : null))
+    mockEm.find.mockResolvedValue([])
+
+    const res = await getPublicQuote(
+      new Request(`http://localhost/api/sales/quotes/public/${ACCEPTANCE_TOKEN}`),
+      { params: { token: ACCEPTANCE_TOKEN } },
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.quote.updatedAt).toBe(VIEWED_AT.toISOString())
+  })
+
+  test('POST /api/sales/quotes/accept returns 409 quote_changed when expectedUpdatedAt differs from current updatedAt', async () => {
+    const quote = makeVersionedQuote(UPDATED_AT)
+    mockEm.findOne.mockImplementation(async (cls: any) => (cls === SalesQuote ? quote : null))
+
+    const res = await acceptQuote(
+      makeAcceptRequest({ token: ACCEPTANCE_TOKEN, expectedUpdatedAt: VIEWED_AT.toISOString() }),
+    )
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({ code: 'quote_changed' })
+    expect(quote.status).toBe('sent')
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('POST /api/sales/quotes/accept succeeds when expectedUpdatedAt matches current updatedAt (including offset spelling)', async () => {
+    const quote = makeVersionedQuote(VIEWED_AT)
+    mockEm.findOne.mockImplementation(async (cls: any) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: 'order-13942', orderNumber: 'SO-13942', deletedAt: null }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-13942' } })
+
+    const res = await acceptQuote(
+      makeAcceptRequest({ token: ACCEPTANCE_TOKEN, expectedUpdatedAt: '2026-12-27T06:00:00.000+02:00' }),
+    )
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ orderId: 'order-13942', orderNumber: 'SO-13942' })
+    expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
+  })
+
+  test('POST /api/sales/quotes/accept rejects malformed expectedUpdatedAt with 400', async () => {
+    const res = await acceptQuote(
+      makeAcceptRequest({ token: ACCEPTANCE_TOKEN, expectedUpdatedAt: 'not-a-timestamp' }),
+    )
+
+    expect(res.status).toBe(400)
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('POST /api/sales/quotes/accept stays backward-compatible when expectedUpdatedAt is omitted', async () => {
+    const quote = makeVersionedQuote(UPDATED_AT)
+    mockEm.findOne.mockImplementation(async (cls: any) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: 'order-compat', orderNumber: 'SO-COMPAT', deletedAt: null }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-compat' } })
+
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ orderId: 'order-compat', orderNumber: 'SO-COMPAT' })
   })
 })
 
@@ -1377,8 +1852,10 @@ describe('accept - always uses em.transactional (no fallback)', () => {
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
     ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
   })
 
   test('accept calls em.transactional unconditionally — no non-transactional fallback path', async () => {
@@ -1465,4 +1942,237 @@ describe('configured quote-send fallback (#8140)', () => {
       }
     },
   )
+})
+
+describe('accept - re-checks the approval bound to a checkout quote', () => {
+  const ACCEPTANCE_TOKEN = '00000000-0000-4000-8000-0000000d23a0'
+  const APPROVAL_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const CART_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const COMPANY_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+  const BUYER_ENTITY_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+
+  function eur(amount: string) {
+    return { amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 }
+  }
+
+  function makeRequirement(overrides: Record<string, unknown> = {}) {
+    return {
+      required: true,
+      approvalId: APPROVAL_ID,
+      approvalSubjectType: 'cart',
+      approvalSubjectId: CART_ID,
+      approvalCustomerId: COMPANY_ID,
+      buyerCustomerEntityId: BUYER_ENTITY_ID,
+      quotedShippingGross: eur('5'),
+      recordedAt: '2026-12-18T00:00:00.000Z',
+      ...overrides,
+    }
+  }
+
+  function makeApproval(overrides: Record<string, unknown> = {}, amount = '615.00', currencyCode = 'EUR') {
+    return {
+      id: APPROVAL_ID,
+      status: 'approved',
+      amountGross: restoreMoney({ amount, currencyCode, currencyDecimalPlaces: 2 }),
+      subjectType: 'cart',
+      subjectId: CART_ID,
+      customerId: COMPANY_ID,
+      ...overrides,
+    }
+  }
+
+  function makeFlaggedQuote(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      tenantId: '00000000-0000-4000-8000-000000000000',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      quoteNumber: 'SQ-APPROVAL-1',
+      status: 'sent',
+      statusEntryId: null,
+      validUntil: new Date(Date.now() + 60_000),
+      updatedAt: new Date(),
+      currencyCode: 'EUR',
+      grandTotalGrossAmount: '620.00',
+      totalsSnapshot: { shippingGrossAmount: 5 },
+      customerEntityId: BUYER_ENTITY_ID,
+      metadata: { sourceModule: 'checkout' },
+      approvalRequirement: makeRequirement(),
+      ...overrides,
+    }
+  }
+
+  function mockConvertibleQuote(quote: Record<string, unknown>, orderId: string) {
+    mockEm.findOne.mockImplementation(async (cls: any) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: orderId, orderNumber: `SO-${orderId}`, deletedAt: null }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId } })
+  }
+
+  async function expectAccepted(quote: Record<string, unknown>, orderId: string) {
+    mockConvertibleQuote(quote, orderId)
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(200)
+    expect(quote.status).toBe('confirmed')
+    return res
+  }
+
+  async function expectRefusedWithApproval(quote: Record<string, unknown>) {
+    mockEm.findOne.mockImplementation(async (cls: any) => (cls === SalesQuote ? quote : null))
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body).toEqual({
+      error: 'This quote needs approval for its current total before it can be accepted. Please contact the seller.',
+      code: 'quote_requires_approval',
+    })
+    expect(quote.status).toBe('sent')
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  }
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    approvalServiceAvailable = true
+    approvalFactoryEms.length = 0
+    mockEm.fork.mockReturnValue(mockEm)
+    mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
+    ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
+  })
+
+  test('refuses with 409 quote_requires_approval when no approval ever existed', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(null)
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses when the approval is in another currency', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({}, '615.00', 'USD'))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('fails closed when customer_groups is not registered', async () => {
+    approvalServiceAvailable = false
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses an approval that belongs to another company', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({ customerId: 'a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0' }))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses an approval issued for another subject', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({ subjectId: 'b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0' }))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses when the quote was re-targeted to another customer after the requirement was recorded', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectRefusedWithApproval(makeFlaggedQuote({ customerEntityId: 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0' }))
+  })
+
+  test('ignores metadata tampering: metadata.pendingApproval.required=false does not clear the requirement', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(null)
+    await expectRefusedWithApproval(
+      makeFlaggedQuote({ metadata: { sourceModule: 'checkout', pendingApproval: { required: false, approvalId: null } } }),
+    )
+  })
+
+  test('does not gate a quote whose metadata carries pendingApproval but has no protected requirement', async () => {
+    await expectAccepted(
+      makeFlaggedQuote({
+        approvalRequirement: null,
+        metadata: { sourceModule: 'checkout', pendingApproval: { required: true, approvalId: APPROVAL_ID } },
+      }),
+      'order-metadata-only',
+    )
+    expect(mockApprovalService.getApproval).not.toHaveBeenCalled()
+  })
+
+  test('fails closed for a malformed protected requirement', async () => {
+    await expectRefusedWithApproval(makeFlaggedQuote({ approvalRequirement: { required: 'no' } }))
+  })
+
+  test('refuses a pending approval past its expiry (the service reports it expired)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({ status: 'expired' }))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('fails closed with the generic 400 and a rollback when the approval lookup throws', async () => {
+    const quote = makeFlaggedQuote()
+    mockApprovalService.getApproval.mockRejectedValue(new Error('[test] approval storage unavailable'))
+    mockEm.findOne.mockImplementation(async (cls: any) => (cls === SalesQuote ? quote : null))
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(400)
+    expect(quote.status).toBe('sent')
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('refuses a pending approval', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({ status: 'pending' }))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('reads the approval through the acceptance transaction EntityManager, never the request-root service', async () => {
+    const quote = makeFlaggedQuote()
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectAccepted(quote, 'order-approval-1')
+    expect(approvalFactoryEms).toEqual([mockEm])
+    expect(mockApprovalService.getApproval).toHaveBeenCalledWith({
+      scope: { tenantId: quote.tenantId, organizationId: quote.organizationId },
+      approvalId: APPROVAL_ID,
+    })
+    expect(mockCommandBus.execute).toHaveBeenCalledWith(
+      'sales.quotes.convert_to_order',
+      expect.objectContaining({ input: { quoteId: quote.id } }),
+    )
+  })
+
+  test('does not run the gate for a quote with no recorded requirement (staff-authored quote)', async () => {
+    await expectAccepted(makeFlaggedQuote({ approvalRequirement: null, metadata: null }), 'order-approval-2')
+    expect(mockApprovalService.getApproval).not.toHaveBeenCalled()
+  })
+
+  test('does not run the gate when the protected requirement says approval is not required', async () => {
+    await expectAccepted(makeFlaggedQuote({ approvalRequirement: makeRequirement({ required: false, approvalId: null }) }), 'order-approval-3')
+    expect(mockApprovalService.getApproval).not.toHaveBeenCalled()
+  })
+
+  test('accepts an approved 615.00 cart quoted at 620.00 including 5.00 delivery (#8818)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectAccepted(makeFlaggedQuote(), 'order-approval-4')
+  })
+
+  test('refuses a total one minor unit over the approved amount plus the quoted delivery', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectRefusedWithApproval(makeFlaggedQuote({ grandTotalGrossAmount: '620.01' }))
+  })
+
+  test('refuses goods raised past the approved amount', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({}, '614.00'))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses a delivery charge raised to 4000.00 after the approval (#9084)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectRefusedWithApproval(makeFlaggedQuote({ grandTotalGrossAmount: '4615.00', totalsSnapshot: { shippingGrossAmount: 4000 } }))
+  })
+
+  test('accepts a delivery charge lowered after the approval (#9084)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectAccepted(makeFlaggedQuote({ grandTotalGrossAmount: '615.00', totalsSnapshot: { shippingGrossAmount: 0 } }), 'order-approval-5')
+  })
+
+  test('accepts lowered goods with raised delivery while the total stays within the ceiling (#9084)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectAccepted(makeFlaggedQuote({ grandTotalGrossAmount: '620.00', totalsSnapshot: { shippingGrossAmount: 20 } }), 'order-approval-6')
+  })
 })

@@ -37,8 +37,15 @@ describe('communication_channels ACL — slice 3a additions', () => {
     expect(setup.defaultRoleFeatures?.employee ?? []).not.toContain('communication_channels.admin')
   })
 
-  it('has exactly ten ACL features after the own-channel share addition', () => {
-    expect(features).toHaveLength(10)
+  it('has exactly eleven ACL features after the inbound-sources addition', () => {
+    expect(features).toHaveLength(11)
+  })
+
+  it('grants the shared-channel inbound sources feature only to superadmin + admin', () => {
+    expect(features.some((f) => f.id === 'communication_channels.channel.inbound_sources.manage')).toBe(true)
+    expect(setup.defaultRoleFeatures?.superadmin).toContain('communication_channels.channel.inbound_sources.manage')
+    expect(setup.defaultRoleFeatures?.admin).toContain('communication_channels.channel.inbound_sources.manage')
+    expect(setup.defaultRoleFeatures?.employee ?? []).not.toContain('communication_channels.channel.inbound_sources.manage')
   })
 
   it('exports share_own_channel as an owner-scoped feature, independent of admin', () => {

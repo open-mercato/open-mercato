@@ -40,14 +40,21 @@ function parseArgs(rest: string[]): Record<string, string | boolean> {
 
 type CliArgs = Record<string, string | boolean>
 
-const EXPOSURE_FLAG_KEYS = ['tools', 'exclude-tools', 'mutation-mode', 'no-agent-tools'] as const
+const EXPOSURE_FLAG_KEYS = [
+  'tools',
+  'exclude-tools',
+  'mutation-mode',
+  'max-mutation-mode',
+  'no-agent-tools',
+] as const
 
 const EXPOSURE_HELP_LINES = [
   'Exposure options (override OM_MCP_* env vars):',
-  '  --tools <csv>           Allowlist of tool names or prefix globs (e.g. customers.*,search)',
-  '  --exclude-tools <csv>   Denylist of tool names or prefix globs',
-  '  --mutation-mode <mode>  direct | deny | approval (default: OM_MCP_MUTATION_MODE, then direct)',
-  '  --no-agent-tools        Hide tools that wrap AI agents',
+  '  --tools <csv>               Allowlist of tool names or prefix globs (e.g. customers.*,search)',
+  '  --exclude-tools <csv>       Denylist of tool names or prefix globs',
+  '  --mutation-mode <mode>      approval | deny | direct (default: OM_MCP_MUTATION_MODE, then approval)',
+  '  --max-mutation-mode <mode>  Optional hard ceiling: deny | approval | direct (default: OM_MCP_MAX_MUTATION_MODE)',
+  '  --no-agent-tools            Hide tools that wrap AI agents',
 ]
 
 type ExposureCliArgsResult = { ok: true; cliArgs: CliArgs } | { ok: false; error: string }
@@ -63,6 +70,8 @@ async function readExposureCliArgs(args: CliArgs): Promise<ExposureCliArgsResult
   if (error) return { ok: false, error }
   const rawMode = cliArgs['mutation-mode']
   if (typeof rawMode === 'string') cliArgs['mutation-mode'] = rawMode.trim().toLowerCase()
+  const rawMaxMode = cliArgs['max-mutation-mode']
+  if (typeof rawMaxMode === 'string') cliArgs['max-mutation-mode'] = rawMaxMode.trim().toLowerCase()
   return { ok: true, cliArgs }
 }
 
@@ -130,36 +139,41 @@ const mcpServe: ModuleCli = {
 
     await ensureBootstrap()
     const container = await createRequestContainer()
+    try {
 
-    const { runMcpServer } = await import('./lib/mcp-server')
+      const { runMcpServer } = await import('./lib/mcp-server')
 
-    if (apiKey) {
-      await runMcpServer({
-        config: {
-          name: 'open-mercato-mcp',
-          version: '0.1.0',
-          debug,
-        },
-        container,
-        apiKeySecret: apiKey,
-        cliArgs: exposure.cliArgs,
-      })
-    } else {
-      await runMcpServer({
-        config: {
-          name: 'open-mercato-mcp',
-          version: '0.1.0',
-          debug,
-        },
-        container,
-        context: {
-          tenantId,
-          organizationId,
-          userId,
-        },
-        allowUnauthenticatedSuperadmin,
-        cliArgs: exposure.cliArgs,
-      })
+      if (apiKey) {
+        await runMcpServer({
+          config: {
+            name: 'open-mercato-mcp',
+            version: '0.1.0',
+            debug,
+          },
+          container,
+          apiKeySecret: apiKey,
+          cliArgs: exposure.cliArgs,
+        })
+      } else {
+        await runMcpServer({
+          config: {
+            name: 'open-mercato-mcp',
+            version: '0.1.0',
+            debug,
+          },
+          container,
+          context: {
+            tenantId,
+            organizationId,
+            userId,
+          },
+          allowUnauthenticatedSuperadmin,
+          cliArgs: exposure.cliArgs,
+        })
+      }
+    } catch (error) {
+      await container.dispose()
+      throw error
     }
   },
 }
@@ -195,34 +209,38 @@ const mcpServeHttp: ModuleCli = {
 
     await ensureBootstrap()
     const container = await createRequestContainer()
+    try {
 
-    const { runMcpHttpServer } = await import('./lib/http-server')
+      const { runMcpHttpServer } = await import('./lib/http-server')
 
-    await runMcpHttpServer({
-      config: {
-        name: 'open-mercato-mcp',
-        version: '0.1.0',
-        debug,
-      },
-      container,
-      port,
-      cliArgs: exposure.cliArgs,
-      host,
-    })
+      await runMcpHttpServer({
+        config: {
+          name: 'open-mercato-mcp',
+          version: '0.1.0',
+          debug,
+        },
+        container,
+        port,
+        cliArgs: exposure.cliArgs,
+        host,
+      })
+    } finally {
+      await container.dispose()
+    }
   },
 }
 
 const mcpDev: ModuleCli = {
   command: 'mcp:dev',
-  async run() {
-    const exposure = await readExposureCliArgs({})
+  async run(rest) {
+    const exposure = await readExposureCliArgs(parseArgs(rest))
     if (!exposure.ok) {
       printExposureError('mcp:dev', exposure.error)
       return
     }
     await ensureBootstrap()
     const { runMcpDevServer } = await import('./lib/mcp-dev-server')
-    await runMcpDevServer()
+    await runMcpDevServer({ cliArgs: exposure.cliArgs })
   },
 }
 
@@ -240,7 +258,7 @@ const mcpEnsureApiKey: ModuleCli = {
       console.error('')
       console.error('Ensures a valid MCP server API key exists in the database and that its')
       console.error('plaintext secret is stored in <path> (the idempotency anchor). The secret')
-      console.error('is never printed; consumers such as the OpenCode container read the file.')
+      console.error('is never printed; external MCP consumers read the file.')
       console.error('')
       console.error('Options:')
       console.error('  --file <path>    Secret file path (or MCP_SERVER_API_KEY_FILE env)')
@@ -257,13 +275,17 @@ const mcpEnsureApiKey: ModuleCli = {
 
     await ensureBootstrap()
     const container = await createRequestContainer()
-    const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
-    const rbac = container.resolve('rbacService') as import('@open-mercato/core/modules/auth/services/rbacService').RbacService
+    try {
+      const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
+      const rbac = container.resolve('rbacService') as import('@open-mercato/core/modules/auth/services/rbacService').RbacService
 
-    const { ensureMcpApiKey } = await import('./lib/mcp-ensure-api-key')
-    const result = await ensureMcpApiKey({ em, filePath, keyName, ownerEmail, rotate, rbac })
-    const message = result.status === 'valid' ? 'Existing key is valid' : 'New key created'
-    console.log(`[mcp:ensure-api-key] ${message} (id=${result.keyId}, prefix=${result.keyPrefix})`)
+      const { ensureMcpApiKey } = await import('./lib/mcp-ensure-api-key')
+      const result = await ensureMcpApiKey({ em, filePath, keyName, ownerEmail, rotate, rbac })
+      const message = result.status === 'valid' ? 'Existing key is valid' : 'New key created'
+      console.log(`[mcp:ensure-api-key] ${message} (id=${result.keyId}, prefix=${result.keyPrefix})`)
+    } finally {
+      await container.dispose()
+    }
   },
 }
 
@@ -317,19 +339,34 @@ const listTools: ModuleCli = {
       const exposureConfig = resolveMcpExposureConfig(process.env, exposure.cliArgs)
       const allTools = Array.from(registry.getTools().values())
       let effectiveTools = allTools.filter((tool) => isToolExposed(tool, exposureConfig))
+      let principal = 'none (exposure config only)'
       if (apiKeySecret) {
         const container = await createRequestContainer()
-        const { resolveApiKeyListCaller } = await import('./lib/http-server')
-        const caller = await resolveApiKeyListCaller(container, apiKeySecret)
-        if (!caller) {
-          console.error('[mcp:list-tools] Invalid or expired API key')
-          process.exitCode = 1
-          return
+        try {
+          const httpServerMod = await import('./lib/http-server')
+          const listPrincipal = await httpServerMod.resolveApiKeyListPrincipal(container, apiKeySecret)
+          if (!listPrincipal) {
+            console.error('[mcp:list-tools] Invalid or expired API key')
+            process.exitCode = 1
+            return
+          }
+          const { loadEffectiveMcpPolicyContext } = await import('./lib/mcp-tool-policies')
+          const loadedPolicy = await loadEffectiveMcpPolicyContext(container, {
+            tenantId: listPrincipal.tenantId,
+            organizationId: listPrincipal.organizationId,
+            envConfig: exposureConfig,
+            bypassCache: false,
+          })
+          principal = listPrincipal.caller.discoveryOnly ? 'transport discovery only' : 'api key ACL'
+          effectiveTools = listPrincipal.caller.discoveryOnly
+            ? allTools.filter((tool) => isToolExposed(tool, loadedPolicy.policy.envConfig, loadedPolicy.policy))
+            : filterToolsForCaller(allTools, loadedPolicy.policy.envConfig, listPrincipal.caller, loadedPolicy.policy)
+        } finally {
+          await container.dispose()
         }
-        effectiveTools = filterToolsForCaller(allTools, exposureConfig, caller)
       }
       console.log(`\nExposure config: ${JSON.stringify(describeMcpExposureConfig(exposureConfig, allTools))}`)
-      console.log(`Principal: ${apiKeySecret ? 'api key ACL' : 'none (exposure config only)'}`)
+      console.log(`Principal: ${principal}`)
       toolNames = effectiveTools.map((tool) => tool.name)
     }
 
@@ -439,15 +476,19 @@ const runPendingActionCleanup: ModuleCli = {
   async run() {
     await ensureBootstrap()
     const container = await createRequestContainer()
+    try {
 
-    const { runPendingActionCleanup: runCleanup } = await import(
-      './workers/ai-pending-action-cleanup'
-    )
+      const { runPendingActionCleanup: runCleanup } = await import(
+        './workers/ai-pending-action-cleanup'
+      )
 
-    const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
-    const summary = await runCleanup({ em, container })
+      const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
+      const summary = await runCleanup({ em, container })
 
-    console.log('[ai-pending-action-cleanup] Sweep complete:', summary)
+      console.log('[ai-pending-action-cleanup] Sweep complete:', summary)
+    } finally {
+      await container.dispose()
+    }
   },
 }
 
@@ -525,15 +566,19 @@ const runTokenUsagePrune: ModuleCli = {
   async run() {
     await ensureBootstrap()
     const container = await createRequestContainer()
+    try {
 
-    const { runTokenUsagePrune: runPrune } = await import(
-      './workers/ai-token-usage-prune'
-    )
+      const { runTokenUsagePruneForTenants: runPrune } = await import(
+        './workers/ai-token-usage-prune'
+      )
 
-    const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
-    const summary = await runPrune({ em })
+      const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
+      const summary = await runPrune(em)
 
-    console.log('[ai-token-usage-prune] Prune complete:', summary)
+      console.log('[ai-token-usage-prune] Prune complete:', summary)
+    } finally {
+      await container.dispose()
+    }
   },
 }
 
@@ -542,15 +587,19 @@ const runAgentRunPrune: ModuleCli = {
   async run() {
     await ensureBootstrap()
     const container = await createRequestContainer()
+    try {
 
-    const { runAgentRunPrune: runPrune } = await import(
-      './workers/ai-agent-run-prune'
-    )
+      const { runAgentRunPruneForTenants: runPrune } = await import(
+        './workers/ai-agent-run-prune'
+      )
 
-    const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
-    const summary = await runPrune({ em })
+      const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
+      const summary = await runPrune(em)
 
-    console.log('[ai-agent-run-prune] Prune complete:', summary)
+      console.log('[ai-agent-run-prune] Prune complete:', summary)
+    } finally {
+      await container.dispose()
+    }
   },
 }
 

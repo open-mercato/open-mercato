@@ -1,4 +1,5 @@
 import type { NotificationTypeDefinition } from '@open-mercato/shared/modules/notifications/types'
+import { notificationTypes as authNotificationTypes } from '@open-mercato/core/modules/auth/notifications'
 import {
   resolveEligibleChannels,
   resolveEffectiveChannels,
@@ -122,6 +123,20 @@ describe('shouldDeliver', () => {
 })
 
 describe('operator channel-eligibility override (notification_types.channels)', () => {
+  it.each(['auth.password_reset.requested', 'auth.password_reset.completed'])(
+    'delivers %s in-app by default and honors an operator email override',
+    async (typeId) => {
+      const type = authNotificationTypes.find((definition) => definition.type === typeId)
+      const params = base({ typeId, type })
+
+      expect(await resolveEffectiveChannels(params)).toEqual(['in_app'])
+      expect(await resolveEffectiveChannels({
+        ...params,
+        channelsOverride: ['in_app', 'email'],
+      })).toEqual(['in_app', 'email'])
+    },
+  )
+
   it('resolveEligibleChannels: stored override replaces the code set; both absent \u21d2 null (no restriction)', () => {
     const type = def('orders.created', { channels: ['in_app', 'email'] })
     expect(resolveEligibleChannels(type, null)).toEqual(['in_app', 'email'])

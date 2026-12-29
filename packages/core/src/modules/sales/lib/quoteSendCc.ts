@@ -12,8 +12,8 @@ export function isQuoteCcAddress(value: string): boolean {
 export function commitPendingCc(current: string[], pending: string): PendingCcResult {
   const address = pending.trim()
   if (!address) return { ok: true, cc: current }
-  if (!isQuoteCcAddress(address)) return { ok: false, reason: 'invalid' }
   if (current.includes(address)) return { ok: true, cc: current }
   if (current.length >= QUOTE_SEND_CC_LIMIT) return { ok: false, reason: 'limit' }
+  if (!isQuoteCcAddress(address)) return { ok: false, reason: 'invalid' }
   return { ok: true, cc: [...current, address] }
 }

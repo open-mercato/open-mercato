@@ -29,7 +29,8 @@ export function normalizeCustomFieldOptions(options: unknown): CustomFieldOption
   if (!Array.isArray(options)) return []
   const normalized: CustomFieldOptionDto[] = []
   for (const entry of options) {
-    const item = normalizeCustomFieldOption(entry as CustomFieldOptionInput)
+    const normalizedEntry = typeof entry === 'number' && Number.isFinite(entry) ? String(entry) : entry
+    const item = normalizeCustomFieldOption(normalizedEntry as CustomFieldOptionInput)
     if (item) normalized.push(item)
   }
   return normalized

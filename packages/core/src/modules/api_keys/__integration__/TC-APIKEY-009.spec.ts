@@ -9,6 +9,7 @@ import {
   deleteRoleIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = { dependsOnModules: ['audit_logs', 'customers', 'dashboards', 'entities'] }
@@ -160,6 +161,10 @@ test.describe('TC-APIKEY-009: an API key without an organization reads only the 
       }
       if (entityCreated) {
         await apiRequest(request, 'DELETE', '/api/entities/entities', { token: operatorToken, data: { entityId } }).catch(() => undefined)
+        await withClient(async (client) => {
+          await client.query('delete from custom_entities_storage where entity_type = $1 and tenant_id = $2', [entityId, tenantId])
+          await client.query('delete from custom_entities where entity_id = $1 and tenant_id = $2', [entityId, tenantId])
+        }).catch(() => undefined)
       }
       await deleteRoleIfExists(request, operatorToken, featureRoleId)
       await deleteRoleIfExists(request, operatorToken, visibilityRoleId)

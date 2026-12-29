@@ -9,6 +9,7 @@ const BATCH_SIZE = 500
 const targets = [
   { entityId: 'customers:customer_entity', table: 'customer_entities', field: 'primary_email', hashField: 'primary_email_hash' },
   { entityId: 'customers:customer_company_profile', table: 'customer_companies', field: 'domain', hashField: 'domain_hash' },
+  { entityId: 'customers:customer_entity', table: 'customer_entities', field: 'relationship_health', hashField: 'relationship_health_hash' },
 ] as const
 
 type LookupTarget = typeof targets[number]

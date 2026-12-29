@@ -1,7 +1,9 @@
-import { resolveQueueRedisConnection, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { checkLiveInstallationSuperAdmin } from '@open-mercato/shared/lib/auth/installationSuperAdmin'
+import { type AuthContext, getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -10,7 +12,8 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ScheduledJob } from '../../../data/entities.js'
-import { resolveScheduleAccess } from '../../../lib/scheduleAccess.js'
+import { resolveScheduleAccess, resolveScheduleRequestScope } from '../../../lib/scheduleAccess.js'
+import { inspectSchedulerQueueJob } from '../../../lib/triggerProviderOps.js'
 
 const logger = createLogger('scheduler').child({ component: 'queue-jobs' })
 
@@ -48,15 +51,15 @@ function isSchedulerOwnedQueue(queueName: string): boolean {
  */
 export async function GET(
   req: NextRequest,
-  { params }: { params: { jobId: string } }
+  context: { params: { jobId: string }; auth?: AuthContext }
 ) {
   const { translate } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth?.sub) {
     return NextResponse.json({ error: translate('scheduler.error.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
-  const { jobId } = params
+  const { jobId } = context.params
 
   // Validate query params with Zod schema
   const queryResult = queueJobQuerySchema.safeParse({
@@ -79,6 +82,14 @@ export async function GET(
   }
 
   try {
+    // External routed queues (e.g. Kafka) have no random-access per-job log store; degrade cleanly without BullMQ.
+    if (isExternalQueueSelected(queueName)) {
+      return NextResponse.json({
+        error: translate('scheduler.error.bullmq_required', 'BullMQ job logs are only available with QUEUE_STRATEGY=async'),
+        available: false,
+      }, { status: 400 })
+    }
+
     // Check if using async strategy
     const queueStrategy = resolveQueueStrategySetting()
     if (queueStrategy !== 'async') {
@@ -88,74 +99,82 @@ export async function GET(
       }, { status: 400 })
     }
 
-    // Fetch job from BullMQ
-    const { Queue } = await import('bullmq')
-    const queue = new Queue(queueName, {
-      connection: resolveQueueRedisConnection(),
+    const container = await createRequestContainer()
+    const { auth: scopedAuth, organizationScope } = await resolveScheduleRequestScope({ container, auth, request: req })
+    const showDetails = await checkLiveInstallationSuperAdmin(container, auth)
+    let deniedStatus: 403 | 404 | null = null
+    const job = await inspectSchedulerQueueJob({
+      queueName,
+      jobId,
+      authorize: async (rawJobData) => {
+        // Per-schedule isolation (#9141): the job's own tenant/org payload fields
+        // are enqueue-time copies, so the schedule row is the authority. Load it
+        // by id alone, then apply the same access decision as the executions
+        // route. A job without a resolvable schedule fails closed before logs load.
+        const jobData = rawJobData as { payload?: { scheduleId?: unknown }; scheduleId?: unknown } | null | undefined
+        const scheduleId = jobData?.payload?.scheduleId ?? jobData?.scheduleId ?? null
+        if (!scheduleIdSchema.safeParse(scheduleId).success) {
+          deniedStatus = 404
+          return false
+        }
+
+        const em = container.resolve<EntityManager>('em')
+        // Load by id alone, then apply isolation to the loaded row. Folding the
+        // actor's tenant/org into the lookup would make system-scoped schedules
+        // unmatchable, the same reason the executions route loads this way.
+        const schedule = await em.findOne(ScheduledJob, { id: String(scheduleId), deletedAt: null })
+
+        if (!schedule) {
+          deniedStatus = 404
+          return false
+        }
+
+        const access = resolveScheduleAccess(schedule, scopedAuth, organizationScope)
+        if (access === 'not_found') {
+          deniedStatus = 404
+          return false
+        }
+        if (access === 'forbidden') {
+          deniedStatus = 403
+          return false
+        }
+        return true
+      },
     })
 
-    try {
-      const job = await queue.getJob(jobId)
-
-      if (!job) {
-        return NextResponse.json(
-          { error: translate('scheduler.error.job_not_found', 'Job not found in BullMQ (may have been removed)') },
-          { status: 404 }
-        )
-      }
-
-      // Per-schedule isolation (#9141): the job's own tenant/org payload fields
-      // are enqueue-time copies, so the schedule row is the authority. Load it
-      // by id alone, then apply the same access decision as the executions
-      // route. A job without a resolvable schedule fails closed.
-      const jobData = job.data as { payload?: { scheduleId?: unknown }; scheduleId?: unknown } | null | undefined
-      const scheduleId = jobData?.payload?.scheduleId ?? jobData?.scheduleId ?? null
-      const schedule = scheduleIdSchema.safeParse(scheduleId).success
-        ? await loadSchedule(String(scheduleId))
-        : null
-
-      if (!schedule) {
-        return NextResponse.json(
-          { error: translate('scheduler.error.not_found', 'Schedule not found') },
-          { status: 404 }
-        )
-      }
-
-      const access = resolveScheduleAccess(schedule, auth)
-      if (access === 'not_found') {
-        return NextResponse.json(
-          { error: translate('scheduler.error.not_found', 'Schedule not found') },
-          { status: 404 }
-        )
-      }
-      if (access === 'forbidden') {
-        return NextResponse.json(
-          { error: translate('scheduler.error.access_denied', 'Access denied') },
-          { status: 403 }
-        )
-      }
-
-      // Get job state and logs
-      const state = await job.getState()
-      const logs = await queue.getJobLogs(jobId)
-
-      return NextResponse.json({
-        id: job.id,
-        name: job.name,
-        data: job.data,
-        state,
-        progress: job.progress,
-        returnvalue: job.returnvalue,
-        failedReason: job.failedReason,
-        stacktrace: job.stacktrace,
-        attemptsMade: job.attemptsMade,
-        processedOn: job.processedOn ? new Date(job.processedOn).toISOString() : null,
-        finishedOn: job.finishedOn ? new Date(job.finishedOn).toISOString() : null,
-        logs: logs.logs || [],
-      })
-    } finally {
-      await queue.close()
+    if (deniedStatus === 403) {
+      return NextResponse.json(
+        { error: translate('scheduler.error.access_denied', 'Access denied') },
+        { status: 403 }
+      )
     }
+    if (deniedStatus === 404) {
+      return NextResponse.json(
+        { error: translate('scheduler.error.not_found', 'Schedule not found') },
+        { status: 404 }
+      )
+    }
+    if (!job) {
+      return NextResponse.json(
+        { error: translate('scheduler.error.job_not_found', 'Job not found in BullMQ (may have been removed)') },
+        { status: 404 }
+      )
+    }
+
+    return NextResponse.json({
+      id: job.id,
+      name: job.name,
+      data: showDetails ? job.data : {},
+      state: job.state,
+      progress: typeof job.progress === 'number' ? job.progress : null,
+      returnvalue: showDetails ? job.returnvalue : null,
+      failedReason: showDetails ? job.failedReason : null,
+      stacktrace: showDetails ? job.stacktrace : null,
+      attemptsMade: job.attemptsMade,
+      processedOn: job.processedOn,
+      finishedOn: job.finishedOn,
+      logs: showDetails ? job.logs : [],
+    })
   } catch (error: unknown) {
     logger.error('Error fetching job', { err: error })
     try {
@@ -168,15 +187,6 @@ export async function GET(
       { status: 500 }
     )
   }
-}
-
-async function loadSchedule(scheduleId: string) {
-  const container = await createRequestContainer()
-  const em = container.resolve<EntityManager>('em')
-  // Load by id alone, then apply isolation to the loaded row. Folding the
-  // actor's tenant/org into the lookup would make system-scoped schedules
-  // unmatchable, the same reason the executions route loads this way.
-  return em.findOne(ScheduledJob, { id: scheduleId, deletedAt: null })
 }
 
 // Query schemas

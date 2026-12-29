@@ -9,11 +9,11 @@ import type {
 } from '../../components/calendar/types'
 import { categoryOf } from './categories'
 import { participantActorKey } from './participantIdentity'
+import { isTerminalInteractionStatus } from '../interactionStatus'
 
-function narrowStatus(status: string): CalendarItemStatus {
-  if (status === 'done') return 'done'
+export function calendarDisplayStatus(status: string): CalendarItemStatus {
   if (status === 'canceled') return 'canceled'
-  return 'planned'
+  return isTerminalInteractionStatus(status) ? 'done' : 'planned'
 }
 
 export function detectPlatform(location: string | null): CalendarPlatform | null {
@@ -50,6 +50,8 @@ function mapParticipants(payload: CalendarInteractionPayload): CalendarParticipa
     if (typeof participant.name === 'string') entry.name = participant.name
     if (typeof participant.email === 'string') entry.email = participant.email
     if (typeof participant.status === 'string') entry.status = participant.status
+    if (typeof participant.role === 'string') entry.role = participant.role
+    if (typeof participant.rsvpStatus === 'string') entry.rsvpStatus = participant.rsvpStatus
     mapped.push(entry)
   }
   return mapped
@@ -63,16 +65,22 @@ export function mapInteractionToCalendarItem(
   if (!timing) return null
 
   const location = payload.location ?? null
-  const platform = detectPlatform(location)
+  const meetingUrl = payload.meetingUrl ?? null
+  const meetingProvider = payload.meetingProvider ?? null
+  const meetingDetails = payload.meetingDetails ?? null
+  const platform = detectPlatform(meetingUrl ?? location)
 
   return {
     id: payload.id,
     title: payload.title ?? '',
     interactionType: payload.interactionType,
     category: categoryOf(payload.interactionType),
-    status: narrowStatus(payload.status),
+    status: calendarDisplayStatus(payload.status),
     ...timing,
     location,
+    meetingUrl,
+    meetingProvider,
+    meetingDetails,
     platform,
     locationKind: detectLocationKind(location, platform),
     participants: mapParticipants(payload),

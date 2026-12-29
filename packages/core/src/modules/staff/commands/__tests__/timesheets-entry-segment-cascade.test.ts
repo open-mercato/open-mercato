@@ -331,7 +331,25 @@ describe('time_entries.delete undo', () => {
     expect(closed.endedAt).toBe(closedAt)
   })
 
-  it('restores no segment for a legacy payload that carries no recorded instant', async () => {
+  it('restores backfilled segments matching entry.deletedAt for a legacy payload and keeps earlier deletes deleted', async () => {
+    const { deleteEntry } = await loadCommands()
+    const entryDeletedAt = new Date('2026-08-26T16:42:11.000Z')
+    const earlierDeletedAt = new Date('2026-08-26T12:00:00.000Z')
+    const entry = makeEntry({ deletedAt: entryDeletedAt })
+    const backfilled = makeSegment({ id: 'seg-backfilled', deletedAt: entryDeletedAt, endedAt: entryDeletedAt })
+    const earlier = makeSegment({ id: 'seg-earlier', deletedAt: earlierDeletedAt })
+    installWorld(entry, [backfilled, earlier])
+    const { ctx } = makeCtx(entry)
+
+    await deleteEntry.undo({ ctx, logEntry: { payload: { undo: { before: snapshotOf(makeEntry()) } } } })
+
+    expect(entry.deletedAt).toBeNull()
+    expect(backfilled.deletedAt).toBeNull()
+    expect(backfilled.endedAt).toBeNull()
+    expect(earlier.deletedAt).toBe(earlierDeletedAt)
+  })
+
+  it('leaves live un-backfilled segments untouched for a legacy payload', async () => {
     const { deleteEntry } = await loadCommands()
     const entry = makeEntry({ deletedAt: new Date('2026-08-26T16:42:11.000Z') })
     const untouched = makeSegment({ id: 'seg-a' })
@@ -342,7 +360,18 @@ describe('time_entries.delete undo', () => {
 
     expect(entry.deletedAt).toBeNull()
     expect(untouched.deletedAt).toBeNull()
+  })
+
+  it('restores no segment for a legacy payload when the entry row no longer exists', async () => {
+    const { deleteEntry } = await loadCommands()
+    const segment = makeSegment({ id: 'seg-a', deletedAt: new Date('2026-08-26T16:42:11.000Z') })
+    installWorld(null, [segment])
+    const { ctx } = makeCtx(null)
+
+    await deleteEntry.undo({ ctx, logEntry: { payload: { undo: { before: snapshotOf(makeEntry()) } } } })
+
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+    expect(segment.deletedAt).toBeInstanceOf(Date)
   })
 })
 

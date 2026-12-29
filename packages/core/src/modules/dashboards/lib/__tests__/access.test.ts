@@ -9,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import { resolveAllowedWidgetIds } from '../access'
+import customerGrowth from '../../../customers/widgets/dashboard/new-customers-kpi/widget'
 
 type WidgetInput = { metadata: { id: string; features?: string[] } }
 
@@ -74,6 +75,23 @@ describe('resolveAllowedWidgetIds', () => {
     expect(em.find).not.toHaveBeenCalled()
   })
 
+  test.each([
+    { features: ['analytics.view', 'customers.people.view', 'customers.companies.view'], visible: true },
+    { features: ['analytics.view', 'customers.people.view', 'customers.view'], visible: true },
+    { features: ['analytics.view', 'customers.view'], visible: false },
+    { features: ['analytics.view', 'customers.people.view'], visible: false },
+    { features: ['customers.people.view', 'customers.view'], visible: false },
+  ])('Customer Growth visibility is $visible with $features', async ({ features, visible }) => {
+    const widgetId = customerGrowth.metadata.id
+    const em = makeEm({ userRecord: { mode: 'override', widgetIdsJson: [widgetId] } })
+    const result = await resolveAllowedWidgetIds(
+      em as unknown as EntityManager,
+      { ...baseCtx, features },
+      [customerGrowth],
+    )
+    expect(result).toEqual(visible ? [widgetId] : [])
+  })
+
   test('inherited mode aggregates role widgets', async () => {
     mockFindWithDecryption.mockResolvedValue([{ role: { id: 'role-1' } }])
     const em = makeEm({
@@ -87,6 +105,20 @@ describe('resolveAllowedWidgetIds', () => {
     expect(result).toEqual(['b'])
     expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
     expect(em.find).toHaveBeenCalledTimes(1)
+  })
+
+  test('matches a wildcard covering an undeclared grant only for the bridged widget', async () => {
+    const widgetId = customerGrowth.metadata.id
+    const em = makeEm({ userRecord: { mode: 'override', widgetIdsJson: [widgetId, 'unrelated'] } })
+    const features = ['analytics.view', 'customers.people.view']
+    const loadLegacyGrants = jest.fn(async () => [...features, 'customers.view.*'])
+    const result = await resolveAllowedWidgetIds(
+      em as unknown as EntityManager,
+      { ...baseCtx, features, loadLegacyGrants },
+      [customerGrowth, widget('unrelated', ['customers.view'])],
+    )
+    expect(result).toEqual([widgetId])
+    expect(loadLegacyGrants).toHaveBeenCalledTimes(1)
   })
 
   test('falls back to all widgets when there is no override and no role records', async () => {

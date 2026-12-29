@@ -1,9 +1,13 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
-import { buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
+import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { E } from '#generated/entities.ids.generated'
 import { CatalogPriceKind, CatalogProductPrice } from '../data/entities'
 import {
   priceKindCreateSchema,
@@ -61,13 +65,42 @@ async function loadPriceKindSnapshot(em: EntityManager, id: string): Promise<Pri
   }
 }
 
+const priceKindCrudIndexer: CrudIndexerConfig<CatalogPriceKind> = {
+  entityType: E.catalog.catalog_price_kind,
+}
+
+function priceKindIdentifiers(record: CatalogPriceKind) {
+  return {
+    id: record.id,
+    organizationId: record.organizationId ?? null,
+    tenantId: record.tenantId,
+  }
+}
+
+function resolveOptionalDataEngine(ctx: { container: { resolve: (key: string) => unknown } }): DataEngine | null {
+  try {
+    const resolved = ctx.container.resolve('dataEngine') as DataEngine | undefined | null
+    return resolved && typeof resolved.markOrmEntityChange === 'function' ? resolved : null
+  } catch {
+    return null
+  }
+}
+
 const createPriceKindCommand: CommandHandler<PriceKindCreateInput, { priceKindId: string }> = {
   id: 'catalog.priceKinds.create',
+  atomicReplay: true,
   async execute(input, ctx) {
     const parsed = priceKindCreateSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? parsed.tenantId,
+      features: ['catalog.settings.manage'],
+      systemActor: ctx.systemActor === true,
+    })
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const existing = await em.findOne(CatalogPriceKind, {
       code: parsed.code,
       tenantId: parsed.tenantId,
@@ -91,10 +124,20 @@ const createPriceKindCommand: CommandHandler<PriceKindCreateInput, { priceKindId
     })
     em.persist(record)
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudSideEffects({
+        dataEngine,
+        action: 'created',
+        entity: record,
+        identifiers: priceKindIdentifiers(record),
+        indexer: priceKindCrudIndexer,
+      })
+    }
     return { priceKindId: record.id }
   },
   captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     return loadPriceKindSnapshot(em, result.priceKindId)
   },
   buildLog: async ({ snapshots }) => {
@@ -117,36 +160,61 @@ const createPriceKindCommand: CommandHandler<PriceKindCreateInput, { priceKindId
     const payload = extractUndoPayload<PriceKindUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogPriceKind, { id: after.id })
     if (!record) return
     ensureTenantScope(ctx, record.tenantId)
+    const ids = priceKindIdentifiers(record)
     em.remove(record)
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudUndoSideEffects({
+        dataEngine,
+        action: 'deleted',
+        entity: record,
+        identifiers: ids,
+        indexer: priceKindCrudIndexer,
+      })
+    }
   },
   redo: makeCreateRedo<CatalogPriceKind, PriceKindSnapshot, PriceKindCreateInput, { priceKindId: string }>({
     entityClass: CatalogPriceKind,
     buildResult: (entity) => ({ priceKindId: entity.id }),
+    indexer: priceKindCrudIndexer,
   }),
+}
+
+async function translatePriceKindNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('catalog.errors.priceKindNotFound', 'Catalog price kind not found')
 }
 
 const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId: string }> = {
   id: 'catalog.priceKinds.update',
+  atomicReplay: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Price kind id is required')
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPriceKindSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translatePriceKindNotFound())
     }
     return snapshot ? { before: snapshot } : {}
   },
   async execute(input, ctx) {
     const parsed = priceKindUpdateSchema.parse(input)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogPriceKind, { id: parsed.id, deletedAt: null })
-    if (!record) throw new CrudHttpError(404, { error: 'Catalog price kind not found' })
-    ensureTenantScope(ctx, record.tenantId)
+    if (!record) throw new CrudHttpError(404, { error: await translatePriceKindNotFound() })
+    ensureTenantScope(ctx, record.tenantId, await translatePriceKindNotFound())
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? record.tenantId,
+      features: ['catalog.settings.manage'],
+      systemActor: ctx.systemActor === true,
+    })
 
     if (parsed.code && parsed.code !== record.code) {
       const conflict = await em.findOne(CatalogPriceKind, {
@@ -169,10 +237,20 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
     if (parsed.isActive !== undefined) record.isActive = parsed.isActive
 
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudSideEffects({
+        dataEngine,
+        action: 'updated',
+        entity: record,
+        identifiers: priceKindIdentifiers(record),
+        indexer: priceKindCrudIndexer,
+      })
+    }
     return { priceKindId: record.id }
   },
   captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     return loadPriceKindSnapshot(em, result.priceKindId)
   },
   buildLog: async ({ snapshots }) => {
@@ -198,7 +276,7 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
     const payload = extractUndoPayload<PriceKindUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogPriceKind, { id: before.id })
     if (!record) return
     ensureTenantScope(ctx, before.tenantId)
@@ -210,26 +288,44 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
     record.isActive = before.isActive
     record.updatedAt = new Date(before.updatedAt)
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudUndoSideEffects({
+        dataEngine,
+        action: 'updated',
+        entity: record,
+        identifiers: priceKindIdentifiers(record),
+        indexer: priceKindCrudIndexer,
+      })
+    }
   },
 }
 
 const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: string }> = {
   id: 'catalog.priceKinds.delete',
+  atomicReplay: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Price kind id is required')
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPriceKindSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translatePriceKindNotFound())
     }
     return snapshot ? { before: snapshot } : {}
   },
   async execute(input, ctx) {
     const id = requireId(input, 'Price kind id is required')
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogPriceKind, { id, deletedAt: null })
-    if (!record) throw new CrudHttpError(404, { error: 'Catalog price kind not found' })
-    ensureTenantScope(ctx, record.tenantId)
+    if (!record) throw new CrudHttpError(404, { error: await translatePriceKindNotFound() })
+    ensureTenantScope(ctx, record.tenantId, await translatePriceKindNotFound())
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? record.tenantId,
+      features: ['catalog.settings.manage'],
+      systemActor: ctx.systemActor === true,
+    })
 
     const usage = await em.count(CatalogProductPrice, { priceKind: record })
     if (usage > 0) {
@@ -239,6 +335,16 @@ const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: str
     record.deletedAt = new Date()
     record.isActive = false
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudSideEffects({
+        dataEngine,
+        action: 'deleted',
+        entity: record,
+        identifiers: priceKindIdentifiers(record),
+        indexer: priceKindCrudIndexer,
+      })
+    }
     return { priceKindId: record.id }
   },
   buildLog: async ({ result, ctx, snapshots }) => {
@@ -261,7 +367,7 @@ const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: str
     const payload = extractUndoPayload<PriceKindUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     let record = await em.findOne(CatalogPriceKind, { id: before.id })
     const displayMode: CatalogPriceDisplayMode =
       before.displayMode === 'including-tax' ? 'including-tax' : 'excluding-tax'
@@ -291,6 +397,16 @@ const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: str
       record.isPromotion = before.isPromotion
     }
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudUndoSideEffects({
+        dataEngine,
+        action: 'created',
+        entity: record,
+        identifiers: priceKindIdentifiers(record),
+        indexer: priceKindCrudIndexer,
+      })
+    }
   },
 }
 

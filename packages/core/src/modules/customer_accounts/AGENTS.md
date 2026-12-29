@@ -167,6 +167,8 @@ yarn mercato customer_accounts sync-customer-role-acls [--tenant <tenantId>]
 
 Both paths call the single helper `lib/customerRoleAclSync.ts` → `syncDefaultCustomerRoleAcls`. MUST route any new customer-role grant flow through that helper rather than writing `CustomerRoleAcl` rows directly, so the contract stays one implementation: additive only (never revokes a hand-added feature), wildcard-aware via `hasFeature` (a role holding `portal.*` gains no redundant concrete grant), never creates a `CustomerRole` or `CustomerRoleAcl`, tenant-scoped on every query, and idempotent. Run it after adding portal features to any module's `acl.ts` + `defaultCustomerRoleFeatures`, the same way `auth sync-role-acls` follows a `defaultRoleFeatures` change. Note `CustomerRbacService` caches ACLs for five minutes, so a fresh grant is not instantly visible to a signed-in portal user.
 
+The [portal role editor](backend/customer_accounts/roles/[id]/page.tsx) lists built-in options plus the `portal.*` ACL features and concrete `defaultCustomerRoleFeatures` returned by `GET /api/customer_accounts/admin/portal-features`. Contributor modules can translate names with `customer_accounts.admin.portalFeatures.<id without a leading portal.>` and descriptions with `.description`. The group key uses `customer_accounts.admin.portalFeatures.groups.<area>`, with the second segment for `portal.<area>.*` IDs and the leading namespace for module-prefixed customer grants. Missing feature translations fall back to the ACL title or ID.
+
 ### Server-Side Auth Helpers
 
 | Helper | Import | Use |

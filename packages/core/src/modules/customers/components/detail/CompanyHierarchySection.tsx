@@ -27,7 +27,14 @@ type HierarchyPage = {
 const PAGE_SIZE = 20
 const companyHref = (id: string) => `/backend/customers/companies-v2/${encodeURIComponent(id)}`
 
-export function CompanyHierarchySection({ companyId, refreshKey }: { companyId: string; refreshKey?: number }) {
+type CompanyHierarchySectionProps = {
+  companyId: string
+  refreshKey?: number
+  onSetParent?: () => void
+  isSaving?: boolean
+}
+
+export function CompanyHierarchySection({ companyId, refreshKey, onSetParent, isSaving }: CompanyHierarchySectionProps) {
   const t = useT()
   const [page, setPage] = React.useState(1)
   const [data, setData] = React.useState<HierarchyPage | null>(null)
@@ -82,7 +89,15 @@ export function CompanyHierarchySection({ companyId, refreshKey }: { companyId: 
   if (failed) return <ErrorMessage label={t('customers.companies.hierarchy.loadError')} />
   if (!data) return <LoadingMessage label={t('customers.companies.detail.sectionLoading')} />
   if (!data.parent && !data.total) {
-    return <TabEmptyState title={t('customers.companies.hierarchy.empty')} />
+    return (
+      <TabEmptyState
+        title={t('customers.companies.hierarchy.empty')}
+        description={onSetParent ? t('customers.companies.hierarchy.emptyHint') : t('customers.companies.hierarchy.readOnlyHint')}
+        actionLabel={onSetParent ? t('customers.companies.hierarchy.actions.setParent') : undefined}
+        onAction={onSetParent}
+        disabled={isSaving}
+      />
+    )
   }
 
   return (

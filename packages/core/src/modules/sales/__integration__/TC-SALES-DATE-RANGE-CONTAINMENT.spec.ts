@@ -17,7 +17,8 @@ for (const locale of ['en', 'pl'] as const) {
       await page.goto('/backend/sales/orders')
       await page.getByRole('button', { name: locale === 'pl' ? 'Perspektywy' : 'Views', exact: true }).waitFor()
       await page.getByRole('button', { name: locale === 'pl' ? 'Filtry' : 'Filters', exact: true }).click()
-      await page.locator('[data-slot="date-range-picker-trigger"]').click()
+      const trigger = page.locator('[data-slot="date-range-picker-trigger"]').first()
+      await trigger.click()
 
       const dialog = page.getByRole('dialog')
       await expect(dialog).toBeVisible()
@@ -36,11 +37,11 @@ for (const locale of ['en', 'pl'] as const) {
       await cancel.click()
       await expect(dialog).not.toBeVisible()
 
-      await page.locator('[data-slot="date-range-picker-trigger"]').click()
+      await trigger.click()
       await dialog.locator('[data-slot="date-range-presets"] button').first().click()
       await apply.click()
       await expect(dialog).not.toBeVisible()
-      await expect(page.locator('[data-slot="date-range-picker-trigger"]')).not.toHaveText(locale === 'pl' ? 'Wybierz zakres dat' : 'Pick a date range')
+      await expect(trigger).not.toHaveText(locale === 'pl' ? 'Wybierz zakres dat' : 'Pick a date range')
     })
   }
 }

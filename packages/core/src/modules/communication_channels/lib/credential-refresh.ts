@@ -116,12 +116,20 @@ async function runRefresh(
   // resolve at tenant scope here — never the channel's per-user scope — because
   // the per-user row holds the user's tokens, not the client app credentials.
   let oauthClient: OAuthClientConfig | undefined
+  const issuingClientId =
+    typeof input.credentials.oauthClientId === 'string' && input.credentials.oauthClientId.trim().length > 0
+      ? input.credentials.oauthClientId.trim()
+      : undefined
   if (deps?.credentialsService) {
     try {
       const raw = await resolveOAuthClientCredentials(
         deps.credentialsService,
         input.adapter.providerKey,
         { tenantId: input.scope.tenantId, organizationId: input.scope.organizationId },
+        {
+          fallbackProviderKeys: input.adapter.oauthClientFallbackProviderKeys,
+          matchClientId: issuingClientId,
+        },
       )
       oauthClient = safeParseOAuthClient(raw)
     } catch (resolveErr) {
@@ -146,7 +154,11 @@ async function runRefresh(
     return { refreshed: false, credentials: input.credentials }
   }
 
-  const next = result?.credentials ?? input.credentials
+  const rawNext = result?.credentials ?? input.credentials
+  const next =
+    issuingClientId && typeof rawNext.oauthClientId !== 'string'
+      ? { ...rawNext, oauthClientId: issuingClientId }
+      : rawNext
   if (deps?.credentialsService) {
     try {
       await saveRefreshedCredentials(

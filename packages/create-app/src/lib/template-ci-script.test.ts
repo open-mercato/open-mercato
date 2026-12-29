@@ -11,6 +11,8 @@ import {
   SKIP_NEXT_BUILD_TYPECHECK_ENV,
   BUILD_NODE_OPTIONS_ENV,
   CI_BUILD_NODE_OPTIONS,
+  TYPECHECK_NODE_OPTIONS_ENV,
+  CI_TYPECHECK_NODE_OPTIONS,
   STUB_LOCKFILE_MESSAGE,
   checkLockfile,
   isStubLockfile,
@@ -114,9 +116,18 @@ test('only the build step skips the redundant Next type check', () => {
   }
 
   const baseEnv = { PATH: '/usr/bin' }
-  assert.equal(stepEnv('typecheck', baseEnv), baseEnv)
+  assert.deepEqual(stepEnv('typecheck', baseEnv), { ...baseEnv, [TYPECHECK_NODE_OPTIONS_ENV]: CI_TYPECHECK_NODE_OPTIONS })
   assert.equal(stepEnv('build', baseEnv)[SKIP_NEXT_BUILD_TYPECHECK_ENV], '1')
   assert.equal(Object.hasOwn(baseEnv, SKIP_NEXT_BUILD_TYPECHECK_ENV), false, 'stepEnv must not mutate its input')
+  assert.equal(Object.hasOwn(baseEnv, TYPECHECK_NODE_OPTIONS_ENV), false)
+})
+
+test('only typecheck receives its bounded heap without skipping checks', () => {
+  const { calls } = recordingGate({}, { PATH: '/usr/bin' })
+  for (const call of calls) {
+    assert.equal(call.env[TYPECHECK_NODE_OPTIONS_ENV], call.step === 'typecheck' ? CI_TYPECHECK_NODE_OPTIONS : undefined)
+  }
+  assert.equal(CI_TYPECHECK_NODE_OPTIONS, '--max-old-space-size=5120')
 })
 
 test('the template build script delegates to the wrapper that reads the gate override', () => {

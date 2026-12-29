@@ -56,4 +56,12 @@ describe('catalog acl dependency declarations', () => {
       expect(catalogIds.has(dep)).toBe(true)
     }
   })
+
+  it('requires catalog.categories.view for catalog.services.manage without expanding catalog.services.view', () => {
+    const servicesView = catalogDescriptors.find((feature) => feature.id === 'catalog.services.view')
+    const servicesManage = catalogDescriptors.find((feature) => feature.id === 'catalog.services.manage')
+    expect(servicesView?.dependsOn ?? []).not.toContain('catalog.categories.view')
+    expect(servicesManage?.dependsOn ?? []).toContain('catalog.services.view')
+    expect(servicesManage?.dependsOn ?? []).toContain('catalog.categories.view')
+  })
 })

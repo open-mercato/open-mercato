@@ -19,29 +19,21 @@ export type AgentFilesResolver = {
 /**
  * Generator extension for the `agents/<id>/` file-defined-agent convention
  * (AGENT.md + OUTCOME.md). For every enabled module it scans the module's
- * `agents/` tree, validates each agent dir, and emits two artifacts as a
- * deterministic fs side effect from `generateOutput()`:
+ * `agents/` tree, validates each agent dir, and emits the registry manifest as
+ * a deterministic fs side effect from `generateOutput()`:
  *
- *   1. The committed, git-tracked registry manifest
- *      `packages/enterprise/src/modules/agent_orchestrator/generated/file-agents.generated.ts`
- *      (raw JSON-Schema, recompiled to Zod at load by `ensureAgentsLoaded`).
- *   2. OpenCode agent `.md` files under `docker/opencode/agents/` (container
- *      delivery: dev bind-mount, prod Dockerfile COPY).
+ *   - Monorepo: `packages/enterprise/src/modules/agent_orchestrator/generated/file-agents.generated.ts`
+ *   - Standalone: `<app>/.mercato/generated/file-agents.generated.ts`
  *
- * Both targets live OUTSIDE the app `.mercato/generated/` dir, so they are
- * written directly (not via the Map<filename,content> return, which targets the
- * app generated dir). `generateOutput()` therefore returns an empty Map.
+ * The committed manifest stores raw JSON-Schema (recompiled to Zod at load by
+ * `ensureAgentsLoaded`) and baked source/token metadata so the native file-agent
+ * runtime never reads agent directories from disk at runtime.
  *
- * Generation FAILS (throws) on any malformed AGENT.md/OUTCOME.md/SKILL.md,
- * naming the offending dir (spec §9). The CLI does not depend on
- * `@open-mercato/core`, so the small AGENT.md/OUTCOME.md/SKILL.md parsers are
- * reimplemented here; they MUST stay in sync with
- * `lib/sdk/{agentMarkdown,skillMarkdown,defineFileAgent}.ts`.
- *
- * Phase 3 also emits NATIVE OpenCode skill files under `docker/opencode/skills/`
- * (frontmatter `name` sanitized to `^[a-z0-9]+(-[a-z0-9]+)*$`, `description`
- * required, body = skill instructions) and unions skill-contributed read-only
- * tools into the agent allowlist (manifest + docker agent-file `tools` block).
+ * Generation FAILS (throws) on any malformed AGENT.md/OUTCOME.md/SKILL.md or
+ * unsupported legacy workspace features (`kind: artifact`, truthy `files:`),
+ * naming the offending dir. The CLI does not depend on `@open-mercato/core`, so
+ * the small AGENT.md/OUTCOME.md/SKILL.md parsers are reimplemented here; they
+ * MUST stay in sync with `lib/sdk/{agentMarkdown,skillMarkdown,defineFileAgent}.ts`.
  */
 
 /** One sandboxed script carried as plain data (Phase 5). */
@@ -60,8 +52,6 @@ type DiscoveredSkill = {
   tools: string[]
   /** Sandboxed helper scripts (`scripts/*.ts`), Phase 5. */
   scripts: DiscoveredScript[]
-  /** OpenCode native skill name (sanitized to ^[a-z0-9]+(-[a-z0-9]+)*$). */
-  openCodeSkillName: string
 }
 
 type DiscoveredAgent = {
@@ -71,18 +61,16 @@ type DiscoveredAgent = {
   label: string
   description: string
   instructions: string
-  resultKind: 'research' | 'proposal' | 'artifact'
-  /** Absent for `kind: artifact`, whose result envelope is fixed. */
-  outcomeSchema?: Record<string, unknown>
-  /** OUTCOME.md prose after the JSON-Schema fence — injected into the agent prompt. */
-  outcomeProse: string
+  resultKind: 'research' | 'proposal'
+  outcomeSchema: Record<string, unknown>
   /** Effective allowlist: AGENT.md tools ∪ skill-contributed read-only tools. */
   tools: string[]
   skills: string[]
   subAgents: string[]
   /** Invoker ACL features from AGENT.md `requiredFeatures` (deduped; empty when undeclared). */
   requiredFeatures: string[]
-  openCodeAgentName: string
+  /** Opt-in native input attachment classes from AGENT.md `acceptedMediaTypes` (`image | pdf | file`). */
+  acceptedMediaTypes: ('image' | 'pdf' | 'file')[]
   /** Resolved agent-local skill content (Phase 3). */
   skillsContent: DiscoveredSkill[]
   /**
@@ -91,8 +79,6 @@ type DiscoveredAgent = {
    * sub-agent itself (depth cap = 1) and for primaries with no sub-agents.
    */
   subAgentsContent: DiscoveredAgent[]
-  /** `'primary'` (default) or `'subagent'` for a discovered sub-agent. */
-  mode: 'primary' | 'subagent'
   maxSteps?: number
   provider?: string
   model?: string
@@ -149,6 +135,7 @@ type DiscoveredGovernance = {
   integrity?: unknown[]
   untrustedInputs?: unknown[]
   modelSettings?: Record<string, unknown>
+  outputRepair?: boolean
 }
 
 type DiscoveredFact = {
@@ -160,8 +147,11 @@ type DiscoveredFact = {
 
 const FRONTMATTER_RE = /^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/
 const JSON_FENCE_RE = /```json\s*\n([\s\S]*?)\n```/
-const LIST_KEYS = ['tools', 'skills', 'subAgents', 'requiredFeatures'] as const
+const LIST_KEYS = ['tools', 'skills', 'subAgents', 'requiredFeatures', 'acceptedMediaTypes'] as const
+const ACCEPTED_MEDIA_TYPE_SET = new Set(['image', 'pdf', 'file'])
 const REQUIRED_FEATURE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.*:-]*$/
+/** Exact truthy tokens from `agent_orchestrator/lib/sdk/agentMarkdown.ts`. */
+const TRUTHY_TOKENS = new Set(['enabled', 'true', 'yes', '1', 'on'])
 
 function stripQuotes(value: string): string {
   return value.trim().replace(/^['"]/, '').replace(/['"]$/, '').trim()
@@ -186,7 +176,9 @@ type AgentFrontmatter = {
   skills: string[]
   subAgents: string[]
   requiredFeatures: string[]
+  acceptedMediaTypes: string[]
   maxSteps?: number
+  filesEnabled?: boolean
   instructions: string
 }
 
@@ -199,6 +191,7 @@ function parseAgentMarkdown(raw: string): AgentFrontmatter | null {
     skills: [],
     subAgents: [],
     requiredFeatures: [],
+    acceptedMediaTypes: [],
     instructions: body.trim(),
   }
   const lines = frontmatterBlock.split('\n')
@@ -238,6 +231,11 @@ function parseAgentMarkdown(raw: string): AgentFrontmatter | null {
       index += 1
       continue
     }
+    if (key === 'files') {
+      meta.filesEnabled = TRUTHY_TOKENS.has(stripQuotes(rawValue).toLowerCase())
+      index += 1
+      continue
+    }
     if (key === 'id' || key === 'label' || key === 'description' || key === 'provider' || key === 'model') {
       meta[key] = stripQuotes(rawValue)
     }
@@ -245,7 +243,18 @@ function parseAgentMarkdown(raw: string): AgentFrontmatter | null {
   }
   if (!meta.id || !meta.label || !meta.description) return null
   meta.requiredFeatures = Array.from(new Set(meta.requiredFeatures))
+  meta.acceptedMediaTypes = Array.from(new Set(meta.acceptedMediaTypes))
   return meta
+}
+
+function assertAcceptedMediaTypesValid(mediaTypes: string[], dir: string): ('image' | 'pdf' | 'file')[] {
+  const invalid = mediaTypes.find((entry) => !ACCEPTED_MEDIA_TYPE_SET.has(entry))
+  if (invalid !== undefined) {
+    throw new Error(
+      `[internal] invalid acceptedMediaTypes entry "${invalid}" in AGENT.md at ${dir}; expected one of: image, pdf, file`,
+    )
+  }
+  return mediaTypes as ('image' | 'pdf' | 'file')[]
 }
 
 function assertRequiredFeaturesValid(features: string[], dir: string): void {
@@ -371,10 +380,6 @@ function warnOpenOutcomeObjects(schema: Record<string, unknown> | undefined, whe
   }
 }
 
-function sanitizeAgentName(id: string): string {
-  return id.replace(/[^a-z0-9_-]/gi, '_')
-}
-
 /**
  * Read the optional `agents/<id>/SAMPLE.json` example input emitted into the
  * manifest for the Playground "Insert sample" button. Pure JSON (no markdown),
@@ -456,6 +461,7 @@ const RUBRICS_DIR = 'rubrics'
 const RUBRIC_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 const GOVERNANCE_OBJECT_KEYS = ['principal', 'modelSettings'] as const
 const GOVERNANCE_LIST_KEYS = ['integrity', 'untrustedInputs'] as const
+const GOVERNANCE_BOOLEAN_KEYS = ['outputRepair'] as const
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -526,7 +532,7 @@ function discoverGovernance(dir: string): DiscoveredGovernance | undefined {
   if (!isPlainObject(parsed)) {
     throw new Error(`[internal] malformed ${GOVERNANCE_FILE} at ${dir}: expected a JSON object`)
   }
-  const allowed = [...GOVERNANCE_OBJECT_KEYS, ...GOVERNANCE_LIST_KEYS] as readonly string[]
+  const allowed = [...GOVERNANCE_OBJECT_KEYS, ...GOVERNANCE_LIST_KEYS, ...GOVERNANCE_BOOLEAN_KEYS] as readonly string[]
   const unknownKey = Object.keys(parsed).find((key) => !allowed.includes(key))
   if (unknownKey) {
     throw new Error(
@@ -550,23 +556,15 @@ function discoverGovernance(dir: string): DiscoveredGovernance | undefined {
     }
     governance[key] = value
   }
+  for (const key of GOVERNANCE_BOOLEAN_KEYS) {
+    const value = parsed[key]
+    if (value === undefined) continue
+    if (typeof value !== 'boolean') {
+      throw new Error(`[internal] malformed ${GOVERNANCE_FILE} at ${dir}: "${key}" must be a boolean`)
+    }
+    governance[key] = value
+  }
   return Object.keys(governance).length > 0 ? governance : undefined
-}
-
-/**
- * Sanitize a skill id into an OpenCode native skill `name`, which must match
- * `^[a-z0-9]+(-[a-z0-9]+)*$`: lowercase, underscores/dots/spaces → hyphens,
- * any other char → hyphen, collapse runs, trim leading/trailing hyphens. Must
- * stay in sync with the loader's interpretation of skill ids.
- */
-function sanitizeSkillName(id: string): string {
-  const name = id
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+/, '')
-    .replace(/-+$/, '')
-  return name || 'skill'
 }
 
 type SkillFrontmatter = {
@@ -743,7 +741,6 @@ function discoverAgentSkills(agentDir: string, skillIds: string[]): DiscoveredSk
       examples: listExampleBodies(skillDir),
       tools: parsed.meta.tools,
       scripts: listScripts(path.join(skillDir, 'scripts')),
-      openCodeSkillName: sanitizeSkillName(id),
     })
   }
 
@@ -782,9 +779,20 @@ function discoverSubAgents(agentDir: string): DiscoveredAgent[] {
       throw new Error(`[internal] malformed AGENT.md at ${dir}: missing id/label/description`)
     }
     assertRequiredFeaturesValid(agent.requiredFeatures, dir)
+    const acceptedMediaTypes = assertAcceptedMediaTypesValid(agent.acceptedMediaTypes, dir)
+    if (agent.filesEnabled) {
+      throw new Error(
+        `[internal] unsupported AGENT.md at ${dir}: "files" workspace mode is not supported by the native file-agent runtime. Remove the "files" frontmatter key or set "files: false".`,
+      )
+    }
     const outcome = parseOutcomeMarkdown(fs.readFileSync(outcomePath, 'utf8'))
     if (!outcome) {
       throw new Error(`[internal] malformed OUTCOME.md at ${dir}: missing kind or JSON-Schema block`)
+    }
+    if (outcome.kind === 'artifact') {
+      throw new Error(
+        `[internal] unsupported OUTCOME.md at ${dir}: "kind: artifact" is not supported by the native file-agent runtime. Use "kind: research" for sub-agents.`,
+      )
     }
     if (outcome.schema) assertOutcomeSchemaSupported(outcome.schema, dir)
     warnOpenOutcomeObjects(outcome.schema, dir)
@@ -812,7 +820,6 @@ function discoverSubAgents(agentDir: string): DiscoveredAgent[] {
               examples: [],
               tools: [],
               scripts: toolFiles.scripts,
-              openCodeSkillName: sanitizeSkillName(AGENT_TOOLS_SKILL_ID),
             },
           ]
         : skillsContent
@@ -827,16 +834,14 @@ function discoverSubAgents(agentDir: string): DiscoveredAgent[] {
       description: agent.description!,
       instructions: agent.instructions,
       resultKind: outcome.kind,
-      outcomeSchema: outcome.schema,
-      outcomeProse: outcome.prose,
+      outcomeSchema: outcome.schema!,
       tools: effectiveTools,
       skills: agent.skills,
       subAgents: [],
       requiredFeatures: agent.requiredFeatures,
-      openCodeAgentName: sanitizeAgentName(agent.id!),
+      acceptedMediaTypes,
       skillsContent: effectiveSkillsContent,
       subAgentsContent: [],
-      mode: 'subagent',
       maxSteps: agent.maxSteps,
       provider: agent.provider,
       model: agent.model,
@@ -998,23 +1003,13 @@ function collectAgentFiles(agentDir: string, prefix = '', depth = 0): FileAgentS
   return files
 }
 
-function renderOpenCodeSkillFile(skill: DiscoveredSkill): string {
-  const frontmatter = [
-    '---',
-    `name: ${skill.openCodeSkillName}`,
-    `description: ${JSON.stringify(skill.description)}`,
-    '---',
-  ]
-  return `${frontmatter.join('\n')}\n${skill.instructions.trim()}\n`
-}
-
-/** Walk up from a known in-repo path until a dir containing both `docker` and `packages` is found. */
+/** Walk up from a known in-repo path until a dir containing both `packages` and `apps` is found. */
 function findRepoRoot(start: string): string | null {
   let current = path.resolve(start)
   for (let depth = 0; depth < 40; depth += 1) {
     if (
-      fs.existsSync(path.join(current, 'docker', 'opencode')) &&
-      fs.existsSync(path.join(current, 'packages'))
+      fs.existsSync(path.join(current, 'packages')) &&
+      fs.existsSync(path.join(current, 'apps'))
     ) {
       return current
     }
@@ -1026,15 +1021,13 @@ function findRepoRoot(start: string): string | null {
 }
 
 /**
- * Where this extension's three artifacts land. The two layouts differ because a
+ * Where this extension's manifest lands. The two layouts differ because a
  * standalone app has no `packages/` tree to host the manifest: the enterprise
  * module lives under `node_modules/`, which `yarn install` rewrites.
  *
- * | Artifact  | Monorepo                                                   | Standalone                                |
- * |-----------|------------------------------------------------------------|-------------------------------------------|
- * | manifest  | `packages/enterprise/src/modules/agent_orchestrator/generated/` | `<app>/.mercato/generated/`            |
- * | agents/   | `<repo>/docker/opencode/agents/`                            | `<app>/docker/opencode/agents/`           |
- * | skills/   | `<repo>/docker/opencode/skills/`                            | `<app>/docker/opencode/skills/`           |
+ * | Artifact | Monorepo                                                      | Standalone                |
+ * |----------|---------------------------------------------------------------|---------------------------|
+ * | manifest | `packages/enterprise/src/modules/agent_orchestrator/generated/` | `<app>/.mercato/generated/` |
  *
  * The standalone manifest sits in the generated output dir that
  * `findGeneratedFile()` already probes (`generated-registry-loader.ts` resolves
@@ -1046,8 +1039,6 @@ function findRepoRoot(start: string): string | null {
 type AgentFilesTargets = {
   layout: 'monorepo' | 'standalone'
   manifestPath: string
-  dockerAgentsDir: string
-  dockerSkillsDir: string
 }
 
 function resolveAgentFilesTargets(
@@ -1055,12 +1046,9 @@ function resolveAgentFilesTargets(
   fallbackRepoRoot: string | null,
 ): AgentFilesTargets | null {
   if (resolver && !resolver.isMonorepo()) {
-    const appDir = resolver.getAppDir()
     return {
       layout: 'standalone',
       manifestPath: path.join(resolver.getOutputDir(), 'file-agents.generated.ts'),
-      dockerAgentsDir: path.join(appDir, 'docker', 'opencode', 'agents'),
-      dockerSkillsDir: path.join(appDir, 'docker', 'opencode', 'skills'),
     }
   }
   // Monorepo. Prefer the resolver's root, falling back to the walk-up probe so
@@ -1079,8 +1067,6 @@ function resolveAgentFilesTargets(
       'generated',
       'file-agents.generated.ts',
     ),
-    dockerAgentsDir: path.join(repoRoot, 'docker', 'opencode', 'agents'),
-    dockerSkillsDir: path.join(repoRoot, 'docker', 'opencode', 'skills'),
   }
 }
 
@@ -1092,127 +1078,7 @@ function listAgentDirs(agentsBase: string): string[] {
     .map((entry) => path.join(agentsBase, entry.name))
 }
 
-function renderToolPermissionLine(toolName: string): string {
-  return `  ${JSON.stringify(toolName)}: true`
-}
-
 const ORCHESTRATOR_MODULE_ID = 'agent_orchestrator'
-// OpenCode names every MCP tool `<serverKey>_<toolName with dots→underscores>`
-// (verified against the running image). Keep in sync with
-// `lib/sdk/defineFileAgent.ts`.
-const OPENCODE_MCP_SERVER_KEY = 'open-mercato'
-const CORE_FILE_AGENT_TOOL_IDS = [
-  'agent_orchestrator.submit_outcome',
-  'agent_orchestrator.load_skill',
-  'agent_orchestrator.run_skill_script',
-]
-/**
- * MCP tool a file-agent orchestrator uses to run a sub-agent SERVER-SIDE. We
- * route delegation through this tool instead of OpenCode's built-in `task` tool:
- * `task` spawns each sub-agent in a fresh session that never receives the run's
- * `_sessionToken`, so the sub-agent's MCP calls fail with `no_active_run`. The
- * delegate tool runs the sub-agent via `agentRuntime.run`, which mints its own
- * per-run session token + correlation, so sub-agent tool calls authenticate.
- */
-const DELEGATE_AGENT_TOOL_ID = 'agent_orchestrator.delegate_agent'
-function toOpenCodeMcpToolId(omToolId: string): string {
-  return `${OPENCODE_MCP_SERVER_KEY}_${omToolId.replace(/\./g, '_')}`
-}
-
-/**
- * Render an OpenCode agent .md file. Must stay in sync with
- * `lib/sdk/defineFileAgent.ts` `renderOpenCodeAgentFile`. The built-in OpenCode
- * `task` tool is NEVER granted (`permission.task: deny` for every agent): it
- * spawns each sub-agent in a fresh session that does not inherit the run's
- * `_sessionToken`, so the sub-agent's MCP calls fail with `no_active_run`.
- * Instead, a primary that declares sub-agents is granted the
- * `agent_orchestrator.delegate_agent` MCP tool (runs each sub-agent server-side
- * under its own minted session token) and gains a "Sub-agents" prompt section
- * nudging parallel fan-out through that tool. Sub-agent files (`mode: subagent`)
- * get neither the delegate tool nor `task` (depth cap = 1).
- */
-function renderOpenCodeAgentFile(agent: DiscoveredAgent): string {
-  const subAgentIds =
-    agent.mode === 'primary' ? agent.subAgentsContent.map((sub) => sub.id) : []
-  const hasSubAgents = subAgentIds.length > 0
-  const omMcpToolIds = Array.from(
-    new Set([
-      ...agent.tools,
-      ...CORE_FILE_AGENT_TOOL_IDS,
-      ...(hasSubAgents ? [DELEGATE_AGENT_TOOL_ID] : []),
-    ]),
-  )
-  const allowedTools = omMcpToolIds.map(toOpenCodeMcpToolId)
-  const modelLine =
-    agent.provider && agent.model
-      ? `model: ${agent.provider}/${agent.model}`
-      : agent.model
-        ? `model: ${agent.model}`
-        : null
-  const frontmatterLines = [
-    '---',
-    `description: ${JSON.stringify(agent.description)}`,
-    ...(modelLine ? [modelLine] : []),
-    `mode: ${agent.mode}`,
-    'tools:',
-    '  "*": false',
-    ...allowedTools.map(renderToolPermissionLine),
-    'permission:',
-    '  write: deny',
-    '  edit: deny',
-    '  bash: deny',
-    '  task: deny',
-    '---',
-  ]
-  const terminalInstruction =
-    `Finish by calling the \`${toOpenCodeMcpToolId('agent_orchestrator.submit_outcome')}\` tool with a value matching the outcome contract (pass it as the \`outcome\` argument). You MUST call the tool — do not answer in prose or emit the result as a code block.`
-  const delegateToolName = toOpenCodeMcpToolId(DELEGATE_AGENT_TOOL_ID)
-  const subAgentSection = hasSubAgents
-    ? `## Sub-agents\nDelegate a sub-task by calling the \`${delegateToolName}\` tool with \`{ agentId: "<sub-agent id>", input: <sub-task input object> }\`. Issue multiple \`${delegateToolName}\` calls in the SAME step to fan out in parallel, then combine their results before submitting your outcome. Available sub-agents: ${subAgentIds.join(', ')}.`
-    : null
-  // Inject the OUTCOME contract so the agent SEES the exact shape it must submit
-  // (otherwise it guesses and learns the shape only from validation errors). Keep
-  // in sync with lib/sdk/defineFileAgent.ts renderOutcomeSection.
-  const outcomeTarget = agent.resultKind === 'proposal' ? 'the `proposal` object' : 'the `data` object'
-  const outcomeSection =
-    agent.resultKind === 'artifact'
-      ? [
-          '## Outcome contract',
-          "Write the files you produce into the run's `out/` directory, then pass this shape as the `outcome` argument of the submit_outcome tool:",
-          '',
-          '```json',
-          JSON.stringify(
-            {
-              artifacts: [
-                { fileName: 'report.pdf', mimeType: 'application/pdf', caption: 'What this file is' },
-              ],
-              summary: 'One sentence about what you produced.',
-            },
-            null,
-            2,
-          ),
-          '```',
-          ...(agent.outcomeProse ? ['', agent.outcomeProse] : []),
-        ].join('\n')
-      : [
-          '## Outcome contract',
-          `Your result MUST match this JSON Schema (${outcomeTarget}). Pass it as the \`outcome\` argument of the submit_outcome tool, as a JSON object (not a string):`,
-          '',
-          '```json',
-          JSON.stringify(agent.outcomeSchema, null, 2),
-          '```',
-          ...(agent.outcomeProse ? ['', agent.outcomeProse] : []),
-        ].join('\n')
-  const body = [
-    agent.instructions.trim(),
-    ...(subAgentSection ? [subAgentSection] : []),
-    outcomeSection,
-    terminalInstruction,
-  ]
-    .filter(Boolean)
-    .join('\n\n')
-  return `${frontmatterLines.join('\n')}\n${body}\n`
-}
 
 /**
  * Render one agent descriptor as a key-per-line object literal at `indent`.
@@ -1232,6 +1098,9 @@ function renderDescriptor(agent: DiscoveredAgent, indent: string): string {
   }
   if (agent.requiredFeatures.length > 0) {
     optional.push(`${indent}  requiredFeatures: ${JSON.stringify(agent.requiredFeatures)},`)
+  }
+  if (agent.acceptedMediaTypes.length > 0) {
+    optional.push(`${indent}  acceptedMediaTypes: ${JSON.stringify(agent.acceptedMediaTypes)},`)
   }
   if (agent.maxSteps != null) optional.push(`${indent}  maxSteps: ${agent.maxSteps},`)
   if (agent.provider != null) optional.push(`${indent}  provider: ${JSON.stringify(agent.provider)},`)
@@ -1268,7 +1137,6 @@ function renderDescriptor(agent: DiscoveredAgent, indent: string): string {
     `${indent}  tools: ${JSON.stringify(agent.tools)},`,
     `${indent}  skills: ${JSON.stringify(agent.skills)},`,
     `${indent}  subAgents: ${JSON.stringify(agent.subAgents)},`,
-    `${indent}  openCodeAgentName: ${JSON.stringify(agent.openCodeAgentName)},`,
     `${indent}  skillsContent: ${JSON.stringify(skillsContent)},`,
     `${indent}  tokenUsage: ${JSON.stringify(agent.tokenUsage)},`,
     `${indent}  sourceFiles: ${JSON.stringify(agent.sourceFiles)},`,
@@ -1315,12 +1183,12 @@ function renderManifest(
 
   return `// AUTO-GENERATED by mercato generate registry — DO NOT EDIT BY HAND.
 //
-// Committed, generator-owned manifest of file-defined (OpenCode) agents,
+// Committed, generator-owned manifest of file-defined native agents,
 // discovered from \`agents/<id>/\` directories across every enabled module. It
 // stores PLAIN data (raw JSON-Schema, not a Zod instance) so this file is pure
 // data and travels with the repo (survives \`yarn clean-generated\`).
 // \`ensureAgentsLoaded()\` recompiles each \`outcomeSchema\` to Zod via
-// \`compileOutcome\` at load time and registers it with \`runtime:'opencode'\`.
+// \`compileOutcome\` at load time and registers it with \`runtime:'native'\`.
 //
 // Regenerate with \`yarn generate\`.
 import type { JsonSchemaNode, OutcomeKind } from '${typeImports.outcomeSchema}'
@@ -1339,9 +1207,9 @@ export type FileAgentSkillContent = {
   tools: string[]
   /**
    * Sandboxed helper scripts (Phase 5). Carried as plain source; run server-side
-   * in the Code Mode \`isolated-vm\` sandbox via the \`run_skill_script\` MCP tool.
-   * Never copied to the OpenCode container. The synthetic skill id
-   * \`__agent_tools__\` carries an agent's LOCAL \`tools/*.ts\` sources.
+   * in the Code Mode \`isolated-vm\` sandbox via the \`run_skill_script\` tool.
+   * The synthetic skill id \`__agent_tools__\` carries an agent's LOCAL
+   * \`tools/*.ts\` sources.
    */
   scripts?: FileAgentScript[]
 }
@@ -1361,6 +1229,7 @@ export type FileAgentGovernance = {
   integrity?: unknown[]
   untrustedInputs?: unknown[]
   modelSettings?: Record<string, unknown>
+  outputRepair?: boolean
 }
 
 export type FileAgentDescriptor = {
@@ -1374,7 +1243,6 @@ export type FileAgentDescriptor = {
   tools: string[]
   skills: string[]
   subAgents: string[]
-  openCodeAgentName: string
   skillsContent?: FileAgentSkillContent[]
   /**
    * Baked token-usage estimate of the agent's construction files (AGENT.md,
@@ -1402,6 +1270,11 @@ export type FileAgentDescriptor = {
    * \`requiredFeatures\`. Absent when the agent declares none.
    */
   requiredFeatures?: string[]
+  /**
+   * Opt-in native input attachment media-type classes from AGENT.md
+   * \`acceptedMediaTypes\` (\`image | pdf | file\`). Absent when undeclared.
+   */
+  acceptedMediaTypes?: ('image' | 'pdf' | 'file')[]
   maxSteps?: number
   provider?: string
   model?: string
@@ -1462,14 +1335,25 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         throw new Error(`[internal] malformed AGENT.md at ${dir}: missing id/label/description`)
       }
       assertRequiredFeaturesValid(agent.requiredFeatures, dir)
+      const acceptedMediaTypes = assertAcceptedMediaTypesValid(agent.acceptedMediaTypes, dir)
+      if (agent.filesEnabled) {
+        throw new Error(
+          `[internal] unsupported AGENT.md at ${dir}: "files" workspace mode is not supported by the native file-agent runtime. Remove the "files" frontmatter key or set "files: false".`,
+        )
+      }
       const outcome = parseOutcomeMarkdown(fs.readFileSync(outcomePath, 'utf8'))
       if (!outcome) {
         throw new Error(`[internal] malformed OUTCOME.md at ${dir}: missing kind or JSON-Schema block`)
       }
+      if (outcome.kind === 'artifact') {
+        throw new Error(
+          `[internal] unsupported OUTCOME.md at ${dir}: "kind: artifact" is not supported by the native file-agent runtime. Use "kind: research" or "kind: proposal", or define an external runtime agent.`,
+        )
+      }
       if (outcome.schema) assertOutcomeSchemaSupported(outcome.schema, dir)
       warnOpenOutcomeObjects(outcome.schema, dir)
-      // The id is the registry/dup key AND the OpenCode `agent` message field —
-      // constrain it to a safe charset (module.entity-style: lowercase alnum + . _ -).
+      // The id is the registry/dup key — constrain it to a safe charset
+      // (module.entity-style: lowercase alnum + . _ -).
       if (!/^[a-z0-9][a-z0-9._-]*$/.test(agent.id!)) {
         throw new Error(
           `[internal] invalid agent id "${agent.id}" at ${dir}: use lowercase [a-z0-9._-] (e.g. "module.agent")`,
@@ -1500,7 +1384,6 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
                 examples: [],
                 tools: [],
                 scripts: toolFiles.scripts,
-                openCodeSkillName: sanitizeSkillName(AGENT_TOOLS_SKILL_ID),
               },
             ]
           : skillsContent
@@ -1518,16 +1401,14 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         description: agent.description!,
         instructions: agent.instructions,
         resultKind: outcome.kind,
-        outcomeSchema: outcome.schema,
-        outcomeProse: outcome.prose,
+        outcomeSchema: outcome.schema!,
         tools: effectiveTools,
         skills: agent.skills,
         subAgents: agent.subAgents,
         requiredFeatures: agent.requiredFeatures,
-        openCodeAgentName: sanitizeAgentName(agent.id!),
+        acceptedMediaTypes,
         skillsContent: effectiveSkillsContent,
         subAgentsContent,
-        mode: 'primary',
         maxSteps: agent.maxSteps,
         provider: agent.provider,
         model: agent.model,
@@ -1567,8 +1448,8 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         // would drop real agents without saying so (the pre-2026-09 behaviour).
         if (sawOrchestratorModule || sorted.length > 0) {
           console.warn(
-            '[agent-files] Could not resolve an output root, so the file-agent manifest and ' +
-              'docker/opencode/{agents,skills} were NOT written. ' +
+            '[agent-files] Could not resolve an output root, so the file-agent manifest ' +
+              'was NOT written. ' +
               `Discovered ${sorted.length} file agent(s). ` +
               'In a standalone app this means the generator ran without a package resolver.',
           )
@@ -1579,73 +1460,15 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
       if (!sawOrchestratorModule && sorted.length === 0) {
         // Neither the orchestrator (the manifest's only consumer) nor any agent
         // module is part of this run — the enterprise agents flag is off. The
-        // committed manifest and `docker/opencode/**` files belong to modules
-        // that are merely switched off, so pruning them here would delete
-        // tracked artifacts on every `yarn generate`. Leave the tree untouched.
+        // committed manifest belongs to modules that are merely switched off,
+        // so pruning it here would delete tracked artifacts on every
+        // `yarn generate`. Leave the tree untouched.
         return new Map<string, string>()
       }
 
-      const { layout, manifestPath, dockerAgentsDir, dockerSkillsDir } = targets
+      const { layout, manifestPath } = targets
       fs.mkdirSync(path.dirname(manifestPath), { recursive: true })
       fs.writeFileSync(manifestPath, renderManifest(sorted, { layout }), 'utf8')
-
-      fs.mkdirSync(dockerAgentsDir, { recursive: true })
-      const desiredFiles = new Map<string, string>()
-      for (const agent of sorted) {
-        desiredFiles.set(`${agent.openCodeAgentName}.md`, renderOpenCodeAgentFile(agent))
-        // Phase 4: emit each sub-agent as its own `mode: subagent` file so
-        // OpenCode can reach it via the primary's whitelisted `task` tool.
-        for (const sub of agent.subAgentsContent) {
-          desiredFiles.set(`${sub.openCodeAgentName}.md`, renderOpenCodeAgentFile(sub))
-        }
-      }
-      // Idempotent: remove stale generated agent files, write the current set.
-      for (const existing of fs.existsSync(dockerAgentsDir) ? fs.readdirSync(dockerAgentsDir) : []) {
-        if (existing.endsWith('.md') && !desiredFiles.has(existing)) {
-          fs.rmSync(path.join(dockerAgentsDir, existing))
-        }
-      }
-      for (const [fileName, content] of desiredFiles) {
-        fs.writeFileSync(path.join(dockerAgentsDir, fileName), content, 'utf8')
-      }
-
-      // Phase 3: emit NATIVE OpenCode skill files (one dir per skill name) under
-      // `docker/opencode/skills/<sanitized-skill-name>/SKILL.md`. Idempotent:
-      // remove stale skill dirs not in the current desired set. Sub-agents
-      // (Phase 4) may carry their own skills too, so flatten them in.
-      const allAgents = sorted.flatMap((agent) => [agent, ...agent.subAgentsContent])
-      // The synthetic `__agent_tools__` skill only carries an agent's local
-      // `tools/*.ts` sources (run via `run_skill_script`); it has no instructions
-      // and MUST NOT be emitted as a native OpenCode skill (OpenCode requires a
-      // non-empty `description`, and it is not a progressive-disclosure skill).
-      const isNativeSkill = (skill: { id: string }): boolean => skill.id !== AGENT_TOOLS_SKILL_ID
-      const desiredSkillNames = new Set<string>()
-      for (const agent of allAgents) {
-        for (const skill of agent.skillsContent) {
-          if (isNativeSkill(skill)) desiredSkillNames.add(skill.openCodeSkillName)
-        }
-      }
-      if (desiredSkillNames.size > 0) fs.mkdirSync(dockerSkillsDir, { recursive: true })
-      if (fs.existsSync(dockerSkillsDir)) {
-        for (const existing of fs.readdirSync(dockerSkillsDir, { withFileTypes: true })) {
-          if (existing.isDirectory() && !desiredSkillNames.has(existing.name)) {
-            fs.rmSync(path.join(dockerSkillsDir, existing.name), { recursive: true, force: true })
-          }
-        }
-      }
-      const renderedSkillNames = new Set<string>()
-      for (const agent of allAgents) {
-        for (const skill of agent.skillsContent) {
-          if (!isNativeSkill(skill)) continue
-          // A skill name may be shared across agents; the first rendering wins
-          // (content is keyed by name, deterministic by sorted agent order).
-          if (renderedSkillNames.has(skill.openCodeSkillName)) continue
-          renderedSkillNames.add(skill.openCodeSkillName)
-          const skillDir = path.join(dockerSkillsDir, skill.openCodeSkillName)
-          fs.mkdirSync(skillDir, { recursive: true })
-          fs.writeFileSync(path.join(skillDir, 'SKILL.md'), renderOpenCodeSkillFile(skill), 'utf8')
-        }
-      }
 
       return resolver && layout === 'monorepo'
         ? new Map([['file-agents.generated.ts', renderManifestAliasStub()]])

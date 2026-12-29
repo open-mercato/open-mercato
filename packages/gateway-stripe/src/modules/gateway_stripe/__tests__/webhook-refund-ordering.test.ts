@@ -18,6 +18,11 @@ import handleStripeWebhookJob from '../workers/webhook-processor'
 const mockResolve = jest.fn()
 const mockEnqueue = jest.fn()
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({ resolve: mockResolve })),
 }))
@@ -240,6 +245,17 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
     expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.captured', previousStatus: 'pending' }])
   })
 
+  it('uses the verified amount received when a manual capture releases the authorization remainder', async () => {
+    const transaction = seedTransaction('authorized', { currencyCode: 'PLN' })
+    const capture = stripeEvent('payment_intent.succeeded', {
+      ...paymentIntent('succeeded'), amount_received: 600, currency: 'pln',
+    })
+    expect(await deliver(capture.request)).toBe(202)
+    expect(await deliver(capture.replay())).toBe(202)
+    expect(transaction).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '6' })
+    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.captured', previousStatus: 'authorized' }])
+  })
+
   it('moves a captured payment through a partial, a second partial and a full refund', async () => {
     const transaction = seedTransaction('captured')
 
@@ -250,7 +266,10 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
     expect(await deliver(stripeEvent('charge.refunded', charge({ amount_refunded: 1000, refunded: true })).request)).toBe(202)
 
     expect(transaction.unifiedStatus).toBe('refunded')
-    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_refunded' }])
+    expect(emitted).toEqual([
+      { eventId: 'payment_gateways.payment.partially_refunded', previousStatus: 'captured' },
+      { eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_refunded' },
+    ])
   })
 
   it('keeps the full refund when an earlier partial refund event arrives after it', async () => {
@@ -298,6 +317,7 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
       expect(transaction.unifiedStatus).toBe('refunded')
       expect(emitted).toEqual([
         { eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus },
+        { eventId: 'payment_gateways.payment.partially_refunded', previousStatus: 'captured' },
         { eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_refunded' },
       ])
     },
@@ -314,6 +334,37 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
       { eventId: 'payment_gateways.payment.captured', previousStatus: 'pending' },
       { eventId: 'payment_gateways.payment.refunded', previousStatus: 'captured' },
     ])
+  })
+
+  describe.each(['cancelled', 'expired', 'failed'])('terminal %s payment', (initialStatus) => {
+    it.each([
+      ['refund first', true, 'refunded'],
+      ['capture first', false, 'refunded'],
+      ['partial refund first', true, 'partially_refunded'],
+      ['capture before partial refund', false, 'partially_refunded'],
+    ] as const)('settles duplicate deliveries with %s', async (_order, refundFirst, refundStatus) => {
+      const transaction = seedTransaction(initialStatus)
+      const capture = stripeEvent('payment_intent.succeeded', paymentIntent('succeeded'))
+      const fullRefund = refundStatus === 'refunded'
+      const refund = stripeEvent('charge.refunded', charge({
+        amount_refunded: fullRefund ? 1000 : 400,
+        refunded: fullRefund,
+      }))
+      const deliveries = refundFirst ? [refund, capture] : [capture, refund]
+
+      for (const delivery of deliveries) {
+        expect(await deliver(delivery.request)).toBe(202)
+        expect(await deliver(delivery.replay())).toBe(202)
+      }
+
+      expect(transaction).toMatchObject({ unifiedStatus: refundStatus, capturedAmount: '10' })
+      expect(transaction.webhookLog).toHaveLength(2)
+      expect(store.claims).toHaveLength(2)
+      expect(emitted).toEqual([
+        { eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus },
+        { eventId: `payment_gateways.payment.${refundStatus}`, previousStatus: 'captured' },
+      ])
+    })
   })
 
   it('does not invent a capture for a released authorization', async () => {
@@ -381,5 +432,51 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
 
     expect(transaction.unifiedStatus).toBe('captured')
     expect(emitted).toEqual([])
+  })
+
+  it('never stores buyer PII or client_secret in transaction.gatewayMetadata on Stripe webhooks (#13911)', async () => {
+    const transaction = seedTransaction('pending')
+
+    expect(await deliver(stripeEvent('payment_intent.succeeded', {
+      ...paymentIntent('succeeded'),
+      client_secret: 'pi_reorder_secret_leaked',
+      receipt_email: 'buyer@example.com',
+      shipping: { name: 'Alice Buyer', phone: '+15550100', address: { line1: '123 Main St' } },
+      billing_details: { name: 'Alice Buyer', email: 'buyer@example.com' },
+    }).request)).toBe(202)
+
+    expect(await deliver(stripeEvent('charge.refunded', charge({
+      amount_refunded: 400,
+      billing_details: {
+        name: 'Alice Buyer',
+        email: 'buyer@example.com',
+        phone: '+15550100',
+        address: { line1: '123 Main St', city: 'Warsaw' },
+      },
+      receipt_email: 'buyer@example.com',
+      customer_details: { email: 'buyer@example.com' },
+    })).request)).toBe(202)
+
+    expect(transaction.unifiedStatus).toBe('partially_refunded')
+    expect(transaction.gatewayMetadata).toMatchObject({
+      id: 'ch_reorder',
+      object: 'charge',
+      payment_intent: 'pi_reorder',
+      status: 'succeeded',
+      amount: 1000,
+      amount_captured: 1000,
+      amount_refunded: 400,
+      captured: true,
+      refunded: false,
+    })
+    const serialized = JSON.stringify(transaction.gatewayMetadata)
+    expect(serialized).not.toContain('buyer@example.com')
+    expect(serialized).not.toContain('Alice Buyer')
+    expect(serialized).not.toContain('+15550100')
+    expect(serialized).not.toContain('123 Main St')
+    expect(serialized).not.toContain('billing_details')
+    expect(serialized).not.toContain('receipt_email')
+    expect(serialized).not.toContain('client_secret')
+    expect(serialized).not.toContain('pi_reorder_secret_leaked')
   })
 })

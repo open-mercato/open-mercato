@@ -53,6 +53,8 @@ interface CreatePersonDialogProps {
    */
   companyId?: string
   companyName?: string
+  initialEmail?: string
+  initialDisplayName?: string
   runGuardedMutation?: GuardedMutationRunner
   onPersonCreated?: (created?: CreatedPersonSummary) => void
 }
@@ -62,6 +64,8 @@ export function CreatePersonDialog({
   onClose,
   companyId,
   companyName,
+  initialEmail,
+  initialDisplayName,
   runGuardedMutation,
   onPersonCreated,
 }: CreatePersonDialogProps) {
@@ -114,8 +118,12 @@ export function CreatePersonDialog({
   )
 
   const initialValues = React.useMemo<Partial<PersonFormValues>>(
-    () => (companyId ? { companyEntityId: companyId } : {}),
-    [companyId],
+    () => ({
+      ...(companyId ? { companyEntityId: companyId } : {}),
+      ...(initialEmail ? { primaryEmail: initialEmail } : {}),
+      ...(initialDisplayName ? { displayName: initialDisplayName } : {}),
+    }),
+    [companyId, initialEmail, initialDisplayName],
   )
 
   const handleSubmit = React.useCallback(async (values: PersonFormValues) => {

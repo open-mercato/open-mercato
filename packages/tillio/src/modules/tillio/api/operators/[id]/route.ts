@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -7,11 +8,13 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import { tillioErrorCopy } from '../../../lib/error-codes'
 import type { TillioCredentialsService } from '../../../lib/operators-store'
+import { createTillioLock, tillioOperatorLockKey } from '../../../lib/locking'
 import {
   detachOperator,
   TILLIO_OPERATOR_RESOURCE_KIND,
   TillioRevocationFailedError,
 } from '../../../lib/operators'
+import { resolveTillioRouteOrganizationId } from '../../../lib/request-scope'
 
 const idParamsSchema = z.object({ id: z.string().trim().min(1) })
 
@@ -26,7 +29,7 @@ export const openApi = {
 
 export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string }> | { id?: string } }) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ ok: false, code: 'unauthorized', message: 'Unauthorized' }, { status: 401 })
   }
 
@@ -42,13 +45,15 @@ export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string
   const force = parseBooleanWithDefault(new URL(req.url).searchParams.get('force'), false)
 
   const container = await createRequestContainer()
+  const resolvedOrg = await resolveTillioRouteOrganizationId({ container, auth, request: req })
+  if (!resolvedOrg.ok) return resolvedOrg.response
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
-  const scope: IntegrationScope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId: resolvedOrg.organizationId, tenantId: auth.tenantId }
 
   const guarded = await runRouteMutationGuards({
     container,
     req,
-    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId: auth.orgId },
+    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId: scope.organizationId },
     input: {
       resourceKind: TILLIO_OPERATOR_RESOURCE_KIND,
       resourceId: operatorId,
@@ -65,7 +70,11 @@ export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string
     : force
 
   try {
-    const result = await detachOperator({ credentialsService, scope }, operatorId, { force: guardedForce })
+    const em = container.resolve('em') as EntityManager
+    const withLock = createTillioLock(em, tillioOperatorLockKey(scope))
+    const result = await withLock(() =>
+      detachOperator({ credentialsService, scope }, operatorId, { force: guardedForce }),
+    )
     await guarded.runAfterSuccess()
     return NextResponse.json({ ok: true, detached: result.detached, revoked: result.revoked })
   } catch (err) {

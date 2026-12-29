@@ -16,7 +16,7 @@ function row(overrides: Partial<AgentFilterableRow> & Pick<AgentFilterableRow, '
     label: overrides.id,
     description: '',
     resultKind: 'research',
-    runtime: 'in-process',
+    runtime: 'native',
     autonomy: 'auto',
     status: 'new',
     tags: [],
@@ -68,8 +68,8 @@ describe('agent settings write schema', () => {
 
 describe('agents registry filtering', () => {
   const rows: AgentFilterableRow[] = [
-    row({ id: 'deals.health', label: 'Deal health', runtime: 'in-process', resultKind: 'proposal', status: 'good', autonomy: 'review', tags: ['sales', 'billing'] }),
-    row({ id: 'support.triage', label: 'Ticket triage', runtime: 'opencode', resultKind: 'research', status: 'watch', autonomy: 'auto', tags: ['support'] }),
+    row({ id: 'deals.health', label: 'Deal health', runtime: 'external', resultKind: 'proposal', status: 'good', autonomy: 'review', tags: ['sales', 'billing'] }),
+    row({ id: 'support.triage', label: 'Ticket triage', runtime: 'native', resultKind: 'research', status: 'watch', autonomy: 'auto', tags: ['support'] }),
     row({ id: 'ops.audit', label: 'Ops audit', description: 'Reviews billing exports', runtime: 'native', resultKind: 'research', status: 'poor', autonomy: 'auto' }),
   ]
 
@@ -86,12 +86,13 @@ describe('agents registry filtering', () => {
   })
 
   it('ORs values inside a facet and ANDs across facets', () => {
-    expect(filterAgentRows(rows, '', { runtime: ['opencode', 'native'] }).map((r) => r.id)).toEqual([
+    expect(filterAgentRows(rows, '', { runtime: ['external', 'native'] }).map((r) => r.id)).toEqual([
+      'deals.health',
       'support.triage',
       'ops.audit',
     ])
     expect(
-      filterAgentRows(rows, '', { runtime: ['opencode', 'native'], status: ['poor'] }).map((r) => r.id),
+      filterAgentRows(rows, '', { runtime: ['external', 'native'], status: ['poor'] }).map((r) => r.id),
     ).toEqual(['ops.audit'])
   })
 
@@ -109,7 +110,7 @@ describe('agents registry filtering', () => {
   })
 
   it('combines search with filters', () => {
-    expect(filterAgentRows(rows, 'audit', { runtime: ['opencode'] })).toHaveLength(0)
+    expect(filterAgentRows(rows, 'audit', { runtime: ['external'] })).toHaveLength(0)
     expect(filterAgentRows(rows, 'audit', { runtime: ['native'] }).map((r) => r.id)).toEqual(['ops.audit'])
   })
 

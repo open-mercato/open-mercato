@@ -21,6 +21,7 @@ const completeRunMock = jest.fn<Promise<void>, unknown[]>()
 const failRunMock = jest.fn<Promise<void>, unknown[]>()
 const createProposalMock = jest.fn<Promise<void>, unknown[]>()
 jest.mock('../lib/runtime/persistence', () => ({
+  buildRunInvocationStamp: jest.requireActual('../lib/runtime/persistence').buildRunInvocationStamp,
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
@@ -54,7 +55,8 @@ jest.mock('../lib/guardrails/syncGroundingSets', () => ({
 }))
 
 import { z } from 'zod'
-import { AgentCallSettingsUnsupportedError, AgentRuntimeService, AgentRunTimeoutError } from '../lib/runtime/agentRuntime'
+import { AgentRuntimeService } from '../lib/runtime/agentRuntime'
+import { AgentCallSettingsUnsupportedError, AgentRunTimeoutError } from '../lib/runtime/errors'
 import { registerFileAgent, getAgentEntry, type AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import { resetAgentAdmissionForTests, isAgentCapacityError } from '../lib/runtime/admission'
 
@@ -80,7 +82,7 @@ function registerInProcessAgent(id: string): AgentRegistryEntry {
     label: 'Protection test agent',
     description: 'Researcher agent for runtime-protection tests.',
     instructions: 'inform',
-    runtime: 'in-process',
+    runtime: 'native',
   }
   registerFileAgent(entry)
   return entry
@@ -227,8 +229,8 @@ describe('admission gate in AgentRuntimeService.run', () => {
   })
 })
 
-describe('call-time model settings on the OpenCode runtime', () => {
-  function registerOpenCodeAgent(id: string): void {
+describe('call-time model settings on the external runtime', () => {
+  function registerExternalAgent(id: string): void {
     if (getAgentEntry(id)) return
     registerFileAgent({
       id,
@@ -238,20 +240,20 @@ describe('call-time model settings on the OpenCode runtime', () => {
       tools: [],
       skills: [],
       subAgents: [],
-      label: 'OpenCode test agent',
-      description: 'An agent that stays on OpenCode.',
+      label: 'External test agent',
+      description: 'An agent that runs on an external runtime.',
       instructions: 'write a report',
-      runtime: 'opencode',
-      definitionSource: 'file',
+      runtime: 'external',
+      externalRunner: 'voice',
     })
   }
 
   it('refuses before writing a run row instead of dropping the settings', async () => {
-    registerOpenCodeAgent('protection.opencode_agent')
+    registerExternalAgent('protection.external_agent')
     const service = makeService()
 
     await expect(
-      service.run('protection.opencode_agent', {}, { ...runCtx, callSettings: { temperature: 0 } }),
+      service.run('protection.external_agent', {}, { ...runCtx, callSettings: { temperature: 0 } }),
     ).rejects.toBeInstanceOf(AgentCallSettingsUnsupportedError)
     expect(createRunMock).not.toHaveBeenCalled()
     expect(runAiAgentObjectMock).not.toHaveBeenCalled()
@@ -268,11 +270,11 @@ describe('call-time model settings on the OpenCode runtime', () => {
   })
 })
 
-it('A-3 rejects OpenCode before dispatch in offline model replay', async () => {
-  const native = registerInProcessAgent('protection.offline_opencode')
-  registerFileAgent({ ...native, id: 'protection.offline_opencode_bridge', runtime: 'opencode' })
+it('A-3 rejects external runtime before dispatch in offline model replay', async () => {
+  const native = registerInProcessAgent('protection.offline_external')
+  registerFileAgent({ ...native, id: 'protection.offline_external_bridge', runtime: 'external', externalRunner: 'voice' })
   const session = createModelReplaySession('replay')
-  await expect(session.run(() => makeService().run('protection.offline_opencode_bridge', {}, runCtx))).rejects.toThrow('model_replay_unsupported_runtime')
+  await expect(session.run(() => makeService().run('protection.offline_external_bridge', {}, runCtx))).rejects.toThrow('model_replay_unsupported_runtime')
   expect(createRunMock).not.toHaveBeenCalled()
   expect(runAiAgentObjectMock).not.toHaveBeenCalled()
 })

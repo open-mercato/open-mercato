@@ -29,7 +29,7 @@ type SearchSettingsResponse = {
 }
 
 type SearchResponse = {
-  results?: Array<{ entityId?: unknown; presenter?: { title?: unknown } | null }>
+  results?: Array<{ entityId?: unknown; url?: string }>
 }
 
 type ReindexResponse = { ok?: unknown; error?: unknown }
@@ -69,15 +69,15 @@ async function countFulltextHits(
   request: APIRequestContext,
   token: string,
   scope: Scope,
-  name: string,
+  customerId: string,
   entityId = COMPANY_ENTITY,
 ): Promise<number> {
-  const params = new URLSearchParams({ q: name, limit: '10', strategies: 'fulltext', entityTypes: entityId })
+  const params = new URLSearchParams({ q: customerId, limit: '10', strategies: 'fulltext', entityTypes: entityId })
   const response = await scopedRequest(request, 'GET', `/api/search/search?${params.toString()}`, { token, scope })
   if (!response.ok()) return -1
   const body = ((await readJsonSafe<SearchResponse>(response)) ?? {}) as SearchResponse
   const results = Array.isArray(body.results) ? body.results : []
-  return results.filter((result) => result.entityId === entityId && result.presenter?.title === name).length
+  return results.filter((result) => result.entityId === entityId && result.url?.endsWith(`/${customerId}`)).length
 }
 
 async function createCompany(request: APIRequestContext, token: string, scope: Scope, name: string): Promise<string> {
@@ -193,47 +193,47 @@ test.describe('TC-SEARCH-016: organization-scoped fulltext reindex keeps other o
         companyIds.push({ id, scope })
         return id
       }
-      await track(scopeA, names.aLive)
+      const companyA = await track(scopeA, names.aLive)
       for (const phase of phases) phase.staleId = await track(scopeA, phase.staleName)
-      await track(scopeB, names.b)
-      await track(scopeOtherTenant, names.otherTenant)
+      const companyB = await track(scopeB, names.b)
+      const companyOtherTenant = await track(scopeOtherTenant, names.otherTenant)
 
       for (const scope of [scopeB, scopeOtherTenant, scopeA]) {
         await reindex(request, token, scope, { entityId: COMPANY_ENTITY, useQueue: false })
       }
-      const expectSearchable = async (scope: Scope, name: string, message: string) => {
-        await expect.poll(() => countFulltextHits(request, token, scope, name), { message, timeout: 30_000 }).toBe(1)
+      const expectSearchable = async (scope: Scope, customerId: string, message: string) => {
+        await expect.poll(() => countFulltextHits(request, token, scope, customerId), { message, timeout: 30_000 }).toBe(1)
       }
-      await expectSearchable(scopeA, names.aLive, 'organization A company should be indexed')
-      for (const phase of phases) await expectSearchable(scopeA, phase.staleName, 'organization A fixture should be indexed')
+      await expectSearchable(scopeA, companyA, 'organization A company should be indexed')
+      for (const phase of phases) await expectSearchable(scopeA, phase.staleId, 'organization A fixture should be indexed')
       expect(
-        await countFulltextHits(request, token, scopeB, names.b),
+        await countFulltextHits(request, token, scopeB, companyB),
         'seeding organization A must keep the organization B documents indexed just before',
       ).toBe(1)
-      await expectSearchable(scopeOtherTenant, names.otherTenant, 'other tenant company should be indexed')
+      await expectSearchable(scopeOtherTenant, companyOtherTenant, 'other tenant company should be indexed')
 
       for (const phase of phases) {
         await removeCompanyBehindTheIndex(phase.staleId)
         expect(
-          await countFulltextHits(request, token, scopeA, phase.staleName),
+          await countFulltextHits(request, token, scopeA, phase.staleId),
           `${phase.label}: the removed company must still be indexed before the reindex (stale document)`,
         ).toBe(1)
 
         await reindex(request, token, scopeA, phase.data)
 
         await expect
-          .poll(() => countFulltextHits(request, token, scopeA, phase.staleName), {
+          .poll(() => countFulltextHits(request, token, scopeA, phase.staleId), {
             message: `${phase.label}: the stale organization A document must be cleared`,
             timeout: 30_000,
           })
           .toBe(0)
-        await expectSearchable(scopeA, names.aLive, `${phase.label}: the live organization A company must be rebuilt`)
+        await expectSearchable(scopeA, companyA, `${phase.label}: the live organization A company must be rebuilt`)
         expect(
-          await countFulltextHits(request, token, scopeB, names.b),
+          await countFulltextHits(request, token, scopeB, companyB),
           `${phase.label}: organization B must keep its documents`,
         ).toBe(1)
         expect(
-          await countFulltextHits(request, token, scopeOtherTenant, names.otherTenant),
+          await countFulltextHits(request, token, scopeOtherTenant, companyOtherTenant),
           `${phase.label}: the other tenant must keep its documents`,
         ).toBe(1)
       }
@@ -289,23 +289,29 @@ test('delegated fulltext clear and entity purge leave other organizations indexe
     const companyA = `QAPurgeAlpha${stamp}`
     const companyB = `QAPurgeBeta${stamp}`
     const personA = `QAPurgePerson${stamp}`
-    for (const [scope, name] of [[scopeA, companyA], [scopeB, companyB]] as const) {
-      records.push({ id: await createCompany(request, admin, scope, name), scope, path: '/api/customers/companies' })
+    const trackCompany = async (scope: Scope, name: string) => {
+      const id = await createCompany(request, admin, scope, name)
+      records.push({ id, scope, path: '/api/customers/companies' })
+      return id
     }
+    const companyAId = await trackCompany(scopeA, companyA)
+    const companyBId = await trackCompany(scopeB, companyB)
     const personResponse = await scopedRequest(request, 'POST', '/api/customers/people', {
       token: admin, scope: scopeA, data: { displayName: personA, firstName: 'QA', lastName: personA },
     })
     expect(personResponse.status()).toBe(201)
     const person = await readJsonSafe<{ id?: string; entityId?: string }>(personResponse)
-    records.push({ id: expectId(person?.id ?? person?.entityId, 'person fixture'), scope: scopeA, path: '/api/customers/people' })
+    const personAId = expectId(person?.id ?? person?.entityId, 'person fixture')
+    records.push({ id: personAId, scope: scopeA, path: '/api/customers/people' })
 
     await reindex(request, admin, scopeA, { entityId: COMPANY_ENTITY, useQueue: false })
     await reindex(request, admin, scopeA, { entityId: PERSON_ENTITY, useQueue: false })
     await reindex(request, admin, scopeB, { entityId: COMPANY_ENTITY, useQueue: false })
-    const hits = (scope: Scope, name: string, entityId?: string) => countFulltextHits(request, admin, scope, name, entityId)
-    await expect.poll(() => hits(scopeA, companyA)).toBe(1)
-    await expect.poll(() => hits(scopeB, companyB)).toBe(1)
-    await expect.poll(() => hits(scopeA, personA, PERSON_ENTITY)).toBe(1)
+    const hits = (scope: Scope, customerId: string, entityId?: string) =>
+      countFulltextHits(request, admin, scope, customerId, entityId)
+    await expect.poll(() => hits(scopeA, companyAId)).toBe(1)
+    await expect.poll(() => hits(scopeB, companyBId)).toBe(1)
+    await expect.poll(() => hits(scopeA, personAId, PERSON_ENTITY)).toBe(1)
 
     const clear = async (entityId?: string) => {
       const response = await scopedRequest(request, 'POST', '/api/search/reindex', {
@@ -315,13 +321,13 @@ test('delegated fulltext clear and entity purge leave other organizations indexe
       expect(await readJsonSafe(response)).toMatchObject({ ok: true })
     }
     await clear(COMPANY_ENTITY)
-    await expect.poll(() => hits(scopeA, companyA)).toBe(0)
-    expect(await hits(scopeA, personA, PERSON_ENTITY)).toBe(1)
-    expect(await hits(scopeB, companyB)).toBe(1)
+    await expect.poll(() => hits(scopeA, companyAId)).toBe(0)
+    expect(await hits(scopeA, personAId, PERSON_ENTITY)).toBe(1)
+    expect(await hits(scopeB, companyBId)).toBe(1)
 
     await clear()
-    await expect.poll(() => hits(scopeA, personA, PERSON_ENTITY)).toBe(0)
-    expect(await hits(scopeB, companyB)).toBe(1)
+    await expect.poll(() => hits(scopeA, personAId, PERSON_ENTITY)).toBe(0)
+    expect(await hits(scopeB, companyBId)).toBe(1)
   } finally {
     for (const { id, scope, path } of records) {
       await scopedRequest(request, 'DELETE', `${path}?id=${id}`, { token: admin, scope }).catch(() => undefined)

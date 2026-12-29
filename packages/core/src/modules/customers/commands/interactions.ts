@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -10,41 +11,51 @@ import {
   normalizeAuthorUserId,
 } from '@open-mercato/shared/lib/commands/helpers'
 import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { LoadStrategy, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CustomerActivity, CustomerInteraction, CustomerEntity } from '../data/entities'
+import { CustomerActivity, CustomerDictionaryEntry, CustomerInteraction, CustomerEntity } from '../data/entities'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import {
   interactionCreateSchema,
   interactionUpdateSchema,
   interactionCompleteSchema,
   interactionCancelSchema,
+  INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY,
   type InteractionCreateInput,
   type InteractionUpdateInput,
   type InteractionCompleteInput,
   type InteractionCancelInput,
 } from '../data/validators'
 import {
+  buildCustomerCommandLookup,
   commandScopeWhere,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
+  ensureSameScope,
   ensureTenantScope,
   requireTimelineParentEntity,
   extractUndoPayload,
   emitQueryIndexUpsertEvents,
   requireDealInScope,
   resolveParentResourceKind,
+  type CustomerEntityScope,
 } from './shared'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
+import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
-import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceRecordGoneIsConflict, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { recomputeNextInteraction } from '../lib/interactionProjection'
+import type { CustomerKyselyDb } from '../lib/kysely'
 import {
   INTERACTION_STATUS_CANCELED,
   INTERACTION_STATUS_COMPLETED,
@@ -61,11 +72,13 @@ import { clearInapplicableCoreFields, findInapplicableCoreFields, omitHiddenCore
 import { calendarEventTypes, type CalendarEventTypeBehavior } from '../calendar-event-types'
 import { canonicalCalendarTimezone } from '../lib/calendar/timezone'
 import { findInteractionUserInScope, requireInteractionUsersInScope } from '../lib/interactionUsers'
-import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
+import { ACTIVITY_TYPE_DEFAULTS } from '../lib/dictionaryDefaults'
+import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE, isTaskInteractionType, LEGACY_ACTIVITY_WRITE } from '../lib/interactionCompatibility'
 
 const logger = createLogger('customers')
 
 const INTERACTION_ENTITY_ID = 'customers:customer_interaction'
+const interactionWriteOptions = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
 const interactionCrudIndexer: CrudIndexerConfig<CustomerInteraction> = {
   entityType: 'customers:customer_interaction' as const,
 }
@@ -79,11 +92,8 @@ const interactionCrudEvents: CrudEventsConfig = {
     organizationId: ctx.identifiers.organizationId,
     tenantId: ctx.identifiers.tenantId,
     entityId:
-      ctx.entity && typeof ctx.entity === 'object' && 'entity' in (ctx.entity as Record<string, unknown>)
-        ? (() => {
-            const entityRef = (ctx.entity as CustomerInteraction).entity
-            return typeof entityRef === 'string' ? entityRef : entityRef?.id ?? null
-          })()
+      ctx.entity && typeof ctx.entity === 'object' && 'entity' in ctx.entity
+        ? interactionParentId((ctx.entity as CustomerInteraction).entity)
         : null,
     interactionType:
       ctx.entity && typeof ctx.entity === 'object' && 'interactionType' in (ctx.entity as Record<string, unknown>)
@@ -106,7 +116,7 @@ type InteractionSnapshot = {
     id: string
     organizationId: string
     tenantId: string
-    entityId: string
+    entityId: string | null
     entityKind: string | null
     dealId: string | null
     interactionType: string
@@ -125,10 +135,13 @@ type InteractionSnapshot = {
     durationMinutes: number | null
     timezone?: string | null
     location: string | null
+    meetingUrl?: string | null
+    meetingProvider?: string | null
+    meetingDetails?: CustomerInteraction['meetingDetails']
     allDay: boolean | null
     recurrenceRule: string | null
     recurrenceEnd: Date | null
-    participants: Array<{ userId?: string; name?: string; email?: string; status?: string }> | null
+    participants: Array<{ userId?: string; name?: string; email?: string; status?: string; role?: string; rsvpStatus?: string }> | null
     reminderMinutes: number | null
     visibility: string | null
     linkedEntities: Array<{ id: string; type: string; label: string }> | null
@@ -142,8 +155,43 @@ type InteractionUndoPayload = {
   after?: InteractionSnapshot | null
 }
 
+const INTERACTION_SNAPSHOT_DATE_FIELDS = ['scheduledAt', 'occurredAt', 'recurrenceEnd'] as const
+
 const INTERACTION_UNDO_DATE_OPTIONS = {
-  datePaths: ['before.interaction.scheduledAt', 'before.interaction.occurredAt', 'before.interaction.recurrenceEnd'],
+  datePaths: INTERACTION_SNAPSHOT_DATE_FIELDS.map((field) => `before.interaction.${field}`),
+}
+
+function interactionParentId(entity: CustomerEntity | string | null | undefined): string | null {
+  return typeof entity === 'string' ? entity : entity?.id ?? null
+}
+
+async function requireEmailInteractionParent(interactionType: string, entityId: string | null | undefined): Promise<void> {
+  if (interactionType !== 'email' || entityId) return
+  const { translate } = await resolveTranslations()
+  const message = translate(INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY, 'An email must be linked to a person or company.')
+  throw new CrudHttpError(400, { error: message, fieldErrors: { entityId: message } })
+}
+
+async function requireInteractionOrganization(em: EntityManager, scope: CustomerEntityScope): Promise<void> {
+  const organization = await findOneWithDecryption(
+    em,
+    Organization,
+    { id: scope.organizationId, tenant: scope.tenantId, deletedAt: null, isActive: true },
+    { fields: ['id'] },
+    scope,
+  )
+  if (!organization) throw forbidden()
+}
+
+async function resolveRestoredInteractionParent(
+  em: EntityManager,
+  snapshot: InteractionSnapshot['interaction'],
+  current: CustomerInteraction | null,
+): Promise<CustomerEntity | null> {
+  await requireEmailInteractionParent(snapshot.interactionType, snapshot.entityId)
+  if (snapshot.entityId) return requireTimelineParentEntity(em, snapshot.entityId, snapshot)
+  if (!current) await requireInteractionOrganization(em, snapshot)
+  return null
 }
 
 async function ensureInteractionMutationAccess(
@@ -156,7 +204,7 @@ async function ensureInteractionMutationAccess(
   const currentUserId = ctx.auth?.isApiKey ? null : ctx.auth?.sub ?? null
   const personEntityId = 'entityId' in interaction
     ? interaction.entityId
-    : typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
+    : interactionParentId(interaction.entity)
   const visibility = {
     interactionType: interaction.interactionType,
     visibility: interaction.visibility,
@@ -165,14 +213,53 @@ async function ensureInteractionMutationAccess(
     personEntityId,
     channelId: interaction.channelId,
   }
-  if (!isEmailHiddenFrom(visibility)) return
   const scope = { tenantId: interaction.tenantId, organizationId: interaction.organizationId }
-  const sharedConversations = await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
-  const sharedChannelIds = await listSharedChannelIds(em, scope, currentUserId)
-  if (isEmailHiddenFrom({ ...visibility, sharedConversations, sharedChannelIds })) {
-    const { translate } = await resolveTranslations()
-    throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
+  if (isEmailHiddenFrom(visibility)) {
+    const sharedConversations = personEntityId
+      ? await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
+      : []
+    const sharedChannelIds = await listSharedChannelIds(em, scope, currentUserId)
+    if (isEmailHiddenFrom({ ...visibility, sharedConversations, sharedChannelIds })) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
+    }
   }
+
+  if (LEGACY_ACTIVITY_WRITE in ctx && interaction.source !== CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE) {
+    const rbac = ctx.container.resolve<RbacService>('rbacService')
+    if (!ctx.auth?.sub || !await rbac.userHasAllFeatures(ctx.auth.sub, ['customers.interactions.manage'], scope)) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+    }
+  }
+}
+
+async function ensureLegacyActivityType(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  organizationIds: string[],
+  interactionType: string,
+): Promise<void> {
+  if (!(LEGACY_ACTIVITY_WRITE in ctx)) return
+  const normalizedValue = interactionType.trim().toLowerCase()
+  if (!isTaskInteractionType(normalizedValue)) {
+    if (ACTIVITY_TYPE_DEFAULTS.some(({ value }) => value === normalizedValue)) return
+    const configured = await findOneWithDecryption(
+      em,
+      CustomerDictionaryEntry,
+      {
+        tenantId: scope.tenantId,
+        organizationId: { $in: organizationIds },
+        kind: 'activity_type',
+        normalizedValue,
+      },
+      undefined,
+      scope,
+    )
+    if (configured) return
+  }
+  throw await activityTypeUnavailable()
 }
 
 async function ensureInteractionPrivacyChangeAccess(
@@ -208,6 +295,7 @@ async function ensureInteractionRestoreAccess(
 ): Promise<void> {
   if (current) {
     await ensureInteractionMutationAccess(ctx, em, current)
+    ensureSameScope(current, restored.organizationId, restored.tenantId)
     await ensureInteractionPrivacyChangeAccess(ctx, current, { ...restored, visibility: restored.visibility ?? null })
   }
   await ensureInteractionMutationAccess(ctx, em, { ...restored, channelId: current?.channelId })
@@ -223,13 +311,39 @@ async function ensureInteractionRestoreAccess(
   }
 }
 
-async function loadInteractionSnapshot(em: EntityManager, id: string, ctx?: CommandRuntimeContext): Promise<InteractionSnapshot | null> {
-  const interaction = await findOneWithDecryption(
-    em,
-    CustomerInteraction,
-    { id, ...(ctx ? commandScopeWhere(ctx) : {}) },
-    { populate: ['entity'] },
-  )
+function findInteractionForWrite(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  where: { id: string; deletedAt?: null },
+  populateParent = false,
+): Promise<CustomerInteraction | null> {
+  const lookup = buildCustomerCommandLookup(where, ctx)
+  const options = populateParent
+    ? { ...interactionWriteOptions, populate: ['entity'] as const, strategy: LoadStrategy.SELECT_IN }
+    : interactionWriteOptions
+  return findOneWithDecryption(em, CustomerInteraction, lookup.where, options, lookup.scope)
+}
+
+async function prepareInteractionSnapshot(id: string, ctx: CommandRuntimeContext) {
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+  const snapshot = await loadInteractionSnapshot(em, id, ctx, Boolean(ctx.transactionalEm))
+  return snapshot ? { before: snapshot } : {}
+}
+
+async function loadInteractionSnapshot(
+  em: EntityManager,
+  id: string,
+  ctx?: CommandRuntimeContext,
+  lockForUpdate = false,
+): Promise<InteractionSnapshot | null> {
+  const interaction = lockForUpdate && ctx
+    ? await findInteractionForWrite(em, ctx, { id }, true)
+    : await findOneWithDecryption(
+      em,
+      CustomerInteraction,
+      { id, ...(ctx ? commandScopeWhere(ctx) : {}) },
+      { populate: ['entity'] },
+    )
   if (!interaction) return null
   if (ctx) await ensureInteractionMutationAccess(ctx, em, interaction)
   const custom = await loadCustomFieldSnapshot(em, {
@@ -247,7 +361,7 @@ async function loadInteractionSnapshot(em: EntityManager, id: string, ctx?: Comm
       id: interaction.id,
       organizationId: interaction.organizationId,
       tenantId: interaction.tenantId,
-      entityId: typeof entityRef === 'string' ? entityRef : entityRef.id,
+      entityId: interactionParentId(entityRef),
       entityKind,
       dealId: interaction.dealId ?? null,
       interactionType: interaction.interactionType,
@@ -266,6 +380,9 @@ async function loadInteractionSnapshot(em: EntityManager, id: string, ctx?: Comm
       durationMinutes: interaction.durationMinutes ?? null,
       timezone: interaction.timezone ?? null,
       location: interaction.location ?? null,
+      meetingUrl: interaction.meetingUrl ?? null,
+      meetingProvider: interaction.meetingProvider ?? null,
+      meetingDetails: interaction.meetingDetails ?? null,
       allDay: interaction.allDay ?? null,
       recurrenceRule: interaction.recurrenceRule ?? null,
       recurrenceEnd: interaction.recurrenceEnd ?? null,
@@ -337,8 +454,12 @@ async function resolveInteractionTypeBehavior(
     return { behavior: selected.behavior, organizationIds }
   }
   if (unchangedType) return { behavior: calendarEventTypes[0]!.behavior, organizationIds }
+  throw await activityTypeUnavailable()
+}
+
+async function activityTypeUnavailable(): Promise<CrudHttpError> {
   const { translate } = await resolveTranslations()
-  throw new CrudHttpError(400, {
+  return new CrudHttpError(400, {
     error: translate('customers.calendar.activityTypes.errors.unavailable', 'Activity type is unavailable'),
     code: 'activity_type_unavailable',
   })
@@ -383,7 +504,8 @@ function inapplicableFieldError(fields: string[], message: string): CrudHttpErro
 async function emitLifecycleEvent(
   ctx: CommandRuntimeContext,
   eventId: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  scope: { tenantId?: string | null; organizationId?: string | null },
 ): Promise<void> {
   let bus: { emitEvent(event: string, payload: unknown, options?: unknown): Promise<void> } | null = null
   try {
@@ -394,7 +516,7 @@ async function emitLifecycleEvent(
   }
   if (!bus) return
   await bus
-    .emitEvent(eventId, payload, { persistent: true })
+    .emitEvent(eventId, payload, { persistent: true, ...organizationEventScope(scope) })
     .catch((err) => {
       logger.warn('Event emit failed', { component: 'commands.interactions', eventId, err })
       return undefined
@@ -409,13 +531,13 @@ async function emitInteractionRevertedEvent(
     id: interaction.id,
     organizationId: interaction.organizationId,
     tenantId: interaction.tenantId,
-    entityId: interaction.entityId,
+    entityId: interaction.entityId ?? null,
     interactionType: interaction.interactionType,
     source: interaction.source ?? null,
     status: interaction.status,
     occurredAt: interaction.occurredAt?.toISOString() ?? null,
     ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-  })
+  }, interaction)
 }
 
 type InteractionIdentifiers = {
@@ -482,11 +604,48 @@ async function runInTransaction<TResult>(
   }
 }
 
+async function refreshInteractionProjection(
+  em: EntityManager,
+  entityId: string | null | undefined,
+  scope: CustomerEntityScope,
+): Promise<InteractionProjectionMutation | null> {
+  if (!entityId) return null
+  if (em.getTransactionContext?.()) {
+    const parent = await em.getKysely<CustomerKyselyDb>()
+      .selectFrom('customer_entities')
+      .select('id')
+      .where('id', '=', entityId)
+      .where('tenant_id', '=', scope.tenantId)
+      .where('organization_id', '=', scope.organizationId)
+      .forNoKeyUpdate()
+      .executeTakeFirst()
+    if (!parent) return null
+  }
+  const { nextInteractionId } = await recomputeNextInteraction(em, entityId, scope.organizationId)
+  return { entityId, nextInteractionId }
+}
+
+async function refreshInteractionProjections(
+  em: EntityManager,
+  entityIds: ReadonlyArray<string | null | undefined>,
+  scope: CustomerEntityScope,
+): Promise<InteractionProjectionMutation[]> {
+  const projections: InteractionProjectionMutation[] = []
+  const parentIds = [...new Set(entityIds.filter((id): id is string => Boolean(id)))]
+    .sort((left, right) => left.localeCompare(right))
+  for (const entityId of parentIds) {
+    const projection = await refreshInteractionProjection(em, entityId, scope)
+    if (projection) projections.push(projection)
+  }
+  return projections
+}
+
 async function emitNextInteractionUpdatedEvent(
   ctx: CommandRuntimeContext,
-  projection: InteractionProjectionMutation,
+  projection: InteractionProjectionMutation | null,
   identifiers: InteractionIdentifiers,
 ): Promise<void> {
+  if (!projection) return
   await emitQueryIndexUpsertEvents(ctx, [{
     entityType: 'customers:customer_entity',
     recordId: projection.entityId,
@@ -499,7 +658,7 @@ async function emitNextInteractionUpdatedEvent(
     nextInteractionId: projection.nextInteractionId,
     organizationId: identifiers.organizationId,
     tenantId: identifiers.tenantId,
-  })
+  }, identifiers)
 }
 
 // ─── Create ─────────────────────────────────────────────────────────
@@ -508,7 +667,7 @@ type InteractionGraphValues = {
   id?: string
   organizationId: string
   tenantId: string
-  entity: CustomerEntity
+  entity: CustomerEntity | null
   interactionType: string
   title: string | null
   body: string | null
@@ -526,6 +685,9 @@ type InteractionGraphValues = {
   durationMinutes: number | null
   timezone: string | null
   location: string | null
+  meetingUrl: string | null
+  meetingProvider: string | null
+  meetingDetails: CustomerInteraction['meetingDetails']
   allDay: boolean | null
   recurrenceRule: string | null
   recurrenceEnd: Date | null
@@ -564,6 +726,9 @@ function buildInteractionGraph(em: EntityManager, values: InteractionGraphValues
     durationMinutes: values.durationMinutes,
     timezone: values.timezone ?? null,
     location: values.location,
+    meetingUrl: values.meetingUrl,
+    meetingProvider: values.meetingProvider,
+    meetingDetails: values.meetingDetails,
     allDay: values.allDay,
     recurrenceRule: values.recurrenceRule,
     recurrenceEnd: values.recurrenceEnd,
@@ -577,20 +742,25 @@ function buildInteractionGraph(em: EntityManager, values: InteractionGraphValues
   })
 }
 
-const createInteractionCommand: CommandHandler<InteractionCreateInput, { interactionId: string; entityId: string }> = {
+const createInteractionCommand: CommandHandler<InteractionCreateInput, { interactionId: string; entityId: string | null }> = {
   id: 'customers.interactions.create',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(interactionCreateSchema, rawInput)
+    ensureTenantScope(ctx, parsed.tenantId)
+    ensureOrganizationScope(ctx, parsed.organizationId)
     const customValues = await mergeInteractionPhoneNumber(parsed.phoneNumber, custom)
 
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const defaultAuthor = normalizeAuthorUserId(parsed.authorUserId ?? null, ctx.auth)
-    const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
-      const entity = await requireTimelineParentEntity(trx, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
-      ensureTenantScope(ctx, entity.tenantId)
-      ensureOrganizationScope(ctx, entity.organizationId)
+    const { interaction, entityId, projection } = await runInTransaction(em, async (trx) => {
+      const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+      ensureTenantScope(ctx, scope.tenantId)
+      ensureOrganizationScope(ctx, scope.organizationId)
+      const entity = parsed.entityId ? await requireTimelineParentEntity(trx, parsed.entityId, scope) : null
+      if (!entity) await requireInteractionOrganization(trx, scope)
 
-      const legacyActivity = parsed.id && parsed.source === CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE
+      const legacyActivity = entity && parsed.id && parsed.source === CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE
         ? await findOneWithDecryption(trx, CustomerActivity, {
           id: parsed.id,
           entity: entity.id,
@@ -599,24 +769,25 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         }, undefined, entity)
         : null
       const preservesHistoricalAuthor = !!legacyActivity && parsed.authorUserId === legacyActivity.authorUserId
-      await requireInteractionUsersInScope(trx, entity, parsed, legacyActivity ?? {})
+      await requireInteractionUsersInScope(trx, scope, parsed, legacyActivity ?? {})
       const normalizedAuthor = preservesHistoricalAuthor
         ? legacyActivity.authorUserId ?? null
-        : defaultAuthor && await findInteractionUserInScope(trx, defaultAuthor, entity)
+        : defaultAuthor && await findInteractionUserInScope(trx, defaultAuthor, scope)
           ? defaultAuthor
           : null
 
       if (parsed.dealId) {
-        await requireDealInScope(trx, parsed.dealId, entity.tenantId, entity.organizationId)
+        await requireDealInScope(trx, parsed.dealId, scope.tenantId, scope.organizationId)
       }
 
       const enforceSelectableType = requestsSelectableTypeEnforcement(rawInput)
       const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
-        ctx, trx, entity.tenantId, entity.organizationId, parsed.interactionType, false, enforceSelectableType,
+        ctx, trx, scope.tenantId, scope.organizationId, parsed.interactionType, false, enforceSelectableType,
       )
+      await ensureLegacyActivityType(ctx, trx, scope, organizationIds, parsed.interactionType)
       const inapplicableCore = findInapplicableCoreFields(behavior, parsed)
       const customKeys = Object.keys(customValues).length
-        ? await loadApplicableCustomFieldKeys(trx, entity.tenantId, organizationIds, behavior)
+        ? await loadApplicableCustomFieldKeys(trx, scope.tenantId, organizationIds, behavior)
         : null
       const inapplicableCustom = customKeys ? inapplicableCustomFieldKeys(customValues, customKeys) : []
       if (enforceSelectableType && (inapplicableCore.length || inapplicableCustom.length)) {
@@ -629,8 +800,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
 
       const interaction = buildInteractionGraph(trx, {
         ...(parsed.id ? { id: parsed.id } : {}),
-        organizationId: entity.organizationId,
-        tenantId: entity.tenantId,
+        ...scope,
         entity,
         interactionType: parsed.interactionType,
         title: parsed.title ?? null,
@@ -649,6 +819,9 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         durationMinutes: parsed.durationMinutes ?? null,
         timezone: canonicalCalendarTimezone(parsed.timezone) ?? null,
         location: parsed.location ?? null,
+        meetingUrl: parsed.meetingUrl ?? null,
+        meetingProvider: parsed.meetingProvider ?? null,
+        meetingDetails: parsed.meetingDetails ?? null,
         allDay: parsed.allDay ?? null,
         recurrenceRule: parsed.recurrenceRule ?? null,
         recurrenceEnd: parsed.recurrenceEnd ?? null,
@@ -658,24 +831,21 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         linkedEntities: parsed.linkedEntities ?? null,
         guestPermissions: parsed.guestPermissions ?? null,
       })
+      if (legacyActivity) interaction.updatedAt = legacyActivity.updatedAt
       trx.persist(interaction)
       await trx.flush()
 
       await setInteractionCustomFields(
         createTransactionalDataEngine(ctx, trx),
         interaction.id,
-        entity.organizationId,
-        entity.tenantId,
+        scope.organizationId,
+        scope.tenantId,
         customValues,
       )
 
-      const projection = await recomputeNextInteraction(trx, entity.id)
-
-      return {
-        interaction,
-        entityId: entity.id,
-        nextInteractionId: projection.nextInteractionId,
-      }
+      const entityId = entity?.id ?? null
+      const projection = await refreshInteractionProjection(trx, entityId, interaction)
+      return { interaction, entityId, projection }
     }, ctx.beforeTransactionalWrite, rawInput)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -692,7 +862,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
       indexer: interactionCrudIndexer,
       events: interactionCrudEvents,
     })
-    await emitNextInteractionUpdatedEvent(ctx, { entityId, nextInteractionId }, {
+    await emitNextInteractionUpdatedEvent(ctx, projection, {
       id: interaction.id,
       organizationId: interaction.organizationId,
       tenantId: interaction.tenantId,
@@ -728,16 +898,15 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     if (!interactionId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const result = await runInTransaction(em, async (trx) => {
-      const record = await findOneWithDecryption(trx, CustomerInteraction, { id: interactionId })
+      const record = await findInteractionForWrite(trx, ctx, { id: interactionId })
       if (!record) return null
       await ensureInteractionMutationAccess(ctx, trx, record)
-      const entityId = typeof record.entity === 'string' ? record.entity : record.entity.id
+      const entityId = interactionParentId(record.entity)
       trx.remove(record)
       await trx.flush()
-      const projection = await recomputeNextInteraction(trx, entityId)
+      const projection = await refreshInteractionProjection(trx, entityId, record)
       return {
-        entityId,
-        nextInteractionId: projection.nextInteractionId,
+        projection,
         identifiers: {
           id: record.id,
           organizationId: record.organizationId,
@@ -746,21 +915,22 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
       }
     })
     if (!result) return
-    await emitNextInteractionUpdatedEvent(ctx, {
-      entityId: result.entityId,
-      nextInteractionId: result.nextInteractionId,
-    }, result.identifiers)
+    await emitNextInteractionUpdatedEvent(ctx, result.projection, result.identifiers)
   },
   redo: async ({ logEntry, ctx }) => {
-    const after = resolveRedoSnapshot<InteractionSnapshot>(logEntry)
-    if (!after) {
+    const snapshot = resolveRedoSnapshot<InteractionSnapshot>(logEntry)
+    if (!snapshot?.interaction || typeof snapshot.interaction !== 'object' || Array.isArray(snapshot.interaction)) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for interaction create' })
     }
+    const after: InteractionSnapshot = {
+      ...snapshot,
+      interaction: reviveSnapshotDates(snapshot.interaction, INTERACTION_SNAPSHOT_DATE_FIELDS),
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const { interaction, nextInteractionId } = await runInTransaction(em, async (trx) => {
-      const entity = await requireTimelineParentEntity(trx, after.interaction.entityId, { tenantId: after.interaction.tenantId, organizationId: after.interaction.organizationId })
-      let interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: after.interaction.id })
+    const { interaction, projection } = await runInTransaction(em, async (trx) => {
+      let interaction = await findInteractionForWrite(trx, ctx, { id: after.interaction.id })
       await ensureInteractionRestoreAccess(ctx, trx, interaction, after.interaction)
+      const entity = await resolveRestoredInteractionParent(trx, after.interaction, interaction)
       if (!interaction) {
         interaction = buildInteractionGraph(trx, {
           id: after.interaction.id,
@@ -772,8 +942,8 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           body: after.interaction.body,
           bodyFormat: after.interaction.bodyFormat ?? null,
           status: after.interaction.status,
-          scheduledAt: after.interaction.scheduledAt,
-          occurredAt: after.interaction.occurredAt,
+          scheduledAt: after.interaction.scheduledAt ?? null,
+          occurredAt: after.interaction.occurredAt ?? null,
           priority: after.interaction.priority,
           authorUserId: after.interaction.authorUserId,
           ownerUserId: after.interaction.ownerUserId,
@@ -784,9 +954,12 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           durationMinutes: after.interaction.durationMinutes,
           timezone: after.interaction.timezone ?? null,
           location: after.interaction.location,
+          meetingUrl: after.interaction.meetingUrl ?? null,
+          meetingProvider: after.interaction.meetingProvider ?? null,
+          meetingDetails: after.interaction.meetingDetails ?? null,
           allDay: after.interaction.allDay,
           recurrenceRule: after.interaction.recurrenceRule,
-          recurrenceEnd: after.interaction.recurrenceEnd,
+          recurrenceEnd: after.interaction.recurrenceEnd ?? null,
           participants: after.interaction.participants,
           reminderMinutes: after.interaction.reminderMinutes,
           visibility: after.interaction.visibility,
@@ -802,8 +975,8 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.body = after.interaction.body
         interaction.bodyFormat = after.interaction.bodyFormat ?? null
         interaction.status = after.interaction.status
-        interaction.scheduledAt = after.interaction.scheduledAt
-        interaction.occurredAt = after.interaction.occurredAt
+        interaction.scheduledAt = after.interaction.scheduledAt ?? null
+        interaction.occurredAt = after.interaction.occurredAt ?? null
         interaction.priority = after.interaction.priority
         interaction.authorUserId = after.interaction.authorUserId
         interaction.ownerUserId = after.interaction.ownerUserId
@@ -814,9 +987,12 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.durationMinutes = after.interaction.durationMinutes
         interaction.timezone = after.interaction.timezone ?? null
         interaction.location = after.interaction.location
+        interaction.meetingUrl = after.interaction.meetingUrl ?? null
+        interaction.meetingProvider = after.interaction.meetingProvider ?? null
+        interaction.meetingDetails = after.interaction.meetingDetails ?? null
         interaction.allDay = after.interaction.allDay
         interaction.recurrenceRule = after.interaction.recurrenceRule
-        interaction.recurrenceEnd = after.interaction.recurrenceEnd
+        interaction.recurrenceEnd = after.interaction.recurrenceEnd ?? null
         interaction.participants = after.interaction.participants
         interaction.reminderMinutes = after.interaction.reminderMinutes
         interaction.visibility = after.interaction.visibility
@@ -825,7 +1001,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
       }
       await trx.flush()
 
-      const projection = await recomputeNextInteraction(trx, after.interaction.entityId)
+      const projection = await refreshInteractionProjection(trx, after.interaction.entityId, interaction)
 
       const restoreValues = buildCustomFieldResetMap(after.custom, undefined)
       if (Object.keys(restoreValues).length) {
@@ -840,7 +1016,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         })
       }
 
-      return { interaction, nextInteractionId: projection.nextInteractionId }
+      return { interaction, projection }
     })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -857,16 +1033,13 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
       indexer: interactionCrudIndexer,
       events: interactionCrudEvents,
     })
-    await emitNextInteractionUpdatedEvent(ctx, {
-      entityId: after.interaction.entityId,
-      nextInteractionId,
-    }, {
+    await emitNextInteractionUpdatedEvent(ctx, projection, {
       id: interaction.id,
       organizationId: interaction.organizationId,
       tenantId: interaction.tenantId,
     })
 
-    return { interactionId: interaction.id, entityId: after.interaction.entityId }
+    return { interactionId: interaction.id, entityId: after.interaction.entityId ?? null }
   },
 }
 
@@ -874,9 +1047,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
 
 async function prepareUpdateInteractionSnapshot(rawInput: InteractionUpdateInput, ctx: CommandRuntimeContext) {
   const { parsed } = parseWithCustomFields(interactionUpdateSchema, rawInput)
-  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-  const snapshot = await loadInteractionSnapshot(em, parsed.id, ctx)
-  return snapshot ? { before: snapshot } : {}
+  return prepareInteractionSnapshot(parsed.id, ctx)
 }
 
 const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interactionId: string }> = {
@@ -888,7 +1059,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
     const custom = await mergeInteractionPhoneNumber(parsed.phoneNumber, rawCustom)
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projections } = await runInTransaction(em, async (trx) => {
-      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null, ...commandScopeWhere(ctx) })
+      const interaction = await findInteractionForWrite(trx, ctx, { id: parsed.id, deletedAt: null })
       if (!interaction) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
@@ -910,6 +1081,8 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       })
 
       await ensureInteractionPrivacyChangeAccess(ctx, interaction, parsed)
+      const canReassignAuthor = interaction.interactionType === 'email'
+        || (ctx.auth?.isSuperAdmin === true && ctx.auth.isApiKey !== true)
       await requireInteractionUsersInScope(trx, interaction, parsed, interaction)
 
       const nextType = parsed.interactionType ?? interaction.interactionType
@@ -918,6 +1091,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
         ctx, trx, interaction.tenantId, interaction.organizationId, nextType, !changingType, enforceSelectableType,
       )
+      if (changingType) await ensureLegacyActivityType(ctx, trx, interaction, organizationIds, nextType)
       const currentCoreValues = {
         durationMinutes: interaction.durationMinutes,
         timezone: interaction.timezone ?? null,
@@ -925,6 +1099,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         recurrenceRule: interaction.recurrenceRule,
         recurrenceEnd: interaction.recurrenceEnd,
         location: interaction.location,
+        meetingUrl: interaction.meetingUrl ?? null,
+        meetingProvider: interaction.meetingProvider ?? null,
+        meetingDetails: interaction.meetingDetails ?? null,
         participants: interaction.participants,
         priority: interaction.priority,
         linkedEntities: interaction.linkedEntities,
@@ -990,19 +1167,14 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         : Object.fromEntries(Object.entries(custom).filter(([key]) =>
           !customKeys.defined.has(key.toLowerCase()) || customKeys.allowed.has(key.toLowerCase())))
 
-      // Re-link to a different person/company (#5938). Resolved before any scalar
-      // mutation below so the lookup never lands between a mutation and `trx.flush()`
-      // (packages/core/AGENTS.md → Entity Update Safety). `requireTimelineParentEntity`
-      // applies the same tenant/organization scoping and person-or-company check the
-      // create path uses, so a cross-tenant or deal id cannot be attached here.
-      const previousEntityId = typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
-      const nextEntity =
-        parsed.entityId !== undefined && parsed.entityId !== previousEntityId
-          ? await requireTimelineParentEntity(trx, parsed.entityId, {
-              tenantId: interaction.tenantId,
-              organizationId: interaction.organizationId,
-            })
-          : null
+      const previousEntityId = interactionParentId(interaction.entity)
+      const entityId = parsed.entityId === undefined ? previousEntityId : parsed.entityId?.toLowerCase() ?? null
+      if (!entityId && (nextType === 'email' || interaction.interactionType === 'email')) {
+        await requireEmailInteractionParent('email', entityId)
+      }
+      const nextEntity = entityId !== previousEntityId && entityId
+        ? await requireTimelineParentEntity(trx, entityId, interaction)
+        : null
 
       if (parsed.dealId !== undefined) {
         if (parsed.dealId) {
@@ -1010,7 +1182,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         }
         interaction.dealId = parsed.dealId ?? null
       }
-      if (nextEntity) interaction.entity = nextEntity
+      if (entityId !== previousEntityId) interaction.entity = nextEntity
       if (parsed.interactionType !== undefined) interaction.interactionType = parsed.interactionType
       if (parsed.title !== undefined) interaction.title = parsed.title ?? null
       if (parsed.body !== undefined) {
@@ -1024,13 +1196,16 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       if (parsed.timezone !== undefined) interaction.timezone = canonicalCalendarTimezone(parsed.timezone) ?? null
       if (parsed.occurredAt !== undefined) interaction.occurredAt = parsed.occurredAt ?? null
       if (sameTypeFields.priority !== undefined) interaction.priority = sameTypeFields.priority as number | null
-      if (parsed.authorUserId !== undefined) interaction.authorUserId = parsed.authorUserId ?? null
+      if (canReassignAuthor && parsed.authorUserId !== undefined) interaction.authorUserId = parsed.authorUserId
       if (parsed.ownerUserId !== undefined) interaction.ownerUserId = parsed.ownerUserId ?? null
       if (parsed.appearanceIcon !== undefined) interaction.appearanceIcon = parsed.appearanceIcon ?? null
       if (parsed.appearanceColor !== undefined) interaction.appearanceColor = parsed.appearanceColor ?? null
       if (parsed.pinned !== undefined) interaction.pinned = parsed.pinned
       if (sameTypeFields.durationMinutes !== undefined) interaction.durationMinutes = sameTypeFields.durationMinutes as number | null
       if (sameTypeFields.location !== undefined) interaction.location = sameTypeFields.location as string | null
+      if (sameTypeFields.meetingUrl !== undefined) interaction.meetingUrl = sameTypeFields.meetingUrl as string | null
+      if (sameTypeFields.meetingProvider !== undefined) interaction.meetingProvider = sameTypeFields.meetingProvider as string | null
+      if (sameTypeFields.meetingDetails !== undefined) interaction.meetingDetails = sameTypeFields.meetingDetails as CustomerInteraction['meetingDetails']
       if (sameTypeFields.allDay !== undefined) interaction.allDay = sameTypeFields.allDay as boolean | null
       if (sameTypeFields.recurrenceRule !== undefined) interaction.recurrenceRule = sameTypeFields.recurrenceRule as string | null
       if (sameTypeFields.recurrenceEnd !== undefined) interaction.recurrenceEnd = sameTypeFields.recurrenceEnd as Date | null
@@ -1047,13 +1222,15 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         else if (field === 'recurrenceRule') interaction.recurrenceRule = null
         else if (field === 'recurrenceEnd') interaction.recurrenceEnd = null
         else if (field === 'location') interaction.location = null
+        else if (field === 'meetingUrl') interaction.meetingUrl = null
+        else if (field === 'meetingProvider') interaction.meetingProvider = null
+        else if (field === 'meetingDetails') interaction.meetingDetails = null
         else if (field === 'participants') interaction.participants = null
         else if (field === 'priority') interaction.priority = null
       }
 
       await trx.flush()
 
-      const entityId = typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
       await setInteractionCustomFields(
         createTransactionalDataEngine(ctx, trx),
         interaction.id,
@@ -1062,17 +1239,10 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         { ...sameTypeCustom, ...clearedCustom },
       )
 
-      const projection = await recomputeNextInteraction(trx, entityId)
-      const projections: InteractionProjectionMutation[] = [
-        { entityId, nextInteractionId: projection.nextInteractionId },
-      ]
-      // A re-link changes which timeline the interaction belongs to, so the record it
-      // just left needs its own "next interaction" recomputed too — otherwise the old
-      // person/company keeps pointing at an activity that is no longer theirs (#5938).
-      if (previousEntityId !== entityId) {
-        const previousProjection = await recomputeNextInteraction(trx, previousEntityId)
-        projections.push({ entityId: previousEntityId, nextInteractionId: previousProjection.nextInteractionId })
-      }
+      const projections = await refreshInteractionProjections(trx, [
+        interactionParentId(interaction.entity),
+        previousEntityId,
+      ], interaction)
 
       return { interaction, projections }
     }, ctx.beforeTransactionalWrite, rawInput)
@@ -1134,9 +1304,10 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projections } = await runInTransaction(em, async (trx) => {
-      let interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
+      let interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
       await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
-      const entity = await requireTimelineParentEntity(trx, before.interaction.entityId, { tenantId: before.interaction.tenantId, organizationId: before.interaction.organizationId })
+      const entity = await resolveRestoredInteractionParent(trx, before.interaction, interaction)
+      const previousEntityId = interactionParentId(interaction?.entity)
 
       if (!interaction) {
         interaction = trx.create(CustomerInteraction, {
@@ -1149,8 +1320,8 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
           body: before.interaction.body,
           bodyFormat: before.interaction.bodyFormat ?? null,
           status: before.interaction.status,
-          scheduledAt: before.interaction.scheduledAt,
-          occurredAt: before.interaction.occurredAt,
+          scheduledAt: before.interaction.scheduledAt ?? null,
+          occurredAt: before.interaction.occurredAt ?? null,
           priority: before.interaction.priority,
           authorUserId: before.interaction.authorUserId,
           ownerUserId: before.interaction.ownerUserId,
@@ -1161,9 +1332,12 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
           durationMinutes: before.interaction.durationMinutes,
           timezone: before.interaction.timezone ?? null,
           location: before.interaction.location,
+          meetingUrl: before.interaction.meetingUrl ?? null,
+          meetingProvider: before.interaction.meetingProvider ?? null,
+          meetingDetails: before.interaction.meetingDetails ?? null,
           allDay: before.interaction.allDay,
           recurrenceRule: before.interaction.recurrenceRule,
-          recurrenceEnd: before.interaction.recurrenceEnd,
+          recurrenceEnd: before.interaction.recurrenceEnd ?? null,
           participants: before.interaction.participants,
           reminderMinutes: before.interaction.reminderMinutes,
           visibility: before.interaction.visibility,
@@ -1180,8 +1354,8 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         interaction.body = before.interaction.body
         interaction.bodyFormat = before.interaction.bodyFormat ?? null
         interaction.status = before.interaction.status
-        interaction.scheduledAt = before.interaction.scheduledAt
-        interaction.occurredAt = before.interaction.occurredAt
+        interaction.scheduledAt = before.interaction.scheduledAt ?? null
+        interaction.occurredAt = before.interaction.occurredAt ?? null
         interaction.priority = before.interaction.priority
         interaction.authorUserId = before.interaction.authorUserId
         interaction.ownerUserId = before.interaction.ownerUserId
@@ -1192,9 +1366,12 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         interaction.durationMinutes = before.interaction.durationMinutes
         interaction.timezone = before.interaction.timezone ?? null
         interaction.location = before.interaction.location
+        interaction.meetingUrl = before.interaction.meetingUrl ?? null
+        interaction.meetingProvider = before.interaction.meetingProvider ?? null
+        interaction.meetingDetails = before.interaction.meetingDetails ?? null
         interaction.allDay = before.interaction.allDay
         interaction.recurrenceRule = before.interaction.recurrenceRule
-        interaction.recurrenceEnd = before.interaction.recurrenceEnd
+        interaction.recurrenceEnd = before.interaction.recurrenceEnd ?? null
         interaction.participants = before.interaction.participants
         interaction.reminderMinutes = before.interaction.reminderMinutes
         interaction.visibility = before.interaction.visibility
@@ -1203,17 +1380,11 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       }
 
       await trx.flush()
-      const projection = await recomputeNextInteraction(trx, before.interaction.entityId)
-      const projections: InteractionProjectionMutation[] = [
-        { entityId: before.interaction.entityId, nextInteractionId: projection.nextInteractionId },
-      ]
-      // Undoing a re-link (#5938) moves the interaction back off the entity the update
-      // attached it to, so that entity's projection is stale until it is recomputed too.
-      const reattachedEntityId = payload?.after?.interaction.entityId
-      if (reattachedEntityId && reattachedEntityId !== before.interaction.entityId) {
-        const reattachedProjection = await recomputeNextInteraction(trx, reattachedEntityId)
-        projections.push({ entityId: reattachedEntityId, nextInteractionId: reattachedProjection.nextInteractionId })
-      }
+      const projections = await refreshInteractionProjections(trx, [
+        before.interaction.entityId,
+        previousEntityId,
+        payload?.after?.interaction.entityId,
+      ], interaction)
 
       const resetValues = buildCustomFieldResetMap(before.custom, payload?.after?.custom)
       if (Object.keys(resetValues).length) {
@@ -1262,17 +1433,16 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
 
 const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { interactionId: string }> = {
   id: 'customers.interactions.complete',
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadInteractionSnapshot(em, parsed.id, ctx)
-    return snapshot ? { before: snapshot } : {}
+    return prepareInteractionSnapshot(parsed.id, ctx)
   },
   async execute(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
-      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null, ...commandScopeWhere(ctx) })
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    const { interaction, entityId, projection } = await runInTransaction(em, async (trx) => {
+      const interaction = await findInteractionForWrite(trx, ctx, { id: parsed.id, deletedAt: null })
       if (!interaction) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
@@ -1292,10 +1462,10 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
       interaction.occurredAt = parsed.occurredAt ?? new Date()
       await trx.flush()
 
-      const entityId = typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
-      const projection = await recomputeNextInteraction(trx, entityId)
-      return { interaction, entityId, nextInteractionId: projection.nextInteractionId }
-    })
+      const entityId = interactionParentId(interaction.entity)
+      const projection = await refreshInteractionProjection(trx, entityId, interaction)
+      return { interaction, entityId, projection }
+    }, ctx.beforeTransactionalWrite, rawInput)
 
     const identifiers = {
       id: interaction.id,
@@ -1320,8 +1490,8 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
       source: interaction.source ?? null,
       occurredAt: interaction.occurredAt?.toISOString() ?? null,
       ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-    })
-    await emitNextInteractionUpdatedEvent(ctx, { entityId, nextInteractionId }, identifiers)
+    }, identifiers)
+    await emitNextInteractionUpdatedEvent(ctx, projection, identifiers)
 
     return { interactionId: interaction.id }
   },
@@ -1358,19 +1528,16 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const result = await runInTransaction(em, async (trx) => {
-      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
+      const interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
       if (!interaction) return null
       await ensureInteractionMutationAccess(ctx, trx, interaction)
 
       interaction.status = before.interaction.status
-      interaction.occurredAt = before.interaction.occurredAt
+      interaction.occurredAt = before.interaction.occurredAt ?? null
       await trx.flush()
 
-      const projection = await recomputeNextInteraction(trx, before.interaction.entityId)
-      return {
-        interaction,
-        nextInteractionId: projection.nextInteractionId,
-      }
+      const projection = await refreshInteractionProjection(trx, interactionParentId(interaction.entity), interaction)
+      return { interaction, projection }
     })
     if (!result) return
 
@@ -1388,11 +1555,11 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
       indexer: interactionCrudIndexer,
       events: interactionCrudEvents,
     })
-    await emitInteractionRevertedEvent(ctx, before.interaction)
-    await emitNextInteractionUpdatedEvent(ctx, {
-      entityId: before.interaction.entityId,
-      nextInteractionId: result.nextInteractionId,
-    }, {
+    await emitInteractionRevertedEvent(ctx, {
+      ...before.interaction,
+      entityId: interactionParentId(result.interaction.entity),
+    })
+    await emitNextInteractionUpdatedEvent(ctx, result.projection, {
       id: result.interaction.id,
       organizationId: result.interaction.organizationId,
       tenantId: result.interaction.tenantId,
@@ -1404,17 +1571,16 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
 
 const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interactionId: string }> = {
   id: 'customers.interactions.cancel',
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadInteractionSnapshot(em, parsed.id, ctx)
-    return snapshot ? { before: snapshot } : {}
+    return prepareInteractionSnapshot(parsed.id, ctx)
   },
   async execute(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
-      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null, ...commandScopeWhere(ctx) })
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    const { interaction, entityId, projection } = await runInTransaction(em, async (trx) => {
+      const interaction = await findInteractionForWrite(trx, ctx, { id: parsed.id, deletedAt: null })
       if (!interaction) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
@@ -1433,10 +1599,10 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
       interaction.status = INTERACTION_STATUS_CANCELED
       await trx.flush()
 
-      const entityId = typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
-      const projection = await recomputeNextInteraction(trx, entityId)
-      return { interaction, entityId, nextInteractionId: projection.nextInteractionId }
-    })
+      const entityId = interactionParentId(interaction.entity)
+      const projection = await refreshInteractionProjection(trx, entityId, interaction)
+      return { interaction, entityId, projection }
+    }, ctx.beforeTransactionalWrite, rawInput)
 
     const identifiers = {
       id: interaction.id,
@@ -1460,8 +1626,8 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
       status: interaction.status,
       source: interaction.source ?? null,
       ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-    })
-    await emitNextInteractionUpdatedEvent(ctx, { entityId, nextInteractionId }, identifiers)
+    }, identifiers)
+    await emitNextInteractionUpdatedEvent(ctx, projection, identifiers)
 
     return { interactionId: interaction.id }
   },
@@ -1498,18 +1664,15 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const result = await runInTransaction(em, async (trx) => {
-      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
+      const interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
       if (!interaction) return null
       await ensureInteractionMutationAccess(ctx, trx, interaction)
 
       interaction.status = before.interaction.status
       await trx.flush()
 
-      const projection = await recomputeNextInteraction(trx, before.interaction.entityId)
-      return {
-        interaction,
-        nextInteractionId: projection.nextInteractionId,
-      }
+      const projection = await refreshInteractionProjection(trx, interactionParentId(interaction.entity), interaction)
+      return { interaction, projection }
     })
     if (!result) return
 
@@ -1527,11 +1690,11 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
       indexer: interactionCrudIndexer,
       events: interactionCrudEvents,
     })
-    await emitInteractionRevertedEvent(ctx, before.interaction)
-    await emitNextInteractionUpdatedEvent(ctx, {
-      entityId: before.interaction.entityId,
-      nextInteractionId: result.nextInteractionId,
-    }, {
+    await emitInteractionRevertedEvent(ctx, {
+      ...before.interaction,
+      entityId: interactionParentId(result.interaction.entity),
+    })
+    await emitNextInteractionUpdatedEvent(ctx, result.projection, {
       id: result.interaction.id,
       organizationId: result.interaction.organizationId,
       tenantId: result.interaction.tenantId,
@@ -1544,17 +1707,16 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
 const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { interactionId: string }> =
   {
     id: 'customers.interactions.delete',
+    prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Interaction id required')
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const snapshot = await loadInteractionSnapshot(em, id, ctx)
-      return snapshot ? { before: snapshot } : {}
+      return prepareInteractionSnapshot(id, ctx)
     },
     async execute(input, ctx) {
       const id = requireId(input, 'Interaction id required')
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
-        const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id, deletedAt: null, ...commandScopeWhere(ctx) })
+      const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+      const { interaction, projection } = await runInTransaction(em, async (trx) => {
+        const interaction = await findInteractionForWrite(trx, ctx, { id, deletedAt: null })
         if (!interaction) {
           enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: id, request: ctx.request ?? null })
           throw notFound('Interaction not found')
@@ -1570,13 +1732,13 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           request: ctx.request ?? null,
         })
 
-        const entityId = typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
+        const entityId = interactionParentId(interaction.entity)
         interaction.deletedAt = new Date()
         await trx.flush()
 
-        const projection = await recomputeNextInteraction(trx, entityId)
-        return { interaction, entityId, nextInteractionId: projection.nextInteractionId }
-      })
+        const projection = await refreshInteractionProjection(trx, entityId, interaction)
+        return { interaction, projection }
+      }, ctx.beforeTransactionalWrite, input)
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       await emitCrudSideEffects({
@@ -1592,7 +1754,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
         indexer: interactionCrudIndexer,
         events: interactionCrudEvents,
       })
-      await emitNextInteractionUpdatedEvent(ctx, { entityId, nextInteractionId }, {
+      await emitNextInteractionUpdatedEvent(ctx, projection, {
         id: interaction.id,
         organizationId: interaction.organizationId,
         tenantId: interaction.tenantId,
@@ -1624,10 +1786,10 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
       const before = payload?.before
       if (!before) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const { interaction, nextInteractionId } = await runInTransaction(em, async (trx) => {
-        const entity = await requireTimelineParentEntity(trx, before.interaction.entityId, { tenantId: before.interaction.tenantId, organizationId: before.interaction.organizationId })
-        let interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
+      const { interaction, projection } = await runInTransaction(em, async (trx) => {
+        let interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
         await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
+        const entity = await resolveRestoredInteractionParent(trx, before.interaction, interaction)
         if (!interaction) {
           interaction = trx.create(CustomerInteraction, {
             id: before.interaction.id,
@@ -1639,8 +1801,8 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
             body: before.interaction.body,
             bodyFormat: before.interaction.bodyFormat ?? null,
             status: before.interaction.status,
-            scheduledAt: before.interaction.scheduledAt,
-            occurredAt: before.interaction.occurredAt,
+            scheduledAt: before.interaction.scheduledAt ?? null,
+            occurredAt: before.interaction.occurredAt ?? null,
             priority: before.interaction.priority,
             authorUserId: before.interaction.authorUserId,
             ownerUserId: before.interaction.ownerUserId,
@@ -1651,9 +1813,12 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
             durationMinutes: before.interaction.durationMinutes,
             timezone: before.interaction.timezone ?? null,
             location: before.interaction.location,
+            meetingUrl: before.interaction.meetingUrl ?? null,
+            meetingProvider: before.interaction.meetingProvider ?? null,
+            meetingDetails: before.interaction.meetingDetails ?? null,
             allDay: before.interaction.allDay,
             recurrenceRule: before.interaction.recurrenceRule,
-            recurrenceEnd: before.interaction.recurrenceEnd,
+            recurrenceEnd: before.interaction.recurrenceEnd ?? null,
             participants: before.interaction.participants,
             reminderMinutes: before.interaction.reminderMinutes,
             visibility: before.interaction.visibility,
@@ -1671,8 +1836,8 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           interaction.body = before.interaction.body
           interaction.bodyFormat = before.interaction.bodyFormat ?? null
           interaction.status = before.interaction.status
-          interaction.scheduledAt = before.interaction.scheduledAt
-          interaction.occurredAt = before.interaction.occurredAt
+          interaction.scheduledAt = before.interaction.scheduledAt ?? null
+          interaction.occurredAt = before.interaction.occurredAt ?? null
           interaction.priority = before.interaction.priority
           interaction.authorUserId = before.interaction.authorUserId
           interaction.ownerUserId = before.interaction.ownerUserId
@@ -1683,9 +1848,12 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           interaction.durationMinutes = before.interaction.durationMinutes
           interaction.timezone = before.interaction.timezone ?? null
           interaction.location = before.interaction.location
+          interaction.meetingUrl = before.interaction.meetingUrl ?? null
+          interaction.meetingProvider = before.interaction.meetingProvider ?? null
+          interaction.meetingDetails = before.interaction.meetingDetails ?? null
           interaction.allDay = before.interaction.allDay
           interaction.recurrenceRule = before.interaction.recurrenceRule
-          interaction.recurrenceEnd = before.interaction.recurrenceEnd
+          interaction.recurrenceEnd = before.interaction.recurrenceEnd ?? null
           interaction.participants = before.interaction.participants
           interaction.reminderMinutes = before.interaction.reminderMinutes
           interaction.visibility = before.interaction.visibility
@@ -1694,7 +1862,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
         }
         await trx.flush()
 
-        const projection = await recomputeNextInteraction(trx, before.interaction.entityId)
+        const projection = await refreshInteractionProjection(trx, before.interaction.entityId, interaction)
 
         const resetValues = buildCustomFieldResetMap(before.custom, undefined)
         if (Object.keys(resetValues).length) {
@@ -1709,10 +1877,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           })
         }
 
-        return {
-          interaction,
-          nextInteractionId: projection.nextInteractionId,
-        }
+        return { interaction, projection }
       })
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -1729,10 +1894,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
         indexer: interactionCrudIndexer,
         events: interactionCrudEvents,
       })
-      await emitNextInteractionUpdatedEvent(ctx, {
-        entityId: before.interaction.entityId,
-        nextInteractionId,
-      }, {
+      await emitNextInteractionUpdatedEvent(ctx, projection, {
         id: interaction.id,
         organizationId: interaction.organizationId,
         tenantId: interaction.tenantId,

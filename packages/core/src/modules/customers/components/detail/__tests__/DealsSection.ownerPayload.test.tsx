@@ -84,10 +84,10 @@ beforeEach(() => {
  * save succeeded, and every deal created from that flow was silently unowned — which also meant
  * its won/lost notification went nowhere, the exact problem the feature exists to fix.
  */
-describe('DealsSection create payload — owner', () => {
-  it('forwards the selected owner to the create call', async () => {
+describe('DealsSection create payload', () => {
+  it('forwards the selected owner and deal type to the create call', async () => {
     submitPayload = {
-      base: { title: 'Expansion renewal', ownerUserId: 'user-7', personIds: [], companyIds: [] },
+      base: { title: 'Expansion renewal', ownerUserId: 'user-7', dealType: 'Renewal', personIds: [], companyIds: [] },
       custom: {},
     }
 
@@ -101,10 +101,10 @@ describe('DealsSection create payload — owner', () => {
     )
 
     await waitFor(() => expect(createCrudMock).toHaveBeenCalled())
-    expect(bodyOf(createCrudMock.mock.calls[0])).toMatchObject({ ownerUserId: 'user-7' })
+    expect(bodyOf(createCrudMock.mock.calls[0])).toMatchObject({ ownerUserId: 'user-7', dealType: 'Renewal' })
   })
 
-  it('sends null when the picker is empty, so the deal is deliberately unowned', async () => {
+  it('sends null for an unselected owner and type', async () => {
     submitPayload = {
       base: { title: 'Unowned deal', ownerUserId: null, personIds: [], companyIds: [] },
       custom: {},
@@ -120,6 +120,6 @@ describe('DealsSection create payload — owner', () => {
     )
 
     await waitFor(() => expect(createCrudMock).toHaveBeenCalled())
-    expect(bodyOf(createCrudMock.mock.calls[0]).ownerUserId).toBeNull()
+    expect(bodyOf(createCrudMock.mock.calls[0])).toMatchObject({ ownerUserId: null, dealType: null })
   })
 })

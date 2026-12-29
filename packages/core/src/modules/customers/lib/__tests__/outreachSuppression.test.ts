@@ -1,0 +1,263 @@
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CustomerEntity, CustomerPersonProfile } from '../../data/entities'
+import { CRM_OUTREACH_POLICY_ID, evaluateCrmOutreachSuppression } from '../outreachSuppression'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(),
+}))
+
+const findWithDecryptionMock = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
+
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const ORG_ID = '22222222-2222-4222-8222-222222222222'
+const PERSON_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+const PERSON_B = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
+
+type MockProfileRow = {
+  id: string
+  entity: string | { id: string }
+  doNotContact: boolean
+  doNotEmail: boolean
+  updatedAt: Date
+}
+
+function createContainer(profilesByQuery: (where: Record<string, unknown>) => MockProfileRow[]) {
+  const em = {
+    fork() {
+      return this
+    },
+    find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === CustomerPersonProfile) {
+        return profilesByQuery(where)
+      }
+      return []
+    }),
+  }
+  return {
+    em,
+    container: {
+      resolve: <T = unknown>(name: string): T => {
+        if (name === 'em') return em as T
+        throw new Error(`Unexpected resolve: ${name}`)
+      },
+    },
+  }
+}
+
+describe('CRM outreach suppression evaluator (WP8)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    findWithDecryptionMock.mockResolvedValue([])
+  })
+
+  it('denies email and non-email outreach with SUPPRESSED_GLOBAL when do_not_contact is true', async () => {
+    const updatedAt = new Date('2026-12-15T00:00:00.000Z')
+    const { container } = createContainer((where) => {
+      if (where.entity) {
+        return [{ id: 'prof-a', entity: { id: PERSON_A }, doNotContact: true, doNotEmail: false, updatedAt }]
+      }
+      return []
+    })
+
+    for (const channel of ['email', 'sms', 'discord']) {
+      const decision = await evaluateCrmOutreachSuppression({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        channel,
+        recipients: [],
+        requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+        policyContext: { version: 1, channel, personId: PERSON_A },
+        container,
+      })
+      expect(decision.allowed).toBe(false)
+      expect(decision.reasonCode).toBe('SUPPRESSED_GLOBAL')
+      expect(decision.decisionRefs).toEqual([
+        {
+          policyId: CRM_OUTREACH_POLICY_ID,
+          resourceKind: 'customers.person',
+          resourceId: PERSON_A,
+          updatedAt: updatedAt.toISOString(),
+        },
+      ])
+    }
+  })
+
+  it('denies email with SUPPRESSED_CHANNEL when do_not_email is true, but allows non-email channels', async () => {
+    const updatedAt = new Date('2026-12-15T00:00:00.000Z')
+    const { container } = createContainer((where) => {
+      if (where.entity) {
+        return [{ id: 'prof-a', entity: { id: PERSON_A }, doNotContact: false, doNotEmail: true, updatedAt }]
+      }
+      return []
+    })
+
+    const emailDecision = await evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      channel: 'email',
+      recipients: [],
+      requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+      policyContext: { version: 1, channel: 'email', personId: PERSON_A },
+      container,
+    })
+    expect(emailDecision.allowed).toBe(false)
+    expect(emailDecision.reasonCode).toBe('SUPPRESSED_CHANNEL')
+
+    const smsDecision = await evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      channel: 'sms',
+      recipients: [],
+      requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+      policyContext: { version: 1, channel: 'sms', personId: PERSON_A },
+      container,
+    })
+    expect(smsDecision.allowed).toBe(true)
+    expect(smsDecision.reasonCode).toBe('ALLOWED')
+  })
+
+  it('blocks cc/bcc recipients and catches duplicate people sharing the same email without exposing raw addresses in decisionRefs', async () => {
+    const updatedAt = new Date('2026-12-15T00:00:00.000Z')
+    findWithDecryptionMock.mockResolvedValueOnce([
+      { id: PERSON_A, tenantId: TENANT_ID, organizationId: ORG_ID, primaryEmail: 'shared@example.com' },
+      { id: PERSON_B, tenantId: TENANT_ID, organizationId: ORG_ID, primaryEmail: 'shared@example.com' },
+    ] as never)
+
+    const { container, em } = createContainer((where) => {
+      const entityFilter = where.entity as { $in?: string[] } | undefined
+      if (entityFilter?.$in?.includes(PERSON_B)) {
+        return [
+          { id: 'prof-a', entity: { id: PERSON_A }, doNotContact: false, doNotEmail: false, updatedAt },
+          { id: 'prof-b', entity: { id: PERSON_B }, doNotContact: false, doNotEmail: true, updatedAt },
+        ]
+      }
+      return []
+    })
+
+    const decision = await evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      channel: 'email',
+      recipients: [
+        { destination: 'allowed@example.com', role: 'to', inputIndex: 0 },
+        { destination: 'shared@example.com', role: 'bcc', inputIndex: 0 },
+      ],
+      container,
+    })
+
+    expect(decision.allowed).toBe(false)
+    expect(decision.reasonCode).toBe('SUPPRESSED_CHANNEL')
+    expect(decision.deniedRecipients).toEqual([{ role: 'bcc', inputIndex: 0, reasonCode: 'SUPPRESSED_CHANNEL' }])
+    expect(JSON.stringify(decision.decisionRefs)).not.toContain('shared@example.com')
+    expect(em.find).toHaveBeenCalledWith(
+      CustomerPersonProfile,
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID }),
+      expect.anything(),
+    )
+    expect(findWithDecryptionMock).toHaveBeenCalledWith(
+      expect.anything(),
+      CustomerEntity,
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID, kind: 'person' }),
+      expect.anything(),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+  })
+
+  it('catches unhashed encrypted suppressed people via the scoped no-hash fallback', async () => {
+    const updatedAt = new Date('2026-12-15T00:00:00.000Z')
+    findWithDecryptionMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: PERSON_A, tenantId: TENANT_ID, organizationId: ORG_ID, primaryEmail: 'nopepper@example.com' },
+      ] as never)
+
+    const { container } = createContainer((where) => {
+      if (where.$or) {
+        return [{ id: 'prof-a', entity: { id: PERSON_A }, doNotContact: true, doNotEmail: false, updatedAt }]
+      }
+      return []
+    })
+
+    const decision = await evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      channel: 'email',
+      recipients: [{ destination: 'nopepper@example.com', role: 'to', inputIndex: 0 }],
+      container,
+    })
+
+    expect(decision.allowed).toBe(false)
+    expect(decision.reasonCode).toBe('SUPPRESSED_GLOBAL')
+  })
+
+  it('fails closed with POLICY_UNAVAILABLE when matched email ciphertext cannot be decrypted', async () => {
+    const fakeDek = Buffer.alloc(32, 7).toString('base64')
+    const encryptedStub = encryptWithAesGcm('secret@example.com', fakeDek).value
+    findWithDecryptionMock.mockResolvedValueOnce([
+      { id: PERSON_A, tenantId: TENANT_ID, organizationId: ORG_ID, primaryEmail: encryptedStub },
+    ] as never)
+
+    const { container } = createContainer(() => [])
+    const decision = await evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      channel: 'email',
+      recipients: [{ destination: 'secret@example.com', role: 'to', inputIndex: 0 }],
+      container,
+    })
+
+    expect(decision.allowed).toBe(false)
+    expect(decision.reasonCode).toBe('POLICY_UNAVAILABLE')
+  })
+
+  it('enforces suppression for CRM person objects attached via policyContext.objects', async () => {
+    const updatedAt = new Date('2026-12-15T00:00:00.000Z')
+    const { container } = createContainer((where) => {
+      const entityFilter = where.entity as { $in?: string[] } | undefined
+      if (entityFilter?.$in?.includes(PERSON_A)) {
+        return [{ id: 'prof-a', entity: { id: PERSON_A }, doNotContact: false, doNotEmail: true, updatedAt }]
+      }
+      return []
+    })
+
+    const decision = await evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      channel: 'email',
+      recipients: [{ destination: 'alternate-address@example.com', role: 'to', inputIndex: 0 }],
+      policyContext: {
+        version: 1,
+        channel: 'email',
+        objects: [{ entityModule: 'customers', entityType: 'person', entityId: PERSON_A }],
+      },
+      container,
+    })
+
+    expect(decision.allowed).toBe(false)
+    expect(decision.reasonCode).toBe('SUPPRESSED_CHANNEL')
+  })
+
+  it('fails closed when organizationId is null and CRM outreach policy is explicitly required', async () => {
+    const { container } = createContainer(() => [])
+    const requiredDecision = await evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID,
+      organizationId: null,
+      channel: 'email',
+      recipients: [{ destination: 'person@example.com', role: 'to', inputIndex: 0 }],
+      requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+      container,
+    })
+    expect(requiredDecision.allowed).toBe(false)
+    expect(requiredDecision.reasonCode).toBe('RECIPIENT_UNRESOLVED')
+
+    const nonRequiredDecision = await evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID,
+      organizationId: null,
+      channel: 'email',
+      recipients: [{ destination: 'person@example.com', role: 'to', inputIndex: 0 }],
+      container,
+    })
+    expect(nonRequiredDecision.allowed).toBe(true)
+  })
+})

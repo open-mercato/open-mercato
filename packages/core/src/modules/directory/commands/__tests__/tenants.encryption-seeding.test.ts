@@ -30,6 +30,7 @@ describe('directory tenant command encryption policies (#7687)', () => {
     const execute = jest.fn(async (_sql: string, _params: unknown[]) => [{ id: 'map-1', updated_at: new Date() }])
     const em = { execute, fork: jest.fn(() => em) }
     const resolve = <T = unknown>(name: string): T => {
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: true }) } as T
       if (name === 'em') return em as T
       if (name === 'dataEngine') return dataEngine as T
       if (name === 'eventBus') return eventBus as T

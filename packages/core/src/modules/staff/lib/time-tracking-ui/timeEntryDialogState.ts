@@ -6,6 +6,7 @@ import {
   type IntervalInput,
 } from '../time-tracking/interval'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import type { TimeEntryMode } from '../time-tracking/settings'
 
 export type IntervalField = 'start' | 'end' | 'duration'
@@ -173,6 +174,17 @@ export function shiftIsoDate(date: string, days: number): string {
   return `${shifted.getUTCFullYear()}-${month}-${day}`
 }
 
+/**
+ * Shows the exact rate digits with a comma when the locale writes decimals that way. Only
+ * a comma is swapped in: grouping and other separators (e.g. Arabic `٫`) would not
+ * round-trip through `parseLocaleDecimal`, and saving the untouched form must keep the rate.
+ */
+export function localizeRateText(text: string, locale: string): string {
+  const { decimal } = resolveLocaleNumberSeparators(locale)
+  return decimal === ',' ? text.replace('.', ',') : text
+}
+
+/** Today's calendar day in the browser zone — the frame time entries are typed, stored and read back in. */
 export function todayIsoDate(now: Date = new Date()): string {
   const month = String(now.getMonth() + 1).padStart(2, '0')
   const day = String(now.getDate()).padStart(2, '0')
@@ -239,6 +251,8 @@ export type TimeEntryRecord = {
   isLocked: boolean
   lockedReportId: string | null
   updatedAt: string | null
+  staffMemberId?: string | null
+  staffMemberName?: string | null
 }
 
 export type ApiRow = Record<string, unknown>
@@ -307,6 +321,8 @@ export function toTimeEntryRecord(row: ApiRow): TimeEntryRecord | null {
     isLocked: readRowBoolean(row, false, 'isLocked', 'is_locked'),
     lockedReportId: readRowString(row, 'lockedReportId', 'locked_report_id'),
     updatedAt: readRowString(row, 'updated_at', 'updatedAt'),
+    staffMemberId: readRowString(row, 'staff_member_id', 'staffMemberId'),
+    staffMemberName: readRowString(row, 'staff_member_name', 'staffMemberName'),
   }
 }
 

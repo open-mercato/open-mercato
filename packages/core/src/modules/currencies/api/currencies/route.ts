@@ -3,10 +3,13 @@ import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { withScopedPayload } from '@open-mercato/shared/lib/api/scoped'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedCurrencyOrganizationId } from '../../lib/organizationScope'
 import { Currency } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { currencyCreateSchema, currencyUpdateSchema } from '../../data/validators'
@@ -69,7 +72,7 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
         const candidate = body?.id ?? query?.id
         return {
           id: typeof candidate === 'string' ? candidate : undefined,
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
+          organizationId: ctx.selectedOrganizationId ?? (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1 ? ctx.organizationIds[0] : undefined),
           tenantId: ctx.auth?.tenantId ?? undefined,
         }
       },
@@ -124,7 +127,7 @@ const toRow = (currency: Currency): CurrencyRow => ({
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.tenantId || (!auth.orgId && !auth.isSuperAdmin)) {
+  if (!auth || !auth.tenantId) {
     return NextResponse.json({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 }, { status: 401 })
   }
 
@@ -146,14 +149,30 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedCurrencyOrganizationId({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    if (!isCrudHttpError(error)) throw error
+    return NextResponse.json(error.body, { status: error.status, ...(error.headers ? { headers: error.headers } : {}) })
+  }
+  if (!organizationId && !isSuperAdminAuth(auth)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
 
   const { id, page, pageSize, search, sortField, sortDir, isBase, isActive, code } = parsed.data
   const filter: FilterQuery<Currency> = {
     tenantId: auth.tenantId,
     deletedAt: null,
   }
-  if (auth.orgId) {
-    filter.organizationId = auth.orgId
+  if (organizationId) {
+    filter.organizationId = organizationId
   }
   
   if (id) filter.id = id

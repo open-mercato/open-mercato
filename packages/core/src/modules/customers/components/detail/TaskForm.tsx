@@ -6,6 +6,7 @@ import {
   type CrudCustomFieldRenderProps,
   type CrudField,
   type CrudFormGroup,
+  type CrudFormSubmitContext,
 } from '@open-mercato/ui/backend/CrudForm'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -29,6 +30,46 @@ import { CUSTOMER_INTERACTION_ENTITY_ID } from '../../lib/interactionCompatibili
 import type { TaskFormPayload } from './hooks/usePersonTasks'
 import { normalizeCustomFieldSubmitValue } from './customFieldUtils'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
+import type { TodoLinkSummary } from './types'
+import type { InteractionUpdatePayload } from './hooks/useInteractions'
+import { resolveTaskTitle } from './taskTitle'
+
+const RESERVED_TASK_CUSTOM_KEYS = new Set(['priority', 'description', 'due_at', 'dueAt'])
+
+export function buildTaskFormInitialValues(
+  task: TodoLinkSummary | null,
+  useCanonicalStatus: boolean,
+): Record<string, unknown> | undefined {
+  if (!task) return undefined
+  const values: Record<string, unknown> = {
+    title: resolveTaskTitle(task.title, task.description),
+    is_done: task.isDone ?? false,
+    description: task.description ?? '',
+    priority: task.priority ?? '',
+    scheduledAt: task.dueAt ?? '',
+  }
+  if (useCanonicalStatus) values.status = task.status ?? 'planned'
+  if (task.customValues) {
+    for (const [key, value] of Object.entries(task.customValues)) {
+      if (RESERVED_TASK_CUSTOM_KEYS.has(key)) continue
+      const formKey = `cf_${key}`
+      if (values[formKey] === undefined) values[formKey] = value
+    }
+  }
+  return values
+}
+
+export function buildCanonicalTaskUpdatePayload(payload: TaskFormPayload): InteractionUpdatePayload {
+  return {
+    injectedFields: payload.extra,
+    title: payload.base.title,
+    status: payload.base.status ?? (payload.base.is_done ? 'done' : 'planned'),
+    priority: payload.base.priority ?? null,
+    body: payload.base.description ?? null,
+    scheduledAt: payload.base.scheduledAt ?? null,
+    customValues: payload.custom,
+  }
+}
 
 export type TaskFormProps = {
   mode: 'create' | 'edit'
@@ -101,8 +142,8 @@ export function TaskForm({
   const resolvedCancelLabel = cancelLabel ?? t('customers.people.detail.tasks.cancel', 'Cancel')
 
   const handleSubmit = React.useCallback(
-    async (values: Record<string, unknown>) => {
-      const payload = buildTaskSubmitPayload(values, t)
+    async (values: Record<string, unknown>, context?: CrudFormSubmitContext) => {
+      const payload = buildTaskSubmitPayload(values, t, context?.injectedFields ?? {})
       await onSubmit(payload)
     },
     [onSubmit, t],
@@ -120,6 +161,7 @@ export function TaskForm({
     <div>
       <CrudForm
         embedded
+        includeInjectedFieldsInSubmitContext
         entityId={formEntityId}
         fields={fields}
         groups={groups}
@@ -280,7 +322,23 @@ export function buildTaskFormGroups(options: {
   ]
 }
 
-export function buildTaskSubmitPayload(values: Record<string, unknown>, t: (key: string, fallback?: string) => string): TaskFormPayload {
+const reservedTaskKeys = new Set([
+  'title', 'isDone', 'status', 'description', 'priority', 'scheduledAt', 'dueAt',
+  'id', 'linkId', 'todoId', 'todoSource', 'entityId', 'interactionType', 'source',
+  'tenantId', 'organizationId', 'createdByUserId', 'createdAt', 'updatedAt', 'deletedAt',
+  'custom', 'customFields', 'customValues', 'todoCustom', 'ignoredFields',
+  'body', 'bodyFormat', 'authorUserId', 'ownerUserId', 'dealId', 'pinned',
+  'enforceSelectableType', 'confirmDiscardInapplicableValues', 'appearanceIcon', 'appearanceColor',
+  'date', 'time', 'timezone', 'durationMinutes', 'location', 'allDay', 'occurredAt', 'phoneNumber',
+  'recurrenceRule', 'recurrenceEnd', 'participants', 'reminderMinutes', 'visibility',
+  'linkedEntities', 'guestPermissions', '__proto__', 'constructor', 'prototype',
+])
+
+export function buildTaskSubmitPayload(
+  values: Record<string, unknown>,
+  t: (key: string, fallback?: string) => string,
+  injectedFields: Readonly<Record<string, unknown>> = values,
+): TaskFormPayload {
   const rawTitle = typeof values.title === 'string' ? values.title.trim() : ''
   if (!rawTitle.length) {
     const message = t('customers.people.detail.tasks.titleRequired', 'Task name is required.')
@@ -317,5 +375,10 @@ export function buildTaskSubmitPayload(values: Record<string, unknown>, t: (key:
   const custom = collectCustomFieldValues(values, {
     transform: (value) => normalizeCustomFieldSubmitValue(value),
   })
-  return { base, custom }
+  const extra = Object.fromEntries(Object.entries(injectedFields).filter(([key, value]) => {
+    if (value === undefined || key.startsWith('cf_') || key.startsWith('cf:')) return false
+    const normalizedKey = key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())
+    return !reservedTaskKeys.has(key) && !reservedTaskKeys.has(normalizedKey)
+  }))
+  return { base, custom, ...(Object.keys(extra).length ? { extra } : {}) }
 }

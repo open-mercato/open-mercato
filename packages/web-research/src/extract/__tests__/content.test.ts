@@ -35,6 +35,26 @@ describe('extractMainContent', () => {
     expect(() => extractMainContent(html)).not.toThrow()
     expect(extractMainContent(html)).toContain('X')
   })
+
+  it('restores the outer same-name frame after closing an inner frame', () => {
+    const html = `<article><article>${paragraph('Inner')}</article>${paragraph('Outer')}</article><p>Outside</p>`
+    const text = extractMainContent(html)
+    expect(text).toContain('Inner')
+    expect(text).toContain('Outer')
+    expect(text).not.toContain('Outside')
+  })
+
+  it('ignores a closing tag for a frame already unwound by its ancestor', () => {
+    const html = `
+      <body>
+        <div><article>${paragraph('Earlier')}</div>
+        <section><main>${paragraph('Before')}</article>${paragraph('After')}</main></section>
+      </body>`
+    const text = extractMainContent(html)
+    expect(text).toContain('Before')
+    expect(text).toContain('After')
+    expect(text).not.toContain('Earlier')
+  })
 })
 
 describe('classifyPage', () => {

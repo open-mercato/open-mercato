@@ -1,11 +1,12 @@
 import { signJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import type { DocumentTier } from '../lib/permissions'
+import { COLLAB_TOKEN_V2_MIN_SECRET_BYTES, readV2Secret } from './collabSecret'
 
 export const COLLAB_TOKEN_AUDIENCE = 'documents-collab'
 export const COLLAB_TOKEN_V2_AUDIENCE = 'documents-collab-v2'
 export const COLLAB_TOKEN_TTL_SECONDS = 60
 export const COLLAB_TOKEN_CLOCK_SKEW_SECONDS = 5
-export const COLLAB_TOKEN_V2_MIN_SECRET_BYTES = 32
+export { COLLAB_TOKEN_V2_MIN_SECRET_BYTES }
 
 export type CollabTokenClaims = {
   userId: string
@@ -30,15 +31,6 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isDocumentTier(value: unknown): value is DocumentTier {
   return value === 'owner' || value === 'editor' || value === 'commenter' || value === 'viewer'
-}
-
-function readV2Secret(): string | null {
-  const secret = process.env.DOCUMENTS_COLLAB_JWT_SECRET_V2?.trim()
-  if (!secret || new TextEncoder().encode(secret).byteLength < COLLAB_TOKEN_V2_MIN_SECRET_BYTES) {
-    return null
-  }
-  const explicitV1Secret = process.env.DOCUMENTS_COLLAB_JWT_SECRET?.trim()
-  return explicitV1Secret === secret ? null : secret
 }
 
 export function isCollabTokenV2Ready(): boolean {

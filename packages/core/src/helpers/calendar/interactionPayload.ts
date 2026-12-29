@@ -20,6 +20,26 @@ export const calendarInteractionPayloadSchema = z
     timezone: z.string().nullable().optional(),
     allDay: z.boolean().nullable().optional(),
     location: z.string().nullable().optional(),
+    meetingUrl: z.string().nullable().optional(),
+    meetingProvider: z.string().nullable().optional(),
+    meetingDetails: z
+      .object({
+        conferenceId: z.string().optional(),
+        entryPoints: z
+          .array(
+            z.object({
+              type: z.enum(['video', 'phone', 'sip', 'more']),
+              uri: z.string(),
+              label: z.string().optional(),
+              pin: z.string().optional(),
+              regionCode: z.string().optional(),
+            }),
+          )
+          .optional(),
+        notes: z.string().optional(),
+      })
+      .nullable()
+      .optional(),
     participants: z.array(calendarParticipantSchema).nullable().optional(),
     recurrenceRule: z.string().nullable().optional(),
     recurrenceEnd: z.string().nullable().optional(),

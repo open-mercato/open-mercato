@@ -386,8 +386,7 @@ const deleted = await deleteCrud('module/items', id)
 
 ## Changelog
 
-- **2026-08-25** — Added explicit `titleHeadingLevel` controls to `DataTable` and `CrudForm`. Reusable string titles retain their section-level `h2` default; top-level pages opt into `h1`.
-
 | Date | Summary |
 |------|---------|
+| 2026-08-25 | Added explicit `titleHeadingLevel` controls to `DataTable` and `CrudForm`. Reusable string titles retain their section-level `h2` default; top-level pages opt into `h1`. |
 | 2026-02-23 | Added Popover, Calendar (primitives); DatePicker, DateTimePicker, TimePicker, TimeInput (inputs). Per [SPEC-039](implemented/SPEC-039-2026-02-22-date-pickers.md). |

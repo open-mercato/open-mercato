@@ -58,6 +58,7 @@ function buildHarness() {
   const methods: PendingMethod[] = []
   const users = ['user-1', 'user-2'].map((id) => ({ id, tenantId: 'tenant-1', organizationId: null, deletedAt: null }))
   const em = {
+    count: jest.fn(async () => 0),
     execute: jest.fn(async () => []),
     flush: jest.fn(async () => undefined),
     transactional: jest.fn(async (callback: (manager: unknown) => Promise<unknown>) => callback(em)),
@@ -68,6 +69,8 @@ function buildHarness() {
     resolve: (name: string) => {
       if (name === 'mfaService') return service
       if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+      if (name === 'mfaEnforcementService') return { checkUserCompliance: async () => ({ enforced: false, compliant: true }) }
+      if (name === 'sudoChallengeService') return { isProtected: async () => ({ protected: false }) }
       return {}
     },
   }
@@ -156,7 +159,7 @@ describe('TOTP setup confirmation through the PUT route', () => {
     expect(accepted.status).toBe(200)
     expect(method.isActive).toBe(true)
     expect(em.flush).toHaveBeenCalledTimes(1)
-    expect(emitSecurityEvent).toHaveBeenCalledWith('security.mfa.enrolled', expect.objectContaining({ methodId: method.id }))
+    expect(emitSecurityEvent).toHaveBeenCalledWith('security.mfa.enrolled', expect.objectContaining({ methodId: method.id }), { tenantId: null, organizationId: null })
   })
 
   test('returns a localized 404 when the provider no longer holds the setup session', async () => {

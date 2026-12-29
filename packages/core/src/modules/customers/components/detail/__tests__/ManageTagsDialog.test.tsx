@@ -58,6 +58,36 @@ describe('ManageTagsDialog', () => {
     })
   })
 
+  it('loads built-ins alongside settings and keeps ordered custom categories despite blocked and failed reads', async () => {
+    let finish!: () => void
+    const blocked = new Promise<void>((resolve) => { finish = resolve })
+    let active = 0
+    let peak = 0
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      active += 1
+      peak = Math.max(peak, active)
+      try {
+        await Promise.resolve()
+        if (url.endsWith('kind-settings')) {
+          return { items: [{ kind: 'beta-kind', sortOrder: 2 }, { kind: 'alpha-kind', sortOrder: 1 }] }
+        }
+        if (url.includes('/statuses?')) await blocked
+        if (url.includes('/industries?')) throw new Error('unavailable')
+        return { items: [] }
+      } finally {
+        active -= 1
+      }
+    })
+    renderWithProviders(<ManageTagsDialog open onClose={jest.fn()} />)
+    await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(12))
+    expect(peak).toBe(5) // settings and four dictionaries
+    expect(active).toBe(1)
+    await act(async () => { finish() })
+    const categories = screen.getAllByRole('button', { name: /Alpha Kind|Beta Kind/ })
+    expect(categories).toHaveLength(2)
+    expect(categories[0]).toHaveTextContent('Alpha Kind')
+  })
+
   it('creates a new custom category and shows it in the category rail', async () => {
     await act(async () => {
       renderWithProviders(<ManageTagsDialog open onClose={jest.fn()} />)

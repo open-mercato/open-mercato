@@ -6,6 +6,10 @@ jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
   isDatabaseRuntimeEnabled: jest.fn(() => false),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
+
 const REGISTRY_ID = '3f2504e0-4f89-11d3-9a0c-0305e82c3301'
 const EXPECTED_SEQUENCE = 'sales_docseq_3f2504e04f8911d39a0c0305e82c3301'
 
@@ -32,7 +36,7 @@ class MissingRelationError extends Error {
  * the reason `pg_sequence_last_value` answers NULL: a double that always reported a value hid
  * a rewind of the whole numbering series past this suite (#5613).
  */
-function createEm(options: { sequenceExists?: boolean; startAt?: number; usesCounter?: boolean } = {}) {
+function createEm(options: { sequenceExists?: boolean; startAt?: number; usesCounter?: boolean; organizationExists?: boolean } = {}) {
   const startAt = options.startAt ?? 1
   const state = {
     sequenceExists: options.sequenceExists ?? true,
@@ -53,8 +57,9 @@ function createEm(options: { sequenceExists?: boolean; startAt?: number; usesCou
       return []
     }
     if (normalized.startsWith('insert into sales_document_sequences')) {
+      if (normalized.includes('from organizations as organization') && options.organizationExists === false) return []
       if (!state.sequenceExists) {
-        state.usesCounter = params[3] === true
+        state.usesCounter = params[1] === true
         if (state.usesCounter) state.sequenceExists = true
       }
       return [{ id: REGISTRY_ID, uses_counter: state.usesCounter }]
@@ -142,6 +147,20 @@ describe('SalesDocumentNumberGenerator sequence claiming (#5604)', () => {
     expect(statements.some((statement) => statement.sql.includes('insert into sales_document_sequences'))).toBe(true)
     expect(state.created).toHaveLength(1)
     expect(state.created[0]).toContain(`"${EXPECTED_SEQUENCE}"`)
+  })
+
+  it.each([false, true])('refuses to initialize numbering without a matching organization (usesCounter=%s)', async (usesCounter) => {
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(usesCounter)
+    const { em, statements, state } = createEm({ sequenceExists: false, organizationExists: false })
+    const generator = new SalesDocumentNumberGenerator(em)
+
+    await expect(generator.generate({ kind: 'order', ...scope })).rejects.toMatchObject({ status: 403 })
+
+    const initialization = statements.find((statement) => statement.sql.includes('insert into sales_document_sequences'))
+    expect(initialization?.sql).toContain('organization.id = ? and organization.tenant_id = ? and organization.deleted_at is null')
+    expect(initialization?.params).toEqual(['order', usesCounter, scope.organizationId, scope.tenantId])
+    expect(state.sequenceExists).toBe(false)
+    expect(state.created).toHaveLength(0)
   })
 
   it('keeps separate document kinds on independent sequences', async () => {
@@ -257,7 +276,7 @@ describe('SalesDocumentNumberGenerator sequence claiming (#5604)', () => {
     await generator.setNextSequence('order', scope, 40)
     await expect(generator.peekSequences(scope)).resolves.toMatchObject({ order: 40 })
     expect(statements.find(({ sql }) => sql.includes('returning id, uses_counter'))?.params).toEqual([
-      scope.organizationId, scope.tenantId, 'order', true,
+      'order', true, scope.organizationId, scope.tenantId,
     ])
 
     jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(false)

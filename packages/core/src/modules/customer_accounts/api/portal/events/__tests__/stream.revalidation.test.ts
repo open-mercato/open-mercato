@@ -1,8 +1,10 @@
 const REVALIDATION_ENV = 'OM_EVENTS_SSE_AUTH_REVALIDATION_INTERVAL_MS'
 const MAX_AGE_ENV = 'OM_EVENTS_SSE_CONNECTION_MAX_AGE_MS'
 const PORTAL_EVENT = 'customer_accounts.user.updated'
+const WARRANTY_EVENTS = ['warranty_claims.claim.portal_status_changed', 'warranty_claims.claim.comment_added'] as const
+const WARRANTY_VIEW = 'portal.warranty_claims.view'
 
-type PortalAuth = { tenantId: string; orgId: string; sub: string; sid: string }
+type PortalAuth = { tenantId: string; orgId: string; sub: string; sid: string; resolvedFeatures?: string[] }
 type PortalTap = (eventName: string, payload: Record<string, unknown>) => Promise<void>
 type PendingSettlers = { resolve: (value: PortalAuth | null) => void; reject: (reason: unknown) => void }
 
@@ -29,7 +31,7 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
 }))
 
 jest.mock('@open-mercato/shared/modules/events', () => ({
-  isPortalBroadcastEvent: (eventName: string) => eventName === 'customer_accounts.user.updated',
+  isPortalBroadcastEvent: (eventName: string) => [PORTAL_EVENT, ...WARRANTY_EVENTS].some((id) => id === eventName),
   isPrivateCrossProcessBroadcastEvent: () => false,
 }))
 
@@ -113,9 +115,9 @@ async function openStream(cookie: string, extraHeaders: Record<string, string> =
   return { req, controller, reader, collector }
 }
 
-async function broadcast(marker: string, extra: Record<string, unknown> = {}): Promise<void> {
+async function broadcast(marker: string, extra: Record<string, unknown> = {}, eventName = PORTAL_EVENT): Promise<void> {
   const tap = await waitForPortalTap()
-  await tap(PORTAL_EVENT, { tenantId: 't1', organizationId: 'o1', recipientUserId: 'c1', marker, ...extra })
+  await tap(eventName, { tenantId: 't1', organizationId: 'o1', recipientUserId: 'c1', marker, ...extra })
   await flushMicrotasks()
 }
 
@@ -182,6 +184,34 @@ describe('Portal SSE event stream — session revalidation (#7217)', () => {
     expect(stream.collector.state.done).toBe(false)
     await broadcast('still-active')
     expect(stream.collector.received('still-active')).toBe(true)
+  })
+
+  it.each(WARRANTY_EVENTS)('requires the current warranty view grant and an eligible recipient for %s', async (eventName) => {
+    mockGetCustomerAuthFromRequest.mockResolvedValueOnce({ ...SESSION_A, resolvedFeatures: [] })
+    const stream = await openStream(COOKIE_A)
+    openReaders.push(stream.reader)
+
+    await broadcast('without-warranty-grant', {}, eventName)
+    expect(stream.collector.received('without-warranty-grant')).toBe(false)
+
+    mockGetCustomerAuthFromRequest.mockResolvedValueOnce({ ...SESSION_A, resolvedFeatures: [WARRANTY_VIEW] })
+    await advance(1000)
+    await broadcast('other-recipient', { recipientUserId: 'c2' }, eventName)
+    await broadcast('missing-recipient', { recipientUserId: undefined }, eventName)
+    await broadcast('other-organization', { organizationId: 'o2' }, eventName)
+    await broadcast('warranty-visible', {}, eventName)
+    expect(stream.collector.received('other-recipient')).toBe(false)
+    expect(stream.collector.received('missing-recipient')).toBe(false)
+    expect(stream.collector.received('other-organization')).toBe(false)
+    expect(stream.collector.received('warranty-visible')).toBe(true)
+
+    mockGetCustomerAuthFromRequest.mockResolvedValueOnce({ ...SESSION_A, resolvedFeatures: [] })
+    await advance(1000)
+    await broadcast('after-warranty-revoke', {}, eventName)
+    await broadcast('unrelated-event')
+    expect(stream.collector.received('after-warranty-revoke')).toBe(false)
+    expect(stream.collector.received('unrelated-event')).toBe(true)
+    expect(stream.collector.state.done).toBe(false)
   })
 
   it.each([

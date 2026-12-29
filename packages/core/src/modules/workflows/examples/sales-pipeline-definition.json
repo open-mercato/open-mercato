@@ -119,7 +119,7 @@
             "activityType": "EMIT_EVENT",
             "config": {
               "includeContext": true,
-              "eventName": "order.created"
+              "eventName": "workflows.example.order_created"
             },
             "async": true
           }
@@ -242,7 +242,7 @@
                 "approvedBy": "{{task.completedBy}}",
                 "timestamp": "{{now}}"
               },
-              "eventName": "order.approved"
+              "eventName": "workflows.example.order_approved"
             },
             "async": true
           }
@@ -539,7 +539,7 @@
                 "fulfillmentId": "{{context.fulfillment.id}}",
                 "timestamp": "{{now}}"
               },
-              "eventName": "fulfillment.ready"
+              "eventName": "workflows.example.fulfillment_ready"
             },
             "async": true
           }
@@ -599,7 +599,7 @@
                 "workflowInstanceId": "{{workflow.instanceId}}",
                 "timestamp": "{{now}}"
               },
-              "eventName": "sales.pipeline.completed"
+              "eventName": "workflows.example.sales_pipeline_completed"
             },
             "async": true
           }

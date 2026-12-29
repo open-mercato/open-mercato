@@ -38,7 +38,11 @@ async function prepareCatalogInventoryProfile(
   if (intent?.sourceEntityId !== targetEntityId) return { ok: true }
 
   try {
-    await assertCommandFeatures(buildCatalogInventoryProfileCommandContext(context), [['wms.manage_inventory']])
+    await assertCommandFeatures(
+      buildCatalogInventoryProfileCommandContext(context),
+      [['wms.manage_inventory']],
+      { tenantId: context.tenantId, organizationId: context.organizationId },
+    )
   } catch (error) {
     if (!isCrudHttpError(error)) throw error
     return { ok: false, statusCode: error.status, message: error.message }

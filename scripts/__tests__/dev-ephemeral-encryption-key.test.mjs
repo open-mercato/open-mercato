@@ -39,6 +39,6 @@ test('dev:ephemeral sets the key in process.env before the initialize stage env 
   const source = fs.readFileSync(path.join(root, 'scripts/dev-ephemeral.ts'), 'utf8')
   const keyAt = source.indexOf('Object.assign(process.env, resolveEphemeralEncryptionKeyEnv({ envPath, env: process.env }))')
   const initEnvAt = source.indexOf('const initEnvironment = {')
-  const initializeAt = source.indexOf("['initialize', '--', '--reinstall'")
+  const initializeAt = source.indexOf("['initialize', '--', '--reinstall', '--yes', `--ephemeral-database-guard=")
   assert.ok(keyAt > -1 && initEnvAt > keyAt && initializeAt > initEnvAt)
 })

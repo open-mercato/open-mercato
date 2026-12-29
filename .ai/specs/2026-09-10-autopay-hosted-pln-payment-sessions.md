@@ -138,6 +138,13 @@ by the return-page handler; it is **not** proof of payment by itself (the
 canonical status is read via `transactionStatus`, not trusted from the
 redirect alone).
 
+What the return page then does per canonical status is specified in
+[`2026-12-08-autopay-payer-return-outcomes.md`](2026-12-08-autopay-payer-return-outcomes.md):
+settled and still-pending payers are redirected to the stored `successUrl`
+(the shop reads the final status), `failed`/`cancelled`/`expired` to the
+stored `cancelUrl`, and an unrecognized status or a missing stored address
+renders a neutral page with a link back to the shop instead of a redirect.
+
 ### `getStatus` — `transactionStatus`
 
 - Request hash: `ServiceID|OrderID|sharedKey` (2 fields, same shape as the
@@ -673,6 +680,14 @@ would eventually plug into the generic webhook route) is explicitly deferred
 to a follow-up spec and does not block this spec's MVP scope.
 
 ## Changelog
+
+### 2026-12-08
+
+- Payer-return outcomes split out into
+  [`2026-12-08-autopay-payer-return-outcomes.md`](2026-12-08-autopay-payer-return-outcomes.md):
+  `unknown` is no longer redirected to `successUrl`, address-less returns get
+  honest in-progress / not-completed / settled pages, and `successUrl`
+  semantics (settled or still pending) are documented.
 
 ### 2026-11-18
 

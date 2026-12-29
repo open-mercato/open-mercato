@@ -2,8 +2,9 @@
 // Unit-test config for a standalone Open Mercato app.
 // Integration tests run through Playwright (`yarn test:integration:ephemeral`)
 // and are excluded here.
-// `create-mercato-app` skips `__tests__`/`__integration__` while copying the
-// template, so a freshly scaffolded app owns no test files until you write one.
+// `create-mercato-app` skips monorepo mirror `__tests__`/`__integration__`
+// directories while copying the template, except `src/__tests__/privacy-coverage.test.ts`
+// which enforces zero-baseline local module privacy coverage out of the box.
 module.exports = {
   testEnvironment: 'node',
   testTimeout: 30000,
@@ -37,6 +38,6 @@ module.exports = {
       },
     ],
   },
-  transformIgnorePatterns: ['/node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|dom-serializer|domelementtype|entities|@open-mercato|@mikro-orm|kysely|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store)/)'],
+  transformIgnorePatterns: ['/node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|css-what|dom-serializer|domelementtype|entities|@open-mercato|@mikro-orm|kysely|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store)/)'],
   testPathIgnorePatterns: ['/node_modules/', '/.next/', '/.mercato/', '/.ai/qa/', '/__integration__/'],
 }

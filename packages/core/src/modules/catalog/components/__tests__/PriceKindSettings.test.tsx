@@ -101,9 +101,12 @@ jest.mock('@open-mercato/ui/primitives/radio', () => ({
   ),
 }))
 
+let capturedDataTablePerspective: { tableId?: string } | undefined
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ data = [], actions, isLoading, emptyState, searchValue, onSearchChange, searchPlaceholder, rowActions }: any) => (
-    <div data-testid="data-table">
+  DataTable: ({ data = [], actions, isLoading, emptyState, searchValue, onSearchChange, searchPlaceholder, rowActions, perspective }: any) => {
+    capturedDataTablePerspective = perspective
+    return (
+    <div data-testid="data-table" data-table-id={perspective?.tableId ?? ''}>
       {actions && <div data-testid="table-actions">{actions}</div>}
       {searchPlaceholder && (
         <input
@@ -124,7 +127,8 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
         </div>
       ))}
     </div>
-  ),
+    )
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({
@@ -570,5 +574,14 @@ describe('PriceKindSettings', () => {
 
     mockReadApiResultOrThrow.mockRejectedValueOnce(new Error('Forbidden'))
     await expect(capturedFetchOptions!()).rejects.toThrow('Forbidden')
+  })
+
+  it('passes perspective.tableId so catalog.price-kinds.list DataTable extension spots resolve (#11671)', async () => {
+    capturedDataTablePerspective = undefined
+    render(<PriceKindSettings />)
+    await waitFor(() => {
+      expect(screen.getByTestId('data-table')).toHaveAttribute('data-table-id', 'catalog.price-kinds.list')
+    })
+    expect(capturedDataTablePerspective).toEqual({ tableId: 'catalog.price-kinds.list' })
   })
 })

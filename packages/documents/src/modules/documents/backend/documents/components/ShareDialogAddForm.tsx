@@ -61,7 +61,7 @@ export function ShareDialogAddForm({
           id={principalInputId}
           principalType={principalType}
           value={principalId || null}
-          onChange={(id) => onPrincipalIdChange(id ?? '')}
+          onChange={(id, label) => onPrincipalIdChange(id && label?.trim() ? id : '')}
           disabled={disabled}
         />
       </div>

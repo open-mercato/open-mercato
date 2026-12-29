@@ -26,6 +26,13 @@ import type {
   AiAgentPageContextInput,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import { hydrateCustomersAccountContext } from './ai-agents-context'
+import { emailThreadSummaryOutputSchema } from './data/validators'
+import {
+  EMAIL_THREAD_SUMMARY_AGENT_ID,
+  EMAIL_THREAD_SUMMARY_FEATURE,
+  EMAIL_THREAD_SUMMARY_SCHEMA_NAME,
+  EMAIL_THREAD_SUMMARY_SYSTEM_PROMPT,
+} from './lib/emailThreadSummary'
 
 type PromptSectionName =
   | 'role'
@@ -535,6 +542,32 @@ const dealAnalyzerToolLoop: AiAgentDefinition = {
   executionEngine: 'tool-loop-agent',
 }
 
-export const aiAgents: AiAgentDefinition[] = [agent, dealAnalyzer, dealAnalyzerToolLoop]
+/**
+ * Summarizes one CRM email thread and rates the counterparty sentiment for the
+ * activity timeline toggle. The feature runs it through the shared object-runner
+ * port (`lib/emailThreadSummaryRunner.ts`); like every object-mode agent it can
+ * also be run with caller-supplied text through the generic object endpoint, never
+ * through chat. Email bodies are untrusted input, so the agent has no tools and a
+ * two-field validated output.
+ */
+const emailThreadSummarizer: AiAgentDefinition = {
+  id: EMAIL_THREAD_SUMMARY_AGENT_ID,
+  moduleId: MODULE_ID,
+  label: 'Email thread summarizer',
+  description: 'Summarizes one CRM email thread and rates the counterparty sentiment. Tool-less; proposes nothing.',
+  systemPrompt: EMAIL_THREAD_SUMMARY_SYSTEM_PROMPT,
+  allowedTools: [],
+  executionMode: 'object',
+  readOnly: true,
+  mutationPolicy: 'read-only',
+  requiredFeatures: [EMAIL_THREAD_SUMMARY_FEATURE],
+  output: {
+    schemaName: EMAIL_THREAD_SUMMARY_SCHEMA_NAME,
+    schema: emailThreadSummaryOutputSchema,
+    mode: 'generate',
+  },
+}
+
+export const aiAgents: AiAgentDefinition[] = [agent, dealAnalyzer, dealAnalyzerToolLoop, emailThreadSummarizer]
 
 export default aiAgents

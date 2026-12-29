@@ -18,15 +18,18 @@ export function operationSignal(parent: AbortSignal, timeoutMs: number): AbortSi
   return AbortSignal.any([parent, AbortSignal.timeout(timeoutMs)])
 }
 
-async function waitForClose(stopped: Promise<void>, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted()
+async function waitForOperation<Result>(operation: Promise<Result>, signal: AbortSignal): Promise<Result> {
+  if (signal.aborted) {
+    void operation.catch(() => undefined)
+    signal.throwIfAborted()
+  }
   let abort: () => void = () => undefined
   const interrupted = new Promise<never>((_resolve, reject) => {
     abort = () => reject(new QueueDriverError('timeout'))
     signal.addEventListener('abort', abort, { once: true })
   })
   try {
-    await Promise.race([stopped, interrupted])
+    return await Promise.race([operation, interrupted])
   } finally {
     signal.removeEventListener('abort', abort)
   }
@@ -79,10 +82,60 @@ export function startPollingConsumer<Message>(options: QueueDriverConsumerOption
     stopped,
     async close({ signal }) {
       polling.abort()
+      const interrupt = () => work.abort()
+      signal.addEventListener('abort', interrupt, { once: true })
       try {
-        await waitForClose(stopped, signal)
+        await waitForOperation(stopped, signal)
       } finally {
+        signal.removeEventListener('abort', interrupt)
         work.abort()
+      }
+    },
+  }
+}
+
+export function createPollingLease(signal: AbortSignal, startedAt: number, visibilityMs: number) {
+  let expiresAt = startedAt + visibilityMs
+  let lost = false
+  function invalidate(): void {
+    if (lost) return
+    lost = true
+    try {
+      getTelemetryRuntime()?.reportError(new QueueDriverError('timeout'), {
+        module: 'queue',
+        code: 'queue.polling_lease_lost',
+      })
+    } catch {
+      // Telemetry must not interfere with fencing the receipt.
+    }
+  }
+  function remainingMs(): number {
+    return expiresAt - performance.now()
+  }
+  function check(remaining: number): boolean {
+    if (signal.aborted || remaining < 1) invalidate()
+    return !lost
+  }
+  function isValid(): boolean {
+    return check(remainingMs())
+  }
+  function operation(): AbortSignal {
+    const remaining = Math.floor(remainingMs())
+    if (!check(remaining)) throw new QueueDriverError('timeout')
+    return operationSignal(signal, remaining)
+  }
+  return {
+    isValid,
+    operation,
+    remainingMs,
+    async renew(renew: (signal: AbortSignal) => Promise<void>): Promise<void> {
+      const requestedAt = performance.now()
+      try {
+        const bounded = operation()
+        await waitForOperation(renew(bounded), bounded)
+        if (isValid()) expiresAt = requestedAt + visibilityMs
+      } catch {
+        invalidate()
       }
     },
   }
@@ -93,19 +146,24 @@ export async function withRenewingLease<Result>(
   renewalMs: number,
   renew: (signal: AbortSignal) => Promise<void>,
   deliver: (isLeaseValid: () => boolean) => Promise<Result>,
+  lease?: ReturnType<typeof createPollingLease>,
 ): Promise<{ result: Result; valid: boolean }> {
   const complete = new AbortController()
   const renewal = AbortSignal.any([signal, complete.signal])
   let valid = true
+  const isValid = () => valid && (lease ? lease.isValid() : !signal.aborted)
   const timer = (async () => {
-    while (!renewal.aborted) {
+    while (!renewal.aborted && isValid()) {
       try {
-        await sleep(renewalMs, undefined, { signal: renewal })
+        const delay = lease ? Math.min(renewalMs, Math.max(1, Math.floor(lease.remainingMs() / 3))) : renewalMs
+        await sleep(delay, undefined, { signal: renewal })
       } catch {
         return
       }
+      if (renewal.aborted || !isValid()) return
       try {
-        await renew(signal)
+        if (lease) await lease.renew(renew)
+        else await renew(signal)
       } catch {
         valid = false
         return
@@ -113,12 +171,13 @@ export async function withRenewingLease<Result>(
     }
   })()
   try {
-    const result = await deliver(() => valid && !signal.aborted)
+    const result = await deliver(isValid)
     complete.abort()
     await timer
-    return { result, valid: valid && !signal.aborted }
+    return { result, valid: isValid() }
   } finally {
     complete.abort()
     await timer
+    lease?.isValid()
   }
 }

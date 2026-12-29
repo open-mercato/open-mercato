@@ -107,6 +107,9 @@ describe('TenantDataEncryptionService Kysely trx routing & memo isolation (#1199
     expect(emExecute).not.toHaveBeenCalled()
     expect(executed).toHaveLength(1)
     expect(executed[0].sql).toContain('from encryption_maps')
+    expect(executed[0].sql.toLowerCase()).not.toContain('is not distinct from')
+    expect(executed[0].sql).toContain('tenant_id = $2')
+    expect(executed[0].sql).toContain('organization_id = $3')
 
     const encrypted = await service.encryptEntityPayload(
       entityId,

@@ -12,7 +12,8 @@ export const CATALOG_PRODUCT_BULK_DELETE_QUEUE = 'catalog-product-bulk-delete'
 export { getCatalogQueue } from './catalogQueue'
 
 export type CatalogProductBulkDeleteScope = {
-  organizationId: string
+  organizationId: string | null
+  organizationIds?: string[] | null
   tenantId: string
   userId?: string | null
 }
@@ -29,29 +30,85 @@ export type CatalogProductBulkDeleteSummary = {
 
 const BULK_DELETE_CACHE_ALIASES = ['catalog.products', 'catalog.price']
 
+function normalizeOrganizationIds(ids: readonly string[]): string[] {
+  return Array.from(
+    new Set(
+      ids
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0),
+    ),
+  )
+}
+
+type NormalizedBulkDeleteScope = {
+  tenantId: string
+  userId: string
+  organizationId: string | null
+  organizationIds?: string[] | null
+}
+
+function normalizeScope(scope: CatalogProductBulkDeleteScope): NormalizedBulkDeleteScope {
+  const tenantId = typeof scope.tenantId === 'string' ? scope.tenantId.trim() : ''
+  const userId = typeof scope.userId === 'string' ? scope.userId.trim() : ''
+  const organizationId = typeof scope.organizationId === 'string' && scope.organizationId.trim().length > 0
+    ? scope.organizationId.trim()
+    : null
+  const organizationIds = scope.organizationIds === undefined
+    ? undefined
+    : scope.organizationIds === null
+      ? null
+      : normalizeOrganizationIds(scope.organizationIds)
+  return {
+    tenantId,
+    userId,
+    organizationId,
+    ...(organizationIds !== undefined ? { organizationIds } : {}),
+  }
+}
+
 function buildCommandContext(
-  scope: CatalogProductBulkDeleteScope,
+  scope: NormalizedBulkDeleteScope,
   container: AwilixContainer,
 ): CommandRuntimeContext {
-  if (!scope.tenantId || !scope.organizationId || !scope.userId) {
+  const hasConcreteOrg = scope.organizationId !== null
+  const hasExplicitOrgList = Array.isArray(scope.organizationIds)
+  const hasUnrestrictedTenantScope = scope.organizationIds === null
+  if (
+    !scope.tenantId
+    || !scope.userId
+    || (!hasConcreteOrg && !hasExplicitOrgList && !hasUnrestrictedTenantScope)
+    || (hasExplicitOrgList && scope.organizationIds!.length === 0)
+  ) {
     throw new Error('[internal] Catalog bulk delete requires tenant, organization and user scope')
   }
+  const effectiveOrgId = scope.organizationId
+  const effectiveAllowedIds = scope.organizationIds === undefined
+    ? (effectiveOrgId ? [effectiveOrgId] : [])
+    : scope.organizationIds
+  const effectiveSelectedId =
+    effectiveOrgId && (effectiveAllowedIds === null || effectiveAllowedIds.includes(effectiveOrgId))
+      ? effectiveOrgId
+      : null
+  const isApiKey = scope.userId.startsWith('api_key:')
+  const keyId = isApiKey ? scope.userId.slice('api_key:'.length) : undefined
   return {
     container,
     auth: {
       sub: scope.userId,
       tenantId: scope.tenantId,
-      orgId: scope.organizationId,
+      orgId: effectiveSelectedId,
       isSuperAdmin: false,
+      ...(isApiKey && keyId ? { isApiKey: true, keyId } : {}),
     },
     organizationScope: {
-      selectedId: scope.organizationId,
-      filterIds: [scope.organizationId],
-      allowedIds: [scope.organizationId],
+      selectedId: effectiveSelectedId,
+      filterIds: effectiveAllowedIds,
+      allowedIds: effectiveAllowedIds,
       tenantId: scope.tenantId,
     },
-    selectedOrganizationId: scope.organizationId,
-    organizationIds: [scope.organizationId],
+    selectedOrganizationId: effectiveSelectedId,
+    organizationIds: effectiveAllowedIds,
   }
 }
 
@@ -61,12 +118,14 @@ export async function deleteCatalogProductsWithProgress(params: {
   ids: string[]
   scope: CatalogProductBulkDeleteScope
 }): Promise<CatalogProductBulkDeleteSummary> {
-  const { container, progressJobId, ids, scope } = params
+  const { container, progressJobId, ids } = params
+  const scope = normalizeScope(params.scope)
   const commandBus = container.resolve('commandBus') as CommandBus
   const progressService = requireCatalogProgressService(container, 'product bulk delete')
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
+    ...(scope.organizationIds !== undefined ? { organizationIds: scope.organizationIds } : {}),
     userId: scope.userId,
   }
 
@@ -89,6 +148,7 @@ export async function deleteCatalogProductsWithProgress(params: {
     )
 
     let cancelled = false
+    const deletedOrgById = new Map<string, string>()
     // record_locks decision: bulk product delete is EXEMPT from the optimistic-lock
     // / record-lock guard (Phase 4). It is an explicit destructive operation over a
     // multi-selection, not a collaborative field edit, and the queued job has no
@@ -101,15 +161,21 @@ export async function deleteCatalogProductsWithProgress(params: {
         index < ids.length && (progress.status === 'running' || progress.status === 'pending');
         index += 1
       ) {
-        cancelled = await progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId)
+        cancelled = scope.organizationIds !== undefined
+          ? await progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId, scope.organizationIds)
+          : await progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId)
         if (cancelled) break
 
         try {
-          await commandBus.execute<{ body?: Record<string, unknown> }, { productId: string }>('catalog.products.delete', {
+          const execution = await commandBus.execute<{ body?: Record<string, unknown> }, { productId: string }>('catalog.products.delete', {
             input: { body: { id: ids[index] } },
             ctx: commandContext,
             skipCacheInvalidation: true,
           })
+          const deletedOrgId = execution?.logEntry?.organizationId
+          if (typeof deletedOrgId === 'string' && deletedOrgId.length > 0) {
+            deletedOrgById.set(ids[index], deletedOrgId)
+          }
         } catch (error) {
           if (!isCrudHttpError(error) || error.status !== 404 || error.cause !== PRODUCT_DELETE_NOT_FOUND) throw error
         }
@@ -119,19 +185,41 @@ export async function deleteCatalogProductsWithProgress(params: {
       }
     } finally {
       await runWithCacheTenant(scope.tenantId, async () => {
+        let sawMissingDeletedOrg = false
         for (const id of new Set(ids.slice(0, processedCount))) {
+          const deletedOrgId = deletedOrgById.get(id)
+          if (!deletedOrgId) sawMissingDeletedOrg = true
           await invalidateCrudCache(
             container,
             'catalog.product',
             {
               id,
-              organizationId: scope.organizationId,
+              organizationId: deletedOrgId ?? scope.organizationId,
               tenantId: scope.tenantId,
             },
             scope.tenantId,
             'bulk-delete:catalog.products',
             BULK_DELETE_CACHE_ALIASES,
           )
+        }
+        // When `logEntry.organizationId` is unavailable (e.g. action logging disabled
+        // or a resumed prefix), flush each organization's collection tags once so
+        // descendant/sibling caches do not stay stale.
+        if (sawMissingDeletedOrg && Array.isArray(scope.organizationIds)) {
+          for (const orgId of scope.organizationIds) {
+            if (orgId === scope.organizationId) continue
+            await invalidateCrudCache(
+              container,
+              'catalog.product',
+              {
+                organizationId: orgId,
+                tenantId: scope.tenantId,
+              },
+              scope.tenantId,
+              'bulk-delete:catalog.products',
+              BULK_DELETE_CACHE_ALIASES,
+            )
+          }
         }
       })
     }
@@ -149,7 +237,10 @@ export async function deleteCatalogProductsWithProgress(params: {
     }
     return summary
   } catch (error) {
-    if (scope.tenantId && scope.organizationId) {
+    const hasProgressScope = scope.organizationIds === null
+      || (Array.isArray(scope.organizationIds) && scope.organizationIds.length > 0)
+      || (scope.organizationIds === undefined && scope.organizationId !== null)
+    if (scope.tenantId && hasProgressScope) {
       await progressService.failJob(
         progressJobId,
         {

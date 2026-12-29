@@ -19,6 +19,7 @@ function runScript({
   syncFails = false,
   migrateFails = false,
   migrateExitCode = 1,
+  script = scriptPath,
   extraEnv = {},
   scriptArgs = [],
 } = {}) {
@@ -28,7 +29,7 @@ function runScript({
   const preflightCallsFile = path.join(tempDir, 'preflight-calls.txt')
   const frozenEnvLogFile = path.join(tempDir, 'frozen-env.txt')
   const copiedScript = path.join(tempDir, 'init-or-migrate.sh')
-  fs.copyFileSync(scriptPath, copiedScript)
+  fs.copyFileSync(script, copiedScript)
   fs.writeFileSync(path.join(tempDir, 'encryption-preflight.mjs'), `
     import { spawnSync } from 'node:child_process'
     import fs from 'node:fs'
@@ -75,6 +76,7 @@ function runScript({
       ...extraEnv,
     },
     encoding: 'utf8',
+    timeout: 30_000,
   })
 
   const steps = fs.existsSync(stepsFile)
@@ -155,6 +157,15 @@ test('the create-app template ships the same boot script', () => {
   assert.equal(fs.readFileSync(templateScriptPath, 'utf8'), fs.readFileSync(scriptPath, 'utf8'))
 })
 
+test('the create-app first-run flow preserves initialization success and failure', () => {
+  for (const initFails of [false, true]) {
+    const { markerExists, result, steps } = runScript({ script: templateScriptPath, initFails })
+    assert.equal(result.status, initFails ? 1 : 0, result.stderr)
+    assert.equal(markerExists, !initFails)
+    assert.deepEqual(steps, ['init'])
+  }
+})
+
 test('container setup rejects incompatible encryption before initialize, migrate, ACL sync or marker writes', () => {
   for (const seeded of [false, true]) {
     const { result, steps, markerExists, preflightCalls } = runScript({ seeded, encryptionRejected: true })
@@ -218,6 +229,48 @@ test('CLI recovery retry executes without re-running encryption preflight', () =
       fs.readFileSync(yarnLog, 'utf8').trim().split('\n'),
       ['install', 'migrate-retried=verified-from-preflight'],
     )
+  } finally {
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
+test('default SYNC_ROLE_ACLS_COMMAND passes --if-changed on subsequent boots', () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-or-migrate-default-sync-'))
+  const yarnLog = path.join(binDir, 'yarn.log')
+  const fakeYarn = path.join(binDir, 'yarn')
+  fs.writeFileSync(fakeYarn, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(yarnLog)}\n`, { mode: 0o755 })
+
+  try {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-or-migrate-default-'))
+    const markerFile = path.join(tempDir, 'marker', '.seeded')
+    const copiedScript = path.join(tempDir, 'init-or-migrate.sh')
+    fs.copyFileSync(scriptPath, copiedScript)
+    fs.writeFileSync(path.join(tempDir, 'encryption-preflight.mjs'), `
+      import { spawnSync } from 'node:child_process'
+      const result = spawnSync('sh', ['-c', process.argv[3]], { stdio: 'inherit', env: process.env })
+      process.exit(result.status ?? 1)
+    `)
+    fs.mkdirSync(path.dirname(markerFile), { recursive: true })
+    fs.writeFileSync(markerFile, '')
+
+    const env = {
+      ...process.env,
+      INIT_MARKER_FILE: markerFile,
+      MIGRATE_COMMAND: 'true',
+      PATH: `${binDir}:${process.env.PATH}`,
+    }
+    delete env.SYNC_ROLE_ACLS_COMMAND
+
+    try {
+      const result = spawnSync('sh', [copiedScript], { env, encoding: 'utf8' })
+      assert.equal(result.status, 0, result.stderr)
+      assert.deepEqual(
+        fs.readFileSync(yarnLog, 'utf8').trim().split('\n'),
+        ['mercato auth sync-role-acls --if-changed'],
+      )
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
   } finally {
     fs.rmSync(binDir, { recursive: true, force: true })
   }

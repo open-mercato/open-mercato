@@ -7,7 +7,8 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SubmissionServiceError, isSubmissionServiceError } from '../services/submission-service'
 import { DistributionServiceError, isDistributionServiceError } from '../services/distribution-service'
 import { readEmbedSettings } from '../lib/embed-frame-policy'
-import type { CompiledFormVersion } from '../services/form-version-compiler'
+import { resolveInitialActorRole, sliceFormDefinition } from '../lib/form-definition-slicing'
+import { isFormCompilationError, type CompiledFormVersion } from '../services/form-version-compiler'
 import type {
   Form,
   FormDistribution,
@@ -16,15 +17,29 @@ import type {
   FormSubmissionRevision,
   FormVersion,
 } from '../data/entities'
+import { getCommandInterceptorHttpRejection, isCommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { isCommandWriteRecoveryError } from '@open-mercato/shared/lib/commands/operation-recovery'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 export async function mapSubmissionError(error: unknown): Promise<NextResponse> {
   if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
+  const rejection = getCommandInterceptorHttpRejection(error)
+  if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
+  if (isCommandWriteRecoveryError(error) || isCommandInterceptorError(error)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: 'INTERNAL_ERROR', message: translate('forms.errors.internal') }, { status: 500 })
+  }
   if (isSubmissionServiceError(error)) {
     return NextResponse.json(
       { error: error.code, message: error.message, details: error.details ?? null },
       { status: error.httpStatus },
+    )
+  }
+  if (isFormCompilationError(error)) {
+    return NextResponse.json(
+      { error: 'INVALID_FORM_SCHEMA', code: error.code, message: error.message },
+      { status: 422 },
     )
   }
   const message = error instanceof Error ? error.message : 'Unknown error'
@@ -54,11 +69,7 @@ export async function mapDistributionError(error: unknown): Promise<NextResponse
       { status: error.httpStatus },
     )
   }
-  if (isSubmissionServiceError(error)) {
-    return mapSubmissionError(error)
-  }
-  const message = error instanceof Error ? error.message : 'Unknown error'
-  return NextResponse.json({ error: 'INTERNAL_ERROR', message }, { status: 500 })
+  return mapSubmissionError(error)
 }
 
 /**
@@ -92,9 +103,10 @@ export function buildSubmitMetadata(
 /**
  * Serializes the published form version a distribution serves into the same
  * shape the public renderer already understands (mirrors
- * `/api/forms/by-key/:key/active`), exposing the JSON schema, ui schema, and a
- * flattened field index. Anonymous participants are never sliced by caller
- * role here — the distribution carries the default actor role.
+ * `/api/forms/by-key/:key/active`), slicing the JSON schema, ui schema, and
+ * flattened field index to the effective participant role (explicit invitation
+ * role, else the form version's default actor role, else the first declared
+ * role). Staff-only fields not visible or editable by that role are omitted.
  */
 /**
  * Reads the optional `settings.completion.{title,message}` from a distribution
@@ -140,20 +152,33 @@ export function serializeFormContext(args: {
   formVersion: FormVersion
   compiled: CompiledFormVersion
   distribution?: FormDistribution
+  role?: string | null
 }) {
-  const { form, formVersion, compiled, distribution } = args
+  const { form, formVersion, compiled, distribution, role } = args
+  const explicitRole = typeof role === 'string' && role.trim().length > 0 ? role.trim() : null
+  const effectiveRole = resolveInitialActorRole(formVersion, explicitRole)
   const fieldIndex: Record<string, unknown> = {}
-  for (const [fieldKey, descriptor] of Object.entries(compiled.fieldIndex)) {
-    fieldIndex[fieldKey] = {
-      key: descriptor.key,
-      type: descriptor.type,
-      sectionKey: descriptor.sectionKey,
-      sensitive: descriptor.sensitive,
-      editableBy: descriptor.editableBy,
-      visibleTo: descriptor.visibleTo,
-      required: descriptor.required,
+  if (effectiveRole) {
+    for (const [fieldKey, descriptor] of Object.entries(compiled.fieldIndex)) {
+      if (!descriptor.visibleTo.includes(effectiveRole) && !descriptor.editableBy.includes(effectiveRole)) {
+        continue
+      }
+      fieldIndex[fieldKey] = {
+        key: descriptor.key,
+        type: descriptor.type,
+        sectionKey: descriptor.sectionKey,
+        sensitive: descriptor.sensitive,
+        editableBy: descriptor.editableBy,
+        visibleTo: descriptor.visibleTo,
+        required: descriptor.required,
+      }
     }
   }
+  const slicedDefinition = sliceFormDefinition(
+    formVersion.schema,
+    formVersion.uiSchema,
+    new Set(Object.keys(fieldIndex)),
+  )
   return {
     form: {
       key: form.key,
@@ -161,8 +186,8 @@ export function serializeFormContext(args: {
       defaultLocale: form.defaultLocale,
       supportedLocales: form.supportedLocales,
     },
-    schema: formVersion.schema,
-    ui_schema: formVersion.uiSchema,
+    schema: slicedDefinition.schema,
+    ui_schema: slicedDefinition.uiSchema,
     fieldIndex,
     completion: readCompletionCopy(distribution?.settings),
     redirect_url: distribution?.redirectUrl ?? null,
@@ -195,6 +220,7 @@ export function serializeSubmission(submission: FormSubmission) {
     submitMetadata: submission.submitMetadata ?? null,
     pdfSnapshotAttachmentId: submission.pdfSnapshotAttachmentId ?? null,
     anonymizedAt: submission.anonymizedAt?.toISOString() ?? null,
+    erasedAt: submission.erasedAt?.toISOString() ?? null,
     createdAt: submission.createdAt?.toISOString() ?? null,
     updatedAt: submission.updatedAt?.toISOString() ?? null,
   }

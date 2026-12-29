@@ -17,7 +17,7 @@ The design follows the record-level placement of Dynamics 365 Sales, where opera
 | Question | Implemented behavior | Rationale |
 | --- | --- | --- |
 | Which stage receives the deal? | The operator selects an open stage in the current pipeline. A deal without a pipeline reopens without a stage. When the pipeline has only terminal stages, the dialog explains why submission is disabled. | The operator chooses where to resume work. |
-| What does the permission cover? | The dedicated action requires both `customers.deals.manage` and `sales.reopen`. Generic deal updates retain their existing permissions. | Integrations already use generic status updates. |
+| What does the permission cover? | The dedicated action requires both `customers.deals.manage` and `sales.reopen`. Generic closed-to-open updates and closure undo also require both grants. | Reopening must have one server-side authorization boundary, including audit replay (#11498). |
 | Who receives the grant? | Customers admin defaults include `sales.reopen`. Other roles can receive it explicitly. Standard ACL wildcard matching applies. | Administrators can delegate reopening separately from general deal editing. |
 
 ## 📝 Delta
@@ -58,7 +58,7 @@ Frozen by [`TC-CRM-4330-deal-reopen.spec.ts`](../../packages/core/src/modules/cu
 
 Customers owns and registers `sales.reopen`, including for deployments that omit the Sales module. The detail response resolves `viewer.canReopenDeal` against the deal's tenant and organization when the deal is closed. The optional flag lives in the request-specific viewer block outside the shared detail cache. The API independently authorizes access to the deal and action.
 
-The `customers.deals.reopen` command reuses the deal update and undo logic with a server-side reopen intent. It locks and reloads the deal row inside the write transaction, then checks permission, version and eligibility. The detail header and command share the closed-deal classifier, which covers explicit outcomes and recognized closed statuses, including legacy aliases. Undo restores the previous deal state through the existing audit path. Reopening uses normal update events and records a stage transition when the destination stage changes.
+The `customers.deals.reopen` command reuses the deal update and undo logic with a server-side reopen intent. It locks and reloads the deal row inside the write transaction, then checks permission, version and eligibility. The detail header and command share the closed-deal classifier, which covers explicit outcomes and recognized closed statuses, including legacy aliases. Undo restores the previous deal state through the existing audit path. Before restoring a closed deal to an open snapshot, it reloads the scoped row under a write lock in the transaction and requires the same reopen grants before mutation or side effects. Generic status/outcome updates also check a supplied optimistic version after their locked refresh; stage-only edits preserve closure state. Reopening uses normal update events and records a stage transition when the destination stage changes.
 
 ## 📝 API Contracts
 
@@ -72,11 +72,11 @@ The detail header offers **Close deal** on open deals and **Reopen deal** on eli
 
 ## Migration & Backward Compatibility
 
-The delivered endpoint and ACL feature are additive. Existing CRUD, import, AI and Kanban callers retain their request and authorization contracts. The change required no schema or data migration. Existing tenants can assign the new feature through role settings or sync the updated admin defaults with `yarn mercato auth sync-role-acls`. Existing `sales.*` and `*` grants can match the new ID. `customers.*` grants deal management and requires a separate reopen grant.
+The delivered endpoint and ACL feature are additive. Request shapes remain unchanged. The #11498 security correction tightens authorization: generic CRUD, import, AI and Kanban updates and audit undo that reopen a closed deal require both `customers.deals.manage` and `sales.reopen`. Ordinary edits and undo that retain closed state keep their existing permissions. Clients must handle 403 and operators must explicitly grant reopening to intended actors, including integration accounts; wildcard policy remains unchanged. No vulnerable compatibility bridge is retained. Deprecation steps 1–3 are waived under the Emergency Security Exception (`waiver_by: "@pkarw"`) covering source PR #12982 (superseding #12878) and its automated `release/v0.11.x` backport with the `security` label. See [the exception record](../../upgrade-notes/security-exceptions/2026-12-16-deal-reopen-authorization.md) and [migration note](../../upgrade-notes/unreleased/2026-12-16-deal-reopen-authorization.md). The change required no schema or data migration. Existing tenants can assign the new feature through role settings or sync the updated admin defaults with `yarn mercato auth sync-role-acls`. Existing `sales.*` and `*` grants can match the new ID. `customers.*` grants deal management and requires a separate reopen grant.
 
 ## 📝 Integration coverage
 
-The merged [API and browser regression suite](../../packages/core/src/modules/customers/__integration__/TC-CRM-4330-deal-reopen.spec.ts) covers the Lost warning, reopening a won deal with the keyboard, retaining the chosen stage after reload, an all-terminal pipeline, and reopening a pipeline-free legacy loss with closure-field reset and undo. It covers inferred legacy pipelines, invalid destinations, stale versions, concurrent and sequential duplicate requests, permission denial in the UI and API, cross-organization denial and a successful generic deal update by a user without the reopen grant.
+The merged [API and browser regression suite](../../packages/core/src/modules/customers/__integration__/TC-CRM-4330-deal-reopen.spec.ts) covers the Lost warning, reopening a won deal with the keyboard, retaining the chosen stage after reload, an all-terminal pipeline, and reopening a pipeline-free legacy loss with closure-field reset and undo. It covers inferred legacy pipelines, invalid destinations, stale versions, concurrent and sequential duplicate requests, permission denial in the UI and API, cross-organization denial and denial of generic reopening without the reopen grant while ordinary editing remains allowed. The #11498 regression adds closure undo through the audit HTTP endpoint: denial leaves the persisted status and version unchanged, then granting `sales.*` allows the same actor to undo. Hosted source run49913474924/job153838222661 executed all eight reopen scenarios successfully, including this closure-undo case; focused command tests cover denied/allowed replay, no side effects on denial, refreshed state, and stale generic versions.
 
 ## Delivery and related work
 
@@ -86,3 +86,6 @@ All deal-reopen delivery steps are complete in [#10553](https://github.com/open-
 
 - **2026-11-24** — Recorded the deal-reopen design for issue #4330.
 - **2026-12-04** — Reconciled the source design with #10553 and linked the archived capability and implementation record.
+
+- **2026-12-16** — Reconciled #11498 generic and replay authorization correction.
+- **2026-12-17** — Recorded `@pkarw` Emergency Security Exception waiver covering bundled PR #12982 (superseding #12878) and its `release/v0.11.x` backport.

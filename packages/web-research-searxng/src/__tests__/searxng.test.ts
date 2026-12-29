@@ -54,6 +54,16 @@ describe('searxng adapter', () => {
     if (outcome.status === 'error') expect(outcome.reason).toContain('JSON format')
   })
 
+  it('reports a truncated response explicitly instead of unrecognized shape', async () => {
+    const http = createStubHttpClient(() => ({ body: '{"results":[', truncated: true }))
+    const outcome = await createSearxngAdapter(BASE).search(
+      { query: 'x', limit: 5 },
+      createTestContext({ http }),
+    )
+    expect(outcome).toMatchObject({ status: 'error', retriable: false })
+    if (outcome.status === 'error') expect(outcome.reason).toMatch(/truncated/i)
+  })
+
   it('respects the requested limit', async () => {
     const http = createStubHttpClient(() => ({ body: BODY }))
     const outcome = await createSearxngAdapter(BASE).search(

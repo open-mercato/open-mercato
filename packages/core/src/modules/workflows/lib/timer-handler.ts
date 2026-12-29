@@ -14,7 +14,12 @@ import type * as eventLoggerModule from './event-logger'
 import type * as stepHandlerModule from './step-handler'
 import type * as transitionHandlerModule from './transition-handler'
 import type * as workflowExecutorModule from './workflow-executor'
+import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import { resolveCodeDefinitionForInstance } from './find-definition'
+import { emitInstanceParkTransition } from './instance-lifecycle-events'
+import { observeInstanceWait, resumeObservedInstanceWait } from './instance-resume-claim'
+import { excludeNonNormalTransitions } from './route-kinds'
+import { normalizeWorkflowUserId } from './unattended-initiator'
 
 export interface FireTimerOptions {
   instanceId: string
@@ -56,26 +61,43 @@ export async function fireTimer(
   const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
 
   // Branch-scoped timer: the instance is FORKED and the branch is PAUSED at the
-  // WAIT_FOR_TIMER step. Resume just that branch, then drive the parallel loop.
+  // WAIT_FOR_TIMER step. Atomically claim and resume the branch plus record
+  // TIMER_FIRED inside one transaction so duplicate deliveries write nothing,
+  // then drive the parallel loop after commit.
   if (branchInstanceId) {
-    await eventLogger.logWorkflowEvent(em, {
-      workflowInstanceId: instanceId,
-      stepInstanceId,
-      branchInstanceId,
-      eventType: 'TIMER_FIRED',
-      eventData: { firedAt: new Date().toISOString(), branch: true },
-      userId,
-      tenantId,
-      organizationId,
-    })
+    const firedAt = new Date().toISOString()
     const { resumeBranch } = await import('./parallel-handler')
-    const resumed = await resumeBranch(em, {
-      instanceId,
-      branchInstanceId,
-      tenantId,
-      organizationId,
-      exitStepInstanceId: stepInstanceId,
-      exitOutput: { firedAt: new Date().toISOString() },
+    const transactionalEm = em as EntityManager & {
+      transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
+    }
+    const runInTx = <T>(cb: (trx: EntityManager) => Promise<T>): Promise<T> =>
+      typeof transactionalEm.transactional === 'function' ? transactionalEm.transactional(cb) : cb(em)
+
+    const resumed = await runInTx(async (trx) => {
+      const didResume = await resumeBranch(trx, {
+        instanceId,
+        branchInstanceId,
+        tenantId,
+        organizationId,
+        exitStepInstanceId: stepInstanceId,
+        exitOutput: { firedAt },
+        requireActiveExitStep: Boolean(stepInstanceId),
+        expectedStepType: 'WAIT_FOR_TIMER',
+        expectedBranchStatuses: ['PAUSED'],
+      })
+      if (!didResume) return false
+
+      await eventLogger.logWorkflowEvent(trx, {
+        workflowInstanceId: instanceId,
+        stepInstanceId,
+        branchInstanceId,
+        eventType: 'TIMER_FIRED',
+        eventData: { firedAt, branch: true },
+        userId,
+        tenantId,
+        organizationId,
+      })
+      return true
     })
     if (resumed) {
       await workflowExecutor.executeWorkflow(em, container, instanceId, { userId })
@@ -96,6 +118,7 @@ export async function fireTimer(
   )
 
   if (!instance) {
+    if (stepInstanceId) return
     throw new TimerError(
       'Workflow instance not found',
       'INSTANCE_NOT_FOUND',
@@ -104,6 +127,10 @@ export async function fireTimer(
   }
 
   if (instance.status !== 'PAUSED') {
+    // Queue-driven timer deliveries carry `stepInstanceId`: if the workflow was
+    // cancelled, completed, failed, or already advanced past this timer, treat
+    // the stale delayed job as a clean no-op instead of dead-lettering it.
+    if (stepInstanceId) return
     throw new TimerError(
       'Workflow is not paused',
       'WORKFLOW_NOT_PAUSED',
@@ -111,6 +138,10 @@ export async function fireTimer(
     )
   }
 
+  const observedWait = observeInstanceWait(instance)
+
+  // Preserve soft-deleted definitions for in-flight pinned instances (matching
+  // findDefinitionForInstance) while keeping tenant/org scoping and decryption.
   const definition = (await findOneWithDecryption(
     em as PostgreSqlEntityManager,
     WorkflowDefinition,
@@ -118,7 +149,6 @@ export async function fireTimer(
       id: instance.definitionId,
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
-      deletedAt: null,
     },
     undefined,
     { tenantId: instance.tenantId, organizationId: instance.organizationId },
@@ -136,6 +166,7 @@ export async function fireTimer(
   )
 
   if (!currentStep || currentStep.stepType !== 'WAIT_FOR_TIMER') {
+    if (stepInstanceId) return
     throw new TimerError(
       'Workflow is not waiting for timer',
       'NOT_WAITING_FOR_TIMER',
@@ -143,69 +174,120 @@ export async function fireTimer(
     )
   }
 
-  const now = new Date()
-  instance.updatedAt = now
-
-  await eventLogger.logWorkflowEvent(em, {
-    workflowInstanceId: instance.id,
-    stepInstanceId,
-    eventType: 'TIMER_FIRED',
-    eventData: {
-      stepId: instance.currentStepId,
-      firedAt: now.toISOString(),
+  const instanceScope = { tenantId: instance.tenantId, organizationId: instance.organizationId }
+  const stepInstance = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    StepInstance,
+    {
+      ...instanceScope,
+      ...(stepInstanceId ? { id: stepInstanceId } : {}),
+      workflowInstanceId: instance.id,
+      branchInstanceId: null,
+      stepId: currentStep.stepId,
+      stepType: 'WAIT_FOR_TIMER',
+      status: 'ACTIVE',
     },
-    userId,
-    tenantId: instance.tenantId,
-    organizationId: instance.organizationId,
-  })
+    undefined,
+    instanceScope,
+  )
+  if (stepInstanceId && !stepInstance) return
 
-  const stepInstance = stepInstanceId
-    ? await findOneWithDecryption(
-        em as PostgreSqlEntityManager,
-        StepInstance,
-        {
-          id: stepInstanceId,
-          workflowInstanceId: instance.id,
-          tenantId: instance.tenantId,
-          organizationId: instance.organizationId,
-        },
-        undefined,
-        { tenantId: instance.tenantId, organizationId: instance.organizationId },
-      )
-    : await findOneWithDecryption(
-        em as PostgreSqlEntityManager,
-        StepInstance,
-        {
-          workflowInstanceId: instance.id,
-          stepId: instance.currentStepId,
-          status: 'ACTIVE',
-          tenantId: instance.tenantId,
-          organizationId: instance.organizationId,
-        },
-        undefined,
-        { tenantId: instance.tenantId, organizationId: instance.organizationId },
-      )
+  // Two deliveries of one timer job both pass the PAUSED check above, so
+  // leaving the wait is a claim on the observed wait, taken BEFORE anything is
+  // written: only the winner records TIMER_FIRED, exits the step, drives the
+  // transition and publishes `resumed`. The claim also has to precede the
+  // transition — the executor's defense-in-depth PAUSED check would otherwise
+  // stop the run at the very first step the timer traverses. A failure while
+  // recording the fire rolls back the claim so a retry can still win it.
+  const now = new Date()
+  const resumed = await resumeObservedInstanceWait(em, instance, observedWait, async (trx) => {
+    instance.updatedAt = now
 
-  if (stepInstance) {
-    await stepHandler.exitStep(em, stepInstance, {
-      firedAt: now.toISOString(),
+    await eventLogger.logWorkflowEvent(trx, {
+      workflowInstanceId: instance.id,
+      stepInstanceId,
+      eventType: 'TIMER_FIRED',
+      eventData: {
+        stepId: instance.currentStepId,
+        firedAt: now.toISOString(),
+      },
+      userId,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
     })
+
+    if (stepInstance) {
+      await stepHandler.exitStep(trx, stepInstance, {
+        firedAt: now.toISOString(),
+      })
+    }
+  })
+  if (!resumed) return
+
+  const fallbackActorUserId =
+    normalizeWorkflowUserId(userId) ??
+    normalizeWorkflowUserId(instance.metadata?.initiatedBy) ??
+    undefined
+  const actorUserId =
+    (await resolveWorkflowDefinitionExecutionUserId(
+      em as unknown as PostgreSqlEntityManager,
+      definition,
+      fallbackActorUserId,
+    )) ?? undefined
+
+  const outgoingNormal = excludeNonNormalTransitions<{ fromStepId: string; kind?: string; trigger: string }>(
+    definition.definition.transitions || [],
+  ).filter(transition => transition.fromStepId === instance.currentStepId)
+  const autoTransitions = outgoingNormal.filter(transition => transition.trigger === 'auto')
+  const hasManualTransition = outgoingNormal.some(transition => transition.trigger === 'manual')
+
+  const parkNoValidTransition = async (reasonDetail: string): Promise<void> => {
+    if (hasManualTransition) {
+      await em.flush()
+      return
+    }
+    const parkAt = new Date()
+    const previousStatus = instance.status
+    instance.status = 'PAUSED'
+    instance.pausedAt = parkAt
+    instance.errorMessage = reasonDetail
+    instance.metadata = {
+      ...(instance.metadata || {}),
+      attention: {
+        reason: 'NO_VALID_TRANSITION',
+        stepId: instance.currentStepId,
+        error: reasonDetail,
+        at: parkAt.toISOString(),
+      },
+    }
+    instance.updatedAt = parkAt
+    await em.flush()
+    await eventLogger.logWorkflowEvent(em, {
+      workflowInstanceId: instance.id,
+      stepInstanceId,
+      eventType: 'ERROR_PARKED',
+      eventData: {
+        stepId: instance.currentStepId,
+        reason: 'NO_VALID_TRANSITION',
+        error: reasonDetail,
+        source: 'timer',
+      },
+      userId: actorUserId,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+    })
+    await emitInstanceParkTransition(em, instance, previousStatus)
   }
 
-  const autoTransitions = (definition.definition.transitions || []).filter(
-    (t: any) => t.fromStepId === instance.currentStepId && t.trigger === 'auto'
-  )
-
   if (autoTransitions.length === 0) {
-    instance.status = 'RUNNING'
-    await em.flush()
+    await parkNoValidTransition(`No outgoing automatic transition from WAIT_FOR_TIMER step "${instance.currentStepId}"`)
     return
   }
 
   const transitionContext = {
     container,
     workflowContext: instance.context,
-    userId,
+    userId: actorUserId,
   }
 
   const validTransitions = await transitionHandler.findValidTransitions(
@@ -218,17 +300,9 @@ export async function fireTimer(
   const firstValidTransition = validTransitions.find((t) => t.isValid)
 
   if (!firstValidTransition || !firstValidTransition.transition) {
-    instance.status = 'RUNNING'
-    await em.flush()
+    await parkNoValidTransition(`No valid outgoing automatic transition from WAIT_FOR_TIMER step "${instance.currentStepId}"`)
     return
   }
-
-  // Resume from the paused wait BEFORE executing the transition, exactly as
-  // `sendSignal` does. Without it the executor's defense-in-depth PAUSED check
-  // stops the run at the very first step the timer traverses, so the instance
-  // sits at that step (typically END) as PAUSED and never completes.
-  instance.status = 'RUNNING'
-  await em.flush()
 
   const transitionResult = await transitionHandler.executeTransition(
     em,
@@ -257,5 +331,5 @@ export async function fireTimer(
     }
   }
 
-  await workflowExecutor.executeWorkflow(em, container, instance.id, { userId })
+  await workflowExecutor.executeWorkflow(em, container, instance.id, { userId: actorUserId })
 }

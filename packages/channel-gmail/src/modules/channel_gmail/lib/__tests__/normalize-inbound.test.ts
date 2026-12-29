@@ -140,4 +140,29 @@ describe('normalizeInboundGmailMessage', () => {
     expect(result.timestamp).toEqual(fallbackDate)
     expect(result.providerTimestamp).toEqual(fallbackDate)
   })
+
+  it.each([
+    { labels: ['SENT'], expectedSentCopy: true },
+    { labels: ['INBOX', 'SENT'], expectedSentCopy: true },
+    { labels: ['INBOX'], expectedSentCopy: false },
+  ])('exposes providerMessageId and isSentCopy for labels $labels (#9077)', async ({ labels, expectedSentCopy }) => {
+    const result = await normalizeInboundGmailMessage({
+      rawMessage: buildMime({
+        messageId: '<gmail-minted@mail.gmail.com>',
+        from: 'alice@gmail.com',
+        to: 'bob@example.com',
+        subject: 'Hello',
+        text: 'hi',
+      }),
+      gmailMessageId: 'gm-msg-9077',
+      gmailThreadId: 'gm-thread-9077',
+      gmailLabelIds: labels,
+      accountIdentifier: 'alice@gmail.com',
+    })
+    expect(result.channelMetadata).toMatchObject({
+      gmailMessageId: 'gm-msg-9077',
+      providerMessageId: 'gm-msg-9077',
+      isSentCopy: expectedSentCopy,
+    })
+  })
 })

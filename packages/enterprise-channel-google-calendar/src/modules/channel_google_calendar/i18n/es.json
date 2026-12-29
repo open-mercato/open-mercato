@@ -1,0 +1,19 @@
+{
+  "calendar_sync.setupErrors.google_calendar_api_disabled": "La API de Google Calendar está deshabilitada en el proyecto de Google Cloud de este cliente OAuth. Habilítala en Google Cloud y vuelve a intentar la configuración.",
+  "calendar_sync.setupErrors.google_calendar_forbidden": "Google ha denegado el acceso al calendario principal. Comprueba que la API de Google Calendar esté habilitada en el proyecto de Google Cloud del cliente OAuth y que la cuenta tenga acceso al calendario principal. Luego vuelve a intentar la configuración.",
+  "channel_google_calendar.conference.googleMeet": "Videollamada de Google Meet",
+  "channel_google_calendar.connect.connecting": "Conectando…",
+  "channel_google_calendar.consent.cancel": "Cancelar",
+  "channel_google_calendar.consent.continue": "Continuar con Google",
+  "channel_google_calendar.consent.continueReconnect": "Continuar con Google",
+  "channel_google_calendar.consent.effects": "Open Mercato puede leer eventos de tu calendario principal y escribir las reuniones que elijas sincronizar. Tus compañeros ven Ocupado para eventos ajenos al CRM por defecto.",
+  "channel_google_calendar.consent.forbidden": "No tienes permiso para conectar cuentas personales. Contacta a tu administrador para solicitar el permiso de conexión de canales.",
+  "channel_google_calendar.consent.openIntegrationSetup": "Abrir configuración de integración de Google Calendar",
+  "channel_google_calendar.consent.reconnectAccount": "Reconectando cuenta: {account}",
+  "channel_google_calendar.consent.separateEmail": "El acceso a Gmail es independiente y no se solicita ni se modifica al conectar Google Calendar.",
+  "channel_google_calendar.consent.setupRequired": "OAuth de Google Calendar aún no está configurado para este espacio de trabajo. Contacta a tu administrador para completar la configuración.",
+  "channel_google_calendar.consent.subtitle": "Google Calendar · Calendario principal",
+  "channel_google_calendar.credentials.clientId.helpText": "Habilita la API de Google Calendar en el proyecto de Google Cloud de tu cliente OAuth. En el cliente OAuth de tipo Aplicación web, añade la URL base de tu aplicación seguida de /api/communication_channels/oauth/google_calendar/callback en URIs de redireccionamiento autorizados. Estos pasos también se aplican al cliente OAuth de Gmail. Deja ambos campos vacíos para reutilizarlo.",
+  "channel_google_calendar.label": "Calendario de Google",
+  "channel_google_calendar.suiteLabel": "Google Workspace"
+}

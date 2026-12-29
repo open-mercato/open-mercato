@@ -120,4 +120,45 @@ describe('buildLeaveRequestFilters (#4739)', () => {
     expect(filters.id).toBe(NIL_UUID)
     expect(filters.member_id).toBe(memberId)
   })
+
+  it('limits a manager’s personal list and detail lookup to the manager’s scoped member record', async () => {
+    const memberId = '22222222-2222-2222-2222-222222222222'
+    const ctx = createMockCtx({ canManage: true, memberRecord: { id: memberId } })
+    const rowId = '33333333-3333-3333-3333-333333333333'
+    const query = { page: 1, pageSize: 50, ids: rowId }
+
+    await expect(buildLeaveRequestFilters({ ...query, mine: 'true' }, ctx)).resolves.toEqual({
+      id: { $in: [rowId] },
+      member_id: memberId,
+    })
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      { userId: ctx.auth?.sub, organizationId: 'org-1', tenantId: 'tenant-1', deletedAt: null },
+      undefined,
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    await expect(buildLeaveRequestFilters(query, ctx)).resolves.toEqual({ id: { $in: [rowId] } })
+  })
+
+  it('returns no personal rows when a manager has no staff membership', async () => {
+    const ctx = createMockCtx({ canManage: true })
+    await expect(buildLeaveRequestFilters({ page: 1, pageSize: 50, mine: 'true' }, ctx)).resolves.toEqual({ id: NIL_UUID })
+  })
+
+  it('intersects personal scope with the search and member filters', async () => {
+    const memberId = '22222222-2222-2222-2222-222222222222'
+    const otherMemberId = '33333333-3333-3333-3333-333333333333'
+    const ctx = createMockCtx({
+      canManage: true,
+      memberRecord: { id: memberId },
+      foundMembers: [{ id: otherMemberId }],
+    })
+    const query = { page: 1, pageSize: 50, mine: 'true' }
+
+    await expect(buildLeaveRequestFilters({ ...query, search: 'Colleague' }, ctx)).resolves.toMatchObject({ id: NIL_UUID })
+    await expect(buildLeaveRequestFilters({ ...query, memberId: otherMemberId }, ctx)).resolves.toMatchObject({ id: NIL_UUID })
+    findWithDecryption.mockResolvedValue([{ id: memberId }, { id: otherMemberId }])
+    await expect(buildLeaveRequestFilters({ ...query, search: 'Shared name' }, ctx)).resolves.toEqual({ member_id: memberId })
+  })
 })

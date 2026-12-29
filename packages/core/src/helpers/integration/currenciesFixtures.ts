@@ -1,5 +1,6 @@
 import { expect, type APIRequestContext } from '@playwright/test';
 import { randomInt } from 'node:crypto';
+import { resolveIsoCurrencyDecimalPlaces } from '@open-mercato/shared/lib/decimal';
 import { apiRequest } from './api';
 import { getTokenContext } from './generalFixtures';
 
@@ -42,12 +43,16 @@ const SEEDED_CURRENCY_CODES = new Set([
 // Reserved across the worker so two fixtures never draw the same code in one run.
 const reservedCurrencyCodes = new Set<string>();
 
-/** Draws an ISO-style three-letter code unused by seeds or earlier fixtures. */
+/** Draws an unused three-letter code without an ISO minor-unit ceiling. */
 export function generateUniqueCurrencyCode(): string {
   const letter = () => String.fromCharCode(65 + randomInt(26));
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const code = `${letter()}${letter()}${letter()}`;
-    if (!SEEDED_CURRENCY_CODES.has(code) && !reservedCurrencyCodes.has(code)) {
+    if (
+      !SEEDED_CURRENCY_CODES.has(code)
+      && !reservedCurrencyCodes.has(code)
+      && resolveIsoCurrencyDecimalPlaces(code) === null
+    ) {
       reservedCurrencyCodes.add(code);
       return code;
     }
@@ -60,9 +65,10 @@ export function generateUniqueCurrencyCode(): string {
  *
  * Currency DELETE is a soft delete, but the (organization, tenant, code) unique
  * constraint still counts soft-deleted rows — re-using a code an earlier test
- * soft-deleted makes the create fail. Drawing from the full three-letter space
- * (minus seeds) and retrying with a fresh code on an accidental collision keeps
- * fixture setup deterministic across runs that share a database.
+ * soft-deleted makes the create fail. Drawing from the three-letter space (minus
+ * seeds and ISO codes with a minor-unit ceiling) and retrying with a fresh code
+ * on an accidental collision keeps fixture setup deterministic across runs that
+ * share a database.
  */
 export async function createRandomCurrencyFixture(
   request: APIRequestContext,

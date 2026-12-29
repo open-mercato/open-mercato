@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { E } from '#generated/entities.ids.generated'
 import { SalesOrder } from '../../../../data/entities'
 import { extractCustomerName } from '../helpers'
 import { makeDashboardWidgetRoute } from '../../../../widgets/dashboard/makeDashboardWidgetRoute'
@@ -19,9 +20,11 @@ const orderItemSchema = z.object({
 
 const { GET, metadata, openApi } = makeDashboardWidgetRoute({
   entity: SalesOrder,
+  entityId: E.sales.sales_order,
   cacheId: 'sales:new-orders',
   cacheTags: ['widget-data:sales:orders'],
   feature: 'sales.widgets.new-orders',
+  documentViewFeature: 'sales.orders.view',
   itemSchema: orderItemSchema,
   errorPrefix: 'sales.widgets.newOrders',
   openApi: {

@@ -38,7 +38,11 @@ export function writeByDotPath(target: Record<string, unknown>, path: string, va
       current[segment] = created
       current = created
     } else {
-      current = existing as Record<string, unknown>
+      const cloned = Object.getPrototypeOf(existing) === null
+        ? (Object.assign(Object.create(null), existing) as Record<string, unknown>)
+        : { ...(existing as Record<string, unknown>) }
+      current[segment] = cloned
+      current = cloned
     }
   }
   const finalSegment = segments[segments.length - 1]

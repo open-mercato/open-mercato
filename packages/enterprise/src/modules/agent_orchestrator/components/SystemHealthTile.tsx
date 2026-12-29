@@ -8,6 +8,7 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   deriveOtelExportIndicator,
   deriveRuntimeIndicators,
@@ -54,11 +55,8 @@ function isDenied(call: { status?: number } | null): boolean {
 /**
  * The orchestrator's runtime dependencies, in one KPI-sized tile.
  *
- * It replaces a full-width web-search card that spent a whole row on one of the
- * four things that can be down, while the two that stop an agent running at all
- * — MCP and OpenCode — were not on the page. The per-adapter detail the old
- * card carried is not lost: it moves into the panel, which is where detail
- * belongs on a page you scan.
+ * Rolls up web-search, MCP server, and optional OTel export health into a
+ * single tile with per-adapter detail inside the popover panel.
  *
  * Two independent fetches, so a caller without `ai_assistant.view` still sees
  * web-search health instead of an empty tile. The web-search call asks for
@@ -67,6 +65,8 @@ function isDenied(call: { status?: number } | null): boolean {
  */
 export function SystemHealthTile() {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const requestSeqRef = React.useRef(0)
   const { payload } = useBackendChrome()
   const canProbe = hasFeature(payload?.grantedFeatures, 'agent_orchestrator.agents.manage')
   const canViewTraces = hasFeature(payload?.grantedFeatures, 'agent_orchestrator.trace.view')
@@ -80,6 +80,7 @@ export function SystemHealthTile() {
   const [probingAdapterId, setProbingAdapterId] = React.useState<string | null>(null)
 
   const load = React.useCallback(async (url: string) => {
+    const seq = ++requestSeqRef.current
     setIsLoading(true)
     // Both probes opt out of the throwing 403 path: a denial has to reach
     // `isDenied` as a status, or the panel reports "not permitted" as "broken".
@@ -90,6 +91,7 @@ export function SystemHealthTile() {
         ? apiCall<unknown>(OTEL_EXPORT_SETTINGS_URL, OPTIONAL_REQUEST_INIT).catch(() => null)
         : Promise.resolve(null),
     ])
+    if (seq !== requestSeqRef.current) return
     setOtelExport(
       otelExportCall?.ok && isOtelExportHealthPayload(otelExportCall.result) ? otelExportCall.result : null,
     )
@@ -107,8 +109,16 @@ export function SystemHealthTile() {
   }, [canViewTraces])
 
   React.useEffect(() => {
+    setWebSearch(null)
+    setRuntime(null)
+    setOtelExport(null)
+    setWebSearchFailed(false)
+    setRuntimeFailed(false)
     void load(`${WEB_SEARCH_HEALTH_URL}?probe=auto`)
-  }, [load])
+    return () => {
+      requestSeqRef.current += 1
+    }
+  }, [load, scopeVersion])
 
   const recheck = React.useCallback(() => {
     void load(`${WEB_SEARCH_HEALTH_URL}?probe=1&force=1`)

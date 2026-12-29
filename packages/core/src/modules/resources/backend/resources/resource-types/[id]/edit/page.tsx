@@ -35,6 +35,7 @@ export default function ResourcesResourceTypeEditPage({ params }: { params?: { i
     let cancelled = false
     async function load() {
       setLoading(true)
+      setInitialValues(null)
       setError(null)
       setIsNotFound(false)
       try {

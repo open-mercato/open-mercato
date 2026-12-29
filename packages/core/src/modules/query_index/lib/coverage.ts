@@ -2,7 +2,9 @@ import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, type Transaction, sql } from 'kysely'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
+import { currentDatabaseReadVisibilityKey } from '@open-mercato/shared/lib/db/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { customerProfileParentActive, isCustomerProfileEntityType } from './document'
 
 function resolveEntityTableName(em: EntityManager, entity: string): string {
   return resolveQueryIndexSourceTableMetadata(em, entity)?.table ?? resolveFallbackEntityTableName(em, entity)
@@ -30,6 +32,16 @@ export type CoverageSnapshot = CoverageRow & {
   baseCount: number
   indexedCount: number
   vectorIndexedCount: number
+}
+
+type CoverageCounts = { baseCount: number; indexedCount: number }
+type CoverageRefreshFlight = { activatedAfterRead: number; completion: Promise<void> }
+
+const pendingReadRefreshes = new WeakMap<CoverageExecutor, Map<string, CoverageRefreshFlight>>()
+let coverageReadSequence = 0
+
+export function beginCoverageRead(): number {
+  return ++coverageReadSequence
 }
 
 export type CoverageBatchScope = {
@@ -194,8 +206,8 @@ async function updateCoverageRows(
 // For non-null tenants, steady state is one statement. NULL-tenant writers first take
 // the scope advisory lock because the unique constraint cannot coordinate their rows. The extra statements are recovery paths that do not
 // fire once a scope has settled: the legacy NULL-organization fold below runs only for
-// global-organization scopes, the insert only until the scope's row exists, and the duplicate
-// prune only when the scope somehow holds more than one row.
+// global-organization scopes, a recount runs for a missing baseline, and duplicate
+// pruning runs only when the scope somehow holds more than one row.
 //
 // The statement is an `UPDATE` rather than an `INSERT … ON CONFLICT DO UPDATE`, because the
 // conflict target cannot see every scope this table stores: `entity_index_coverage_scope_idx`
@@ -206,6 +218,7 @@ async function updateCoverageRows(
 // delete the accumulated one. A NULL-aware `UPDATE` matches those rows, and it still adds the
 // delta to the column's own value, so it composes exactly the way the conflict branch does.
 async function incrementCoverageRow(
+  em: EntityManager,
   db: CoverageExecutor,
   scope: CoverageScope,
   deltas: { deltaBase: number; deltaIndex: number; deltaVector: number }
@@ -215,6 +228,7 @@ async function incrementCoverageRow(
   let deltaBase = deltas.deltaBase
   let deltaIndex = deltas.deltaIndex
   let deltaVector = deltas.deltaVector
+  let hasLegacyBaseline = false
 
   if (scope.organizationId == null) {
     // Legacy rows stored the global scope as a NULL organization; they are replaced by the
@@ -232,7 +246,8 @@ async function incrementCoverageRow(
     const purged = await purge
       .returning(['base_count' as any, 'indexed_count' as any, 'vector_indexed_count' as any])
       .execute() as Array<CoverageRow>
-    for (const row of purged ?? []) {
+    hasLegacyBaseline = purged.length > 0
+    for (const row of purged) {
       deltaBase += toCount(row.base_count)
       deltaIndex += toCount(row.indexed_count)
       deltaVector += toCount(row.vector_indexed_count)
@@ -250,9 +265,21 @@ async function incrementCoverageRow(
     return
   }
 
-  // No row for this scope yet. `ON CONFLICT` closes the insert race for scopes the unique
-  // constraint can see. NULL-tenant writes reach here only while holding the scoped
-  // transaction advisory lock above, so it has the same single-creator guarantee.
+  if (!hasLegacyBaseline) {
+    const baseTable = resolveEntityTableName(em, scope.entityType)
+    if (scope.tenantId == null) {
+      await refreshCoverageCounts(db, scope, baseTable)
+    } else {
+      const initialize = async (executor: CoverageExecutor) => {
+        await lockCoverageInitialization(executor, scope)
+        await refreshCoverageCounts(executor, scope, baseTable)
+      }
+      if (db.isTransaction) await initialize(db)
+      else await db.transaction().execute(initialize)
+    }
+    return
+  }
+
   const rows = await db
     .insertInto('entity_index_coverage' as any)
     .values({
@@ -449,11 +476,11 @@ export async function applyCoverageAdjustments(
       deltaVector: entry.deltaVector,
     }
     if (executor) {
-      await incrementCoverageRow(executor, entry.scope, deltas)
+      await incrementCoverageRow(em, executor, entry.scope, deltas)
     } else if (entry.scope.tenantId == null) {
-      await db.transaction().execute((trx) => incrementCoverageRow(trx, entry.scope, deltas))
+      await db.transaction().execute((trx) => incrementCoverageRow(em, trx, entry.scope, deltas))
     } else {
-      await incrementCoverageRow(db, entry.scope, deltas)
+      await incrementCoverageRow(em, db, entry.scope, deltas)
     }
   }
 }
@@ -496,6 +523,24 @@ async function deleteCoverageScope(db: Kysely<any>, scope: CoverageScope): Promi
     ? query.where('tenant_id' as any, 'is', null as any)
     : query.where('tenant_id' as any, '=', tenantId)
   await applyOrganizationCondition(query as any, 'organization_id', organizationId ?? null).execute()
+}
+
+export async function invalidateCoverageForPurgedRecords(
+  trx: CoverageExecutor,
+  scope: { entityType: string; tenantId: string | null; organizationId: string | null },
+): Promise<void> {
+  const tenantIds = new Set([scope.tenantId, null])
+  const organizationIds = new Set([scope.organizationId, null])
+  const affectedScopes = Array.from(tenantIds).flatMap((tenantId) => (
+    Array.from(organizationIds).flatMap((organizationId) => [false, true].map((withDeleted) => ({
+      entityType: scope.entityType, tenantId, organizationId, withDeleted,
+    })))
+  ))
+  affectedScopes.sort((left, right) => scopeKey(left).localeCompare(scopeKey(right)))
+  for (const affected of affectedScopes) {
+    await lockCoverageInitialization(trx, affected)
+    await deleteCoverageScope(trx, affected)
+  }
 }
 
 async function tableHasColumn(db: Kysely<any>, table: string, column: string): Promise<boolean> {
@@ -584,18 +629,71 @@ export async function primeColumnCache(db: Kysely<any>, checks: ColumnCheck[]): 
   }
 }
 
+export async function refreshCoverageSnapshotForRead(
+  em: EntityManager,
+  scope: CoverageScope,
+  readSequence: number,
+  ttlMs: number,
+  expectedExecutor?: object,
+): Promise<void> {
+  const db = em.getKysely()
+  // Only the registered pool-backed client is eligible. MikroORM forks share
+  // that client, while transactions and custom executors keep their own reads.
+  const visibility = ttlMs > 0 && db.isTransaction === false && (!expectedExecutor || db === expectedExecutor)
+    ? currentDatabaseReadVisibilityKey(db)
+    : undefined
+  if (visibility === undefined) {
+    await refreshCoverageSnapshot(em, scope)
+    return
+  }
+
+  const baseTable = resolveEntityTableName(em, scope.entityType)
+  const key = JSON.stringify([
+    visibility, baseTable, scope.entityType, scope.tenantId ?? null, scope.organizationId ?? null,
+    scope.withDeleted === true,
+  ])
+  let pending = pendingReadRefreshes.get(db)
+  if (!pending) {
+    pending = new Map()
+    pendingReadRefreshes.set(db, pending)
+  }
+  const current = pending.get(key)
+  // A read that began after the counts started may follow a committed write
+  // that those counts did not see. Only share work with already-started reads.
+  if (current && readSequence <= current.activatedAfterRead) return current.completion
+
+  const flight = {
+    activatedAfterRead: coverageReadSequence,
+    completion: refreshCoverageCounts(db, scope, baseTable).then(() => undefined),
+  }
+  pending.set(key, flight)
+  try {
+    await flight.completion
+  } finally {
+    if (pending.get(key) === flight) pending.delete(key)
+  }
+}
+
 export async function refreshCoverageSnapshot(
   em: EntityManager,
   scope: CoverageScope,
-): Promise<{ baseCount: number; indexedCount: number } | null> {
+): Promise<CoverageCounts | null> {
+  const entityType = String(scope.entityType || '')
+  if (!entityType) return null
+  const db = em.getKysely()
+  return refreshCoverageCounts(db, scope, resolveEntityTableName(em, entityType))
+}
+
+async function refreshCoverageCounts(
+  db: CoverageExecutor,
+  scope: CoverageScope,
+  baseTable: string,
+): Promise<CoverageCounts | null> {
   const entityType = String(scope.entityType || '')
   if (!entityType) return null
   const tenantId = scope.tenantId ?? null
   const organizationId = scope.organizationId ?? null
   const withDeleted = scope.withDeleted === true
-
-  const db = (em as any).getKysely() as Kysely<any>
-  const baseTable = resolveEntityTableName(em, entityType)
 
   const hasOrg = await tableHasColumn(db, baseTable, 'organization_id')
   const hasTenant = await tableHasColumn(db, baseTable, 'tenant_id')
@@ -625,6 +723,7 @@ export async function refreshCoverageSnapshot(
   if (scopeOrg) baseQuery = baseQuery.where('b.organization_id' as any, '=', organizationId)
   if (scopeTenant) baseQuery = baseQuery.where('b.tenant_id' as any, '=', tenantId)
   if (!withDeleted && hasDeleted) baseQuery = baseQuery.where('b.deleted_at' as any, 'is', null as any)
+  if (!withDeleted && isCustomerProfileEntityType(entityType)) baseQuery = baseQuery.where(customerProfileParentActive('b'))
 
   let indexQuery = db
     .selectFrom('entity_indexes as ei' as any)
@@ -634,10 +733,16 @@ export async function refreshCoverageSnapshot(
   if (scopeTenant) indexQuery = indexQuery.where('ei.tenant_id' as any, '=', tenantId)
   if (!withDeleted) indexQuery = indexQuery.where('ei.deleted_at' as any, 'is', null as any)
 
-  const vectorCountPromise = (async (): Promise<number | undefined> => {
-    const hasVectorTable = await tableHasColumn(db, 'vector_search', 'entity_id')
-    if (!hasVectorTable || typeof tenantId !== 'string' || tenantId.length === 0) return undefined
+  const [baseRow, indexRow] = await Promise.all([
+    baseQuery.executeTakeFirst() as Promise<{ count: unknown } | undefined>,
+    indexQuery.executeTakeFirst() as Promise<{ count: unknown } | undefined>,
+  ])
 
+  let vectorCount: number | undefined
+  const hasVectorTable = await tableHasColumn(db, 'vector_search', 'entity_id')
+  if (hasVectorTable && typeof tenantId === 'string' && tenantId.length > 0) {
+    const savepoint = db.isTransaction === true
+    if (savepoint) await sql`savepoint om_coverage_vector_count`.execute(db)
     try {
       let vectorQuery = db
         .selectFrom('vector_search' as any)
@@ -648,28 +753,27 @@ export async function refreshCoverageSnapshot(
         vectorQuery = vectorQuery.where('organization_id' as any, '=', organizationId)
       }
       const vectorRow = await vectorQuery.executeTakeFirst() as { count: unknown } | undefined
-      return toCount(vectorRow?.count)
+      if (savepoint) await sql`release savepoint om_coverage_vector_count`.execute(db)
+      vectorCount = toCount(vectorRow?.count)
     } catch (err) {
+      if (savepoint) {
+        await sql`rollback to savepoint om_coverage_vector_count`.execute(db)
+        await sql`release savepoint om_coverage_vector_count`.execute(db)
+      }
       logger.warn('Failed to resolve vector count for coverage snapshot', {
         entityType,
         tenantId,
         organizationId,
         error: err instanceof Error ? err.message : err,
       })
-      return undefined
+      vectorCount = undefined
     }
-  })()
-
-  const [baseRow, indexRow, vectorCount] = await Promise.all([
-    baseQuery.executeTakeFirst() as Promise<{ count: unknown } | undefined>,
-    indexQuery.executeTakeFirst() as Promise<{ count: unknown } | undefined>,
-    vectorCountPromise,
-  ])
+  }
 
   const baseCount = toCount(baseRow?.count)
   const indexCount = toCount(indexRow?.count)
 
-  await writeCoverageCounts(em, { entityType, tenantId, organizationId, withDeleted }, {
+  await writeCoverageCountsUsing(db, { entityType, tenantId, organizationId, withDeleted }, {
     baseCount,
     indexedCount: indexCount,
     vectorCount,
@@ -689,30 +793,24 @@ export async function writeCoverageCounts(
   const tenantId = scope.tenantId ?? null
   const organizationId = scope.organizationId ?? null
   const withDeleted = scope.withDeleted === true
+  await writeCoverageCountsUsing(db, { entityType, tenantId, organizationId, withDeleted }, counts)
+}
+
+async function writeCoverageCountsUsing(
+  db: CoverageExecutor,
+  scope: CoverageScope,
+  counts: { baseCount?: number; indexedCount?: number; vectorCount?: number },
+): Promise<void> {
   const write = async (executor: CoverageExecutor): Promise<void> => {
-    if (tenantId == null) await lockCoverageInitialization(executor, scope)
-    const existing = await fetchCoverageRow(executor, {
-      entityType,
-      tenantId,
-      organizationId,
-      withDeleted,
-    })
-    const baseCount = counts.baseCount !== undefined
-      ? Math.max(0, Math.trunc(toCount(counts.baseCount)))
-      : Math.max(0, Math.trunc(toCount(existing?.base_count)))
-    const indexCount = counts.indexedCount !== undefined
-      ? Math.max(0, Math.trunc(toCount(counts.indexedCount)))
-      : Math.max(0, Math.trunc(toCount(existing?.indexed_count)))
-    const vectorCount = counts.vectorCount !== undefined
-      ? Math.max(0, Math.trunc(toCount(counts.vectorCount)))
-      : Math.max(0, Math.trunc(toCount(existing?.vector_indexed_count)))
-    await upsertCoverageRow(executor, { entityType, tenantId, organizationId, withDeleted }, {
-      baseCount,
-      indexedCount: indexCount,
-      vectorIndexedCount: vectorCount,
+    if (scope.tenantId == null) await lockCoverageInitialization(executor, scope)
+    const existing = await fetchCoverageRow(executor, scope)
+    await upsertCoverageRow(executor, scope, {
+      baseCount: Math.max(0, Math.trunc(toCount(counts.baseCount ?? existing?.base_count))),
+      indexedCount: Math.max(0, Math.trunc(toCount(counts.indexedCount ?? existing?.indexed_count))),
+      vectorIndexedCount: Math.max(0, Math.trunc(toCount(counts.vectorCount ?? existing?.vector_indexed_count))),
     })
   }
-  if (tenantId == null && !db.isTransaction) {
+  if (scope.tenantId == null && !db.isTransaction) {
     await db.transaction().execute(write)
   } else {
     await write(db)

@@ -1,5 +1,6 @@
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { Profiler } from '../profiler'
+import type { AccessSubject, RowAccessTerm } from '../access/types'
 import type { CiphertextSearchWarning } from './ciphertext-search-warning'
 import type { ResolvedCustomFieldDefinitions } from '../crud/custom-field-definition-index'
 
@@ -13,7 +14,19 @@ import type { ResolvedCustomFieldDefinitions } from '../crud/custom-field-defini
  * NULL column never does); an empty value list excludes nothing. Unsupported on `cf:*` keys, where
  * it compiles to `false`.
  */
-export type FilterOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'nin' | 'like' | 'ilike' | 'not_ilike' | 'exists' | 'overlap' | 'noverlap'
+export type FilterOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'nin' | 'like' | 'ilike' | 'not_ilike' | 'exists' | 'overlap' | 'noverlap' | 'accent_search'
+
+export type AccentSearchPredicate = {
+  columns: readonly string[]
+  term: string
+}
+
+export type SearchRelevanceOrder = {
+  columns: readonly string[]
+  term: string
+  /** Optional base column used for deterministic tie-breaking before `id ASC` (defaults to `columns[0]`). */
+  tiebreakColumn?: string
+}
 
 export enum SortDir {
   Asc = 'asc',
@@ -64,7 +77,9 @@ export type WhereValue<T = any> = T | WhereOps<T>
 //   id: string; title: string; created_at: Date; 'cf:severity': number
 // }>
 export type Where<Fields extends Record<string, any> = Record<string, any>> =
-  Partial<{ [K in keyof Fields]: WhereValue<Fields[K]> }> & Record<string, WhereValue>
+  Partial<{ [K in keyof Fields]: WhereValue<Fields[K]> }>
+  & { $accentSearch?: AccentSearchPredicate }
+  & Record<string, WhereValue>
 
 export type QueryCustomFieldJoin = {
   fromField: string
@@ -93,6 +108,8 @@ export type QueryJoinEdge = {
   to: {
     field: string
   }
+  /** Disable organization scoping for a tenant-wide joined entity. */
+  organizationScoped?: false
   type?: 'left' | 'inner'
 }
 
@@ -111,12 +128,26 @@ export type QueryExtensionsConfig = {
 export type QueryOptions = {
   fields?: FieldSelector[] // base fields and/or 'cf:<key>' for custom fields
   includeExtensions?: boolean | string[] // include all registered extensions or only specific ones by entity id
+  /** Request the bounded total in the page statement when supported. */
+  inlineListCount?: boolean
   includeCustomFields?: boolean | string[] // include all CFs or specific keys
   /** Restrict custom selectors to active keys by entity and disable legacy unprefixed document reads. */
   authorizedCustomFields?: Readonly<Record<string, readonly string[]>>
   // Accept classic array syntax or Mongo-style object syntax
   filters?: Filter[] | Where
   sort?: Sort[]
+  /**
+   * Optional ordered list of candidate record IDs used for pre-slice relevance
+   * ranking when no explicit sort is requested. Ties or rows outside the list
+   * fall back to `id ASC`.
+   */
+  preferredIdOrder?: string[]
+  /**
+   * Optional SQL-pushed search relevance ordering (exact > prefix > contains across
+   * `columns`, followed by `tiebreakColumn` and `id ASC`) used for pre-slice ranking
+   * when no explicit sort is requested, without materializing all matching IDs.
+   */
+  preferredSearchOrder?: SearchRelevanceOrder
   page?: Page
   organizationId?: string // enforce multi-tenant scope
   tenantId?: string // enforce tenant scope
@@ -170,6 +201,18 @@ export type QueryOptions = {
    * reader and ignores it.
    */
   forceCustomEntityStorage?: boolean
+  /**
+   * Who is reading. Required by both engines for every entity that a registered
+   * `accessScopeQueryHook` governs; ignored when no hook is registered.
+   */
+  accessSubject?: AccessSubject
+  /**
+   * Extra row-access terms for the root entity, ANDed with the `accessScopeQueryHook`
+   * decision through the same term compiler (see `narrowRowAccessDecision`). They only
+   * narrow: a `deny` decision stays `deny`, and without a hook (or for an ungoverned
+   * entity) they apply on their own. An empty array changes nothing. Both engines honor it.
+   */
+  accessTerms?: RowAccessTerm[]
   // Optional UMES query extensions context. When provided, the engine will
   // emit sync lifecycle events and apply query-level enrichers.
   extensions?: QueryExtensionsConfig
@@ -209,6 +252,56 @@ export type QueryResultMeta = {
   partialIndexWarning?: PartialIndexWarning
   encryptedSortRowCapWarning?: EncryptedSortRowCapWarning
   listCountCapWarning?: ListCountCapWarning
+}
+
+export const PREFERRED_ID_ORDER_SYMBOL = Symbol.for('open-mercato.query.preferredIdOrder')
+
+export function attachPreferredIdOrder<T extends Record<string, unknown>>(filters: T, ids: string[]): T {
+  if (ids.length > 0) {
+    Object.defineProperty(filters, PREFERRED_ID_ORDER_SYMBOL, {
+      value: ids,
+      enumerable: false,
+      configurable: true,
+    })
+  }
+  return filters
+}
+
+export function readPreferredIdOrder(filters: unknown): string[] | undefined {
+  if (!filters || typeof filters !== 'object') return undefined
+  const value = (filters as Record<PropertyKey, unknown>)[PREFERRED_ID_ORDER_SYMBOL]
+  return Array.isArray(value) && value.length > 0 ? (value as string[]) : undefined
+}
+
+export const PREFERRED_SEARCH_ORDER_SYMBOL = Symbol.for('open-mercato.query.preferredSearchOrder')
+
+export function attachPreferredSearchOrder<T extends Record<string, unknown>>(
+  filters: T,
+  order: SearchRelevanceOrder,
+): T {
+  if (order.columns.length > 0 && order.term.trim().length > 0) {
+    Object.defineProperty(filters, PREFERRED_SEARCH_ORDER_SYMBOL, {
+      value: {
+        columns: [...order.columns],
+        term: order.term,
+        ...(order.tiebreakColumn ? { tiebreakColumn: order.tiebreakColumn } : {}),
+      },
+      enumerable: false,
+      configurable: true,
+    })
+  }
+  return filters
+}
+
+export function readPreferredSearchOrder(filters: unknown): SearchRelevanceOrder | undefined {
+  if (!filters || typeof filters !== 'object') return undefined
+  const value = (filters as Record<PropertyKey, unknown>)[PREFERRED_SEARCH_ORDER_SYMBOL]
+  if (!value || typeof value !== 'object') return undefined
+  const candidate = value as Partial<SearchRelevanceOrder>
+  if (!Array.isArray(candidate.columns) || candidate.columns.length === 0 || typeof candidate.term !== 'string') {
+    return undefined
+  }
+  return candidate as SearchRelevanceOrder
 }
 
 export type QueryResult<T = any> = {

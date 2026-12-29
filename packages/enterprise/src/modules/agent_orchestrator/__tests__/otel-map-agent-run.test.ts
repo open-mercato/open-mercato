@@ -87,6 +87,13 @@ function buildRun(overrides: Partial<RunExportRun> = {}): RunExportRun {
     latencyMs: 5000,
     resultKind: 'proposal',
     agentType: 'decision_maker',
+    invokerKind: null,
+    invokerUserId: null,
+    entryPoint: null,
+    channel: null,
+    correlationId: null,
+    definitionHash: null,
+    captureLevel: null,
     createdAt: T0,
     completedAt: at(5000),
     ...overrides,
@@ -127,15 +134,18 @@ function buildBundle(overrides: Partial<MapAgentRunBundle> = {}): MapAgentRunBun
 
 function standaloneBundle(): MapAgentRunBundle {
   return buildBundle({
+    run: buildRun({
+      definitionHash: 'def-hash-1',
+      entryPoint: 'playground',
+      channel: 'backend',
+      correlationId: 'corr-1',
+      invokerKind: 'user',
+      invokerUserId: USER_ID,
+    }),
     manifest: {
-      'om.agent.definition_hash': 'def-hash-1',
       'om.prompt.override': { id: 'override-1', version: 4 },
       'om.tools.sha256': 'tools-hash-1',
       'om.knowledge': { pricing: 'v7' },
-      'om.entry_point': 'playground',
-      'om.channel': 'backend',
-      'om.correlation_id': 'corr-1',
-      'om.invoker': { kind: 'user', userId: USER_ID },
       'om.platform_trace': { traceparent: `00-${PLATFORM_TRACE_ID}-${PLATFORM_SPAN_ID}-01` },
     },
     spans: [
@@ -554,7 +564,7 @@ describe('mapAgentRunToOtlp', () => {
     expect(attr(cancelledSpan, 'error.type')).toBe('cancelled')
   })
 
-  test('toolless run maps legacy llm attributes and falls back to the run model for the span name', () => {
+  test('toolless run maps usage-only llm attributes and falls back to the run model for the span name', () => {
     const output = mapAgentRunToOtlp(
       buildBundle({
         run: buildRun({ completedAt: null, latencyMs: 2500 }),
@@ -565,7 +575,11 @@ describe('mapAgentRunToOtlp', () => {
             name: 'llm',
             endedAt: null,
             durationMs: 700,
-            attributes: { inputTokens: 11, outputTokens: 7, finishReason: 'stop' },
+            attributes: {
+              'gen_ai.usage.input_tokens': 11,
+              'gen_ai.usage.output_tokens': 7,
+              'gen_ai.response.finish_reasons': ['stop'],
+            },
           }),
         ],
       }),
@@ -598,10 +612,10 @@ describe('mapAgentRunToOtlp', () => {
     expect(chatSpan.endTime).toEqual(chatSpan.startTime)
   })
 
-  test('OpenCode run with tool spans only parents every tool to the run span', () => {
+  test('external run with tool spans only parents every tool to the run span', () => {
     const output = mapAgentRunToOtlp(
       buildBundle({
-        run: buildRun({ runtime: 'opencode', model: null, inputTokens: null, outputTokens: null }),
+        run: buildRun({ runtime: 'external', model: null, inputTokens: null, outputTokens: null }),
         spans: [
           buildSpan({ id: TOOL_SPAN_ID, kind: 'tool', name: 'read_file', attributes: { input: FREE_TEXT_SENTINEL } }),
           buildSpan({
@@ -621,7 +635,7 @@ describe('mapAgentRunToOtlp', () => {
       expect(spanByName(output, name).parentSpanId).toBe(runSpanId(RUN_ID))
     }
     expect(attr(spanByName(output, 'execute_tool write_file'), 'om.tool.latency_ms')).toBeUndefined()
-    expect(attr(spanByName(output, 'invoke_agent sales.quote_drafter'), 'om.run.runtime')).toBe('opencode')
+    expect(attr(spanByName(output, 'invoke_agent sales.quote_drafter'), 'om.run.runtime')).toBe('external')
   })
 
   test('dispositions become om.proposal.disposition spans with om.proposal.execute children; pending proposals are skipped', () => {
@@ -770,8 +784,8 @@ describe('mapAgentRunToOtlp', () => {
   test('string attributes are redacted before export', () => {
     const output = mapAgentRunToOtlp(
       buildBundle({
+        run: buildRun({ channel: 'ops@example.com' }),
         manifest: {
-          'om.channel': 'ops@example.com',
           'om.knowledge': { token_source: 'Bearer abc.def.ghi' },
         },
       }),

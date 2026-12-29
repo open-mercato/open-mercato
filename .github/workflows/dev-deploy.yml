@@ -13,10 +13,13 @@ concurrency:
 jobs:
   deploy:
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Dispatch from main only. The environment's branch policy is the real boundary (CONTRIBUTING.md § Releasing).
+    if: github.ref == 'refs/heads/main'
+    environment: dokploy-dev
 
     steps:
       - name: Checkout main
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
 
@@ -31,7 +34,7 @@ jobs:
             exit 1
           fi
 
-          http_status=$(curl -sS -o response.json -w "%{http_code}" \
+          http_status=$(curl -sS -o /dev/null -w "%{http_code}" \
             -X POST "${DOKPLOY_BASE_URL%/}/api/compose.deploy" \
             -H "accept: application/json" \
             -H "x-api-key: ${DOKPLOY_API_KEY}" \
@@ -39,7 +42,6 @@ jobs:
             -d "{\"composeId\":\"${DOKPLOY_DEV_COMPOSE_ID}\"}")
 
           echo "Dokploy responded with HTTP ${http_status}"
-          cat response.json
 
           if [ "$http_status" -lt 200 ] || [ "$http_status" -ge 300 ]; then
             echo "::error::Dokploy deploy request failed (HTTP ${http_status})"
