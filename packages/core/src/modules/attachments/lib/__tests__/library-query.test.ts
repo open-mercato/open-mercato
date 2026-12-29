@@ -330,7 +330,13 @@ describe('late policy completion and 504 budget enforcement', () => {
     const assertion = expect(pending).rejects.toMatchObject({ status: 504 })
     await jest.advanceTimersByTimeAsync(35)
     await assertion
-    expect(fork).toHaveBeenCalledWith({ clear: true, useContext: false })
+    expect(fork).toHaveBeenCalledWith({ clear: true, useContext: false, disableContextResolution: true })
+    expect(fork).toHaveBeenCalledWith({
+      clear: true,
+      useContext: false,
+      disableContextResolution: true,
+      signal: capturedOptions?.signal,
+    })
     expect(capturedOptions?.signal?.aborted).toBe(true)
     expect(capturedOptions?.propagation).toBe('requires_new')
     expect(capturedOptions?.isolationLevel).toBe('repeatable read')
@@ -347,6 +353,51 @@ describe('late policy completion and 504 budget enforcement', () => {
     await Promise.resolve()
     expect(reportError).toHaveBeenCalledTimes(1)
     expect(jest.getTimerCount()).toBe(0)
+
+    // Unexpected post-timeout DB rejection MUST report attachments.library_query_late_error without unhandledRejection.
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      reportError.mockClear()
+      let rejectUnexpectedLate: ((error: unknown) => void) | undefined
+      const unexpectedStalledEm = {
+        fork: jest.fn(() => ({
+          transactional: jest.fn(() => new Promise((_resolve, reject) => { rejectUnexpectedLate = reject })),
+        })),
+        transactional: jest.fn(),
+        createQueryBuilder: jest.fn(),
+        getKysely: jest.fn(),
+        getConnection: () => ({ execute: jest.fn() }),
+      } as unknown as EntityManager
+      const latePending = listAuthorizedLibraryAttachments({
+        em: unexpectedStalledEm,
+        container,
+        auth,
+        scope,
+        partitions: [makePartition()],
+        excludedEntityIds: [],
+        filters: { tags: [] },
+        pagination: { offset: 0, limit: 25 },
+        sort: { column: 'a.created_at', dir: 'desc' },
+        context: createAttachmentAccessContext(container),
+        deadline: Date.now() + 20,
+      })
+      const lateAssertion = expect(latePending).rejects.toMatchObject({ status: 504 })
+      await jest.advanceTimersByTimeAsync(25)
+      await lateAssertion
+
+      rejectUnexpectedLate?.(new Error('connection reset by peer'))
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(unhandled).toEqual([])
+      expect(reportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({ module: 'attachments', code: 'attachments.library_query_late_error' }),
+      )
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
 
     jest.useRealTimers()
     reportError.mockClear()

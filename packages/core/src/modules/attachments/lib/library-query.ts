@@ -333,12 +333,19 @@ function buildCandidateWhereSql(filter: SqlCandidateFilter): RawBuilder<unknown>
 
 type StatementTimeoutGuard = () => Promise<void>
 
-function createStatementTimeoutGuard(tx: EntityManager, deadline: number): StatementTimeoutGuard {
+function createStatementTimeoutGuard(
+  tx: EntityManager,
+  deadline: number,
+  onTimeout: () => void,
+): StatementTimeoutGuard {
   let lastConfiguredAt = 0
   return async () => {
     const now = Date.now()
     const remainingMs = deadline - now
-    if (remainingMs <= 0) await throwAttachmentAccessError(504)
+    if (remainingMs <= 0) {
+      onTimeout()
+      await throwAttachmentAccessError(504)
+    }
     if (lastConfiguredAt > 0 && remainingMs > 1_000 && now - lastConfiguredAt < 250) return
     const boundedMs = Math.max(1, Math.min(Math.floor(remainingMs), MAX_STATEMENT_TIMEOUT_MS))
     await sql`select set_config('statement_timeout', ${String(boundedMs)}, true)`.execute(
@@ -369,7 +376,7 @@ function normalizePagination(input: { offset: number; limit: number }): Normaliz
 
 async function executeFastPathPhase(input: {
   tx: EntityManager
-  outerEm: EntityManager
+  parentLookupEm: EntityManager
   container: AwilixContainer
   auth: NonNullable<AuthContext>
   context: AttachmentAccessContext
@@ -381,11 +388,12 @@ async function executeFastPathPhase(input: {
   sort: { column: LibrarySortColumn; dir: LibrarySortDir }
   deadline: number
   isAborted: () => boolean
+  onTimeout: () => void
   ensureStatementTimeout: StatementTimeoutGuard
 }): Promise<FastPathPhaseOutcome> {
   const {
     tx,
-    outerEm,
+    parentLookupEm,
     container,
     auth,
     context,
@@ -397,12 +405,19 @@ async function executeFastPathPhase(input: {
     sort,
     deadline,
     isAborted,
+    onTimeout,
     ensureStatementTimeout,
   } = input
   const db = tx.getKysely<AttachmentLibraryDatabase>()
   const baseWhere = buildCandidateWhereSql(filter)
+  const checkDeadline = async () => {
+    if (isAborted() || Date.now() >= deadline) {
+      onTimeout()
+      await throwAttachmentAccessError(504)
+    }
+  }
 
-  if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+  await checkDeadline()
   await ensureStatementTimeout()
 
   // 1. For conditional plans, prove inside this REPEATABLE READ snapshot that zero
@@ -416,36 +431,48 @@ async function executeFastPathPhase(input: {
         and ${protectedPredicate}
       limit 1
     `.execute(db)
-    if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+    await checkDeadline()
     if (probe.rows.length > 0) {
       return { kind: 'fallback' }
     }
   }
 
   // 2. Inspect distinct candidate primary entities to evaluate live parent-entity ACL.
+  await ensureStatementTimeout()
   const distinctEntitiesResult = await sql<{ entityId: string }>`
     select distinct "a"."entity_id" as "entityId"
     from "attachments" as "a"
     where ${baseWhere}
   `.execute(db)
-  if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+  await checkDeadline()
   const rawEntityIds = distinctEntitiesResult.rows.map((row) => row.entityId)
   if (rawEntityIds.length === 0) {
     return { kind: 'done', records: [], total: 0, tags: [] }
   }
 
-  // 3. Project the live subject once (shared with accessContext.subjects) and check baseline scope.
+  // 3. Enforce pre-projection baseline scope parity with evaluateAttachmentAccess,
+  //    then project the live subject once (shared with accessContext.subjects).
+  const initialBaseline = checkAttachmentAccess(
+    auth,
+    { tenantId: filter.tenantId, organizationId: filter.organizationId } as Attachment,
+    { isPublic: false } as AttachmentPartition,
+    { requireAuthForPublic: true },
+  )
+  if (!initialBaseline.ok) {
+    return { kind: 'done', records: [], total: 0, tags: [] }
+  }
+
   const projected = await projectAttachmentAccessSubject(
     context,
     auth,
     { tenantId: filter.tenantId, organizationId: filter.organizationId },
     { deadline, action: 'metadata' },
   )
-  if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
   if (!projected.ok) {
     if (projected.status === 504) await throwAttachmentAccessError(504)
     return { kind: 'done', records: [], total: 0, tags: [] }
   }
+  await checkDeadline()
 
   const liveBaseline = checkAttachmentAccess(
     { ...auth, roles: [], isSuperAdmin: projected.subject.isSuperAdmin },
@@ -460,15 +487,15 @@ async function executeFastPathPhase(input: {
   // 4. Evaluate parent-entity authorization per distinct entity_id. Superadmins pass every
   //    parent-entity branch unconditionally; non-superadmin polymorphic owners require
   //    per-record parent lookup and fall back to the live scan. Run custom-entity lookups on
-  //    `outerEm` (never `tx`) so swallowed DB errors inside `classifyRecordsEntity` cannot
-  //    leave the REPEATABLE READ transaction in an aborted (25P02) state.
+  //    `parentLookupEm` (detached from TransactionContext ALS and ambient transactions) so
+  //    swallowed DB errors inside `classifyRecordsEntity` cannot abort `tx` (25P02).
   const allowedEntityIds: string[] = []
   let hasDeniedEntities = false
   if (projected.subject.isSuperAdmin) {
     allowedEntityIds.push(...rawEntityIds)
   } else {
     for (const rawEntityId of rawEntityIds) {
-      if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+      await checkDeadline()
       const normalized = typeof rawEntityId === 'string' ? rawEntityId.trim() : ''
       if (isPolymorphicAttachmentParentEntity(normalized)) {
         return { kind: 'fallback' }
@@ -478,12 +505,12 @@ async function executeFastPathPhase(input: {
         recordId: null,
         action: 'view',
         subject: projected.subject,
-        em: outerEm,
+        em: parentLookupEm,
         container,
         cache: context.parentEntityCache,
         featureCache: context.parentFeatureCache,
       })
-      if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+      await checkDeadline()
       if (decision.ok) allowedEntityIds.push(rawEntityId)
       else hasDeniedEntities = true
     }
@@ -534,7 +561,7 @@ async function executeFastPathPhase(input: {
         .offset(pagination.offset)
 
       records = await pageQb.getResultList()
-      if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+      await checkDeadline()
     }
 
     await ensureStatementTimeout()
@@ -543,7 +570,7 @@ async function executeFastPathPhase(input: {
       from "attachments" as "a"
       where ${authorizedWhere}
     `.execute(db)
-    if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+    await checkDeadline()
     total = Number(countResult.rows[0]?.count ?? 0)
   }
 
@@ -578,7 +605,7 @@ async function executeFastPathPhase(input: {
       where ${authorizedWhere}
         and "extracted"."elem_tag" <> ''
     `.execute(db)
-    if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+    await checkDeadline()
     tags = [...new Set(
       tagResult.rows
         .map((row) => (typeof row.tag === 'string' ? row.tag.trim() : ''))
@@ -592,7 +619,12 @@ async function executeFastPathPhase(input: {
 async function runSnapshotTransaction<Result>(
   em: EntityManager,
   deadline: number,
-  work: (tx: EntityManager, isAborted: () => boolean) => Promise<Result>,
+  work: (
+    tx: EntityManager,
+    parentLookupEm: EntityManager,
+    isAborted: () => boolean,
+    reportTimeoutOnce: () => void,
+  ) => Promise<Result>,
 ): Promise<Result> {
   const timeoutBody = await attachmentAccessErrorBody(504)
   if (Date.now() >= deadline) throw new CrudHttpError(504, timeoutBody)
@@ -608,12 +640,17 @@ async function runSnapshotTransaction<Result>(
     )
   }
   const controller = new AbortController()
+  const canFork = typeof (em as Partial<{ fork: unknown }>).fork === 'function'
   // Fork without ambient transaction context so REPEATABLE READ READ ONLY never downgrades to a nested SAVEPOINT.
-  const snapshotEm = typeof (em as Partial<{ fork: unknown }>).fork === 'function'
-    ? em.fork({ clear: true, useContext: false })
+  const snapshotEm = canFork
+    ? em.fork({ clear: true, useContext: false, disableContextResolution: true })
+    : em
+  // Fork detached from TransactionContext ALS and ambient transactions so swallowed DB errors in classifyRecordsEntity cannot abort tx (25P02).
+  const parentLookupEm = canFork
+    ? em.fork({ clear: true, useContext: false, disableContextResolution: true, signal: controller.signal })
     : em
   const txPromise = snapshotEm.transactional(
-    (tx) => work(tx, () => aborted),
+    (tx) => work(tx, parentLookupEm, () => aborted, reportTimeoutOnce),
     {
       isolationLevel: IsolationLevel.REPEATABLE_READ,
       propagation: TransactionPropagation.REQUIRES_NEW,
@@ -729,65 +766,77 @@ export async function listAuthorizedLibraryAttachments(
 
   if ((canTryPageFastPath || canTryFacetFastPath) && input.scope.organizationId) {
     const organizationId = input.scope.organizationId
-    const txResults = await runSnapshotTransaction(input.em, deadline, async (tx, isAborted) => {
-      const ensureStatementTimeout = createStatementTimeoutGuard(tx, deadline)
-      let pageFast: FastPathPhaseOutcome | null = null
-      let facetFast: FastPathPhaseOutcome | null = null
+    const txResults = await runSnapshotTransaction(
+      input.em,
+      deadline,
+      async (tx, parentLookupEm, isAborted, reportTimeoutOnce) => {
+        const ensureStatementTimeout = createStatementTimeoutGuard(tx, deadline, reportTimeoutOnce)
+        let pageFast: FastPathPhaseOutcome | null = null
+        let facetFast: FastPathPhaseOutcome | null = null
 
-      if (canTryPageFastPath && (pagePlan.mode === 'unprotected' || pagePlan.mode === 'conditional')) {
-        pageFast = await executeFastPathPhase({
-          tx,
-          outerEm: input.em,
-          container: input.container,
-          auth: input.auth,
-          context: input.context,
-          plan: pagePlan,
-          filter: {
-            tenantId: input.scope.tenantId,
-            organizationId,
-            visiblePartitionCodes: pagePlan.visiblePartitionCodes,
-            excludedEntityIds: input.excludedEntityIds,
-            search: trimmedSearch || undefined,
-            partition: trimmedPartition || undefined,
-            tags: tagList,
-          },
-          includePage: true,
-          includeTags: !hasActiveFilter,
-          pagination: normalizedPagination,
-          sort: input.sort,
-          deadline,
-          isAborted,
-          ensureStatementTimeout,
-        })
-      }
+        if (canTryPageFastPath && (pagePlan.mode === 'unprotected' || pagePlan.mode === 'conditional')) {
+          pageFast = await executeFastPathPhase({
+            tx,
+            parentLookupEm,
+            container: input.container,
+            auth: input.auth,
+            context: input.context,
+            plan: pagePlan,
+            filter: {
+              tenantId: input.scope.tenantId,
+              organizationId,
+              visiblePartitionCodes: pagePlan.visiblePartitionCodes,
+              excludedEntityIds: input.excludedEntityIds,
+              search: trimmedSearch || undefined,
+              partition: trimmedPartition || undefined,
+              tags: tagList,
+            },
+            includePage: true,
+            includeTags: !hasActiveFilter,
+            pagination: normalizedPagination,
+            sort: input.sort,
+            deadline,
+            isAborted,
+            onTimeout: reportTimeoutOnce,
+            ensureStatementTimeout,
+          })
+        }
 
-      if (canTryFacetFastPath && (facetPlan.mode === 'unprotected' || facetPlan.mode === 'conditional')) {
-        facetFast = await executeFastPathPhase({
-          tx,
-          outerEm: input.em,
-          container: input.container,
-          auth: input.auth,
-          context: input.context,
-          plan: facetPlan,
-          filter: {
-            tenantId: input.scope.tenantId,
-            organizationId,
-            visiblePartitionCodes: facetPlan.visiblePartitionCodes,
-            excludedEntityIds: input.excludedEntityIds,
-            tags: [],
-          },
-          includePage: false,
-          includeTags: true,
-          pagination: { offset: 0, limit: 0, skipPageRows: true },
-          sort: { column: 'a.created_at', dir: 'desc' },
-          deadline,
-          isAborted,
-          ensureStatementTimeout,
-        })
-      }
+        // Skip redundant unfiltered facet fast-path probing when the filtered page probe
+        // already hit a protected candidate or polymorphic parent in the same snapshot.
+        if (
+          canTryFacetFastPath
+          && pageFast?.kind !== 'fallback'
+          && (facetPlan.mode === 'unprotected' || facetPlan.mode === 'conditional')
+        ) {
+          facetFast = await executeFastPathPhase({
+            tx,
+            parentLookupEm,
+            container: input.container,
+            auth: input.auth,
+            context: input.context,
+            plan: facetPlan,
+            filter: {
+              tenantId: input.scope.tenantId,
+              organizationId,
+              visiblePartitionCodes: facetPlan.visiblePartitionCodes,
+              excludedEntityIds: input.excludedEntityIds,
+              tags: [],
+            },
+            includePage: false,
+            includeTags: true,
+            pagination: { offset: 0, limit: 0, skipPageRows: true },
+            sort: { column: 'a.created_at', dir: 'desc' },
+            deadline,
+            isAborted,
+            onTimeout: reportTimeoutOnce,
+            ensureStatementTimeout,
+          })
+        }
 
-      return { pageFast, facetFast }
-    })
+        return { pageFast, facetFast }
+      },
+    )
 
     if (txResults.pageFast?.kind === 'done') {
       pageOutcome = {

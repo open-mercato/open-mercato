@@ -93,7 +93,17 @@ test('TC-ATT-041: library fast path and protected scan preserve exact totals, fa
       })
       const id = uploaded?.item?.id
       expect(id).toBeTruthy()
-      cleanups.push(() => deleteAttachmentIfExists(request, superadmin, id!))
+      cleanups.push(() =>
+        withCredentialIsolatedRequest(async (isolated) => {
+          const del = await isolated.delete(`/api/attachments?id=${encodeURIComponent(id!)}`, {
+            headers: {
+              Authorization: `Bearer ${superadmin}`,
+              Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}`,
+            },
+          })
+          expect([200, 404], `cleanup delete attachment ${id}`).toContain(del.status())
+        }),
+      )
       return id!
     }
 
@@ -189,7 +199,15 @@ test('TC-ATT-041: library fast path and protected scan preserve exact totals, fa
     expect(superAllOrgs.body?.total).toBe(4)
     expect(superAllOrgs.body?.availableTags).toEqual(expect.arrayContaining([tagA1, tagA2, tagInvoiceHidden, tagB]))
   } finally {
-    for (const cleanup of cleanups.reverse()) await cleanup()
+    const cleanupErrors: unknown[] = []
+    for (const cleanup of cleanups.reverse()) {
+      try {
+        await cleanup()
+      } catch (error) {
+        cleanupErrors.push(error)
+      }
+    }
+    if (cleanupErrors.length > 0) throw cleanupErrors[0]
   }
 
   // 2. Mixed owners + assignment-protected public image + foreign tenant/org isolation on protected scan path

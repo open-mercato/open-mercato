@@ -790,4 +790,68 @@ describeWithPostgres('attachment library fast path vs scan parity against Postgr
     expect(filtered.tags).toContain('bulk-tag-6')
     expect(filtered.tags).toContain('legacy-obj')
   })
+
+  it('detaches custom-entity parent lookups from useContext=true request EMs so swallowed DB errors cannot abort tx (25P02)', async () => {
+    await insertPartition({ code: 'privateAttachments' })
+    const allowedId = await insertRow({
+      entityId: 'attachments:library',
+      fileName: 'safe-library.pdf',
+      storageMetadata: { tags: ['safe-tag'] },
+    })
+    await insertRow({
+      entityId: 'custom:missing_table_probe',
+      fileName: 'unknown-custom.pdf',
+      storageMetadata: { tags: ['hidden-custom'] },
+    })
+
+    // Rename custom_entities so classifyRecordsEntity hits PG 42P01 and swallows it.
+    // On a production useContext: true request EM, running that query inside tx would
+    // leave tx in aborted 25P02 state and crash subsequent page/count/tag queries with 500.
+    await client.query('ALTER TABLE custom_entities RENAME TO custom_entities_temporarily_missing')
+    try {
+      const requestLikeEm = orm.em.fork({ clear: true, useContext: true })
+      const result = await runLibraryQuery(
+        requestLikeEm,
+        makeContainer(requestLikeEm, { features: ['attachments.view'] }),
+      )
+      expect(result.executionPath).toEqual({ page: 'fast_path', facets: 'reused' })
+      expect(result.ids).toEqual([allowedId])
+      expect(result.total).toBe(1)
+      expect(result.tags).toEqual(['safe-tag'])
+    } finally {
+      await client.query('ALTER TABLE custom_entities_temporarily_missing RENAME TO custom_entities')
+    }
+  })
+
+  it('enforces pre-projection baseline scope parity when auth.orgId mismatches scope.organizationId', async () => {
+    await insertPartition({ code: 'privateAttachments' })
+    await insertRow({
+      entityId: 'attachments:library',
+      fileName: 'org1-file.pdf',
+      storageMetadata: { tags: ['org1-tag'] },
+    })
+    const loadAcl = jest.fn(async () => ({ isSuperAdmin: true, organizations: null }))
+    const mismatchedAuth = { sub: userId, tenantId, orgId: otherOrgId, isSuperAdmin: false }
+    const em = orm.em.fork({ clear: true, useContext: true })
+    const container = makeContainer(em, { loadAclImpl: loadAcl })
+    const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility({ tenantId, organizationId: orgId }))
+
+    const fast = await listAuthorizedLibraryAttachments({
+      em,
+      container,
+      auth: mismatchedAuth,
+      scope: { tenantId, organizationId: orgId },
+      partitions,
+      excludedEntityIds: [],
+      filters: { tags: [] },
+      pagination: { offset: 0, limit: 25 },
+      sort: { column: 'a.created_at', dir: 'desc' },
+      context: createAttachmentAccessContext(container),
+    })
+    expect(fast.executionPath).toEqual({ page: 'fast_path', facets: 'reused' })
+    expect(fast.records).toEqual([])
+    expect(fast.total).toBe(0)
+    expect(fast.tags).toEqual([])
+    expect(loadAcl).not.toHaveBeenCalled()
+  })
 })
