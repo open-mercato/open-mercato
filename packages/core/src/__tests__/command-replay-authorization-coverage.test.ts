@@ -209,6 +209,21 @@ const ROUTELESS_COMMAND_INVENTORY: Record<string, RoutelessExpectation> = {
 }
 
 const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]> = {
+  'agent_orchestrator.agent_definition.archive': [
+    { path: 'packages/enterprise/src/modules/agent_orchestrator/api/agent-definitions/[agentId]/archive/route.ts', method: 'POST', kind: 'route' },
+  ],
+  'agent_orchestrator.agent_definition.create': [
+    { path: 'packages/enterprise/src/modules/agent_orchestrator/api/agent-definitions/route.ts', method: 'POST', kind: 'route' },
+  ],
+  'agent_orchestrator.agent_definition.delete': [
+    { path: 'packages/enterprise/src/modules/agent_orchestrator/api/agent-definitions/[agentId]/route.ts', method: 'DELETE', kind: 'route' },
+  ],
+  'agent_orchestrator.agent_definition.publish': [
+    { path: 'packages/enterprise/src/modules/agent_orchestrator/api/agent-definitions/[agentId]/publish/route.ts', method: 'POST', kind: 'route' },
+  ],
+  'agent_orchestrator.agent_definition.update': [
+    { path: 'packages/enterprise/src/modules/agent_orchestrator/api/agent-definitions/[agentId]/route.ts', method: 'PUT', kind: 'route' },
+  ],
   'agent_orchestrator.autoApprovalPolicy.update': [
     { path: 'packages/enterprise/src/modules/agent_orchestrator/api/auto-approval/settings/route.ts', method: 'PUT', kind: 'route' },
   ],

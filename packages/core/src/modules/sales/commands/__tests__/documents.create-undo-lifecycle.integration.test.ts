@@ -128,6 +128,23 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
   function buildCtx(scope: Scope): CommandRuntimeContext {
     const em = orm.em.fork()
     const calculation = new DefaultSalesCalculationService(null)
+    const actorUserId = `user-${scope.organizationId}`
+    const grantedFeatures = new Set([
+      'sales.orders.manage',
+      'sales.quotes.manage',
+      'sales.invoices.manage',
+      'sales.credit_memos.manage',
+    ])
+    const allowsReplay = async (
+      userId: string,
+      required: readonly string[],
+      checkScope?: { tenantId?: string | null; organizationId?: string | null },
+    ) => (
+      userId === actorUserId
+      && checkScope?.tenantId === scope.tenantId
+      && checkScope?.organizationId === scope.organizationId
+      && required.every((feature) => grantedFeatures.has(feature))
+    )
     const container = createContainer()
     container.register({
       em: asValue(em),
@@ -145,8 +162,13 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
       }),
       actionLogService: asValue(new ActionLogService(em)),
       rbacService: asValue({
-        userHasAllFeatures: async () => true,
-        userHasAllFeaturesWithEntityManager: async () => true,
+        userHasAllFeatures: allowsReplay,
+        userHasAllFeaturesWithEntityManager: async (
+          _em: unknown,
+          userId: string,
+          required: readonly string[],
+          checkScope?: { tenantId?: string | null; organizationId?: string | null },
+        ) => allowsReplay(userId, required, checkScope),
       }),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
       salesCalculationService: asValue(calculation),
@@ -156,7 +178,7 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     })
     return {
       container,
-      auth: { sub: `user-${scope.organizationId}`, tenantId: scope.tenantId, orgId: scope.organizationId },
+      auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
       organizationIds: [scope.organizationId],

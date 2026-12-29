@@ -112,14 +112,30 @@ describeWithPostgres('sales order lifecycle events and the update hook against P
 
   function buildCtx(scope: Scope, actorUserId: string, beforeTransactionalWrite?: CommandRuntimeContext['beforeTransactionalWrite']): CommandRuntimeContext {
     const em = orm.em.fork()
+    const grantedFeatures = new Set(['sales.orders.manage'])
+    const allowsReplay = async (
+      userId: string,
+      required: readonly string[],
+      checkScope?: { tenantId?: string | null; organizationId?: string | null },
+    ) => (
+      userId === actorUserId
+      && checkScope?.tenantId === scope.tenantId
+      && checkScope?.organizationId === scope.organizationId
+      && required.every((feature) => grantedFeatures.has(feature))
+    )
     const container = createContainer()
     container.register({
       em: asValue(em),
       dataEngine: asValue({ markOrmEntityChange: () => undefined }),
       actionLogService: asValue(new ActionLogService(em)),
       rbacService: asValue({
-        userHasAllFeatures: async () => true,
-        userHasAllFeaturesWithEntityManager: async () => true,
+        userHasAllFeatures: allowsReplay,
+        userHasAllFeaturesWithEntityManager: async (
+          _em: unknown,
+          userId: string,
+          required: readonly string[],
+          checkScope?: { tenantId?: string | null; organizationId?: string | null },
+        ) => allowsReplay(userId, required, checkScope),
       }),
     })
     return {

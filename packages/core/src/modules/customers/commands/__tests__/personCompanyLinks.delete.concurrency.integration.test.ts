@@ -83,15 +83,34 @@ describeWithPostgres('person-company unlink observes the state committed by a co
       claimForUndo: async () => true,
       markUndone: async () => undefined,
     }
+    const actorUserId = randomUUID()
+    const allowsReplay = async (
+      userId: string,
+      required: readonly string[],
+      checkScope?: { tenantId?: string | null; organizationId?: string | null },
+    ) => (
+      userId === actorUserId
+      && checkScope?.tenantId === fixture.tenantId
+      && checkScope?.organizationId === fixture.organizationId
+      && required.every((feature) => feature === 'customers.people.manage')
+    )
     const context = {
-      auth: { sub: randomUUID(), tenantId: fixture.tenantId, orgId: fixture.organizationId, roles: [] },
+      auth: { sub: actorUserId, tenantId: fixture.tenantId, orgId: fixture.organizationId, roles: [] },
       selectedOrganizationId: fixture.organizationId,
       organizationIds: [fixture.organizationId],
       container: { hasRegistration: (name: string) => ['em', 'dataEngine', 'actionLogService', 'rbacService', 'tenantEncryptionService'].includes(name), resolve: (name: string) => {
         if (name === 'em') return orm.em.fork()
         if (name === 'dataEngine') return {}
         if (name === 'actionLogService') return actionLogService
-        if (name === 'rbacService') return { userHasAllFeatures: async () => true, userHasAllFeaturesWithEntityManager: async () => true }
+        if (name === 'rbacService') return {
+          userHasAllFeatures: allowsReplay,
+          userHasAllFeaturesWithEntityManager: async (
+            _em: unknown,
+            userId: string,
+            required: readonly string[],
+            checkScope?: { tenantId?: string | null; organizationId?: string | null },
+          ) => allowsReplay(userId, required, checkScope),
+        }
         if (name === 'tenantEncryptionService') return undefined
         throw new Error(`[internal] Unexpected service ${name}`)
       } },
