@@ -122,12 +122,39 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
         token: adminToken,
       })
       expect(currentRes.status()).toBe(200)
-      const currentDetail = await readJsonSafe<{ draft?: { updatedAt?: string } | null }>(currentRes)
+      const currentDetail = await readJsonSafe<{
+        draft?: {
+          updatedAt?: string
+          description?: string | null
+          agentType?: string
+          resultKind?: string
+          instructions?: string
+          tools?: string[]
+          skills?: string[]
+          allowedActions?: string[]
+          outcomeSchema?: Record<string, unknown>
+        } | null
+      }>(currentRes)
       expect(currentDetail?.draft?.updatedAt).toBeTruthy()
       const concurrentPut = await apiRequest(request, 'PUT', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
         token: adminToken,
         headers: { [LOCK_HEADER]: currentDetail!.draft!.updatedAt! },
-        data: { label: 'E2E UI Agent (Concurrent)' },
+        data: {
+          label: 'E2E UI Agent (Concurrent)',
+          description: currentDetail!.draft!.description ?? 'Created via Playwright UI test',
+          agentType: currentDetail!.draft!.agentType ?? 'researcher',
+          resultKind: currentDetail!.draft!.resultKind ?? 'research',
+          instructions: currentDetail!.draft!.instructions ?? 'Analyze input and return structured summary.',
+          tools: currentDetail!.draft!.tools ?? [],
+          skills: currentDetail!.draft!.skills ?? [],
+          allowedActions: currentDetail!.draft!.allowedActions ?? [],
+          outcomeSchema: currentDetail!.draft!.outcomeSchema ?? {
+            type: 'object',
+            properties: { summary: { type: 'string' } },
+            required: ['summary'],
+            additionalProperties: false,
+          },
+        },
       })
       expect(concurrentPut.status()).toBe(200)
 
