@@ -483,6 +483,46 @@ describe('multiTenantEmail helpers', () => {
       })
       expect(verifyFallback).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
     })
+
+    it('runs equalizeTenantLookupId only when no non-null tenant lookup occurred and preserves tenantless login (#13969)', async () => {
+      const sentinel = '00000000-0000-0000-0000-000000000000'
+
+      const unknownLookup = jest.fn(async () => false)
+      await resolveUnhintedStaffLoginCandidate({
+        users: [],
+        password: 'secret',
+        verifyPassword: async () => false,
+        isTenantActive: unknownLookup,
+        equalizeTenantLookupId: sentinel,
+      })
+      expect(unknownLookup).toHaveBeenCalledTimes(1)
+      expect(unknownLookup).toHaveBeenCalledWith(sentinel)
+
+      const matchedLookup = jest.fn(async (id: string | null | undefined) => id === 'tenant-a')
+      const matchedUser = makeUser({ id: 'u-1', tenantId: 'tenant-a' })
+      const matchedResult = await resolveUnhintedStaffLoginCandidate({
+        users: [matchedUser],
+        password: 'secret',
+        verifyPassword: async (u) => u?.id === 'u-1',
+        isTenantActive: matchedLookup,
+        equalizeTenantLookupId: sentinel,
+      })
+      expect(matchedResult).toMatchObject({ ok: true, user: matchedUser })
+      expect(matchedLookup).toHaveBeenCalledTimes(1)
+      expect(matchedLookup).toHaveBeenCalledWith('tenant-a')
+
+      const tenantlessLookup = jest.fn(async (id: string | null | undefined) => id == null)
+      const tenantlessUser = makeUser({ id: 'u-root', tenantId: null })
+      const tenantlessResult = await resolveUnhintedStaffLoginCandidate({
+        users: [tenantlessUser],
+        password: 'secret',
+        verifyPassword: async (u) => u?.id === 'u-root',
+        isTenantActive: tenantlessLookup,
+        equalizeTenantLookupId: sentinel,
+      })
+      expect(tenantlessResult).toMatchObject({ ok: true, user: tenantlessUser })
+      expect(tenantlessLookup).toHaveBeenCalledWith(sentinel)
+    })
   })
 
   describe('selectUnhintedStaffResetTargets', () => {

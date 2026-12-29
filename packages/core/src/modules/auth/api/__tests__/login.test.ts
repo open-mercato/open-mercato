@@ -1270,6 +1270,163 @@ describe('account enumeration hardening (issue #2242)', () => {
       expect.objectContaining({ tenantId: null, organizationId: null, persistent: true }),
     )
   })
+
+  test('runs the same tenant eligibility query across unknown, multi-tenant, deactivated, inactive-tenant, tenantless, and wrong-password failures (#13969)', async () => {
+    const sentinelTenantId = '00000000-0000-0000-0000-000000000000'
+    const cases: Array<{
+      name: string
+      setup: () => void
+      request: () => Request
+      expectedVerifyCalls: number
+      expectedTenantLookupMode: 'single' | 'bulk'
+      expectedTenantLookupId?: string
+    }> = [
+      {
+        name: 'existing user wrong password',
+        setup: () => {
+          mockTenantLookup.mockResolvedValueOnce(null as never)
+          authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+            { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
+          ])
+          authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+        },
+        request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
+        expectedTenantLookupId: sentinelTenantId,
+      },
+      {
+        name: 'unknown email without tenantId',
+        setup: () => {
+          mockTenantLookup.mockResolvedValueOnce(null as never)
+          authServiceMock.findUsersByEmail.mockResolvedValueOnce([])
+        },
+        request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
+        expectedTenantLookupId: sentinelTenantId,
+      },
+      {
+        name: 'unknown email with tenantId',
+        setup: () => {
+          mockTenantLookup.mockResolvedValueOnce({ id: tenantId })
+          authServiceMock.findUserByEmailAndTenant.mockResolvedValueOnce(null as never)
+          authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+        },
+        request: () => loginRequest({ tenantId }),
+        expectedVerifyCalls: 1,
+        expectedTenantLookupMode: 'single',
+        expectedTenantLookupId: tenantId,
+      },
+      {
+        name: 'multi-tenant ambiguous email (wrong password)',
+        setup: () => {
+          mockTenantLookup.mockResolvedValueOnce(null as never)
+          authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+            { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
+            { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
+          ])
+          authServiceMock.verifyPassword.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+        },
+        request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
+        expectedTenantLookupId: sentinelTenantId,
+      },
+      {
+        name: 'multi-tenant ambiguous email (both match password)',
+        setup: () => {
+          authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+            { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
+            { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
+          ])
+        },
+        request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'bulk',
+      },
+      {
+        name: 'deactivated user',
+        setup: () => {
+          mockTenantLookup.mockResolvedValueOnce(null as never)
+          authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+            { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: false } as never,
+          ])
+        },
+        request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
+        expectedTenantLookupId: sentinelTenantId,
+      },
+      {
+        name: 'inactive tenant',
+        setup: () => {
+          mockTenantLookup.mockResolvedValueOnce(null as never)
+          authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+            { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
+          ])
+          authServiceMock.verifyPassword.mockResolvedValueOnce(true)
+        },
+        request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
+        expectedTenantLookupId: tenantId,
+      },
+      {
+        name: 'tenantless user wrong password',
+        setup: () => {
+          mockTenantLookup.mockResolvedValueOnce(null as never)
+          authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+            { id: 1, email: 'root@example.com', passwordHash: 'h1', tenantId: null as never, organizationId: null as never },
+          ])
+          authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+        },
+        request: () => loginRequest({ email: 'root@example.com' }),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
+        expectedTenantLookupId: sentinelTenantId,
+      },
+    ]
+
+    for (const testCase of cases) {
+      mockTenantLookup.mockClear()
+      mockTenantBulkLookup.mockClear()
+      authServiceMock.verifyPassword.mockClear()
+      authServiceMock.createSession.mockClear()
+      testCase.setup()
+
+      const res = await POST(testCase.request())
+      expect(res.status).toBe(401)
+      expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+      expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(testCase.expectedVerifyCalls)
+      expect(mockTenantLookup.mock.calls.length + mockTenantBulkLookup.mock.calls.length).toBe(1)
+      if (testCase.expectedTenantLookupMode === 'single') {
+        expect(mockTenantLookup).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.anything(),
+          { id: testCase.expectedTenantLookupId, isActive: true, deletedAt: null },
+          { fields: ['id'], refresh: true },
+        )
+      } else {
+        expect(mockTenantBulkLookup).toHaveBeenCalledTimes(1)
+      }
+      expect(authServiceMock.createSession).not.toHaveBeenCalled()
+    }
+  })
+
+  test('preserves tenantless staff login when the sentinel tenant lookup returns null (#13969)', async () => {
+    mockTenantLookup.mockResolvedValueOnce(null as never)
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 1, email: 'root@example.com', passwordHash: 'h1', tenantId: null as never, organizationId: null as never },
+    ])
+    authServiceMock.verifyPassword.mockResolvedValueOnce(true)
+
+    const res = await POST(loginRequest({ email: 'root@example.com' }))
+
+    expect(res.status).toBe(200)
+    expect(mockTenantLookup).toHaveBeenCalledTimes(1)
+    expect(authServiceMock.createSession).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/auth/login — password work profile across rejections (%s)', (scheduleMode) => {

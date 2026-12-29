@@ -22,6 +22,7 @@ import type { User } from '@open-mercato/core/modules/auth/data/entities'
 export const metadata = { requireAuth: false }
 
 const accessTokenMaxAgeSeconds = 60 * 60 * 8
+const TIMING_EQUALIZATION_TENANT_ID = '00000000-0000-0000-0000-000000000000'
 const logger = createLogger('auth').child({ component: 'autologin' })
 
 // Demo-only convenience: when OM_AUTOLOGIN_* credentials are configured, sign the
@@ -56,7 +57,9 @@ export async function GET(req: Request) {
       const hintedUser = await auth.findUserByEmailAndTenant(credentials.email, credentials.tenantId)
       const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
       const ok = await auth.verifyPassword(hintedUser, credentials.password)
-      const tenantActive = hintedUser ? await isStaffTenantActive(em, hintedUser.tenantId) : false
+      const tenantLookupId = hintedUser?.tenantId?.trim() || credentials.tenantId || TIMING_EQUALIZATION_TENANT_ID
+      const tenantLookupActive = await isStaffTenantActive(em, tenantLookupId)
+      const tenantActive = hintedUser ? (hintedUser.tenantId == null ? true : tenantLookupActive) : false
       if (
         hintedUser
         && hintedProof
@@ -76,6 +79,7 @@ export async function GET(req: Request) {
         verifyPassword: (candidate, pwd) => auth.verifyPassword(candidate, pwd),
         isTenantActive: (candidateTenantId) => isStaffTenantActive(em, candidateTenantId),
         resolveActiveTenantIds: (candidateTenantIds) => findActiveStaffTenantIds(em, candidateTenantIds),
+        equalizeTenantLookupId: TIMING_EQUALIZATION_TENANT_ID,
         // Autologin reads server-side env credentials, not caller input, so
         // dummy timing-equalizer padding is unnecessary and avoids extra load.
         padToMaxChecks: false,

@@ -333,6 +333,7 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
   verifyPassword: (user: TUser | null, password: string) => Promise<boolean>
   isTenantActive: (tenantId: string | null | undefined) => Promise<boolean>
   resolveActiveTenantIds?: (tenantIds: readonly string[]) => Promise<ReadonlySet<string>>
+  equalizeTenantLookupId?: string
   maxChecks?: number
   maxTenantLookups?: number
   padToMaxChecks?: boolean
@@ -343,13 +344,28 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
   const eligible = ordered.filter(isEligibleStaffPasswordLoginCandidate)
 
   const tenantActiveCache = new Map<string, boolean>()
+  let tenantLookupExecuted = false
+  const trackedIsTenantActive = async (tenantId: string | null | undefined): Promise<boolean> => {
+    if (tenantId != null && String(tenantId).trim().length > 0) {
+      tenantLookupExecuted = true
+    }
+    return params.isTenantActive(tenantId)
+  }
+  const trackedResolveActiveTenantIds = params.resolveActiveTenantIds
+    ? async (tenantIds: readonly string[]): Promise<ReadonlySet<string>> => {
+      if (tenantIds.some((id) => String(id).trim().length > 0)) {
+        tenantLookupExecuted = true
+      }
+      return params.resolveActiveTenantIds!(tenantIds)
+    }
+    : undefined
   const checkTenantActive = async (tenantId: string | null | undefined): Promise<boolean> => {
     if (tenantId == null) return params.isTenantActive(tenantId)
     const key = String(tenantId).trim()
     if (key.length === 0) return false
     const cached = tenantActiveCache.get(key)
     if (cached !== undefined) return cached
-    const active = await params.isTenantActive(key)
+    const active = await trackedIsTenantActive(key)
     tenantActiveCache.set(key, active)
     return active
   }
@@ -359,8 +375,8 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
     const { activeCandidates, inactiveCandidates } = await classifyStaffCandidatesByTenantActivity({
       candidates: eligible,
       targetActiveCount: maxChecks,
-      isTenantActive: params.isTenantActive,
-      resolveActiveTenantIds: params.resolveActiveTenantIds,
+      isTenantActive: trackedIsTenantActive,
+      resolveActiveTenantIds: trackedResolveActiveTenantIds,
       tenantActiveCache,
       maxDistinctTenantLookups: params.maxTenantLookups,
     })
@@ -388,7 +404,7 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
 
   const activeMatches: Array<{ user: TUser; proof: PasswordSessionProof }> = []
   if (passwordMatches.length > 0) {
-    if (params.resolveActiveTenantIds) {
+    if (trackedResolveActiveTenantIds) {
       const uncachedMatchTenantIds = Array.from(
         new Set(
           passwordMatches
@@ -399,7 +415,7 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
         ),
       )
       if (uncachedMatchTenantIds.length > 1) {
-        const activeSet = await params.resolveActiveTenantIds(uncachedMatchTenantIds)
+        const activeSet = await trackedResolveActiveTenantIds(uncachedMatchTenantIds)
         for (const tenantId of uncachedMatchTenantIds) {
           tenantActiveCache.set(tenantId, activeSet.has(tenantId))
         }
@@ -410,6 +426,10 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
         activeMatches.push(match)
       }
     }
+  }
+
+  if (!tenantLookupExecuted && params.equalizeTenantLookupId) {
+    await params.isTenantActive(params.equalizeTenantLookupId)
   }
 
   if (activeMatches.length === 1) {

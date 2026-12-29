@@ -106,6 +106,7 @@ const loginAccountRateLimitConfig = readEndpointRateLimitConfig('LOGIN_ACCOUNT',
   points: 15, duration: 300, keyPrefix: 'login-account',
 })
 const LOGIN_BODY_MAX_BYTES = 16 * 1024
+const TIMING_EQUALIZATION_TENANT_ID = '00000000-0000-0000-0000-000000000000'
 
 export const metadata = { requireAuth: false }
 
@@ -262,12 +263,17 @@ async function handleLoginRequest(req: Request) {
   const em = container.resolve<EntityManager>('em')
   if (tenantId) {
     const hintedUser = await auth.findUserByEmailAndTenant(parsed.data.email, tenantId)
-    // Always verify the password — verifyPassword runs a password-hash
-    // verification even when the user is missing or has no hash — so unknown-email
-    // and wrong-password cases return an identical 401 with identical latency.
+    // Always verify the password and check tenant eligibility — verifyPassword
+    // runs a password-hash verification even when the user is missing or has no
+    // hash, and isStaffTenantActive always executes a tenant lookup (falling
+    // back to the request tenantId or a nil-UUID sentinel) — so unknown-email,
+    // wrong-password, deactivated, and inactive-tenant cases execute the same
+    // DB queries and return an identical 401 with uniform latency (#13969).
     const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
     const ok = await auth.verifyPassword(hintedUser, parsed.data.password)
-    const tenantActive = hintedUser ? await isStaffTenantActive(em, hintedUser.tenantId) : false
+    const tenantLookupId = hintedUser?.tenantId?.trim() || tenantId || TIMING_EQUALIZATION_TENANT_ID
+    const tenantLookupActive = await isStaffTenantActive(em, tenantLookupId)
+    const tenantActive = hintedUser ? (hintedUser.tenantId == null ? true : tenantLookupActive) : false
     if (
       hintedUser
       && hintedProof
@@ -288,16 +294,18 @@ async function handleLoginRequest(req: Request) {
   } else {
     const users = await auth.findUsersByEmail(parsed.data.email)
     // Unhinted sign-in verifies the password across a fixed bounded number of
-    // active local-password candidates (padded with dummy verifications) so a
-    // colliding row in another tenant cannot block sign-in while response time
-    // and 401 bodies stay uniform across zero, one, and multiple accounts
-    // (issues #2242, #14643).
+    // active local-password candidates (padded with dummy verifications) and
+    // equalizes the tenant eligibility lookup when no candidate triggered one,
+    // so a colliding row in another tenant cannot block sign-in while DB work,
+    // response time, and 401 bodies stay uniform across zero, one, and multiple
+    // accounts (issues #2242, #13969, #14643).
     const resolution = await resolveUnhintedStaffLoginCandidate({
       users,
       password: parsed.data.password,
       verifyPassword: (candidate, pwd) => auth.verifyPassword(candidate, pwd),
       isTenantActive: (candidateTenantId) => isStaffTenantActive(em, candidateTenantId),
       resolveActiveTenantIds: (candidateTenantIds) => findActiveStaffTenantIds(em, candidateTenantIds),
+      equalizeTenantLookupId: TIMING_EQUALIZATION_TENANT_ID,
     })
     if (resolution.ok) {
       user = resolution.user

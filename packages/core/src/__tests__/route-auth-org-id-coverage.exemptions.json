@@ -37,8 +37,6 @@
   "packages/core/src/modules/customer_accounts/api/admin/users/[id]/sessions/[sessionId].ts": "Legacy customer accounts session revoke endpoint outside #13899 scope.",
   "packages/core/src/modules/customer_accounts/api/admin/users/[id]/verify-email.ts": "Legacy customer accounts verify-email endpoint outside #13899 scope.",
   "packages/core/src/modules/customers/api/activities/route.ts": "Legacy customers activities route outside #13899 scope.",
-  "packages/core/src/modules/customers/api/settings/deal-status-vocabulary/route.ts": "Legacy customers deal-status vocabulary settings route outside #13899 scope.",
-  "packages/core/src/modules/customers/api/todos/route.ts": "Legacy customers todos route outside #13899 scope.",
   "packages/core/src/modules/dashboards/api/roles/widgets/route.ts": "Tenant-wide role dashboard widgets endpoint outside #13899 scope.",
   "packages/core/src/modules/dashboards/api/widgets/catalog.ts": "Dashboard widget catalog endpoint outside #13899 scope.",
   "packages/core/src/modules/devices/api/auth.ts": "Legacy devices auth helper outside #13899 scope.",
