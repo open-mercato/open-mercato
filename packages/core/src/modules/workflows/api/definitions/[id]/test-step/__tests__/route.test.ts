@@ -62,9 +62,11 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 
 type TestStepBody = {
   stepId?: string
+  activityId?: string
   activityType?: string
   config?: Record<string, unknown>
   context?: Record<string, unknown>
+  apiMocks?: Array<Record<string, unknown>>
 }
 
 function makeRequest(body: TestStepBody): Request {
@@ -197,6 +199,135 @@ describe('POST /api/workflows/definitions/[id]/test-step', () => {
     expect(response.status).toBe(200)
     const payload = await response.json()
     expect(payload).toEqual({ refused: true, reason: 'refused', activityType: 'CALL_API' })
+  })
+
+  it('returns a 200 refusal for CALL_API when apiMocks is an empty array', async () => {
+    const response = await POST(
+      makeRequest({
+        activityType: 'CALL_API',
+        config: { endpoint: '/api/example' },
+        context: {},
+        apiMocks: [],
+      }) as never,
+      makeContext(),
+    )
+    expect(response.status).toBe(200)
+    const payload = await response.json()
+    expect(payload).toEqual({ refused: true, reason: 'refused', activityType: 'CALL_API' })
+  })
+
+  it('simulates CALL_API with inline apiMocks without making any live HTTP call', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch')
+    try {
+      const response = await POST(
+        makeRequest({
+          stepId: 'fetch-order',
+          activityId: 'call-order-api',
+          activityType: 'CALL_API',
+          config: {
+            endpoint: '/api/sales/orders/{{context.orderId}}',
+            method: 'GET',
+          },
+          context: { orderId: 'ORD-42' },
+          apiMocks: [
+            {
+              method: 'GET',
+              url: '/api/sales/orders/ORD-42',
+              stepId: 'fetch-order',
+              activityId: 'call-order-api',
+              status: 200,
+              body: { id: 'ORD-42', total: 150 },
+            },
+          ],
+        }) as never,
+        makeContext(),
+      )
+      expect(response.status).toBe(200)
+      const payload = await response.json()
+      expect(payload.simulated).toBe(true)
+      expect(payload.activityType).toBe('CALL_API')
+      expect(payload.output).toMatchObject({
+        simulated: true,
+        mocked: true,
+        status: 200,
+        body: { id: 'ORD-42', total: 150 },
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+      })
+      expect(payload.interpolatedConfig).toEqual({
+        endpoint: '/api/sales/orders/ORD-42',
+        method: 'GET',
+      })
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('returns structured mockFailed payload when CALL_API apiMocks do not match or simulate an error', async () => {
+    const missResponse = await POST(
+      makeRequest({
+        activityType: 'CALL_API',
+        config: { endpoint: '/api/sales/orders', method: 'GET' },
+        context: {},
+        apiMocks: [{ method: 'POST', url: '/api/sales/orders', status: 201, body: {} }],
+      }) as never,
+      makeContext(),
+    )
+    expect(missResponse.status).toBe(200)
+    expect(await missResponse.json()).toMatchObject({
+      mockFailed: true,
+      code: 'workflow_api_mock_miss',
+      activityType: 'CALL_API',
+    })
+
+    const errorResponse = await POST(
+      makeRequest({
+        activityType: 'CALL_API',
+        config: { endpoint: '/api/sales/orders', method: 'GET' },
+        context: {},
+        apiMocks: [{ method: 'GET', url: '/api/sales/orders', error: 'Upstream unavailable' }],
+      }) as never,
+      makeContext(),
+    )
+    expect(errorResponse.status).toBe(200)
+    expect(await errorResponse.json()).toMatchObject({
+      mockFailed: true,
+      code: 'workflow_api_mock_error',
+      message: 'Upstream unavailable',
+      activityType: 'CALL_API',
+    })
+
+    const ssrfResponse = await POST(
+      makeRequest({
+        activityType: 'CALL_API',
+        config: { endpoint: 'https://evil.example/api/steal', method: 'GET' },
+        context: {},
+        apiMocks: [{ method: 'GET', urlPrefix: 'https://evil.example', status: 200, body: {} }],
+      }) as never,
+      makeContext(),
+    )
+    expect(ssrfResponse.status).toBe(200)
+    expect(await ssrfResponse.json()).toMatchObject({
+      mockFailed: true,
+      code: 'invalid_endpoint',
+      activityType: 'CALL_API',
+    })
+  })
+
+  it('returns 400 when apiMocks contains invalid mock rules', async () => {
+    const response = await POST(
+      makeRequest({
+        activityType: 'CALL_API',
+        config: { endpoint: '/api/sales/orders' },
+        context: {},
+        apiMocks: [{ method: 'GET' }],
+      }) as never,
+      makeContext(),
+    )
+    expect(response.status).toBe(400)
+    const payload = await response.json()
+    expect(payload.error).toBe('Validation failed')
   })
 
   it('returns a 200 noMock refusal when the type declares no mock', async () => {
