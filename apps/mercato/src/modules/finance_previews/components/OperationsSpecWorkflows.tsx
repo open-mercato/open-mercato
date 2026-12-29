@@ -12,6 +12,13 @@ import {
   RotateCcw,
 } from 'lucide-react'
 import type { CrudField } from '@open-mercato/ui/backend/CrudForm'
+import {
+  convertMoney,
+  createMoney,
+  fitsCurrencyPrecision,
+  restoreMoney,
+  subtractMoney,
+} from '@open-mercato/shared/lib/money'
 import { FinanceCrudForm as CrudForm } from './FinanceCrudForm'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
@@ -1680,33 +1687,26 @@ const fxColumns: ColumnDef<FxRow, unknown>[] = [
   },
   { id: 'control', header: copy.fx.control, accessorKey: 'control' },
 ]
+const eur = restoreMoney({ amount: '0', currencyCode: 'EUR', currencyDecimalPlaces: 2 }).currency
+const pln = restoreMoney({ amount: '0', currencyCode: 'PLN', currencyDecimalPlaces: 2 }).currency
+const plnRounding = { decimalPlaces: pln.decimalPlaces, mode: 'halfUp' } as const
+
 function fxRows(values: FormValues): FxRow[] {
-  return [
-    {
-      id: 'ar',
-      document: copy.fx.ar,
-      open: numeric(values.arOpen),
-      booked: rounded(numeric(values.arOpen) * numeric(values.arBooked)),
-      valued: rounded(numeric(values.arOpen) * numeric(values.rate)),
-      delta: rounded(
-        numeric(values.arOpen) *
-          (numeric(values.rate) - numeric(values.arBooked)),
-      ),
-      control: '201',
-    },
-    {
-      id: 'ap',
-      document: copy.fx.ap,
-      open: numeric(values.apOpen),
-      booked: rounded(numeric(values.apOpen) * numeric(values.apBooked)),
-      valued: rounded(numeric(values.apOpen) * numeric(values.rate)),
-      delta: rounded(
-        numeric(values.apOpen) *
-          (numeric(values.apBooked) - numeric(values.rate)),
-      ),
-      control: '202',
-    },
-  ].filter((row) => row.open > 0)
+  return (['ar', 'ap'] as const).map((id) => {
+    const open = createMoney(numeric(values[`${id}Open`]), eur)
+    const booked = convertMoney(open, numeric(values[`${id}Booked`]), pln, plnRounding)
+    const valued = convertMoney(open, numeric(values.rate), pln, plnRounding)
+    const delta = id === 'ar' ? subtractMoney(valued, booked) : subtractMoney(booked, valued)
+    return {
+      id,
+      document: copy.fx[id],
+      open: open.amount.toNumber(),
+      booked: booked.amount.toNumber(),
+      valued: valued.amount.toNumber(),
+      delta: delta.amount.toNumber(),
+      control: id === 'ar' ? '201' : '202',
+    }
+  }).filter((row) => row.open > 0)
 }
 function FxWorkflow() {
   const { state, save, ready } = useStoredState(
@@ -2128,8 +2128,10 @@ function bankPreview(
   }
   if (line.kind === 'invoice') {
     if (!values.sourcePosted) throw createCrudFormError(copy.bank.postedError)
-    const settled = positive(values, 'settled')
-    if (settled > line.remaining)
+    requireFields(values, ['settled'])
+    const settled = nonnegative(values, 'settled')
+    const settlement = createMoney(settled, line.currency === 'PLN' ? pln : eur)
+    if (!fitsCurrencyPrecision(settlement) || settled > line.remaining)
       throw createCrudFormError(copy.bank.settledError)
     const rate = line.currency === 'PLN' ? 1 : numeric(values.rate)
     if (!Number.isFinite(rate) || rate <= 0)
@@ -2138,13 +2140,16 @@ function bankPreview(
       line.currency === 'PLN'
         ? rounded(line.amount - settled)
         : nonnegative(values, 'overpayment')
-    if (overpayment < 0 || overpayment > line.amount)
+    const unallocated = createMoney(overpayment, pln)
+    if (!fitsCurrencyPrecision(unallocated) || overpayment < 0 || overpayment > line.amount)
       throw createCrudFormError(copy.bank.overpaymentError)
+    if ((overpayment === line.amount) !== (settled === 0))
+      throw createCrudFormError(copy.bank.allocationError)
     if (overpayment > 0 && !values.overpaymentConfigured)
       throw createCrudFormError(copy.bank.overpaymentError)
-    const booked = rounded(settled * rate)
-    const gainLoss =
-      line.currency === 'PLN' ? 0 : rounded(line.amount - booked - overpayment)
+    const booked = line.currency === 'PLN' ? settlement : convertMoney(settlement, rate, pln, plnRounding)
+    const applied = subtractMoney(createMoney(line.amount, pln), unallocated)
+    const gainLoss = subtractMoney(applied, booked).amount.toNumber()
     const journal: JournalLine[] = [
       {
         id: `${line.id}-bank`,
@@ -2154,15 +2159,16 @@ function bankPreview(
         debit: line.amount,
         credit: 0,
       },
-      {
+    ]
+    if (settled > 0)
+      journal.push({
         id: `${line.id}-ar`,
         date,
         description: line.reference,
         account: '201',
         debit: 0,
-        credit: booked,
-      },
-    ]
+        credit: booked.amount.toNumber(),
+      })
     if (overpayment > 0)
       journal.push({
         id: `${line.id}-overpay`,

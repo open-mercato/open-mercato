@@ -1,3 +1,1423 @@
+# 0.11.0 (2026-12-22)
+
+<!-- Release notes generated using configuration in .github/release.yml at aff17861468fae11069f8ca5620a83d33a83f88b -->
+
+## What's Changed
+### ✨ Features
+* feat(ai-assistant): add the Atlas Cloud OpenAI-compatible provider by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9518
+* feat(ui): customize markdown code-block language options by @haxiorz in https://github.com/open-mercato/open-mercato/pull/8622
+* feat(payment_gateways): sort payment transactions (#7788) by @pkarw in https://github.com/open-mercato/open-mercato/pull/9516
+* feat(di): reuse opt-in process registrations and isolate request event dispatch by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/9628
+* feat(audit-logs): bound pending access-log writes by @pkarw in https://github.com/open-mercato/open-mercato/pull/8472
+* feat(ui): reconnect-aware live refresh with useLiveRefetch and exported bridge reconnect ids by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/9423
+* feat(backups): implement Enterprise resumable encrypted recovery by @pkarw in https://github.com/open-mercato/open-mercato/pull/9333
+* feat(configs,workflows): module-owned instance defaults and API key provider by @pkarw in https://github.com/open-mercato/open-mercato/pull/10540
+* feat(release): cut release lines at green tags (Phase 6) by @patzick in https://github.com/open-mercato/open-mercato/pull/10766
+* perf(cli): selectively regenerate changed dev module outputs by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/6406
+* feat(calendar): show staff availability and scheduled CRM events by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10386
+* feat(messages): send files and linked records from connected mailboxes by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10367
+* feat(cache): pluggable npm cache providers (v1 host) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10513
+* feat(sales): let an order without a customer get a ship-to address (#3531) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9707
+* feat(catalog): AI category suggestions via the decision model port by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8494
+* feat(ui): support section overrides in CrudForm by @pkarw in https://github.com/open-mercato/open-mercato/pull/10067
+* feat(enterprise): implement safe key rotation data verification by @pkarw in https://github.com/open-mercato/open-mercato/pull/9334
+* feat(assisted_selling): register the module with ACL and per-store settings by @pkarw in https://github.com/open-mercato/open-mercato/pull/10446
+* feat(communication_channels): guide mailbox setup (#6172) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10365
+* feat(channel-discord): Connect Discord dialog on CrudForm with field hints (#5592) by @wojciechszyjka in https://github.com/open-mercato/open-mercato/pull/7868
+* feat(create-app): scaffold a default CI gate and GitHub workflows for standalone apps by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/7138
+* feat(cli): mercato module scaffold --with-ui — DS-compliant module UI generator by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9797
+* feat(ledger): general ledger core engine — double-entry posting, chart of accounts, fiscal periods by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9860
+* feat(currencies): add NBP average-rate provider by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9411
+* feat(workflows): completion guards inside completeUserTask, reflected in canComplete by @kurrak in https://github.com/open-mercato/open-mercato/pull/7191
+* feat(events): pass the real DI container to event subscribers and worker jobs by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10018
+* feat(ui): bring rejected-save messages into view (#8204) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/8672
+* feat(customers): record immutable creator provenance on people, companies and deals (#7700) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10998
+* feat(attachments): extract text from XLSX/XLSM spreadsheet uploads (#7085) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9888
+* feat(customers): index exact CRM person phone lookups by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10299
+* feat(shared): add buildTrustedCommandContext for request-less trusted commands by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10011
+* feat(ecommerce): add storeContextService.resolveForBuyer for trusted buyer resolution by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10010
+* feat(platform): prepare business modules for extraction from Core by @pkarw in https://github.com/open-mercato/open-mercato/pull/11257
+* feat(maintenance): enterprise maintenance mode with API 503, maintenance page, CLI and drained holds by @pkarw in https://github.com/open-mercato/open-mercato/pull/10539
+* feat(configs): module-owned upgrade actions with operator CLI by @pkarw in https://github.com/open-mercato/open-mercato/pull/10475
+* feat(customers): reopen closed CRM deals by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10553
+* feat(sales): accept null snapshot line fields and external references on quotes by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10033
+* feat(promotions): make code uses reversible and codes/use retry-safe by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10034
+* feat(customers): add a deals close-date timeline by @pkarw in https://github.com/open-mercato/open-mercato/pull/10447
+* feat(auth): pluggable password hashing with opt-in Argon2id by @pkarw in https://github.com/open-mercato/open-mercato/pull/8485
+* feat(communication_channels): queue system emails with retry on transient failure by @mtytula in https://github.com/open-mercato/open-mercato/pull/8187
+* feat(sales_invoices_gl_posting): module skeleton, ACL, setup and append-only entities by @mikoajp in https://github.com/open-mercato/open-mercato/pull/11034
+* feat(sync-shopify): import products, customers, and orders by @btekbtek in https://github.com/open-mercato/open-mercato/pull/6981
+* feat(workflows): registration seam for task entity ACL requirements and deep links by @kurrak in https://github.com/open-mercato/open-mercato/pull/7193
+* feat(channel-ms365): Microsoft 365 email channel via Microsoft Graph (phase 1) by @mobinea in https://github.com/open-mercato/open-mercato/pull/5898
+* feat(workflows): unique business key on instances (idempotent start) and subject indexes by @kurrak in https://github.com/open-mercato/open-mercato/pull/7192
+* feat(configs): Queue Status Dashboard — Tier 1 status + Tier 2 Job Inspector (#3105) by @Sawarz in https://github.com/open-mercato/open-mercato/pull/7545
+* feat(gus-regon): GUS REGON company lookup provider package by @patzick in https://github.com/open-mercato/open-mercato/pull/11376
+* feat(workflows): completion-surface declaration for user tasks (#7179) by @kurrak in https://github.com/open-mercato/open-mercato/pull/9299
+* feat(enterprise): enforce tenant PostgreSQL row-level security by @pkarw in https://github.com/open-mercato/open-mercato/pull/9424
+* feat(agent_orchestrator): import and export eval-set files from the UI and CLI by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11388
+* feat(docs): deploy docs site to Cloudflare Workers static assets by @dominikpalatynski in https://github.com/open-mercato/open-mercato/pull/11447
+* feat(agent_examples): custom integrity checker example and output-integrity docs by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11379
+* feat(attachments): verify cited document sections exist (reference_exists resolver) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11420
+* feat(agent_orchestrator): browsable judge rubric library and file-agent rubrics by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11384
+* feat(docs): replicate Webflow documentation UI and editorial theme by @dominikpalatynski in https://github.com/open-mercato/open-mercato/pull/11478
+* feat(ci): add Open Mercato Cloud preview deployment by @dominikpalatynski in https://github.com/open-mercato/open-mercato/pull/10232
+* feat(enterprise): add installation-wide database usage dashboard by @pkarw in https://github.com/open-mercato/open-mercato/pull/11260
+* feat(queue): package default queues and add pluggable broker providers by @pkarw in https://github.com/open-mercato/open-mercato/pull/11289
+* feat(create-app): add searchable module picker and structured catalog install recipes by @pkarw in https://github.com/open-mercato/open-mercato/pull/11438
+* feat(database_usage): maintenance API key access and read-only MCP tools by @pkarw in https://github.com/open-mercato/open-mercato/pull/11522
+* feat(enterprise): managed cloud cache providers (Azure, ElastiCache, Memorystore) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10529
+* feat(gateway-autopay): schedule status reconciliation with integration coverage by @autopaylab in https://github.com/open-mercato/open-mercato/pull/9765
+* feat(agent_orchestrator): route not-applicable results and treat failures as needs review by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11558
+* feat(customers): CRM company hierarchy (#7700) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11578
+* feat(encryption): pluggable KMS driver host and packaged Vault driver by @pkarw in https://github.com/open-mercato/open-mercato/pull/11514
+* feat(ai_assistant): grounded answer sources from record reads by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11584
+* feat(sales): configure default quote validity by @haxiorz in https://github.com/open-mercato/open-mercato/pull/8689
+* feat(customers): recipient name on address book entries (Phase 3, #5232) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9643
+* feat(search): omit low-value customer vectors by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10224
+* feat(search): add row-aware authorization for polymorphic and message search results (#5183) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10256
+* feat(communication_channels): support trusted shared mailbox sends (#7100) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10273
+* feat(communication_channels): skip inbound emails unrelated to CRM contacts by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10292
+* feat(communication_channels): add per-folder sync cursors (#4632) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10370
+* feat(customers): let apps customize pipeline deal cards by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10535
+* feat(customers): preserve deal people link dates and sort by recency by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10548
+* feat(customers): log or plan CRM activities from one date and time by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10407
+* feat(marketing-automation): phase 1a — the module, its tables and the words it uses by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9801
+* feat(i18n): let apps narrow the supported locale set with restrictLocales (#10954) by @Kocmouch in https://github.com/open-mercato/open-mercato/pull/11254
+* feat(customers): index encrypted email and company domain lookups by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10302
+* feat(customers): preserve former employees on company records by @pkarw in https://github.com/open-mercato/open-mercato/pull/11547
+* feat(cache): OSS cache provider packages (Valkey, Redis, KeyDB, Memcached, Infinispan, Ignite) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10527
+* feat(security): fail-closed ReadScope and audit_logs pilot (spec #10631) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11603
+* feat(encryption): KMS-unavailable policy Phase 1 — dual-key read by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11582
+* feat(encryption): KMS-unavailable policy Phase 2 — policy and enforcement by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11616
+* perf(shared): preserve caller isolation for request memo flag (#2977) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/9717
+* feat(optimistic-lock): reserved version zero for first saves (Phase 1, feature_toggles overrides) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11792
+* feat(kms-driver-vault): Vault response classification (KMS-unavailable Phase 3a) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11800
+* feat(encryption): KMS-unavailable Phase 3c — strict write resolver for Vault-configured KMS by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11803
+* feat(encryption): KMS-unavailable policy Phase 3d — release notes, D68 capability check, live QA by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11817
+* feat(customer_groups): add currency, approval-policy, quote-request and PO-number group terms by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10005
+* feat(data_exit): Enterprise Data Exit Kit — scoped tenant/organization export by @pkarw in https://github.com/open-mercato/open-mercato/pull/11515
+* feat(search): add declarative search field policies, plaintext ILIKE bypasses, and keyed HMAC token hashing API by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11915
+* feat(shared): Money and Currency value objects with MoneyColumns persistence by @WojciechSoczynskiTHEY in https://github.com/open-mercato/open-mercato/pull/9978
+* feat(backups): Enterprise admin-panel backups with scheduling, live progress, verify and resume by @pkarw in https://github.com/open-mercato/open-mercato/pull/11884
+* feat(enterprise/backups): pluggable backup storage providers (Cloudflare R2, GCS, Azure Blob, SSH/SFTP) for UI & CLI by @pkarw in https://github.com/open-mercato/open-mercato/pull/11973
+* feat(search): compact keyed HMAC search_tokens schema, online shadow cutover, and rekey CLI (#11831) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11916
+* feat(encryption): Enterprise cloud KMS drivers and OSS OpenBao driver (#9344) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11937
+* feat(dev): calmer dev splash with complete error states, demo accounts on login by @zielivia in https://github.com/open-mercato/open-mercato/pull/12001
+* feat(data_exit): GDPR subject export with per-module dry run and custom-field identifier lookup by @pkarw in https://github.com/open-mercato/open-mercato/pull/11885
+* feat(search): extract PostgreSQL search-token provider package by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12074
+* feat(customers): CRM deal types (#7700) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11906
+* feat(ai-assistant): propagate MCP audit correlation to action_logs by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12143
+* feat(ui): let DatePicker and Calendar be told what today is by @marcinwadon in https://github.com/open-mercato/open-mercato/pull/11837
+* feat(customers,sales): support custom fields on addresses by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10266
+* feat(app): compact cookie notice pill with settings panel by @zielivia in https://github.com/open-mercato/open-mercato/pull/12051
+* feat(audit_logs): surface access log retention policy and localize MCP tool call label by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12145
+* feat(security): multi-factor authentication for the customer portal (enterprise) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11510
+* feat(telemetry): collapse ARRAY/VALUES lists and bound statement length in sanitizeSqlStatement (#12178) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12187
+* feat(cli): mercato theme init — safe-token brand theming with WCAG validation (DS DX item 3) by @zielivia in https://github.com/open-mercato/open-mercato/pull/4306
+* feat(encryption): add DEK cache and pure-decryption duration telemetry metrics (#12176) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12190
+* feat(shared): add CommandBus span and duration histogram (#12175) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12182
+* feat(queue): emit wait-time, job-duration and retry metrics across all queue drivers (#12174) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12180
+* feat(core): add built-in reference_exists resolvers for core modules by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12210
+* feat(agent_orchestrator): eval hygiene, fixture matching, offline CI template, and built-in rubrics by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12211
+* feat(cache): add cache operation metrics for shared app cache (#12173) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12188
+* feat(sales): recurring orders — phase 1, recurrence on quotes and orders by @pkarw in https://github.com/open-mercato/open-mercato/pull/10141
+* feat(attachments): pluggable document OCR providers by @pkarw in https://github.com/open-mercato/open-mercato/pull/11963
+* feat(auth): clarify the password length limit by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12245
+* feat(data_sync): an adapter declares its own default batch size by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9660
+* feat(agent_orchestrator): add full side-by-side diff to RunCompareDialog by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12235
+* feat(shared): emit om.crud.conflict counter for 409 conflicts (#12177) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12185
+* feat(customers): support list filters in deals aggregate (#8385) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10533
+* feat(customers): support internal CRM activities by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10405
+* feat(db): optional database read replicas, global and per module by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/11935
+* feat(queue): attribute queued jobs to their tenant for observability by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12314
+* feat(customers): CRM company types (#7700) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11868
+* feat(wms): support standalone inventory and optional Sales fulfillment by @pkarw in https://github.com/open-mercato/open-mercato/pull/11280
+* feat(redis): optional global Redis key prefix (REDIS_KEY_PREFIX) by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/11933
+* feat(queue): emit per-queue om.queue.job.exhausted counter (#12335) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12337
+* feat(telemetry): report om.db.pool.* saturation for secondary pools and read replicas (#12333) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12338
+* feat(sales): emit order lifecycle events durably on undo, delete and revival by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12307
+* feat(kms): support rotating Vault token files by @pkarw in https://github.com/open-mercato/open-mercato/pull/12330
+* feat(customers): make the calendar window limit configurable by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10383
+* feat(sales): focus the missing order lines alert by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10841
+* feat(customers): make company and person detail header avatars replaceable by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10736
+* feat(branding_profiles): per-tenant branding for backend, portal, and login shells (#7317) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12208
+* feat(access): inert record access extension seams for row and field access providers by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/12151
+* feat(attachments): declare ACL feature dependencies by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12358
+* feat(cli): add detached mode and stop command for ephemeral test environment by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12349
+* feat(audit_logs): declare ACL feature dependencies by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12357
+* feat(scheduler): add pluggable scheduler trigger providers, PostgreSQL timing, and superadmin trigger health by @pkarw in https://github.com/open-mercato/open-mercato/pull/12305
+* feat(privacy): Enterprise privacy request intake, review inbox, portal, CLI, and MCP (#12034) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12220
+* feat(enterprise): add Enterprise Kafka queue driver (Phase 1) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12297
+* feat(data_exit): GDPR subject anonymization and permanent hard deletion by @pkarw in https://github.com/open-mercato/open-mercato/pull/12304
+* feat(promotions): revert promotion and code usage when an order is cancelled or deleted by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12387
+* feat(customer_groups): add credit account and ledger tables by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12388
+* feat(catalog): carry forward Omnibus derogations and sales snapshots by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9372
+* feat(content,auth,directory): tenant legal documents and consent versioning (#5423) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12207
+* feat(privacy): complete GDPR subject erasure Phases 3 & 4 (all-module coverage & closure) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12398
+* feat(auth): redesign the login screen and retire the demo popup by @zielivia in https://github.com/open-mercato/open-mercato/pull/12052
+* feat(guided_tours): add guided tours module with embedded protocol and onboarding tours by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/12162
+* feat(enterprise): distributed rate-limit provider contract and 5 Enterprise cloud adapters (AWS, GCP, Azure, Cloudflare, Vercel) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12393
+* feat(cart): bounded lock TTL, idempotent extend and session-bound unlock and conversion for checkout by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12389
+* feat(kafka,events,scheduler): complete Enterprise Kafka Phases 2-4 and browser event transport seam by @pkarw in https://github.com/open-mercato/open-mercato/pull/12397
+* feat(ui): business blocks, spacing standard and component showcase by @zielivia in https://github.com/open-mercato/open-mercato/pull/10729
+* feat(attachments): owner-scoped reads for published files and the pay link logo route by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9682
+* feat: OSS prerequisites for external agent runtimes (tool channel, deferred INVOKE_AGENT, phone call transcripts) by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/12292
+* feat(enterprise): add native Vercel Firewall SDK rate-limit admission provider by @pkarw in https://github.com/open-mercato/open-mercato/pull/12396
+* feat(scripts): warn before AGENTS.md limits and guard module coverage by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/5867
+* feat(dev): one-click GitHub publish on the dev splash and a clearer ready title by @zielivia in https://github.com/open-mercato/open-mercato/pull/12547
+* feat(create-app): make Attachments optional in the Empty starter by @pkarw in https://github.com/open-mercato/open-mercato/pull/12542
+* feat(communication_channels, channel-imap, channel-gmail): ingest only selected IMAP folders / Gmail labels (#11160) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12573
+* feat(agent_orchestrator): agent cockpit and trace explorer, exact run cost with a model price catalog, process goals and KPIs by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/12280
+* feat(customer_groups): add the row-locked customer credit service with Money amounts and credit events by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12565
+* feat(promotions): reinstate usage when a cancelled order is revived, and cancel revivals that would exceed a limit by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12564
+* feat(redis): optional global Redis key prefix (REDIS_KEY_PREFIX) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12828
+* feat(db): optional database read replicas, global and per module by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12827
+* feat: OSS prerequisites for external agent runtimes (tool channel, deferred INVOKE_AGENT, phone call transcripts) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12826
+### 🔒 Security
+* fix(ai): agent approval gaps, trace permission flash, MCP OpenCode docs by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/9953
+* fix(workflows): stop retrying CALL_API security refusals (#7560) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10021
+* fix(audit_logs): apply CRM private-email visibility to audit history responses (#8887) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8978
+* fix(deps): prevent qs denial of service by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/8809
+* fix(payment_gateways): serialize cancellation with capture reservations by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10047
+* fix(auth): fail rotation for unrecoverable user emails (#9537) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10019
+* fix(telemetry): redact credential URLs before span export (#9805) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9816
+* fix(search): decrypt vector results before mapping search hits (#5870) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9869
+* fix(attachments): clean section search after toggle-off purge (#8926) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10057
+* fix(customers): CRM UX sweep: drop middle-dot separators, quieter field chrome, decluttered deal header by @zielivia in https://github.com/open-mercato/open-mercato/pull/8552
+* fix(staff): enforce project access on time-project employee lists by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9876
+* fix(workflows): bound pagination and definition reads (#7534) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9855
+* fix(tooling): pin executable and collection for skill installs (#9122) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9730
+* fix(directory): enforce organization mutation actor scope by @pkarw in https://github.com/open-mercato/open-mercato/pull/8687
+* fix(sso): enforce author privilege ceilings for SSO and SCIM by @pkarw in https://github.com/open-mercato/open-mercato/pull/10070
+* fix(translations): enforce target access and registered fields by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9970
+* fix(auth): isolate default rate limits by identifier (#7549) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10143
+* fix(scheduler): hide internal errors from read responses (#10166) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10173
+* fix(customers): verify CRM audit authority and resolve every batch (#10040) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10189
+* fix(crud): preserve security predicates in advanced filters (#9016) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9526
+* fix(notifications): align mark-all-read scope and keep translated bell controls visible by @pkarw in https://github.com/open-mercato/open-mercato/pull/9357
+* fix(api_docs): gate backend documentation by feature permission by @pkarw in https://github.com/open-mercato/open-mercato/pull/8658
+* fix(encryption): keep lookups working during pepper rotation (#10177) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10207
+* fix(security): make New Relic log forwarding opt-in (#10180) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10192
+* fix(customers): decrypt command reads before snapshots and undo (#2115) by @pkarw in https://github.com/open-mercato/open-mercato/pull/8744
+* fix(directory): preserve rejected organization selections (#9220) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10219
+* fix(communication_channels): strip sender CSS classes from email HTML by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10257
+* fix(customers): enforce related view permissions on CRM details by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10204
+* fix(docker): authenticate and restrict development agent services (#9116) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9731
+* fix(sso): keep normalized return redirects on the application origin (#9019) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10391
+* fix(core): decrypt rehydrated user and customer activity lists (#5447) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10392
+* security(audit_logs): deny action-log list and export on an empty organization scope by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10432
+* fix(attachments): authorize assignment label enrichment (#10336) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10359
+* fix(security): harden extension header parsing and analytics SQL identifiers (#10331, #10332) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10450
+* fix(security): deny login when the MFA challenge cannot be created by @pkarw in https://github.com/open-mercato/open-mercato/pull/10456
+* fix(scheduler): restrict queue-job reads to scheduler-owned queues (#9141) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10482
+* fix(crud): CRUD factory security and query correctness bundle by @pkarw in https://github.com/open-mercato/open-mercato/pull/10157
+* fix(search): preserve record ownership during fulltext reindex (#8397) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10220
+* fix(deps): patch Hono middleware bypass vulnerabilities by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9471
+* fix(docker): bind production LocalStack to loopback (#10342) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10350
+* fix(customers): validate return paths on create pages (#9120) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10583
+* security(auth): skip the backend chrome brand lookup on an empty organization scope by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10502
+* fix(ai-assistant): reject per-call callSettings when allowRuntimeOverride is false by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10504
+* security(record_locks): deny lock routes on an empty organization scope by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10448
+* fix(agent_orchestrator): encrypt web-search adapter API keys at rest by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10639
+* fix(deps): patch fast-uri URI normalization vulnerabilities by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/8778
+* fix(agent_orchestrator): bind trace ingest to the verified tenant and validate payload references by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10493
+* fix(ai-assistant): stop chat when session key creation fails by @pkarw in https://github.com/open-mercato/open-mercato/pull/10657
+* fix(auth): clear super-admin scope-selection cookies on login by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10490
+* fix(search): retire stale vectors when the source returns null by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10713
+* fix(security): address source generation and fixture scanner findings by @pkarw in https://github.com/open-mercato/open-mercato/pull/10659
+* security(auth): deny an explicitly empty organization scope without an organization context by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10503
+* security(directory): anchor a null-organization feature check to an approved organization by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10629
+* fix(customer_accounts): secure portal signup and email verification (#9107) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10259
+* fix(security): defer MFA setup secrets until token use (#9754) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10172
+* fix(security): encrypt MFA method secrets without breaking enrollment by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/8987
+* fix(agent_orchestrator): authorize attachment inputs before staging by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9127
+* fix(deps): patch Forge and XML parser vulnerabilities by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9283
+* fix(security): prevent sudo configuration audit replay (#9151) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9501
+* fix(ai-assistant): require per-user session token for MCP HTTP tool calls (#5173) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9314
+* fix(encryption): require a key for encrypted custom field writes by @pkarw in https://github.com/open-mercato/open-mercato/pull/10662
+* fix(deps): patch protobufjs denial of service by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/8857
+* fix(deps): patch Moment traversal and PostCSS map disclosure by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/8971
+* fix(deps): patch Hono adapter and selector parser vulnerabilities by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/8946
+* fix(deps): patch HumanFS copying and JavaScript serialization by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/8982
+* fix(workflows): authorize event emission and enforce trusted scope (#9134) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10139
+* fix(ai-assistant): require explicit direct mode for MCP Code Mode execution by @pkarw in https://github.com/open-mercato/open-mercato/pull/10678
+* fix(dictionaries): enforce selected-organization isolation on dictionary reads and entry writes by @pkarw in https://github.com/open-mercato/open-mercato/pull/10544
+* fix(security): enforce MFA enrollment before business APIs (#9152) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9753
+* security(auth): revalidate cached API keys after revocation (#4034) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10776
+* fix(entities): enforce owning access policies for relation lookups by @pkarw in https://github.com/open-mercato/open-mercato/pull/10557
+* fix(skills): keep untrusted PR reviews static by default by @pkarw in https://github.com/open-mercato/open-mercato/pull/10807
+* fix(communication_channels): confine inbound email content to its body by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10853
+* fix(communication_channels): enforce access across mapped channels (#10612) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10852
+* fix(query_index): preserve cleanup on token deletion failure (#5584) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10870
+* fix(encryption): round-trip empty AES plaintext (#10849) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10869
+* fix(auth): use instance email for superadmin recovery and invites (#10594) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10851
+* fix(scheduler): enforce queue approval when enabling schedules (#9701) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10862
+* fix(entities): preserve JSON values during encryption maintenance (#10835) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10844
+* security(api_keys): enforce live session ownership before secret recovery (#3814) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10779
+* fix(shared): recover disconnected PostgreSQL pool clients (#7333) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10743
+* fix(dashboards): repair legacy cross-tenant role widget assignments (#7805) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10646
+* fix(forms): scope draft resumption to the active form (#7067) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10627
+* fix(search): authorize vector-index entries by entity (#10693) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10796
+* fix(security): revoke other credentials on password change (#9143) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9449
+* fix(customer_accounts): remove account-dependent delivery latency from portal recovery requests (#8889) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8976
+* fix(staff): contain report tables and redact financial history by @pkarw in https://github.com/open-mercato/open-mercato/pull/8595
+* fix(onboarding): keep a duplicate verify from completing a request mid-seedDefaults (#8489) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/8490
+* fix(webhooks): keep inbound receipts retryable until dispatch is durable by @haxiorz in https://github.com/open-mercato/open-mercato/pull/7609
+* fix(security): harden platform authorization and deployment defaults by @pkarw in https://github.com/open-mercato/open-mercato/pull/10543
+* fix(workflows): refuse malformed task mutation IDs (#10707) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10878
+* fix(forms): apply safe download response and MIME handling policy to staff attachment download by @pkarw in https://github.com/open-mercato/open-mercato/pull/10832
+* fix(sales): enforce document number edit permissions by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10206
+* fix: refresh warranty order scope and show catalog selection count by @pkarw in https://github.com/open-mercato/open-mercato/pull/8728
+* fix(cli): keep scaffold diagnostics separate from executable code by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10960
+* fix(integrations): serialize credential writes and retire duplicates (#10971) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10983
+* security(audit_logs): check view_tenant against the organization being read by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10788
+* security(workflows): accept only declared fields on user-task completion (#9142) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10763
+* fix(catalog): serialize category hierarchy writes (#9000) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10997
+* fix(messages): preserve deleted recipients during undo (#8060) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11068
+* fix(dictionaries): preserve system dictionary keys and availability (#10341) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10582
+* fix(messages): enforce public draft send permissions (#6703) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10271
+* fix(availability): capture policy audit snapshots under the row lock (#9249) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11076
+* fix(workflows): stop queue retries for typed activity refusals (#10373) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11139
+* fix(agent-orchestrator): preserve quota on cached web searches (#11111) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11140
+* fix(business_rules): reject invalid effective dates (#10709) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11143
+* fix(sync-akeneo): honor integration state during first import (#7768) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11030
+* fix(cache): keep retained memory entries discoverable (#11110) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11162
+* fix(wms): record API key actors for inventory imports (#10979) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11178
+* fix(entities): preserve initial-encryption JSON precision by @pkarw in https://github.com/open-mercato/open-mercato/pull/11163
+* fix(telemetry): redact quote acceptance credentials (#10620) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11245
+* refactor(enterprise): refresh sudo and session security implementation by @pkarw in https://github.com/open-mercato/open-mercato/pull/10880
+* fix(staff): enforce rates access in report lists (#10692) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11247
+* fix(ai-assistant): enforce organization scope in catalog and CRM tools (#11191) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11231
+* fix(auth): enforce current target privilege ceilings by @pkarw in https://github.com/open-mercato/open-mercato/pull/10828
+* security(attachments): apply owner access policies to direct attachment readers by @pkarw in https://github.com/open-mercato/open-mercato/pull/10772
+* fix(cli): guard disposable initialization against fallback databases (#8808) by @pkarw in https://github.com/open-mercato/open-mercato/pull/8816
+* fix(sales): enforce order cancellation rules on undo (#7389) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10521
+* fix(communication_channels): prevent duplicate sends after provider acceptance (#8589) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11282
+* fix(customers): enforce caller ACL in AI page-context hydration and company people reads by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11261
+* fix(workflows): guard stale task transitions (#9363) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11044
+* fix(ci): audit dependencies on maintained release branches by @pkarw in https://github.com/open-mercato/open-mercato/pull/10798
+* fix(cart): validate quantities before storage (#10339) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10970
+* fix(ai-assistant): scope runtime origins to providers (#7617) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11022
+* fix(notifications): retire legacy command actions safely (#7675) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10308
+* fix(workflows): honor declared trigger exclusions (#11094) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11144
+* fix(query_index): preserve organization scope in incremental indexing (#10925) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11042
+* fix(sync-akeneo): avoid repeat downloads of rejected media (#7596) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11323
+* fix(catalog): clear projections for removed prices (#7725) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11321
+* fix(auth): enforce password policy on credential creation by @pkarw in https://github.com/open-mercato/open-mercato/pull/8582
+* fix(checkout): pin server-side fetches to the application origin by @pkarw in https://github.com/open-mercato/open-mercato/pull/10358
+* fix(gateway-stripe): preserve retryable payments after a decline (#10696) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11356
+* fix(dictionaries): scope entry creation to the selected organization (#3845) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10522
+* fix(ai-assistant): handle MCP credential lookup failures by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11373
+* fix(docker): stop startup when database setup fails (#11367) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11374
+* fix(catalog): preserve independent offers when redoing a product update (#7720) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11291
+* fix(cli): refuse to skip incomplete first-run setup (#11150) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11179
+* fix(customers): enforce customer view permissions on Deals Map (#9463) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10584
+* fix(checkout): isolate fallback payment-link quotas (#10345) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10351
+* Security: attachment extraction budget enforcement by @pkarw in https://github.com/open-mercato/open-mercato/pull/10834
+* fix(security): protect superadmin MFA management (#9150) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9329
+* fix(agent-orchestrator): preserve input warnings on proposals (#6010) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10720
+* fix(security): redact MFA removal audit history and disable undo by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9578
+* fix(messages): enforce visibility in audit history by @pkarw in https://github.com/open-mercato/open-mercato/pull/11511
+* fix(starter): read whole rows in encryption preflight (#11423) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11427
+* docs(specs): verify enterprise SSO email domains by @pkarw in https://github.com/open-mercato/open-mercato/pull/10805
+* fix(enterprise): improve MFA challenge contrast and clear SSO workspace scope by @pkarw in https://github.com/open-mercato/open-mercato/pull/11536
+* fix(security): enforce MFA budgets and reject TOTP replay by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9642
+* fix(attachments): enforce private byte read permission (#8760) by @pkarw in https://github.com/open-mercato/open-mercato/pull/8774
+* docs(workflows): propose bounded Work Inbox pagination (#8165) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10300
+* fix(core): harden customer group and availability scope (#6812) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10996
+* fix(crud): stop org-less callers from binding an empty organization id in enrichers and interceptors (#10188) by @Kamyyylo in https://github.com/open-mercato/open-mercato/pull/10644
+* fix(sso): prevent stale SSO configuration writes (#10099) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10565
+* fix(security): hardening batch — MFA policy, SSO assurance & domain ownership, agent orchestrator, CSP, workflows by @pkarw in https://github.com/open-mercato/open-mercato/pull/11539
+* fix(messages): enforce participant access control on message attachments by @pkarw in https://github.com/open-mercato/open-mercato/pull/11545
+* docs(specs): fail-closed service read scope (ReadScope) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10631
+* fix(api_keys): enforce bcrypt 12 with bounded verification work by @pkarw in https://github.com/open-mercato/open-mercato/pull/8899
+* fix(customers): enforce person linked-company permissions (#9350) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10251
+* fix(ci): pass QA dispatch inputs as data (#10343) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10354
+* fix(deps): consolidate dependency bumps and resolve all open security advisories by @pkarw in https://github.com/open-mercato/open-mercato/pull/11532
+* fix(docker): enable hybrid post-quantum TLS on bundled Traefik by @pkarw in https://github.com/open-mercato/open-mercato/pull/11570
+* fix(staff): enforce leave decision permissions (#8884) by @pkarw in https://github.com/open-mercato/open-mercato/pull/8903
+* fix(sso): validate configuration identifiers (#11566) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11633
+* security(sales): scope document history to the caller's visible organizations by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11618
+* fix(workflows): isolate Work Inbox provider failures and verify bounded pagination (#8165) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11550
+* fix(checkout): fail closed on pay-link rate limits when no limiter is registered by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10035
+* fix(cart): serialize checkout lock, line writes and cart merges on the cart advisory lock by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10008
+* fix(telemetry): redact PostgreSQL span error details (#9804) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10874
+* fix(crud): scope response enrichment to record organizations (#11046) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11067
+* fix(web-search): report unavailable adapter credentials (#11699) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11819
+* fix(search): recover visible matches beyond a hidden token page (#11829) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11833
+* fix(communication_channels): retry outbound delivery through key outages (#11842) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11857
+* fix(shipping-carriers): retry webhook credential key outages (#11676) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11859
+* fix(encryption): hide unreadable back-office values (#11657) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11816
+* fix(encryption): complete tenant and system key rotation (#11662) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11818
+* fix(deps): update minimatch to 11.0.10 by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11812
+* fix(security): clear staff MFA lockout on administrative reset (#11726) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11856
+* fix(security): enforce server-side authorization and execution boundaries by @pkarw in https://github.com/open-mercato/open-mercato/pull/11886
+* fix(devices): block non-super-admins from targeting super administrator devices (#12015) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12025
+* fix(customers): check label assign permissions against the API key, not its creator (#12013) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12023
+* fix(query_index): withhold platform-wide indexer diagnostics from non-superadmins (#12018) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12022
+* fix(documents): bound template token parsing by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12050
+* fix(auth): isolate API key last-used writes (#3813) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11865
+* fix(configs): enforce live installation superadmin on module telemetry (#12089) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12121
+* fix(database_usage): audit authorized API requests via accessLogService (#12098) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12123
+* fix(checkout): require PII access for transaction search (#12120) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12126
+* fix(auth): record password login bookkeeping after session eligibility (#8138) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12072
+* fix(api): pass committed IDs to create guard callbacks (#7461) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12030
+* fix(ai-assistant): refresh standalone generated registries by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12032
+* fix(ci): audit dependencies on QA batch heads (#11493) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12130
+* fix(queue): encrypt persisted job payloads (#10178) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11360
+* fix(dashboards): scope role widget assignments to the role tenant (#8284) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11432
+* fix(sync-excel): honor configured private upload storage (#11664) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11860
+* test(auth): wait for readiness before checking login refusals (#8096) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11877
+* fix(cli): bind native ephemeral PostgreSQL to loopback (#11875) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11878
+* fix(cart): restore exact basket contents after merge undo (#11619) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11882
+* fix(auth): return the managed-identity error for passwordless profile changes (#11565) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11594
+* fix(forms): validate runtime submission IDs (#11845) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11853
+* fix(customer_accounts): revalidate invitation company scope (#2252) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11883
+* fix(ai-assistant): honor MCP dev exposure flags (#11964) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11983
+* fix(attachments): preserve files on independent strict storage failures by @haxiorz in https://github.com/open-mercato/open-mercato/pull/7975
+* fix(web-search): prevent masked keys following changed URLs (#9118) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9438
+* test(integrations): automate credential destination editor refusal and recovery (#9621) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9646
+* security(opencode): stop the default chat agent from using native web fetch, task and file tools (#12020) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12021
+* fix(entities): reject tenant-wide encryption map writes from org-restricted callers (#12016) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12024
+* fix(progress): scope organization-less job SSE events to the job starter (#12019) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12027
+* fix(deps): patch protobufjs vulnerabilities by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12113
+* security(ai_assistant): non-disclosure directive for the prompt-embedded session token by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10883
+* fix(release): restore v0.10 scope and integration checks by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/11636
+* fix(api): authorize organization targets in scoped payloads (#10338) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10585
+* fix(ai-assistant): default MCP mutation mode to approval in production by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12135
+* fix(agent_orchestrator): reduce financial false positives and add PL/DE/ES prompt-injection patterns by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12215
+* fix(customers): paginate advanced CRM filters in the query engine (#12133) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12218
+* fix(agents): isolate run admission by signed principal by @pkarw in https://github.com/open-mercato/open-mercato/pull/12243
+* fix(checkout): enforce checkout.viewPii across transaction search and relation options by @pkarw in https://github.com/open-mercato/open-mercato/pull/12179
+* fix(auth): allow staff sign-in to require shared rate limiting by @pkarw in https://github.com/open-mercato/open-mercato/pull/12252
+* fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12234
+* fix(ui): fail closed on injected widget ACL gating outside backend chrome by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9878
+* fix(customer_accounts): provision default roles per organization by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11876
+* fix(security): act in the dispatcher-authorized organization in custom handlers (#12014) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12028
+* fix(shared): safely handle pinned outbound connection failures (#12277) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12302
+* fix(telemetry): redact exception events and status messages on all exported spans (#12331) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12340
+* fix(customers): enforce attachment owner read permissions by @pkarw in https://github.com/open-mercato/open-mercato/pull/12250
+* fix(platform): harden scoped reads and state changes by @pkarw in https://github.com/open-mercato/open-mercato/pull/12212
+* fix(encryption): add dedicated lookup pepper deployment opt-in by @pkarw in https://github.com/open-mercato/open-mercato/pull/12351
+* fix(progress): scope top-bar jobs to the signed-in user by @pkarw in https://github.com/open-mercato/open-mercato/pull/12350
+* fix(customers): enforce related view permissions on deals (#9447) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10250
+* fix(encryption): bound cached Vault key lifetime by @pkarw in https://github.com/open-mercato/open-mercato/pull/12367
+* fix(customers): remove visibility from activity scheduling (#12279) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12318
+* fix(staff): scope personal leave requests to the signed-in member (#12273) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12346
+* fix(forms): downgrade non-inline-safe attachment MIME types on staff download by @pkarw in https://github.com/open-mercato/open-mercato/pull/12385
+* security(mfa): deny login when policy excludes all enrolled factors by @pkarw in https://github.com/open-mercato/open-mercato/pull/10833
+* fix(sso): block self-service email changes into SSO-claimed domains (#12017) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12026
+* security(ci,preview,auth): isolate release and preview credentials and scope local dev login guidance (#9109, #10606) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12399
+* fix(ai): preserve API-key identity in internal tool requests (#11406) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12370
+* fix(example): restrict QA event capture to integration tests (#3862) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10660
+* fix(attachments): enforce owner permissions on record uploads (#12327) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12445
+* fix(wms): scope Past Due counts to the lot organization and tenant (#11898) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11913
+* fix(staff): distinguish API keys from timesheet staff identities (#11590) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11863
+* fix(workflows): reject invalid portal task IDs before lookup (#10706) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10714
+* fix(channel-gmail): skip unsent drafts during forward sync (#12270) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12345
+* fix(inbox_ops): limit log-only email reads to operational fields (#4132) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10873
+* fix(cart): validate scope before recording basket activity (#10481) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12169
+* fix(webhooks): protect sensitive response fields (#7594) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11866
+* fix(customers): minimize audit snapshots for record updates (#12268) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12301
+* fix(agent-orchestrator): gate Process Definitions write controls (#12363) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12365
+* fix(security): validate MFA challenge identifiers (#11564) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11595
+* fix(eudr): revalidate update undos (#9132) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10761
+* fix(onboarding): authorize verified status polling (#10621) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12073
+* fix(wms): scope inventory lookups to tenant and organization by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12488
+* fix(customer_accounts): honor selected organization for role admin (#12414) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12426
+* fix(shared): centralize bounded response reads (#7597) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12409
+* fix(auth): show service unavailability on failed staff sign-in (#12416) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12427
+* fix(auth): respect tenant selection for staff password resets (#12482) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12490
+* fix(auth): deny namespaced non-user subjects without querying the database by @marcinwadon in https://github.com/open-mercato/open-mercato/pull/11468
+* fix(agent_orchestrator): bound evaluation regex matching (#9160) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9581
+* fix(ai_assistant): block model-supplied images in legacy chat (#9020) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9095
+* docs(search): clarify token-index field exclusions (#12473) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12489
+* fix(notifications): isolate tenant delivery settings and link origins (#9136) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9809
+* fix(checkout): reserve retired pay-link slugs with indexable record IDs (#9115) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9968
+* fix(ci): derive required job scope before restoring dependencies by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11634
+* fix(onboarding): preserve pending signup credentials by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12048
+* fix(customers): validate organization ownership before writes by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12029
+* fix(auth): retire reset links after Core password changes (#12265) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12266
+* fix(customer_accounts): protect pending invitations from unauthorized portal reuse (#9021) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9094
+* fix(workflows): isolate code overrides by organization (#9138) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9525
+* fix(entities): rotate organization-less audit rows (#12417) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12423
+* fix(auth): honor onboarding flag aliases during demo deactivation (#11195) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12114
+* fix(resources): repair historical type references through an agent skill by @pkarw in https://github.com/open-mercato/open-mercato/pull/10887
+* fix(record_locks): scope settings to the tenant (#3889) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10117
+* fix(security): prevent stale portal MFA challenges (#12415) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12422
+* fix(entities): rotate tenant tables without an organization column (#12543) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12544
+* fix(sales): validate organization ownership before initializing document numbers (#10686) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12110
+* fix(auth): bound work padding for historical password hashes by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11820
+* fix(inbox_ops): isolate authenticated webhook quotas (#10689) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12504
+* fix(cli): bound startup lock retries (#12467) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12471
+* fix(auth): bound staff login form parsing (#10334) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10355
+* fix(security): enforce tenant scope in warehouse and scheduler commands (#10625) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12103
+* fix(security): remediate top 10 open security vulnerabilities across core, ai-assistant, checkout, onboarding, and enterprise by @pkarw in https://github.com/open-mercato/open-mercato/pull/12519
+* fix(wms): make inventory CSV imports safe to retry and accept semicolons by @pkarw in https://github.com/open-mercato/open-mercato/pull/12491
+* fix(deps): patch websocket-driver advisories by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11835
+* fix(query_index): allow large customer documents (#10957) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11085
+* fix(customer_accounts): retire portal reset links after password changes by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12569
+* fix(wms): refresh the putaway queue on organization switch (#12727) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12834
+* fix(auth): extend bounded Argon2id verification padding (#11489) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12831
+* fix(customers): refresh calendar when switching organizations by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12829
+* fix(wms): harden organization/permission scoping, location integrity guards, and stock KPI accuracy by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12833
+* fix(checkout): scope pay links to the selected organization (#12725) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12868
+* fix(core): group 15 access-control, scoping, and data-integrity bug fixes by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12893
+* fix(security): consolidate proxy framing and SSO transaction locks by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12931
+* fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12922
+* fix(commerce): bundle 6 catalog, promotions, sales, and payment-gateway fixes by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13043
+* fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13045
+* fix(backport): resolve v0.11 conflict markers and retain fixes from #13045 and #13043 by @pkarw in https://github.com/open-mercato/open-mercato/pull/13156
+* fix(wms_sales): reject reservation re-runs for cancelled fulfillment (#12928) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13111
+* fix(sales): authorize every resolved dashboard organization by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13136
+* fix(backport): consolidate 9 missed v0.11 backports (#11942, #12769, #12772, #12773, #12784, #13009, #13008, #13028, #13066) by @pkarw in https://github.com/open-mercato/open-mercato/pull/13158
+* fix(portal): translate permissions and reject unknown organization login by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13151
+* fix(kms-driver-vault): recover create-only key races by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13138
+* fix(cli): redact production bootstrap credentials and command diagnostics by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13142
+* fix(customers): enforce legacy activity write permissions by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13146
+* fix(platform,ui): bundle 8 privacy, email diagnostics, mutation-guard, workflow, content, and UI fixes by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13070
+* fix(customers): bundle 6 CRM authorization, calendar, composer, and conflict-label fixes by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13093
+* fix(security): enforce record-lock target read access and sales widget document permissions by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13116
+* fix(inbox_ops): normalize outbound reply headers (#8812) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13160
+* fix(security): remediate five follow-up security findings from #12644 by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13053
+* fix(backport): consolidate missing QA fixes for v0.11.x by @pkarw in https://github.com/open-mercato/open-mercato/pull/13254
+* fix(checkout): render payer email variables as plain text by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13149
+* fix(ai-assistant): secure hybrid MCP key provisioning and reuse (#13444) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13455
+* fix(webhooks): protect all outbound custom header values (#13443) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13452
+* fix(query_index): reauthorize guard-transformed purge targets by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13481
+* fix(cache): support opt-in tenant record sealing on v0.11 (#10179) by @pkarw in https://github.com/open-mercato/open-mercato/pull/13413
+* fix(promotions): validate persisted rule-tree node IDs (#13176) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13655
+* fix(security): align backoffice MFA providers with enforcement (#13207) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13637
+* fix(ai-assistant): re-authenticate MCP dev server requests per request (#2670) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13610
+* fix(wms): refuse new reservations at inactive warehouses (#13364) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13604
+* fix(staff): scope availability rule-set references (#13208) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13541
+* fix(attachments): complete PDF text streams before cleanup (#13218) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13495
+* fix(auth): support bounded inventoried password verification by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13681
+* fix(cli): reject terminal control sequences in module catalog indexes by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13674
+* fix(business_rules): restrict OpenMercato action targets by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13500
+### 🐛 Fixes
+* fix(audit_logs): wrap the action log toolbar on phone widths by @patzick in https://github.com/open-mercato/open-mercato/pull/9897
+* fix(resources): reject capacity 0 instead of saving it as empty by @patzick in https://github.com/open-mercato/open-mercato/pull/9899
+* fix(communication_channels): stop clipping long push status tags in the Push column by @patzick in https://github.com/open-mercato/open-mercato/pull/9898
+* fix(staff): surface Approve/Reject errors on stale leave requests (#9791) by @patzick in https://github.com/open-mercato/open-mercato/pull/9900
+* fix(sales): separate shipment and tracking cards on the order page by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9918
+* fix(staff): timer bar keeps typing after Enter, reports dropped drafts, handles stale windows (#9079) by @patzick in https://github.com/open-mercato/open-mercato/pull/9902
+* fix(sales): skip audit entries for unchanged order and quote updates by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9921
+* fix(customers): keep create submit locked through navigation (#9718) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9922
+* fix(ui): localize address cards and widen inline forms by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9923
+* fix(ai-assistant): use valid Claude Sonnet/Opus 4.6 model IDs in the Anthropic catalog by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/9767
+* fix(staff): keep notes typed during timer stop by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9927
+* fix(ui): report address type lookup failures by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9934
+* fix(webhooks): refuse retry of a delivery that is still being sent (#9005) by @patzick in https://github.com/open-mercato/open-mercato/pull/9901
+* fix(channel-discord): stop AI auto-reply re-sending or re-proposing on an event retry (#8277) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9938
+* fix: correct lookup search hints and skip unavailable webhook notifications by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9782
+* fix(workflows): keep instance and task lists stable across pages when createdAt ties (#9919) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9920
+* fix(webhooks): stabilize webhook list pagination by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/9787
+* fix(staff): keep the week timesheet grid readable at phone width by @patzick in https://github.com/open-mercato/open-mercato/pull/9949
+* fix(staff): contain My work entries table on mobile by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9954
+* fix: restore security alerts and My work KPI captions by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9941
+* fix(create-app): enable scheduler in the crm preset so mailboxes poll automatically (#8804) by @WojciechSoczynskiTHEY in https://github.com/open-mercato/open-mercato/pull/8815
+* fix(security): keep Change password form on wrong current password and translate its errors by @patzick in https://github.com/open-mercato/open-mercato/pull/9952
+* fix(integrations): localize Polish credential forms (#9966) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9974
+* fix(currencies): show saved From Currency on exchange-rate edit by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9972
+* fix(catalog): save decimal-comma variant prices and show validation errors by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9973
+* fix(i18n): complete and correct Spanish (es) translations by @etor6233 in https://github.com/open-mercato/open-mercato/pull/6894
+* fix(catalog): accept empty descriptions in product updates (#10003) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10004
+* fix(ai-assistant): hide empty rows in comment edit previews (#10001) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10002
+* fix(ai-assistant): show rejected pending actions without execution errors by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9993
+* fix(deploy): pass OM_INIT_ADMIN_EMAIL/EMPLOYEE_EMAIL through to the app container by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/5717
+* fix(skills): start and stop the Codex app-server on Windows by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9543
+* fix(eudr): preserve later edits when redoing updates (#9540) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9567
+* fix(inbox_ops): return 400 for malformed JSON bodies on settings, action edit and categorize routes by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/9882
+* fix(query_index): exclude multi-value matches from "is not" / "is none of" custom-field filters (#9892) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9893
+* fix(cli): stop the file-agents manifest 'Module not found' warning on every dev compile by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/9976
+* fix(create-app): stop the template Dockerfile from doubling the runner image by @Kamyyylo in https://github.com/open-mercato/open-mercato/pull/9741
+* fix(business_rules): stop blank fields from matching numeric 0 in rule conditions (#9827) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9828
+* fix(sales): localize history fields and deduplicate exact totals by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10024
+* fix(security): localize TOTP setup errors and Polish MFA labels by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10016
+* fix(customers): delete activities from the detail timelines by @zielivia in https://github.com/open-mercato/open-mercato/pull/9036
+* fix(customers): refresh legacy company overview after activity changes (#7205) by @Kamyyylo in https://github.com/open-mercato/open-mercato/pull/7255
+* fix(feature_toggles): persist the default value the form displays instead of null (#8859) by @oskarwoj in https://github.com/open-mercato/open-mercato/pull/9256
+* fix(cli): test:ephemeral readiness probe no longer requires the customers module (#9311) by @pgaluszk in https://github.com/open-mercato/open-mercato/pull/9531
+* fix(automation): require local integration tests for automerge by @pkarw in https://github.com/open-mercato/open-mercato/pull/10098
+* fix(payment_gateways): apply polled and manual-operation statuses against a locked re-read by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9464
+* fix(workflows): add id tiebreaker to portal task list and generated-code list ordering by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/9928
+* fix(di): restore standalone builds with newer Awilix typings by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10073
+* fix(catalog): reject a date-only price edit that ends before it starts (#9960) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9961
+* fix(wms): reject non-active reservation mutations by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9385
+* fix(customers): keep native tasks visible on person profiles by @pkarw in https://github.com/open-mercato/open-mercato/pull/8746
+* fix(currencies): normalize exchange-rate form dates to UTC midnight by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8761
+* fix(directory): keep organization switcher usable without organizations by @RafalDev4You in https://github.com/open-mercato/open-mercato/pull/7111
+* fix(tooling): sync the declared lesson count in .ai/lessons.md with the lesson files by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10150
+* fix(sync_akeneo): make sales an optional peer by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10149
+* fix(customers): seed deal loss reasons without the sales module (#8801) by @pgaluszk in https://github.com/open-mercato/open-mercato/pull/9664
+* fix(directory): wait for committed branding form reset by @pkarw in https://github.com/open-mercato/open-mercato/pull/10069
+* test(staff): isolate totals permission scenarios (#9884) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10075
+* fix(query_index): clean up hard-delete entity indexes by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10154
+* fix(staff): wait for support category readiness (#9885) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10071
+* fix(data-sync): tolerate missing optional services by @wojski999 in https://github.com/open-mercato/open-mercato/pull/10114
+* fix(scheduler): answer 400 instead of a raw database error for a malformed schedule id in execution history (#9886) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9887
+* fix(ui): show bulk-read failures and gate locked-entry report links by @pkarw in https://github.com/open-mercato/open-mercato/pull/9481
+* fix(example): bound customer todo count queries (#5781) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10212
+* fix(agent-orchestrator): cover sidebar badges in Playwright (#8509) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10252
+* fix(ui): let a long collapsible group title wrap inside its row by @zielivia in https://github.com/open-mercato/open-mercato/pull/10076
+* fix(customer_accounts): keep the pending invitations list stable across pages when createdAt ties (#9880) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9881
+* fix(promotions): validate merged record on partial updates (#10106) by @wojski999 in https://github.com/open-mercato/open-mercato/pull/10197
+* fix(customers): stabilize CRM priority timeout and teardown (#8959) by @wojski999 in https://github.com/open-mercato/open-mercato/pull/10194
+* fix(catalog): validate merged min/max quantity on partial price updates by @Tyagiquamar in https://github.com/open-mercato/open-mercato/pull/10249
+* fix(catalog): let categories and option schema templates clear their description with null (#10244) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10245
+* fix(cli): treat Next.js 143/130 exit codes as a clean shutdown in mercato server (#9303) by @shu-chen-dot-ca in https://github.com/open-mercato/open-mercato/pull/9420
+* fix(push_notifications): keep a device whose push token rotated before its stale receipt (#7938) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/7939
+* fix(ci): stabilize shared-mailbox queue drains (#9527) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/10321
+* fix(sales): persist custom fields on new order and quote lines (#9724) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10317
+* fix(customers): restore the previous primary company on undo (#9259) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10264
+* fix(checkout): keep pay link, template and transaction lists stable across pages when createdAt ties (#10311) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10312
+* fix(dictionaries): accept an explicit null description on create and update (#10306) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10307
+* fix(catalog): allow clearing price startsAt/endsAt with null instead of epoch by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/10288
+* fix(search): use asymmetric Google embedding taskType for queries vs documents by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/10282
+* fix(availability): refuse policy undo when the policy changed after the logged action (#9246) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9247
+* fix(notifications): list every notification exactly once when paging over a shared createdAt (#10352) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10353
+* fix(staff): refuse leave-request edits that put the end date before the start date (#10348) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10349
+* fix(eudr): reject single-date evidence updates that invert the harvest window (#10329) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10330
+* fix(wms): reject lot updates that put one date out of order with the lot's stored dates (#10323) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10324
+* fix(docs): resolve upgrade notes merge markers (#10428) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10429
+* fix(customers): fix the schedule activity dialog time list and recurrence card by @zielivia in https://github.com/open-mercato/open-mercato/pull/9237
+* fix(customers): label terminal activities in week previews (#7175) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10393
+* fix(shared): preserve repeated legacy AND filter predicates (#10397) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10414
+* fix(warranty_claims): clear closedAt when a closed claim is reopened (#10360) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10361
+* fix(settings): align scheduler and translation permissions (#1032) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10430
+* fix(ui): keep CrudForm's rejection banner visible and localize field messages (#8646) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8770
+* fix(progress): answer a malformed job id with 404 instead of 500 on job detail and update (#10458) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10459
+* fix: keep rate-limit probe out of default module registries by @Sarthak-madan334 in https://github.com/open-mercato/open-mercato/pull/10444
+* fix(customers): advance person lock version on undo (#7042) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10260
+* fix(customers): preserve task optimistic-lock version after deletion conflict (#8318) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10247
+* fix(customers): localize offline list refresh errors (#9083) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10301
+* fix(customers): link CRM tabs to their panels (#9078) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10289
+* fix(sales): clarify how quote copies are sent (#9553) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10310
+* fix(workflows): return 404 instead of 500 for a malformed user task id (#10398) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10399
+* fix(scheduler): reschedule jobs re-enabled by undo (#9699) by @wojski999 in https://github.com/open-mercato/open-mercato/pull/10412
+* fix(catalog): accept null name and description on option schemas by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/10417
+* fix(messages): stop charging same-day email recipients again after a lookup pepper rotation (#10420) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10421
+* fix(setup): add icons to terminal status messages by @pkarw in https://github.com/open-mercato/open-mercato/pull/10477
+* fix(customers): count retained calendar resource links (#7122) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10243
+* fix(sales): let channels and shipping methods clear their description with null (#10294) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10295
+* fix(customers): show team member names on CRM role assignments (#9267) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10278
+* fix(webhooks): validate string-only custom headers (#2817) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10509
+* fix(catalog): keep channel offer price history rolling by @pkarw in https://github.com/open-mercato/open-mercato/pull/10506
+* fix(channel-gmail): resolve the outbound mailbox address (#9535) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10378
+* fix(communication_channels): deliver Gmail replies from Messages by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10380
+* fix(ci): give mutation jobs 90 minutes by @pkarw in https://github.com/open-mercato/open-mercato/pull/10524
+* fix(directory): reject malformed organization selections (#10478) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10497
+* fix: keep kernel modules working when optional modules are disabled (#9678 prerequisites) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10129
+* fix(entities): show custom entity settings save errors by @pkarw in https://github.com/open-mercato/open-mercato/pull/10526
+* fix(cli): let module add read unset Yarn registry settings (#10569) by @wojciechszyjka in https://github.com/open-mercato/open-mercato/pull/10572
+* fix(agent_orchestrator): fail the eval gate when the suite error count is unreadable by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10505
+* fix(query_index): turn the search-token ciphertext guard on during a Vault outage by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10634
+* fix(entities): stop false conflict and raw record_modified toast on encryption map save by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10641
+* fix(ai_assistant): return 502 structured_output_invalid when run-object output misses the schema by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10637
+* fix(core): keep undo and redo working after tag deletion (#8005) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10590
+* fix(progress): show cancel only for authorized jobs (#8132) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10731
+* fix(entities): localize custom record pages and wrap narrow headings by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9686
+* fix(customer_accounts): handle disabled portal dependencies (#9192) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10745
+* fix(wms): stop hard-requiring customers and feature_toggles (#9216) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10718
+* fix(workflows): add an id tiebreak to the remaining paged workflow lists (#10234) by @Kamyyylo in https://github.com/open-mercato/open-mercato/pull/10653
+* fix(auth): name roles in role-change notifications (#9459) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10730
+* fix(wms): validate putaway quantity before completion by @wojski999 in https://github.com/open-mercato/open-mercato/pull/10413
+* fix(translations): hide optional translation actions when module is absent (#8803) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9569
+* fix(backups): align restore terminal output by @pkarw in https://github.com/open-mercato/open-mercato/pull/10771
+* fix(ui): contain DataTable Perspectives at narrow widths by @pkarw in https://github.com/open-mercato/open-mercato/pull/10663
+* fix(customers): remove dependent roles and billing on delete (#7615) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10856
+* fix(customers): let users retry failed link deal searches (#9228) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10740
+* fix(customers): align Sales Pipeline permissions (#9465) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10210
+* fix(channel-gmail): don't connect a Gmail mailbox without its address (#9498) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9499
+* fix(auth): require TENANT_DATA_ENCRYPTION_OLD_KEY for auth key rotation, as entities does (#9507) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9508
+* fix(sales): refresh generated numbers when switching document types (#9180) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10744
+* fix(customers): clear prefilled deal probability on empty pipelines (#9380) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10578
+* fix(customers): contribute schedule offer links from sales (#8802) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9576
+* fix(catalog): refuse category parent changes that would form a cycle (#8997) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/8998
+* fix(ui): let SectionHeader and CollapsibleSection action rows wrap on narrow viewports (#8382) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8848
+* fix(portal): show translated signup and invite errors instead of raw server text (#10733) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10734
+* fix(ui): stop the toast dismiss button from colliding with dialog Close buttons (#8882) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9633
+* fix(gateway-tpay): keep a settled Tpay transaction with nothing paid pending (#9475) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9476
+* fix(staff): preserve new task drafts during status refetches by @haxiorz in https://github.com/open-mercato/open-mercato/pull/8830
+* fix(ui): let inline editors follow a refreshed value while the draft is untouched (#8647) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8767
+* fix(translations): refuse an undo that would overwrite a later translation change (#9098) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9099
+* fix(customers): keep one primary company link per person under concurrent promotions (#9037) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9038
+* fix(ui): enlarge deal menu targets and show complete report periods by @pkarw in https://github.com/open-mercato/open-mercato/pull/9466
+* fix(messages): stop detail refetches during deletion (#9269) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10319
+* fix(wms): align release reservation translation key by @pkarw in https://github.com/open-mercato/open-mercato/pull/10749
+* fix(communication_channels): repair legacy Gmail channels on reconnect (#9536) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10313
+* fix(catalog): preserve blank MetadataEditor drafts across unrelated rerenders by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9775
+* fix(forms): contain long canvas field labels by @haxiorz in https://github.com/open-mercato/open-mercato/pull/8871
+* fix(workflows): send currency-rounded amounts from the checkout demo (#10275) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10276
+* fix(ui): keep ActionsDropdown within the mobile viewport by @pkarw in https://github.com/open-mercato/open-mercato/pull/10556
+* fix(customers): scope PersonCompaniesSection and DealForm dictionaries to the record's own organization by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/7570
+* fix(communication_channels): refuse undoing a channel delete once the channel was reconnected (#7726) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/7727
+* fix(scheduler): enforce the active-schedule cap on undo/redo and keep run state on update undo (#7760) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/7761
+* fix(data_sync): refuse retrying a sync run while its integration is disabled (#7766) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/7767
+* fix(integrations): keep one state row when integration state writes race (#8325) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/8326
+* fix(customers): keep schedule time slots scrollable by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9397
+* fix(currencies): keep the base currency active on the edit currency form (#9674) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9675
+* fix(cart): refresh prices when unavailable lines return by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10775
+* fix(record_locks): retry the deal stage selected before a conflict by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10855
+* fix(sales): hide Sent from order status options (#9812) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10320
+* fix(catalog): accept localized flat price-rule amounts (#9282) by @pkarw in https://github.com/open-mercato/open-mercato/pull/9339
+* fix(customers): retain the saved deal note version (#10435) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10854
+* fix(sales): prevent stale payment edits from overwriting changes (#9852) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10623
+* fix(catalog): preserve decimal-comma price magnitudes in product creation by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9506
+* fix(resources): retain child rows when undoing creation by @haxiorz in https://github.com/open-mercato/open-mercato/pull/7714
+* fix(wms): show serial numbers in the inventory balances and movement ledger tables (#10093) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10864
+* fix(customers): restore the Addresses tab on company details v2 by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10290
+* fix(resources): keep resources working when planner or dictionaries is disabled (#9206) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9395
+* fix(staff): reapply timesheet rounding when the progress module is disabled (#9210) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9381
+* fix(query_index): skip unavailable translation storage (#10518) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10650
+* fix(communication_channels): dedupe poll-channel jobs at enqueue time (#8713) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8851
+* fix(sales): preserve currency precision in document totals (#9427) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10774
+* fix(ui,core): rewrite misspelled status tokens to their canonical spelling by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9309
+* fix(customers): unwrap conflicts API envelope in ScheduleActivityDialog by @haxiorz in https://github.com/open-mercato/open-mercato/pull/8829
+* fix(sales): improve keyboard entry for quote CC recipients (#9555) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10845
+* fix(ai): wrap launcher keyboard hints on narrow screens (#9551) by @pkarw in https://github.com/open-mercato/open-mercato/pull/9559
+* fix(query): reject empty OR and unsupported filter operators by @haxiorz in https://github.com/open-mercato/open-mercato/pull/7996
+* fix(payment_gateways): refuse to cancel a payment that already has captured funds (#8222) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9441
+* fix(sales): accept null description on delivery window and payment method updates (#10464) by @Kamyyylo in https://github.com/open-mercato/open-mercato/pull/10642
+* fix(ci): unblock main's CI (audit-gated durability steps and test clashes) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10899
+* fix(auth): show assigned roles in AclEditor by their translated labels (#9460) by @oskarwoj in https://github.com/open-mercato/open-mercato/pull/9521
+* fix(ui): compact backend footer and trim demo CTA reserve by @Hejnas in https://github.com/open-mercato/open-mercato/pull/9227
+* fix(feature_toggles): translate the create page title and global page breadcrumbs by @oskarwoj in https://github.com/open-mercato/open-mercato/pull/9368
+* fix(staff): keep the task picker on the hovered row when a task is also recent by @anicos in https://github.com/open-mercato/open-mercato/pull/9693
+* fix(feature_toggles): reject a null default value on create with 400 instead of a 500 by @oskarwoj in https://github.com/open-mercato/open-mercato/pull/9522
+* fix(feature_toggles): accept a locale decimal comma in number toggle values by @oskarwoj in https://github.com/open-mercato/open-mercato/pull/9369
+* fix(tillio): take the advisory lock on the lock's own transaction (#7451) by @mstopinski in https://github.com/open-mercato/open-mercato/pull/7456
+* fix(ui): keep DataTable header widths while reloading by @Hejnas in https://github.com/open-mercato/open-mercato/pull/10246
+* fix(customers): show pipeline-stage labels on the detail Deals tab (#7496) by @pidubiel in https://github.com/open-mercato/open-mercato/pull/7528
+* fix(customers): scope "View all tasks" to the customer it is opened from by @zergu in https://github.com/open-mercato/open-mercato/pull/9981
+* fix(customers): show currency code once in deal currency selectors by @pidubiel in https://github.com/open-mercato/open-mercato/pull/7523
+* fix(sales): accept partial updates on PUT order-lines and quote-lines (#6947) by @Kamyyylo in https://github.com/open-mercato/open-mercato/pull/6969
+* fix(auth): treat ?tenant= on /login as a single-visit hint by @Geeknauts-company in https://github.com/open-mercato/open-mercato/pull/5714
+* fix(search,query_index): record fulltext log organizations and stop the all-organizations view hiding them by @Geeknauts-company in https://github.com/open-mercato/open-mercato/pull/5730
+* fix(attachments): distinguish missing files from failed storage reads in file route (#6994) by @pidubiel in https://github.com/open-mercato/open-mercato/pull/7044
+* fix(notifications): use shipped source translations (#9461) by @wojski999 in https://github.com/open-mercato/open-mercato/pull/9574
+* fix(customers): preserve company names on staged addresses by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10218
+* fix(sso,directory): sanitize DNS errors and isolate delete locks by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/8981
+* fix(ui): explain missing permission in forbidden errors (#7418) by @RafalDev4You in https://github.com/open-mercato/open-mercato/pull/7427
+* fix(ui): let a long TagsInput suggestion wrap instead of widening the page on mobile by @oskarwoj in https://github.com/open-mercato/open-mercato/pull/9783
+* fix(forms): standardize JSON export filenames by @Sarthak-madan334 in https://github.com/open-mercato/open-mercato/pull/10436
+* fix(staff): localized timesheet save errors and 403-only refused task cells by @Marynat in https://github.com/open-mercato/open-mercato/pull/8184
+* fix(search): let the real embedding error reach the operator by @Geeknauts-company in https://github.com/open-mercato/open-mercato/pull/5725
+* fix(wms): let the system pick the lot when reserving a lot-tracked variant (#10090) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10866
+* fix(crud): apply v2 tree advanced filters on list routes that rely on the default merge (#10701) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10702
+* fix(docs): scope the test build heap on release/v0.9.x (#10914) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/11029
+* fix(ai-assistant): hydrate page context from the recordType alias sent by AI trigger widgets by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10933
+* fix(ai-assistant): use valid Gemini 3 model IDs for the Google provider by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10928
+* fix(ui): restore combobox builds and mention regression coverage by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9027
+* fix(customers): keep keyboard activity completion out of edit flow (#6763) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10211
+* fix(wms): correct Polish number agreement, delta and bin wording in the inventory dialogs (#10086) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11010
+* fix(forms): record a UUID actor in the access audit for API-key callers by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/11017
+* fix(ci): validate stabilization drafts and restore full-suite CI by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11083
+* fix(ui): keep ActionsDropdown open when the trigger is clicked after hover by @zergu in https://github.com/open-mercato/open-mercato/pull/9944
+* fix(customers): protect activity type overrides from concurrent creates (#7269) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10258
+* fix(customers): preserve note text in activity previews (#10328) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10716
+* fix(record_locks): show nested snapshot conflict fields (#3651) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10592
+* fix(customers): remember the selected Deals Kanban pipeline (#9274) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10554
+* fix(customers): show one role type configuration link (#9338) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10280
+* fix(ui): close the accessibility baseline findings in shared components (WCAG 2.2 AA) by @zielivia in https://github.com/open-mercato/open-mercato/pull/7432
+* fix(search): keep queued reindex writes in fulltext (#11115) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11161
+* fix(customers): serialize primary company unlink (#9040) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11086
+* fix(wms): reject QC-fail ASN receipts whose serial count doesn't match the quantity (#11122) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11123
+* Recognize Forms PdfSnapshotServiceError across bundle boundaries by @theluckystrike in https://github.com/open-mercato/open-mercato/pull/11130
+* fix(create-app): stop ds:check flagging array spreads and index signatures as arbitrary Tailwind by @duldul in https://github.com/open-mercato/open-mercato/pull/11133
+* fix(staff): return the translated team member not-found error from staff commands (#9781) by @oskarwoj in https://github.com/open-mercato/open-mercato/pull/10356
+* fix(communication_channels): handle unavailable optional services (#9184) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10277
+* fix(backups): explain protected rotation refusals (#10846) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10865
+* fix(tillio): return a conflict when call-pull progress is unavailable by @wojski999 in https://github.com/open-mercato/open-mercato/pull/10111
+* fix(workflows): make visual editor field editors follow dark mode by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11255
+* fix(inbox_ops): page the proposals list deterministically when createdAt ties (#11249) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11250
+* fix(agent_orchestrator): show the proposed value in Caseload for encrypted payloads by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11259
+* fix(encryption): read values sealed with the fallback key after Vault recovers by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11251
+* fix(agent_orchestrator): read the deal health check stage from the proposal envelope by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11225
+* fix(query): warn on encrypted equality filters (#11151) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11190
+* fix(cart): drop unused customer_groups module requirement by @wojski999 in https://github.com/open-mercato/open-mercato/pull/10153
+* fix(ecommerce): make customer modules optional by @wojski999 in https://github.com/open-mercato/open-mercato/pull/10115
+* test(configs): match the icon-based inactive integration badge in TC-CONF-009 by @pkarw in https://github.com/open-mercato/open-mercato/pull/11290
+* fix(inbox_ops): drop the deletedAt filter from the catalog price lookup by @duldul in https://github.com/open-mercato/open-mercato/pull/11080
+* fix(sales): keep payments updated with empty allocations in order totals (#11087) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11088
+* fix(ui): show pinned-column shadows only over hidden content by @Hejnas in https://github.com/open-mercato/open-mercato/pull/10978
+* fix(wms): count every expiring-soon lot in the dashboard KPI (#11027) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11028
+* fix(wms): re-check parent and code when a location or zone moves to another warehouse (#11128) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11129
+* fix(forms): preserve numeric visibility operands during autosave (#10439) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/8895
+* fix(ci): validate optional module boundaries after #10115 by @pkarw in https://github.com/open-mercato/open-mercato/pull/11293
+* fix(wms): keep one primary warehouse when undoing a warehouse update or create (#8227) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/8228
+* fix(shipping_carriers): return 404 instead of 502 from cancel and tracking refresh for unknown shipments (#9231) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/9232
+* fix(customer_accounts): preserve portal invitations for people sharing an email (#5849) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10309
+* fix(i18n): localize Polish cart and promotion feedback by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10523
+* fix(staff): contain timesheet weekend labels on mobile (#10574) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10586
+* fix(resources): hide dictionary-backed controls when dictionaries is disabled (#9396) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11300
+* fix(ecommerce): show storefront prices derived from a tax rate at the amount cart charges (#10101) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11283
+* fix(customer_accounts): let admins clear a portal role description (#11243) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11244
+* fix(workflows): guard and audit definition writes (#11200) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11235
+* fix(wms): stop pre-filling the cycle count Reason field with the raw cycle_count code (#11174) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11185
+* fix(wms): stop the Move inventory dialog from keeping a lot after the variant changes (#11141) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11142
+* test(customers): cover detail load-more pagination by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10961
+* fix(communication_channels): make reaction adds idempotent (#10389) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10717
+* fix(catalog): return 503 instead of 500 for bulk operations when progress is disabled (#9610) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11301
+* fix(ai-assistant): refresh repeated mutation previews after record changes by @pkarw in https://github.com/open-mercato/open-mercato/pull/8575
+* fix(notifications): keep translated filter tabs reachable on mobile by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9446
+* fix(api): return client errors for invalid currency and payment targets by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9859
+* fix(customers): rework the deals kanban selection bar and filter row by @zielivia in https://github.com/open-mercato/open-mercato/pull/10012
+* fix(entities): save custom entity metadata and fields atomically (#10201) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10208
+* fix(ui): prevent misleading numeric saves in CRM by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10573
+* fix(wms): refuse archiving a warehouse that still holds stock (#11024) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11025
+* fix(sales): preserve invoice and credit memo lines when undo fails (#10132) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10665
+* fix(ui): align DataTable bulk selection and exports with the current view (#11114) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11239
+* fix(auth): isolate tenants in sync-role-acls and no-op the portal sync without CustomerRole by @pkarw in https://github.com/open-mercato/open-mercato/pull/11297
+* fix(crud): enforce registered mutation guards on custom writes (#11199) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11236
+* fix(staff): guard optional dictionaries and planner usage by @pkarw in https://github.com/open-mercato/open-mercato/pull/11305
+* fix(wms): translate raw tracking error codes and missing audit labels by @mat-kruk in https://github.com/open-mercato/open-mercato/pull/11184
+* fix(agent_orchestrator): recover interrupted process starts by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11311
+* fix(ui): keep a picked CrudForm date when Save is clicked without Apply by @marcinwadon in https://github.com/open-mercato/open-mercato/pull/9443
+* fix(customers): keep the deal details form in the header's record-lock session by @zielivia in https://github.com/open-mercato/open-mercato/pull/9995
+* fix(customers): stop defaulting company Active deals KPI to PLN by @marcinwadon in https://github.com/open-mercato/open-mercato/pull/9442
+* fix(communication_channels): link an inbound message that lost the thread mapping race (#11164) (takeover of #11167) by @patzick in https://github.com/open-mercato/open-mercato/pull/11331
+* fix(ci): stabilize current main full-suite snapshot by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11320
+* fix(docker): keep local caches and agent workspaces out of the build context by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11368
+* fix(sales): translate unknown unit errors in line dialog by @pollychen-lab in https://github.com/open-mercato/open-mercato/pull/7295
+* fix(ui): DataTable sort cycle, sticky selection column and partial select-all by @Hejnas in https://github.com/open-mercato/open-mercato/pull/8961
+* fix(crud): map unique constraint violations to 409 (#6467) by @Sawarz in https://github.com/open-mercato/open-mercato/pull/6480
+* fix(checkout): cancel gateway sessions before expiry by @Sarthak-madan334 in https://github.com/open-mercato/open-mercato/pull/10793
+* fix(sales): keep tenant-set colors and icons when re-seeding status dictionaries by @duldul in https://github.com/open-mercato/open-mercato/pull/11131
+* fix(auth): invalidate RBAC caches after sync-role-acls by @pkarw in https://github.com/open-mercato/open-mercato/pull/11309
+* fix(attachments): link section search hits to the cited section by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11377
+* test(staff): cover Markdown CodeMirror production CSP (#8590) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10261
+* test(customers): cover meeting Markdown dropdown dismissal (#8558) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10240
+* fix(cli): treat a server-start lock from a previous container run as stale (#10184) by @Kamyyylo in https://github.com/open-mercato/open-mercato/pull/10752
+* fix: refresh sent quotes and preserve rotated push devices by @pkarw in https://github.com/open-mercato/open-mercato/pull/8667
+* fix(ci): stabilize afternoon main full-suite checks by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11302
+* fix(catalog): contain product-create steps on mobile (#8574) by @pkarw in https://github.com/open-mercato/open-mercato/pull/8754
+* fix(agent_orchestrator): reject process start with 503 when workflows is unavailable by @pkarw in https://github.com/open-mercato/open-mercato/pull/11295
+* fix(record_locks): do not report a lock-validation outage as a record conflict by @pkarw in https://github.com/open-mercato/open-mercato/pull/11296
+* fix(sales): keep draft line submits separate from document creation (#11349) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11399
+* fix(queue): create local queue files under the queue lock so readers never see an empty file (#10630) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11426
+* fix(customers): load the Deals Map faster on tenants with many geocoded addresses (#11365) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11439
+* fix(ci): retry Playwright browser installs on transient apt mirror failures by @pkarw in https://github.com/open-mercato/open-mercato/pull/11440
+* fix(agent_orchestrator): forward allowRuntimeOverride and map runtime_override_disabled to 400 by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11405
+* fix(customers): search lists across the selected organization's descendants (#9007) by @pgaluszk in https://github.com/open-mercato/open-mercato/pull/9629
+* fix(agent_orchestrator): audit proposal dispositions and corrections by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11380
+* fix(agent_orchestrator): re-export OTel traces after late decisions and judge results; record native tool call ids by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11378
+* fix(customers): return a no-match People or Companies search without the slow fallback (#11369) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11434
+* fix(warranty_claims): restore portal claim withdrawal by @pkarw in https://github.com/open-mercato/open-mercato/pull/11398
+* fix(dev): make greenfield startup and shutdown reliable by @pkarw in https://github.com/open-mercato/open-mercato/pull/8272
+* fix(cart,ui): preserve store refusals and stable localized list headers by @pkarw in https://github.com/open-mercato/open-mercato/pull/8653
+* fix(customer_accounts): generate working portal password reset links (#10994) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11400
+* fix(agent-orchestrator): align production p95 and rollup windows by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11233
+* fix(encryption): read Vault-sealed values again soon after Vault recovers by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11523
+* fix(sales): keep JSON array order in the order undo staleness check by @mikolajbogusz-they in https://github.com/open-mercato/open-mercato/pull/9684
+* fix(agent_orchestrator): skip OTel jobs without a usable deployment destination (#8923) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10587
+* fix(catalog,sales): restore service access and scope picker choices by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11430
+* fix(sales): let an explicit null clear a sales tag description (#11457) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11458
+* fix(customers): list profile-only company on person Companies tab (#8380) by @marcinwadon in https://github.com/open-mercato/open-mercato/pull/11469
+* fix(ui): keep the column-resize grip quiet on header hover by @Hejnas in https://github.com/open-mercato/open-mercato/pull/11448
+* fix(agent-orchestrator): restore manual, generated, and event-triggered execution by @pkarw in https://github.com/open-mercato/open-mercato/pull/11507
+* fix(enterprise): theme the status badge and restore RLS migration smoke coverage by @pkarw in https://github.com/open-mercato/open-mercato/pull/11506
+* fix(ui): preserve sales conflict drafts and restore time picker scrolling by @pkarw in https://github.com/open-mercato/open-mercato/pull/8670
+* fix(agent-orchestrator): improve workflow recovery, audit labels, and eval imports by @pkarw in https://github.com/open-mercato/open-mercato/pull/11509
+* fix(record_locks): restore CRM and Sales conflict recovery by @pkarw in https://github.com/open-mercato/open-mercato/pull/11508
+* fix(ci): share standalone configuration and harden snapshot tests by @pkarw in https://github.com/open-mercato/open-mercato/pull/8467
+* fix(customers): keep native tasks visible on person profiles by @haxiorz in https://github.com/open-mercato/open-mercato/pull/7537
+* fix(documents): repair backlinks and explain realtime setup (#5596) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/7626
+* fix(customers): apply configured Kanban stage colors (#8383) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10538
+* fix(customers): handle dependent rows when undoing creation (#7614) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10591
+* fix(customers): open deal details to view-only roles (#9252) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10209
+* fix(query): make ne/nin on multi-value custom fields exclude records holding the value (#10168) by @Kamyyylo in https://github.com/open-mercato/open-mercato/pull/10654
+* fix(core): install the next subpath resolve hook in the integration queue runner by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/11006
+* fix(docker): copy managed cache provider manifests before yarn install by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11544
+* fix(ci): opt the test job into real-BullMQ suites only when Redis is provisioned (#11572) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/11574
+* fix(wms): do not send skipped duplicate rows to inventory import apply by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/11012
+* fix(customer-portal): stabilize notification pagination by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/11404
+* fix(search): use apiCall instead of raw fetch in search settings by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11613
+* fix(customers): seed activity dialogs from selected calendar day by @haxiorz in https://github.com/open-mercato/open-mercato/pull/7489
+* fix(cli): preserve initialized-database restart recovery without an init marker by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8974
+* fix(crud): stop accepting write fields and discarding them silently by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9417
+* fix(customers): translate the deals kanban board to German and Spanish by @zielivia in https://github.com/open-mercato/open-mercato/pull/10029
+* fix(i18n): pluralize Polish message and activity counts (#9276) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10226
+* fix(customers): allow deal, company, and settings roles to read dictionaries (#9450) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10254
+* fix(communication_channels): reject non-email sender channels (#6451) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10279
+* fix(customers): show person tasks read-only for viewers (#9253) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10283
+* fix(customers): hide reference IDs in next interaction tiles (#9462) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10285
+* fix(communication_channels): keep outbound failure details (#9983) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10316
+* fix(communication_channels): reassign all mappings in the selected mailbox (#10270) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10318
+* fix(phone_calls): keep external IDs searchable after indexing by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10368
+* fix(customers): save quick activity times correctly across time zones (#9624) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10384
+* fix(customers): count all matching customer tasks (#10371) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10387
+* fix(shared): match optimistic-lock resource aliases (#10239) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10666
+* fix(sales): reject stale quote deletes after a concurrent edit (#10238) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10667
+* fix(customers): prevent duplicate CRM meeting saves (#10449) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10704
+* fix(customers): restore focus after closing the link deal dialog (#9229) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10737
+* fix(sales): keep the order Date on the saved calendar day (#9625) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10773
+* fix(warranty_claims): clear resolvedAt when a claim reopens (#10705) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10842
+* fix(sales): make converted orders searchable by number (#10676) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10843
+* fix(notifications): make the since-cursor filter inclusive so tied createdAt rows aren't missed by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10891
+* fix(catalog): resume bulk product deletes after partial failure (#11196) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11234
+* fix(catalog): keep every typed character in product-create price inputs by @pkarw in https://github.com/open-mercato/open-mercato/pull/11445
+* fix(customers): restore keyboard save in pipeline settings dialogs (#9378) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10576
+* fix(create-app): transform kysely and skip __integration__ specs in the app jest config (#7621) by @duldul in https://github.com/open-mercato/open-mercato/pull/11132
+* fix(customers): store canonical deal pipeline stages (#6942) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10549
+* fix(messages): send saved drafts through connected mailboxes by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10284
+* fix(sales): sort orders and quotes by displayed date (#9549) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10787
+* fix(customers): honor deal filters without a selected organization (#8384) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10304
+* fix(customers): honor People backoffice permissions (#9349) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10738
+* fix(currencies): resolve the base currency on the caller's transaction connection by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10015
+* fix(ui): DataTable sort, filter, URL state and a11y batch (9 issues) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10156
+* fix(wms): return the code-clash 409 when undoing a location or zone delete whose code was reused (#11607) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11628
+* fix(encryption): reject an empty OM_KMS_DRIVER in the compose preflight (#11659) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11672
+* fix(queue-sqs): stop requesting FifoQueue so the SQS driver starts on hosted AWS by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11666
+* fix(customers): index deal-scoped interaction and located-address lookups by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11683
+* fix(search): reject stale Global Search strategy saves with a 409 conflict (#11622) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11682
+* fix(cache-redis-protocol): keep RESP cache providers compiling when several @types/node copies load by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11710
+* fix(storage_s3): make signed upload URLs reach the upload handler (#11678) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11713
+* fix(enterprise): type check the app with enterprise backups enabled (#11703) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11722
+* fix(communication_channels): keep unreadable credentials from showing as invalid IMAP credentials (#11679) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11719
+* fix(search): make sorting lists by an encrypted field much faster (#11486) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11721
+* fix(web-search): show a clean settings page right after load (#11706) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11715
+* fix(web-search): report failed settings saves from the browser by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11740
+* fix(channel-imap): ingest mail received between connect and the first poll (#11707) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11716
+* fix(cli): keep proxied writes from getting 502 after a long event-loop block (#11739) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11742
+* fix(web-search): show full adapter names on narrow screens (#11738) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11745
+* fix(channel-gmail): ingest mail received between connect and the first fetch (#11717) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11767
+* fix(telemetry): report browser errors through reportTelemetryError (#11741) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11770
+* fix(testing): keep the browser's selected organization when getAuthToken logs in (#11443) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11773
+* fix(queue): reject createModuleQueue enqueue for externally routed queues (#11711) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11750
+* fix(channel-ms365): ingest mail received between connect and a late first poll (#11718) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11746
+* fix(ai-assistant): report unavailable encryption separately from an expired MCP session (#11701) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11768
+* fix(search): stop very broad searches from returning 500 (#11537) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11783
+* fix(agent_orchestrator): reject stale web search settings saves with a 409 conflict (#11736) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11785
+* fix(encryption): create a Vault key for new tenants on Vault+fallback installs (regression from #11616) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11793
+* fix(queue): log external worker outcomes and report the handler error (#11712) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11743
+* fix(search): untokenizable search term on encrypted fields matches nothing instead of every record (#11748) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11797
+* fix(communication-channels): store each mailbox channel's credentials in its own row (#11702) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11790
+* fix(integrations): explain unreadable credentials and return actionable errors (#11585) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11789
+* fix(cli): init preflight says Vault did not answer instead of blaming the token by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11822
+* fix(shared): answer 503 on DB pool timeouts and document per-process scaling (#11483) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11823
+* fix(customers): retry inbound mail when the contact lookup has no current key by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11827
+* fix(search): force the presence index for the search token probe (#11482) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11830
+* fix(encryption): KMS-unavailable Phase 3b — raw writers take their key from the encryption service by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11799
+* fix(crud): superadmin create with no selected organization targets the home organization (#11834) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11836
+* fix(search): stop search CLI commands from hanging on exit (#11851) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11854
+* fix(query): use uncorrelated IN subqueries for search_tokens (#11862) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11869
+* fix(search): look up one full-word token per query word (#11484) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11794
+* fix(starter): give the encryption preflight a configurable five-minute budget (#11815) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11870
+* fix(i18n): preserve translations and localize admin workflows by @pkarw in https://github.com/open-mercato/open-mercato/pull/11660
+* fix(cli): restore lightweight dev-supervisor bootstrap and scheduler start detection by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11880
+* fix(workflows): fail activity refusals without retrying inside the execution transaction (#11272) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/11627
+* fix(data_exit): translate Polish tenant and status labels by @pkarw in https://github.com/open-mercato/open-mercato/pull/11896
+* fix(docker): run encryption preflight once per container boot (#11939) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11940
+* fix(encryption): provision missing Vault DEK for unmapped stores during key rotation by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11941
+* fix(telemetry): stop clearing the global resource-timing buffer in browser RUM (#5440) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11953
+* fix(ui): recover notification feature lookup after offline startup by @pkarw in https://github.com/open-mercato/open-mercato/pull/10781
+* fix(customers): resolve deals summary currency across all organizations in scope by @marcinwadon in https://github.com/open-mercato/open-mercato/pull/9445
+* fix(catalog): bound bulk enqueue with timeout and skip late delivery of failed jobs (#11772) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11955
+* fix(query-index): skip unused phase-1 joins and per-row decrypt overhead (#11486) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11954
+* fix(shared): aggregate primary pool telemetry across coexisting pools by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11976
+* fix(telemetry): honor OTEL_METRIC_EXPORT_INTERVAL and OTEL_METRIC_EXPORT_TIMEOUT in OtlpProvider by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11975
+* fix(docker): let the runner image start as its default omuser (#11981) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11992
+* fix(search): add deterministic id sort to paginated reindex queries (#9070) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11977
+* fix(ci): preserve mutation scope for large diffs (#12004) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12009
+* fix(dev): refresh demo account settings after setup by @pkarw in https://github.com/open-mercato/open-mercato/pull/12037
+* fix(tests): isolate pg integration tests in ephemeral schemas (#12038) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12039
+* fix(customers): keep deal note composer stable during background reloads by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12042
+* fix(search): rebuild query index and search tokens for all registered entities (#11826) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12055
+* fix(kms): let adopted AWS KMS databases pass startup preflight by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12056
+* fix(query-index): thread optional transactional executor through encryption and query engine (#11996) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12057
+* fix(ui): keep optimistic-lock conflict bar sticky below header (#11795) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12054
+* fix(search): harden search-token provider concurrency, locking, and CI smoke selection by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12087
+* fix(telemetry): align runtime-metrics sampling with OTLP export interval (#12092) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12107
+* fix(search): close remaining legacy empty-hash and caller-tx search-token gaps by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12124
+* fix(api): record HTTP duration metrics on early 401/403/429/503 returns (#12096) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12109
+* fix(events): propagate W3C traceparent through PostgreSQL event bridge (#12097) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12108
+* fix(queue): report BullMQ stalled worker events to telemetry (#12095) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12104
+* fix(telemetry): eliminate O(n^2) slice overhead and add U&'...' support in sanitizeSqlStatement (#12093) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12105
+* fix(shared): preserve request-local state across duplicate module loads (#12090) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12122
+* fix(configs): separate waiting and delayed jobs in queue status (#12094) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12111
+* fix(telemetry): invoke registered error reporters alongside active runtime (#12091) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12106
+* fix(agent_orchestrator): scope custom routes to the selected organization by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/12136
+* fix(docker): forward AUDIT_LOGS_* env vars to app and mcp services by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12144
+* fix(cache): run Memorystore live tests with --experimental-vm-modules and classify loader errors (#12132) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12150
+* fix(ui): isolate ordinary CrudForm mutation headers (#11095) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11307
+* fix(customer_accounts): avoid false cancellation success after invitation acceptance by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9167
+* refactor(customers): cover activity type exclusion (#4392) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10395
+* fix(customers): reuse interaction decryption keys per page (#6082) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10408
+* fix(communication_channels): report OAuth state readiness (#6252) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10570
+* fix(wms): dedupe low-stock notifications and fix availability calc by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10893
+* fix(sales): expose custom fields for shipment items and payment allocations by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10904
+* fix(cache): serialize JSON file cache mutations (#11119) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11229
+* fix(core): use declared view grants for Tasks and dashboard analytics by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11279
+* fix(catalog): search and label both people and company customers in price rules by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/8771
+* fix(ui): preserve focus in portaled form fields (#12077) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12115
+* fix(docker): stage workspace manifests in one layer to keep runner under overlay2 depth limit (#12147) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12158
+* fix(wms): return validation errors for warehouse assignments (#11978) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11999
+* fix(audit_logs): retain ai_assistant.mcp_tool_call under core retention by default by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12146
+* fix(customers): make standalone deal writes atomic (#10130) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10664
+* fix(queue): pass array to Pub/Sub testPermissions and enable vm modules for live tests (#12131) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12165
+* fix(wms): suggest all server-accepted location types in Complete putaway dialog by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10884
+* fix(encryption): share metric failure guard via globalThis and sync spec by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12204
+* fix(shared): align CommandBus telemetry with v2 spec audit findings by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12206
+* fix(db): hoist ormStates and event bridge pools to globalThis and bound secondary pools (#12194) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12197
+* fix(web-search): separate provider API response cap from 128 KiB page-fetch limit (#12192) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12193
+* fix(db,docker): raise default DB_POOL_IDLE_TIMEOUT to 30s and set UV_THREADPOOL_SIZE=16 (#12216) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12222
+* fix(qa): give TC-APIKEY-3811 its own Playwright budget instead of raising the global CI timeout by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12221
+* fix(agent_orchestrator): fix regression dashboard dataset filter, multi-trial trace links, and arbitrary run compare by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12209
+* fix(example): localize portal dashboard widgets by @pkarw in https://github.com/open-mercato/open-mercato/pull/10795
+* fix(agent_orchestrator): retrieve document sections the agent is permitted to read by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12214
+* fix(agent_orchestrator): show user names instead of ids in the trace inspector by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/12138
+* fix(example): translate the German portal support label by @pkarw in https://github.com/open-mercato/open-mercato/pull/12261
+* fix(qa): eliminate hanging awaits across 21 integration specs (#12228) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12233
+* fix(web-search): let adapter switches and selects return to their default (#11737) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12166
+* fix(customers): keep the deals pipeline rails below the top bar (#12226) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12246
+* fix(create-app): restore Markdown context budget without raising limits (#11651) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12293
+* fix(backups): pin the locale in the progress renderer test by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12317
+* fix(framework): preserve list error and expansion state and honor integration cache settings by @pkarw in https://github.com/open-mercato/open-mercato/pull/11655
+* fix(availability): explain refused check quantities (#12082) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12247
+* fix(wms): replay a raced reservation insert from a savepoint instead of failing by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12308
+* fix(ui): name chart series from categoryLabels so legends match tooltips by @duldul in https://github.com/open-mercato/open-mercato/pull/11158
+* fix(promotions): clarify error when multiple eligible currencies are selected by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12322
+* fix(queue): defer shared Redis/PG shutdown until worker jobs drain (#12336) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12342
+* fix(checkout): redeliver gateway payment events when the transaction update fails by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12311
+* fix(api): report and record HTTP duration on pre-handler dispatcher exceptions (#12332) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12341
+* fix(umes): measure and report enricher failures/timeouts, add spans, and clear timers (#12334) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12339
+* fix(cart): serialize promotion writes and re-pricing on the cart advisory lock by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12309
+* fix(catalog): support search query filtering on catalog prices list by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12320
+* fix(telemetry): collapse $N placeholder lists in sanitizeSqlStatement (#12353) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12355
+* fix(sales): verify credit memo staleness under row lock on update undo (#10237) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10267
+* fix(communication_channels): preserve newer assignments on redo (#9045) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10314
+* fix(agent-orchestrator): preserve event job command container by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12347
+* fix(cli): reorder and parallelize ephemeral test environment boot by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12348
+* fix(cli): guide standalone superadmin configuration (#12371) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12383
+* fix(ui): carry forward confirmation dialogs and protect calendar drafts by @pkarw in https://github.com/open-mercato/open-mercato/pull/9451
+* fix(calendar): restore staff in the event participant picker (#6683) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10400
+* fix(customer_accounts): deliver signup and domain notifications (#11193) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11277
+* fix(wms): enforce location lock ordering, child archive guard, and inactive-location UX by @pkarw in https://github.com/open-mercato/open-mercato/pull/12395
+* fix(telemetry): cut pg instrumentation overhead under OTLP by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12406
+* fix(ci): green main — classify customer credit tables and update staff notification test mock by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12407
+* fix(security): guard sudo configuration writes against stale versions (#10906) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10985
+* fix(telemetry): eliminate per-row encryption metric and OTLP PII regex hot-path overhead (#12402) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12404
+* fix(sales): persist the invoice order relation instead of a nonexistent orderId scalar by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9482
+* fix(sales): avoid duplicate adjustment list refreshes by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9529
+* fix(auth): skip unchanged role ACL sync on boot and parallelize multi-tenant sync (#12435) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12438
+* fix(wms): show warehouse expiry cards beyond the first 100 tenant lots (#11338) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11473
+* fix(webhooks): bound outbound webhook response body reads by the delivery timeout (#7226) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/7429
+* fix(staff): apply the time-entry advanced filter once by @pcbeingused33 in https://github.com/open-mercato/open-mercato/pull/11004
+* fix(attachments): accept domain-named PDFs (#12267) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12319
+* fix(wms): stop the putaway assignee suggestions from reloading in a loop by @RafalDev4You in https://github.com/open-mercato/open-mercato/pull/10632
+* fix(shared): parse the CRUD list query once unless an interceptor rewrote it by @duldul in https://github.com/open-mercato/open-mercato/pull/11157
+* fix(customers): report the real task total and reach every page in the default task list (#10055) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10056
+* fix(messages): respect action permissions in message detail by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12259
+* fix(customers): clarify deal creation and portal invite access by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9226
+* fix(ui): keep streamed AI chat content reachable by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9012
+* fix(ui): open combobox suggestions on click for autofocused fields (#12043) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12394
+* fix(customers): gate Company People management actions by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12257
+* fix(customers): make Company detail read-only for viewers by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12258
+* fix(documents): confirm before unlinking related records by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12260
+* fix(wms): localize operational dashboard monthly trend labels (#12468) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12469
+* fix(ui): DataTable bulk-select row checkboxes get per-row accessible names by @pkarw in https://github.com/open-mercato/open-mercato/pull/12401
+* fix(shipping_carriers): preserve delivery during cancellation by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9602
+* fix(customers): forward injected CrudForm field values in TaskForm payload by @pkarw in https://github.com/open-mercato/open-mercato/pull/12405
+* fix(ui,customers): skip unsaved-changes prompt on Cancel; localize invalid company id by @pkarw in https://github.com/open-mercato/open-mercato/pull/12400
+* fix(example): guide Todo showcase organization selection (#10871) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10902
+* fix(entities): allow scoped product relation options for catalog viewers (#10485) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10495
+* fix(entities): show error state when custom entity records request fails by @pkarw in https://github.com/open-mercato/open-mercato/pull/12408
+* fix(workflows): resume condition waits and emit lifecycle events by @pkarw in https://github.com/open-mercato/open-mercato/pull/12481
+* fix(integrations): prevent edits while credentials reload (#8085) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12152
+* fix(checkout): stabilize 18-decimal currency fixtures by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11864
+* fix(wms): bucket operational dashboard trends and sparklines in UTC (#12546) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12548
+* fix(example): contain phaseRows grid overflow on /backend/umes-handlers (#12535) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12538
+* fix(ui): prevent DataTable resize handle and ContextHelp horizontal overflow (#12534) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12540
+* fix(customers): speed up recent former-employee pages and verify employment-history isolation by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10682
+* fix(checkout): keep translated required labels within responsive controls by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9026
+* fix(customer_accounts): show service-unavailable instead of invalid credentials when portal login is overloaded by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12570
+* fix(wms): show location codes in the putaway queue for users without catalog access (#10083) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/11078
+* fix(sales): give tax-rate CrudForm entityId and re-add customer-group picker by @pkarw in https://github.com/open-mercato/open-mercato/pull/12403
+* fix(wms): stop optional catalog variant label lookup from flashing access denied (#11551) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12577
+* fix(ui): store numeric custom field rule params as numbers in the field editor (#9367) by @zielivia in https://github.com/open-mercato/open-mercato/pull/10770
+* fix(agent_orchestrator): honor rubric model override in LLM judge (#12582) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12583
+* fix(auth): improve accessibility of change-password fields by @pkarw in https://github.com/open-mercato/open-mercato/pull/10725
+* fix(wms): show translated messages for putaway error codes (#9742) by @RafalDev4You in https://github.com/open-mercato/open-mercato/pull/9751
+* fix(ui): let chip cells ellipsize inside truncated DataTable columns by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/12295
+* fix(customer_accounts): use selected organization for customer user creation (#12736) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12835
+* fix(guided-tours): scope tour progress to selected organization (#12730) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12832
+* fix(auth): eliminate /login blur-3xl raster cost and render demo notice in SSR (#12663) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12836
+* fix(ui): reload page data on organization switch and guard unsaved work by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12830
+* fix(workflows): keep "Review the steps" tour popover inside the viewport by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12849
+* fix(agent_orchestrator): single-agent definition detail saves no longer 400 (#12734) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12844
+* fix(webhooks): make Cancel and Back leave the Edit Webhook form by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12862
+* fix(scheduler): read postgres and local trigger provider versions from package.json by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12883
+* fix(ui): consolidate 15 DataTable, CrudForm, CSP, accessibility, and frontend i18n fixes by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12865
+* fix(sales): allow quantity undo on partially shipped lines by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12934
+* fix(customers): Mark as done in the legacy Edit task dialog updates the task status (#12735) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12900
+* fix(sales): quietly fall back when address settings are forbidden by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12978
+* fix(customers): keep calendar validation inside the dialog body by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/12979
+* fix(cli): bound module-facts syntax-tree cache to stay under worker heap cap by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13037
+* fix(communication_channels): record the delivery on a provider copy stored before the success write by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13032
+* fix(customers): prevent calendar timezone footer hydration mismatch by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13159
+* fix(auth): restore the login background shapes with less paint work by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13103
+* fix(guided-tours): hide the account menu entry when tours are disabled by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13092
+* fix(ci): run full suites when base scope configuration is invalid by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13244
+* fix(qa): backport gallery, service, and workflow fixes to v0.11.x by @pkarw in https://github.com/open-mercato/open-mercato/pull/13252
+* fix(backport): backport four UI and widget recovery fixes to release/v0.11.x (#12392, #10440, #11089, #11112) by @pkarw in https://github.com/open-mercato/open-mercato/pull/13259
+* fix(example): keep dashboard task controls within narrow cards by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13171
+* fix(sales): localize quote email totals on v0.11.x (#8420) by @pkarw in https://github.com/open-mercato/open-mercato/pull/13355
+* fix(di): scope cached bootstrap encryption to the current request (#2963) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13453
+* fix(promotions,sales,catalog): guard undo against stale state and history loss (#8873) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13441
+* fix(create-app): probe macOS sandbox startup before evaluator tests by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13423
+* fix(communication_channels,channel_gmail): prevent duplicate sends, read-back splits, and sent-copy duplicates (#9077) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13401
+* fix(configs): keep queue status labels unclipped, tables contained, and explain local n/a timings by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13400
+* fix(catalog): use inline zod validation for canonical URL (#3485) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13397
+* fix(catalog): align service form labels with standard fields (#11224) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13396
+* fix(messages,sales): keep page heading accessible names clean by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13392
+* fix(wms): run large inventory imports in a worker (#11211) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13377
+* fix(ui): dismiss the organization switcher before opening notifications (#9433) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13376
+* fix(messages): prevent audit undo from re-arming non-undoable terminal actions (#7347) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13357
+* fix(customers): surface role save errors, refresh stale cards, and validate roleType/userId (#8880) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13347
+* fix(catalog): reuse the admin session in the stale variant conflict test (#8084) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13324
+* fix(search): hoist strategy availability cache to process scope (#2981) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13322
+* fix(customers): fix calendar week-view clipping, overflow names, narrow labels, focus ring, and Polish plurals (#8878) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13321
+* fix(warranty_claims): unify coverage decisions across triage and adjudication (#11113) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13319
+* fix(ui): disable Cancel while AI mutation confirm is in flight (#8860) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13317
+* fix(catalog): keep public Omnibus promotion price when bulk or customer rules exist by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13478
+* fix(sync_excel,wms): resolve CSV headers by column position (#11108) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13476
+* fix(business_rules): register API route manifests in standalone workers (#7361) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13475
+* fix(sales): preserve document currency for items and shipping charges by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13480
+* fix(release): restore currency CI on v0.11 by @pkarw in https://github.com/open-mercato/open-mercato/pull/13552
+* fix(backport): consolidate 18 weekend fixes for v0.11.x by @pkarw in https://github.com/open-mercato/open-mercato/pull/13549
+* fix(wms): send the lot ID when reserving stock from a selected lot (#10091) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13649
+* fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13671
+* fix(catalog): apply AI product price patches through price commands by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13616
+* fix(customers): prevent stale schedule edits while activity history refreshes (#11271) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13609
+* fix(sales): preserve later document edits when refusing stale undo (#13494) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13605
+* fix(staff): show real entry author and restore backfilled segments on legacy undo (#9080) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13603
+* fix(record_locks): authorize and deep-link time-entry conflict notifications (#8236) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13593
+* fix(sales): restore soft-deleted credit memos on undo (#13492) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13550
+* fix(documents): preserve edits across restores and correct sharing selections (#13536) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13548
+* fix(sales): fix additional-address mode flip, 404 key, duplicate options, focus, and a11y (#8881) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13546
+* fix(business_rules): show live rules, failed actions, eventType, and event entityId in execution logs (#7360) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13545
+* fix(warranty_claims): accept locale decimal comma in auto-approve limit (#9430) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13689
+* fix(ui): show translated boolean labels in truncated table cells (#8416) by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13687
+* fix(tests): repair currency integration fixtures by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13491
+* fix(release): stabilize accepted v0.11 backports and startup fixtures by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/13698
+### 🏢 Enterprise
+* docs(specs): define generic CrudForm section overrides by @pkarw in https://github.com/open-mercato/open-mercato/pull/6769
+* test(security): restore sudo and MFA reset coverage (#5307) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10068
+* docs(specs): enterprise maintenance mode (API 503, customizable page, CLI, rotation/backup integration) by @pkarw in https://github.com/open-mercato/open-mercato/pull/9434
+* docs(enterprise): publish the Enterprise feature roadmap by @pkarw in https://github.com/open-mercato/open-mercato/pull/10674
+* docs(agent_orchestrator): document enabling customers.deals.update for the deal health check demo by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11188
+* fix(docs): clarify restore target extension setup by @pkarw in https://github.com/open-mercato/open-mercato/pull/11256
+* test(security): cover localized MFA outage recovery (#10500) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10507
+* docs(specs): per-tenant branding (Enterprise) — tenant branding provider for backend, portal and login shells by @pkarw in https://github.com/open-mercato/open-mercato/pull/9436
+* docs(agent_orchestrator): not_applicable integrity outcomes are not routed to a reviewer by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11424
+* docs(enterprise): refresh README and roadmap with recently shipped features by @pkarw in https://github.com/open-mercato/open-mercato/pull/11386
+* docs(specs): pluggable queue drivers and Enterprise broker packages by @pkarw in https://github.com/open-mercato/open-mercato/pull/10510
+* docs(specs): customer portal multi-factor authentication (enterprise) by @pkarw in https://github.com/open-mercato/open-mercato/pull/9439
+* docs(specs): Enterprise cloud KMS drivers by @pkarw in https://github.com/open-mercato/open-mercato/pull/10670
+* docs(specs): Data Exit Kit, GDPR subject export and admin-panel backups by @pkarw in https://github.com/open-mercato/open-mercato/pull/10669
+* docs(specs): Database Usage maintenance API + MCP access by @pkarw in https://github.com/open-mercato/open-mercato/pull/11521
+* docs(enterprise): record hosted AWS evidence for the ElastiCache cache and SQS queue drivers by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11673
+* test(enterprise): cover Keycloak sign-in and stabilize regression suites by @pkarw in https://github.com/open-mercato/open-mercato/pull/11695
+* docs(enterprise): record 8-hour multi-replica AWS soak evidence for ElastiCache and SQS by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11911
+* docs(specs): Pluggable Backup Storage Providers (UI & CLI) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11945
+* docs(enterprise): add admin-panel backups to README and roadmap by @pkarw in https://github.com/open-mercato/open-mercato/pull/11960
+* docs(cache): match runbook troubleshooting to visible auth symptoms (#11982) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11984
+* refactor(encryption): prefix Enterprise KMS driver packages with enterprise- by @pkarw in https://github.com/open-mercato/open-mercato/pull/12035
+* refactor(cache): prefix Enterprise managed cache provider packages with enterprise- by @pkarw in https://github.com/open-mercato/open-mercato/pull/12036
+* docs(gcp): record live GCP qualification evidence for Memorystore and Pub/Sub by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12148
+* docs(specs): align Enterprise GDPR subject execution and module coverage by @pkarw in https://github.com/open-mercato/open-mercato/pull/11961
+* docs(specs): multi-destination backups & per-destination scheduling + enterprise backup provider docs by @pkarw in https://github.com/open-mercato/open-mercato/pull/11993
+* docs(specs): define Enterprise privacy request intake and review by @pkarw in https://github.com/open-mercato/open-mercato/pull/12034
+* docs(gcp): promote Memorystore live matrix and record clean-main GCP evidence by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12195
+* docs(specs): Enterprise Kafka integration provider (queues, events, scheduler) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12285
+* test(agent_orchestrator): cover provider byte-cap preview (#12241) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12344
+* docs(specs): Enterprise distributed rate-limit providers (AWS, GCP, Azure, Cloudflare, Vercel) by @pkarw in https://github.com/open-mercato/open-mercato/pull/12310
+* docs(agent_orchestrator): allow stacked migrations and clarify compatibility before GA by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12312
+* docs(specs): ElevenLabs voice agents integration + agent orchestrator external runtime by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/12199
+### 🧹 Maintenance
+* fix(ci): stabilize main full-suite checks by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9867
+* fix(ci): give fact-sheet builds their own heap and restore PR test scoping (#9933) by @WojciechSoczynskiTHEY in https://github.com/open-mercato/open-mercato/pull/9948
+* fix(tests): stabilize attachment, search and EUDR checks by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9825
+* test: cover notification captions and locale number roundtrips by @pkarw in https://github.com/open-mercato/open-mercato/pull/9556
+* test(staff,customers): cover Markdown and deal boundary regressions by @pkarw in https://github.com/open-mercato/open-mercato/pull/9587
+* docs(ci): record green main stabilization checks by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9975
+* docs(specs): customers detail header avatar handles by @jaceksidzina in https://github.com/open-mercato/open-mercato/pull/6689
+* docs(ci): record main stabilization verification by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10037
+* test(ui): automate the late-secondary URL flash race in a browser by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9799
+* test(create-app): verify initialization for every starter preset by @pkarw in https://github.com/open-mercato/open-mercato/pull/10079
+* docs(specs): define tax_management core framework for period tax liabilities (carry-forward #6168) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9835
+* docs(specs): eComm Release 5 spec revision with pre-implementation audits by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9988
+* docs(analysis): Open Mercato 1.0 priorities backlog analysis by @pkarw in https://github.com/open-mercato/open-mercato/pull/10064
+* docs(specs): show carrier shipments and warn before repeat dispatch by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10042
+* docs(api-keys): point to Settings > Auth > API Keys and fix key prefix format by @alexkowalczuk in https://github.com/open-mercato/open-mercato/pull/8962
+* chore(skills): pin open-mercato/skills to automerge-now policy (skills#197) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10155
+* chore(agents): refresh installed agentic pipeline artifacts by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10151
+* docs(specs): availability Phase 3 — resolve the Release 5 pre-implementation audit by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9990
+* docs(specs): customer groups credit and approvals — resolve the Release 5 pre-implementation audit by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9991
+* docs(specs): ecommerce roadmap ADRs — resolve the Release 5 pre-implementation audit by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9992
+* docs(specs): promotions Release 5 amendments — resolve the pre-implementation audit by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9996
+* docs(specs): assisted selling Release 5 — resolve the pre-implementation audit by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9997
+* docs(specs): define GDPR-ready deployments (#8593) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10107
+* chore(skills): pin open-mercato/skills to 7e6b9de (skills#202) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10187
+* fix(cli): compile fresh ESM for registry tests by @wojski999 in https://github.com/open-mercato/open-mercato/pull/10112
+* docs(specs): close gaps in the minimal GDPR program (#8593) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10191
+* docs(specs): close the checkout submit path and the cart lock contract by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9691
+* docs(ci): record verified main recovery for 2026-11-21 by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10200
+* docs(specs): define custom fields for customer and sales addresses by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10265
+* docs(specs): clarify sales document notes (#923) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10262
+* test(sales): cover scoped payment views and stale writes (#9594) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10253
+* perf(query_index): keep engine metadata caches across requests (#2967) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/10233
+* docs(ci): verify scheduled main full-suite recovery by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10229
+* test(promotions): cover Polish promotion inputs (#8620) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10227
+* perf(customers): cache deal closure stats (#3666) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10225
+* docs(specs): design communication channel message recovery by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10293
+* docs(specs): define opt-in sales document workflow guards by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10303
+* fix: correct the lesson catalog count by @pkarw in https://github.com/open-mercato/open-mercato/pull/10362
+* docs(specs): calendar and staff availability by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10385
+* docs(specs): communication channel setup navigation by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10364
+* docs(specs): choose one date and time for CRM activities by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10406
+* docs(specs): internal CRM activities by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10404
+* docs(ci): record main full-suite stabilization evidence by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10411
+* docs(specs): module-owned upgrade actions by @pkarw in https://github.com/open-mercato/open-mercato/pull/10437
+* docs(specs): configurable CRM calendar window limit by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10382
+* docs(specs): attachments and linked records in connected-mailbox compose by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10366
+* docs(specs): sales invoice GL posting (accounts receivable) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9903
+* test(messages): cover ingested email rendering (#5436) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10274
+* docs(ci): verify scheduled main full-suite stability by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10452
+* docs(ledger): account balances & ZSiO trial balance spec (carry-forward #6013) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9722
+* docs(specs): module-owned defaults and integration boundaries by @pkarw in https://github.com/open-mercato/open-mercato/pull/10508
+* docs(cache): specify pluggable cache providers by @pkarw in https://github.com/open-mercato/open-mercato/pull/10512
+* docs(specs): SPEC-029 resolveForBuyer — resolve the Release 5 pre-implementation audit by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10000
+* docs(specs): customize pipeline deal cards by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10534
+* docs(ci): record verified green main stabilization by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10579
+* fix(ci): stabilize main with full-suite verification by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10492
+* docs(specs): end person-company links and retain employment history by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10681
+* test(communication_channels): cover Gmail watch expiry in the browser (#9236) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10715
+* docs(specs): batch merge and green-tag release process by @patzick in https://github.com/open-mercato/open-mercato/pull/10756
+* ci: skip CI on draft pull requests, run on ready_for_review by @patzick in https://github.com/open-mercato/open-mercato/pull/10769
+* ci: add merge-queue guard that removes merge-queue on blocking labels by @patzick in https://github.com/open-mercato/open-mercato/pull/10757
+* feat(ci): add CI scope file, resolver and parity tests (Phase 2 steps 1 and 3) by @patzick in https://github.com/open-mercato/open-mercato/pull/10765
+* test(auth): cover named role-change notifications (#10732) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10782
+* ci(merge-queue-guard): job summary for every decision and neutral step name by @patzick in https://github.com/open-mercato/open-mercato/pull/10778
+* docs(webhooks): clarify Phase 1 release scope by @pkarw in https://github.com/open-mercato/open-mercato/pull/10748
+* ci: scoped CI for PRs into stabilize/** + daily batch stabilizer runbook by @patzick in https://github.com/open-mercato/open-mercato/pull/10764
+* docs(specs): propose per-folder channel cursors (#4632) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10369
+* test(cli): isolate module inspection from workstation npm settings by @pkarw in https://github.com/open-mercato/open-mercato/pull/10829
+* docs(specs): process DI root with isolated caller scopes (#8989) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/9836
+* perf(audit_logs): read the access-log encryption map once per write batch (#8182) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/10480
+* test(customers): cover nested Escape in task date picker by @pkarw in https://github.com/open-mercato/open-mercato/pull/10203
+* chore(search): remove unused vector diagnostic translations by @pkarw in https://github.com/open-mercato/open-mercato/pull/10202
+* fix(crud): require route opt-in for soft-deleted records (#9154) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/9502
+* docs(specs): wic-score-skill — per-PR partner self-scoring of WIC contribution by @matgren in https://github.com/open-mercato/open-mercato/pull/5818
+* perf(entities): read a record's existing custom-field values in one query by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9528
+* docs(specs): fixed assets — base-currency basis and 2026-11-09 review findings by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9786
+* docs(kb): financial module knowledge base & source map (#6016) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9800
+* docs(specs): checkout B.1–B.5 — resolve the Release 5 pre-implementation audit by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9998
+* docs(github): add Univio contributor by @matgren in https://github.com/open-mercato/open-mercato/pull/6861
+* docs(wms): make phase 3 picking and packing implementable by @mkadziolka in https://github.com/open-mercato/open-mercato/pull/9301
+* docs(specs): department mailboxes specification (#6292) by @lbajsarowicz in https://github.com/open-mercato/open-mercato/pull/6293
+* docs: Multi-Currency (exchange rate integration + period-end FX revaluation) by @mikoajp in https://github.com/open-mercato/open-mercato/pull/6190
+* docs(specs): split Accounts Payable into invoices + payments modules by @mikoajp in https://github.com/open-mercato/open-mercato/pull/5962
+* test(search): guard customer base token writes (#5740) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10942
+* docs(qa): human QA gate on needs-human-qa and daily batch QA labels by @droalina in https://github.com/open-mercato/open-mercato/pull/10712
+* test(customers): cover Polish dates on planned deal activities (#5994) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10959
+* test(customers): cover sticky headers on People and Companies (#8150) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10936
+* fix(ci): stabilize main full suite for 2026-11-28 by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10995
+* ci(process): align merge gating with on-demand batch QA by @patzick in https://github.com/open-mercato/open-mercato/pull/10909
+* ci(triage): configure prTriage CI scope for om-triage-pr by @patzick in https://github.com/open-mercato/open-mercato/pull/10940
+* feat(ci): resolve the integration scope from the base-branch resolver in prepare by @patzick in https://github.com/open-mercato/open-mercato/pull/10920
+* test(customers): verify CRM detail tab and panel linkage (#10488) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11026
+* ci: scope core-timezone and documents-multi-instance to affected packages by @patzick in https://github.com/open-mercato/open-mercato/pull/11043
+* docs(specs): customer CrudForm persistence coverage by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10930
+* test(customers): cover person create form injection hosts (#6004) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10935
+* test(customers): cover CrudForm field persistence by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10931
+* docs(specs): row-aware authorization for polymorphic search results (#5183) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10255
+* docs(specs): sales order line validation focus by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10840
+* perf(shared): read each encryption policy once per request (#8990) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/10675
+* perf(api): reuse the dispatcher's auth resolution in route handlers (#2958) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/10479
+* perf(mcp): stop blocking the event loop on key derivation per tool call (#8994) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/10711
+* docs(specs): enterprise database usage by @pkarw in https://github.com/open-mercato/open-mercato/pull/11258
+* docs(specs): cart Phase 4 — resolve the Release 5 pre-implementation audit by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9999
+* docs(specs): cart rev 10.8 — move promotion-write and reprice locking from CA0 to a new slice CA0b by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/11263
+* fix(encryption): align rotation tests with empty ciphertext support (#10907) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10919
+* docs(encryption): spec for tenant data encryption when the KMS is unavailable by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/10648
+* test(entities): cover settings when Configs is omitted by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10501
+* test(messages): cover messages without attachments/notifications in module-decoupling suite by @pkarw in https://github.com/open-mercato/open-mercato/pull/11299
+* test(core): cover negated CRM name and staff role filters by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10937
+* refactor(currencies): reach directory only through shared host contracts by @pkarw in https://github.com/open-mercato/open-mercato/pull/11303
+* refactor(modules): use isModuleEnabled for remaining module-presence checks by @pkarw in https://github.com/open-mercato/open-mercato/pull/11304
+* test(create-app): boot the spec's full kernel keep list in the packed kernel smoke by @pkarw in https://github.com/open-mercato/open-mercato/pull/11306
+* refactor(shared): add shared tryResolve DI helper and bridge module copies by @pkarw in https://github.com/open-mercato/open-mercato/pull/11312
+* fix(ci): repair shared build and unit test failures by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11332
+* docs(specs): general ledger core engine (`ledger` module) — double-entry posting, chart of accounts, fiscal periods by @mikoajp in https://github.com/open-mercato/open-mercato/pull/5663
+* perf(ci): shard module-scoped PR integration runs by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11288
+* test(eudr): check the rendered risk cell in the statements list by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9865
+* docs(specs): design opt-in inbound email admission providers by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11354
+* test(sales): cover protected order undo in the browser (#10567) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11359
+* docs(specs): propose Enterprise security event alerting by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11358
+* perf(ci): reuse prepare's build in integration jobs by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11287
+* test(ai): route agents to env-gated AI integration tests and cover a real MCP HTTP server by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11370
+* test(customers): cover hidden dashboard task sources (#8500) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10221
+* test(staff): cover responsive report containment (#8597) by @pkarw in https://github.com/open-mercato/open-mercato/pull/8605
+* docs(specs): propose structured catalog module installation by @pkarw in https://github.com/open-mercato/open-mercato/pull/8775
+* refactor(storybook): emit variant stories with ts-morph by @pkarw in https://github.com/open-mercato/open-mercato/pull/8747
+* ci: scope unit, integration, and job checks to closest affected tests by @patzick in https://github.com/open-mercato/open-mercato/pull/11403
+* docs(github): add they.dev contributors by @WojciechSoczynskiTHEY in https://github.com/open-mercato/open-mercato/pull/10948
+* refactor(catalog): own buyer price derivation and fallback tax selection (#11103) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11340
+* fix(messages): give TC-MSG-EMAIL-004 a slow-test budget for cold shards by @pkarw in https://github.com/open-mercato/open-mercato/pull/11446
+* ci(triage): enforce PR triage and external-acceptance label gate by @patzick in https://github.com/open-mercato/open-mercato/pull/11039
+* docs(encryption): resolve the re-audit findings in the KMS-unavailable spec by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11519
+* docs(specs): public meeting booking page for CRM users by @WojciechSoczynskiTHEY in https://github.com/open-mercato/open-mercato/pull/8214
+* ci: scope docker-build, core-timezone and documents-multi-instance to directly changed code by @patzick in https://github.com/open-mercato/open-mercato/pull/11520
+* fix(tests): stabilize fixture isolation and browser readiness by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/11366
+* test(auth): keep the ACL cache regression within Auth by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11391
+* docs(specs): grounded AI answer sources from record reads by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11577
+* docs(workflows): publish Work Inbox bounded pagination mockup screenshots (#8165) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11546
+* docs(agents): trim root AGENTS.md to free instruction budget by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11597
+* refactor(staff): route time-tracking feature checks through resolveFeatureAccess by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11614
+* docs(agents): remove stale facts and misleading rules from AGENTS.md files by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11612
+* docs(specs): reconcile the order-scoped discount tax rule with the shipped mapping by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9631
+* test(cart): cover tax on percentage order discounts (#9632) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9889
+* docs(specs): cache deal closure stats (#3666) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10222
+* docs(specs): define customer vector eligibility by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10223
+* test(messages): cover localized email quota refusals by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10281
+* docs(specs): define CRM admission for inbound email by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10291
+* docs(specs): exact phone lookup for CRM contacts by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10298
+* test(communication_channels): cover browser assignee labels (#9470) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10377
+* docs(specs): specify actual deal close dates by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10547
+* docs(specs): specify reopening closed CRM deals by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10552
+* refactor(cli): share the runtime convention across generated registries by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11319
+* docs(specs): deals aggregate filter parity (#8385) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10532
+* docs(specs): define trusted shared mailbox sending (#7100) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10272
+* test(perf): request budgets for the company routes in the integration suite (#8993) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/11449
+* docs(specs): plan modularization of core business modules into standalone packages by @pkarw in https://github.com/open-mercato/open-mercato/pull/9678
+* docs(lessons): cap the business-extensions lesson at six topics so the catalog check passes (#11653) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/11654
+* fix(ci): make every check on main green (supersedes #11647) by @patzick in https://github.com/open-mercato/open-mercato/pull/11649
+* documentation(compatibility): let core team members grant the security exception waiver by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11652
+* test(wms): match DataTable's Loading table label in TC-WMS-033 by @patzick in https://github.com/open-mercato/open-mercato/pull/11663
+* documentation(compatibility): move change records out of BACKWARD_COMPATIBILITY.md by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11665
+* docs(specs): tenant encryption Phase 2 re-grounded on #11514 (D27–D48) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11602
+* test(customers): show the API error body when a CRM fixture create fails (#11443) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11733
+* perf(search): stop probing for search_tokens once the process found it (#8991) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/11557
+* perf(cli): reduce standalone production server memory by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/11560
+* docs(specs): reserved version zero for records created on first save (optimistic locking) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11784
+* docs(specs): KMS-unavailable Phase 3 revised after its pre-implementation audits (D53–D74) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11796
+* refactor(wms): extract wmsReservationService behind the inventory reserve and release commands by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/10020
+* perf(encryption): read each encryption-map scope once per request (#8990) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/11548
+* perf(encryption): keep request policy reads across flushes that write no map (#8990) by @andrzejewsky in https://github.com/open-mercato/open-mercato/pull/11456
+* docs: wrap up the KMS-unavailable policy (spec implemented, #11842 upgrade note) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11873
+* perf(encryption): process-wide implicit KMS and single-flight Vault key reads (#11821) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11825
+* refactor(ci): require a removal version on every new @deprecated tag by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11686
+* perf(query_index): use tokenizeStrictQuery for search_tokens query lookups by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11907
+* docs(specs): search tokens compact storage, tokenization policy, and keyed hashing by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11912
+* fix(ci): build and type check the app with enterprise backups enabled (#11703) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11774
+* perf(query): decorrelate exclusion subquery in buildTokenExclusion by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11952
+* test(progress): cover authorized cancellation controls (#10735) by @pkarw in https://github.com/open-mercato/open-mercato/pull/10742
+* docs(specs): Document OCR providers by @pkarw in https://github.com/open-mercato/open-mercato/pull/11894
+* chore(skills): gate om-auto-qa-pr follow-up integration test comments on uncovered gaps by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/11943
+* docs(specs): Additional document OCR providers by @pkarw in https://github.com/open-mercato/open-mercato/pull/11962
+* perf(ci): scope Stryker git diff to in-scope files by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12010
+* docs(specs): PostgreSQL search-token provider by @pkarw in https://github.com/open-mercato/open-mercato/pull/11895
+* docs(spec): form-to-deals — source-attribution contract by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9401
+* docs(specs): Self-Service Report Builder by @pkarw in https://github.com/open-mercato/open-mercato/pull/11887
+* docs(specs): Cross-process event transport providers by @pkarw in https://github.com/open-mercato/open-mercato/pull/11889
+* docs(specs): Distributed rate-limit providers by @pkarw in https://github.com/open-mercato/open-mercato/pull/11890
+* docs(specs): App-owned npm providers for full-text search by @pkarw in https://github.com/open-mercato/open-mercato/pull/11893
+* docs(specs): App-owned npm providers for vector storage by @pkarw in https://github.com/open-mercato/open-mercato/pull/11891
+* refactor(example): stop importing customers code in example modules by @wojciechszyjka in https://github.com/open-mercato/open-mercato/pull/11802
+* docs(specs): Scheduler Trigger Providers by @pkarw in https://github.com/open-mercato/open-mercato/pull/11892
+* perf(backoffice): reuse auth and locales during the first render by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11931
+* perf(crm): coalesce field-definition requests on customer lists by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11934
+* perf(design-system): lazy-load the gallery page by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11947
+* perf(catalog): overlap scoped product list reads by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11948
+* perf(customers): evaluate deal timing filters in PostgreSQL by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11950
+* perf(query_index): bound index existence probes to one SQL row by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11957
+* perf(query_index): coalesce expired coverage refreshes by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11958
+* docs(specs): Pluggable storage providers by @pkarw in https://github.com/open-mercato/open-mercato/pull/11994
+* test(wms): cover translated inbound validation in the browser (#8824) by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9062
+* test(warranty_claims): add browser regression for claim-detail attachment access by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9170
+* docs(specs): deferred revenue — explicit ledger transaction, correction holds and 840 provisioning by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9790
+* test(ui): guard URL flash primary-host handover in a browser by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/9798
+* test(customers): cover optimistic locking on the first activity type edit (#7270) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/10589
+* test(ui): make TC-UI-006 independent of enterprise record_locks timing by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12164
+* docs(contracts): trim BACKWARD_COMPATIBILITY.md to restore compatibility context budget by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12172
+* docs(specs): CRUD conflict counter metric (om.crud.conflict) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12183
+* docs(specs): cache operation metrics for the shared app cache (#12173) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12186
+* docs(specs): span and duration histogram for CommandBus execute/redo/undo by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12181
+* docs(specs): collapse ARRAY/VALUES lists and bound statement length in sanitizeSqlStatement by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12184
+* docs(specs): DEK cache hit/miss and pure-decryption duration metrics for tenant data encryption by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12189
+* refactor(release): split UPGRADE_NOTES into fragments and versioned archives by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12005
+* test(telemetry): add sanitize-sql regression coverage, UESCAPE polish, and spec/docs sync by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12203
+* chore(cli): deprecate legacy New Relic agent preload (removal in 0.12.0) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12171
+* fix(staff): refresh Support Inbox after reconnect (#11032) by @pkarw in https://github.com/open-mercato/open-mercato/pull/11036
+* test(staff): cover responsive timesheet periods (#9504) by @pkarw in https://github.com/open-mercato/open-mercato/pull/9515
+* perf(export): skip repeated counts on export continuations (#11946) by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11949
+* refactor(core): move the eCommerce modules into their own packages by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/11938
+* refactor(ai-assistant): rely on notification i18n keys in pending-action-notify by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12236
+* docs(specs): explain the password length limit by @haxiorz in https://github.com/open-mercato/open-mercato/pull/12244
+* refactor(coverage): cap guard exemptions and track deferred decisions (#11215) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12239
+* refactor(compatibility): move dated entries out of BACKWARD_COMPATIBILITY.md into fragments by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12316
+* docs(specs): customer groups credit and approval amounts use Money and MoneyColumns by @adeptofvoltron in https://github.com/open-mercato/open-mercato/pull/12306
+* refactor(workflows): correct event ownership for shipped demos by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11237
+* fix(ci): run only the closest unit tests on PRs unless ci-area labels widen them by @patzick in https://github.com/open-mercato/open-mercato/pull/12191
+* perf(search): page single-token results without aggregate ranking by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11932
+* test(query): cover encrypted sort candidate scans on PostgreSQL by @haxiorz in https://github.com/open-mercato/open-mercato/pull/11930
+* test(customers): measure advanced-filter request SQL (#12231) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12361
+* refactor(scheduler): align all scheduler providers to separate @open-mercato/scheduler-provider-* npm packages by @pkarw in https://github.com/open-mercato/open-mercato/pull/12381
+* test(ci): fix TC-CRM-8989 timing out when it runs first in its shard by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12411
+* docs(telemetry): document measured OTLP runtime overhead (#12354) by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12436
+* test(customer_accounts): wait for portal redirect before navigating in invite specs by @patzick in https://github.com/open-mercato/open-mercato/pull/12424
+* docs(search): explain encrypted aggregate fallback (#5712) by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12382
+* fix(customers): preserve company drafts and contain narrow record actions by @pkarw in https://github.com/open-mercato/open-mercato/pull/9681
+* test(auth): align login tests with service-unavailable feedback by @patzick in https://github.com/open-mercato/open-mercato/pull/12512
+* docs(spec): optional global Redis key prefix (REDIS_KEY_PREFIX) by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/11925
+* docs(spec): optional database read replicas (DATABASE_READ_URL) by @pat-lewczuk in https://github.com/open-mercato/open-mercato/pull/11924
+* docs(specs): make Attachments optional in the Empty starter by @pkarw in https://github.com/open-mercato/open-mercato/pull/12541
+* docs(specs): propose channel inbound sources for IMAP folders and Gmail labels (#11160) by @mikolajbogusz-they in https://github.com/open-mercato/open-mercato/pull/11176
+* test(sales): cover sequence initialization for unknown, foreign and deleted organizations by @kmrosiek in https://github.com/open-mercato/open-mercato/pull/12572
+* docs(sales): clarify order totals for pending payments by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/12515
+* test(api-keys): delete keys created by TC-ADMIN-001 by @haxiorz in https://github.com/open-mercato/open-mercato/pull/9758
+* fix(docs): sync lessons catalog count with 208 entries by @patzick in https://github.com/open-mercato/open-mercato/pull/12594
+* test(promotions): retry pre-hydration code type select click in TC-PROM-083 by @open-mercato-assistant[bot] in https://github.com/open-mercato/open-mercato/pull/13393
+* docs(upgrade): add 0.10.0 → 0.11.0 upgrade companions by @patzick in https://github.com/open-mercato/open-mercato/pull/13857
+### Other changes
+* fix(catalog): accept a null description when saving an offer (#10065) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10066
+* fix(audit_logs): keep access log pages stable when entries share a timestamp (#10045) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10046
+* fix(availability): list every policy exactly once when paging over tied timestamps (#10031) by @AHKSammich in https://github.com/open-mercato/open-mercato/pull/10032
+* fix(deps): patch glob, minimatch, and katex transitive vulnerabilities by @open-mercato-maintenance[bot] in https://github.com/open-mercato/open-mercato/pull/10491
+* feat(catalog): add services management (reimplements #3417) by @patzick in https://github.com/open-mercato/open-mercato/pull/11375
+* fix(ci): declare audit_logs dependency for TC-CONF-011 by @patzick in https://github.com/open-mercato/open-mercato/pull/11387
+* fix(ci): restore main test gate (TC-AUTH-033 coupling, sales unit-change and email verification tests) by @patzick in https://github.com/open-mercato/open-mercato/pull/11395
+* chore(ci): QA batch 2026-12-03 by @patzick in https://github.com/open-mercato/open-mercato/pull/11571
+* test(customers): cover Vault-backed People creation, export and readiness by @pkarw in https://github.com/open-mercato/open-mercato/pull/11592
+* fix: unbreak main — duplicate integrationMeta, app-build OOM, and type errors by @patzick in https://github.com/open-mercato/open-mercato/pull/11637
+* fix(inbox_ops): rename fixture callback to satisfy rules-of-hooks lint by @patzick in https://github.com/open-mercato/open-mercato/pull/12329
+* fix(backport): add scopedActorFixtures integration helper to release/v0.11.x by @patzick in https://github.com/open-mercato/open-mercato/pull/12839
+* fix(backport): revert redundant #12826, #12827 and #12828 on release/v0.11.x by @patzick in https://github.com/open-mercato/open-mercato/pull/12853
+* fix(backport): derive process workflow mode on release/v0.11.x detail route by @patzick in https://github.com/open-mercato/open-mercato/pull/12874
+* fix(backport): keep the calendar view across organization switches on release/v0.11.x by @patzick in https://github.com/open-mercato/open-mercato/pull/12948
+* fix(backport): drop main-only bootstrap cases from rate-limit admission loader test on release/v0.11.x by @patzick in https://github.com/open-mercato/open-mercato/pull/12980
+* fix(backport): restore the release/v0.11.x build after admin merges by @patzick in https://github.com/open-mercato/open-mercato/pull/13469
+* fix(backport): resolve #13475 conflict markers on release/v0.11.x by @patzick in https://github.com/open-mercato/open-mercato/pull/13482
+* fix(release): stabilize v0.11 release-line CI after accepted backports by @patzick in https://github.com/open-mercato/open-mercato/pull/13760
+
+## New Contributors
+* @jaceksidzina made their first contribution in https://github.com/open-mercato/open-mercato/pull/6689
+* @alexkowalczuk made their first contribution in https://github.com/open-mercato/open-mercato/pull/8962
+* @Tyagiquamar made their first contribution in https://github.com/open-mercato/open-mercato/pull/10249
+* @shu-chen-dot-ca made their first contribution in https://github.com/open-mercato/open-mercato/pull/9420
+* @anicos made their first contribution in https://github.com/open-mercato/open-mercato/pull/9693
+* @zergu made their first contribution in https://github.com/open-mercato/open-mercato/pull/9981
+* @Geeknauts-company made their first contribution in https://github.com/open-mercato/open-mercato/pull/5714
+* @theluckystrike made their first contribution in https://github.com/open-mercato/open-mercato/pull/11130
+* @btekbtek made their first contribution in https://github.com/open-mercato/open-mercato/pull/6981
+* @pollychen-lab made their first contribution in https://github.com/open-mercato/open-mercato/pull/7295
+* @Kocmouch made their first contribution in https://github.com/open-mercato/open-mercato/pull/11254
+
+**Full Changelog**: https://github.com/open-mercato/open-mercato/compare/v0.10.1...v0.11.0
+
 # 0.10.1 (2026-11-25)
 
 <!-- Release notes generated using configuration in .github/release.yml at c8272a5ac8ad23b35b702eaa9cf9313eb9d6304a -->

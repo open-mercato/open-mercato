@@ -7,6 +7,11 @@ const getMessageEmailAttachmentsMock = jest.fn()
 const sendMessageEmailToRecipientMock = jest.fn(async () => {})
 const sendMessageEmailToExternalMock = jest.fn(async () => {})
 const reportTelemetryErrorMock = jest.fn()
+const enqueueMock = jest.fn()
+
+jest.mock('@open-mercato/queue', () => ({
+  createQueue: () => ({ enqueue: enqueueMock }),
+}))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: reportTelemetryErrorMock }),
@@ -72,7 +77,7 @@ describe('messages send-email worker handler', () => {
         return null
       }),
       find: jest.fn(async () => []),
-      nativeUpdate: jest.fn(async () => nativeUpdateResults.shift() ?? 0),
+      nativeUpdate: jest.fn(async (_entity: unknown, _where: unknown, _data: unknown) => nativeUpdateResults.shift() ?? 0),
       fork: jest.fn(),
     }
 
@@ -92,6 +97,74 @@ describe('messages send-email worker handler', () => {
 
     return { emFork, ctx, attachmentService }
   }
+
+  const recipientPayload = {
+    type: 'recipient' as const,
+    messageId: 'message-1',
+    recipientUserId: 'recipient-1',
+    tenantId: 'tenant-1',
+    organizationId: 'org-1',
+  }
+
+  it('releases the claim after a failed recipient lookup and confirms only the successful retry', async () => {
+    const { ctx, emFork } = createWorkerContext({ nativeUpdateResults: [1, 1, 1, 1] })
+    findOneWithDecryptionMock
+      .mockResolvedValueOnce(baseMessage)
+      .mockResolvedValueOnce({ id: 'sender-1', email: 'sender@example.com' })
+      .mockRejectedValueOnce(new Error('lookup unavailable'))
+
+    const job = { payload: recipientPayload } as never
+    await expect(handle(job, ctx as never)).rejects.toThrow('lookup unavailable')
+    expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+    expect(emFork.nativeUpdate).toHaveBeenNthCalledWith(
+      1, MessageRecipient, expect.anything(),
+      expect.objectContaining({ emailClaimedAt: expect.any(Date) }),
+    )
+    expect(emFork.nativeUpdate.mock.calls[0][2]).not.toHaveProperty('emailSentAt')
+    expect(emFork.nativeUpdate).toHaveBeenLastCalledWith(
+      MessageRecipient,
+      expect.objectContaining({ emailClaimedAt: expect.any(Date), emailSentAt: null }),
+      expect.objectContaining({ emailClaimedAt: null, emailSentAt: null }),
+    )
+
+    await handle(job, ctx as never)
+    expect(sendMessageEmailToRecipientMock).toHaveBeenCalledTimes(1)
+    expect(emFork.nativeUpdate).toHaveBeenLastCalledWith(
+      MessageRecipient,
+      expect.objectContaining({ emailClaimedAt: expect.any(Date), emailSentAt: null }),
+      { emailClaimedAt: null, emailSentAt: expect.any(Date) },
+    )
+    expect(emFork.nativeUpdate.mock.invocationCallOrder[3]).toBeGreaterThan(sendMessageEmailToRecipientMock.mock.invocationCallOrder[0])
+  })
+
+  it('delays early redelivery until an abandoned claim expires and lets only one worker reacquire it', async () => {
+    jest.useFakeTimers()
+    try {
+      const emailClaimedAt = new Date()
+      const { ctx, emFork } = createWorkerContext({
+        recipient: { ...recipientPayload, emailSentAt: null, emailClaimedAt },
+        nativeUpdateResults: [0, 1, 0, 1],
+      })
+      const job = { payload: recipientPayload } as never
+      await handle(job, ctx as never)
+      expect(enqueueMock).toHaveBeenCalledWith(recipientPayload, { delayMs: 15 * 60_000 + 1000 })
+      expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+
+      jest.advanceTimersByTime(15 * 60_000)
+      await Promise.all([handle(job, ctx as never), handle(job, ctx as never)])
+      expect(emFork.nativeUpdate).toHaveBeenNthCalledWith(
+        2, MessageRecipient,
+        expect.objectContaining({
+          emailSentAt: null,
+          $or: [{ emailClaimedAt: null }, { emailClaimedAt: { $lte: emailClaimedAt } }],
+        }),
+        expect.objectContaining({ emailClaimedAt: new Date() }),
+      )
+      expect(sendMessageEmailToRecipientMock).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 
   it('skips when message does not exist', async () => {
     findOneWithDecryptionMock.mockResolvedValue(null)

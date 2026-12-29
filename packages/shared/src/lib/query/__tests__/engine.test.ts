@@ -18,6 +18,8 @@ import { registerLoggerExtension, type LoggerExtensionRecord } from '../../logge
 import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
 import { resolveSearchConfig } from '../../search/config'
 import { hashToken } from '../../search/tokenize'
+import { createCaptureDb } from '../../testing/captureKysely'
+import { IMMUTABLE_UNACCENT_FUNCTION } from '../../db/accentInsensitiveSearch'
 
 // The token-presence answer is cached process-wide (TTL); without clearing it,
 // probe-count assertions would observe hits from earlier tests in this file.
@@ -3624,5 +3626,117 @@ describe('BasicQueryEngine plaintext CF bypass (M3) and CRM parent fallback (Low
       if (prevIlike === undefined) delete process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
       else process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = prevIlike
     }
+  })
+})
+
+describe('BasicQueryEngine $accentSearch and preferredSearchOrder (#13726)', () => {
+  const PRODUCT_COLUMNS = {
+    catalog_products: [
+      'id',
+      'tenant_id',
+      'organization_id',
+      'deleted_at',
+      'is_active',
+      'title',
+      'subtitle',
+      'description',
+      'sku',
+      'handle',
+    ],
+  }
+
+  beforeEach(() => {
+    clearColumnExistsCache()
+  })
+
+  it('compiles $accentSearch in both data and count queries with qualified table columns and bound parameter', async () => {
+    const capture = createCaptureDb({ columns: PRODUCT_COLUMNS })
+    const em = {
+      getMetadata: () => ({ find: () => ({ tableName: 'catalog_products' }) }),
+    } as any
+    const engine = new BasicQueryEngine(em, () => capture.db as any)
+
+    await engine.query('catalog:catalog_product', {
+      tenantId: '00000000-0000-4000-8000-000000000001',
+      organizationId: '00000000-0000-4000-8000-000000000002',
+      fields: ['id', 'title', 'sku'],
+      filters: {
+        $and: [
+          { $accentSearch: { columns: ['title', 'subtitle', 'description', 'sku', 'handle'], term: 'Huśtawka %_' } },
+          { is_active: true },
+        ],
+      },
+      preferredSearchOrder: {
+        columns: ['title', 'sku'],
+        term: 'Huśtawka %_',
+        tiebreakColumn: 'title',
+      },
+      page: { page: 1, pageSize: 20 },
+    })
+
+    const statements = capture.queries
+    const dataStmt = statements.find((s) => s.sql.includes('from "catalog_products"') && s.sql.includes('order by'))
+    const countStmt = statements.find((s) => s.sql.includes('as "om_count_probe"'))
+    expect(dataStmt).toBeDefined()
+    expect(countStmt).toBeDefined()
+
+    const expectedExpr = `${IMMUTABLE_UNACCENT_FUNCTION}(coalesce("catalog_products"."title", '') || ' ' || coalesce("catalog_products"."subtitle", '') || ' ' || coalesce("catalog_products"."description", '') || ' ' || coalesce("catalog_products"."sku", '') || ' ' || coalesce("catalog_products"."handle", ''))`
+    expect(dataStmt!.sql).toContain(expectedExpr)
+    expect(dataStmt!.sql).toContain(`order by case when lower(coalesce("catalog_products"."title", '')) =`)
+    expect(dataStmt!.sql).toContain(`coalesce("catalog_products"."title", '') asc, "catalog_products"."id" asc`)
+    expect(dataStmt!.parameters).toContain('Huśtawka %_')
+    expect(dataStmt!.parameters).toContain('huśtawka %_')
+
+    expect(countStmt!.sql).toContain(expectedExpr)
+    expect(countStmt!.parameters).toContain('Huśtawka %_')
+  })
+
+  it('supports $accentSearch inside $or disjuncts', async () => {
+    const capture = createCaptureDb({ columns: PRODUCT_COLUMNS })
+    const em = {
+      getMetadata: () => ({ find: () => ({ tableName: 'catalog_products' }) }),
+    } as any
+    const engine = new BasicQueryEngine(em, () => capture.db as any)
+
+    await engine.query('catalog:catalog_product', {
+      tenantId: '00000000-0000-4000-8000-000000000001',
+      organizationId: '00000000-0000-4000-8000-000000000002',
+      fields: ['id', 'title'],
+      filters: {
+        $or: [
+          { $accentSearch: { columns: ['title', 'sku'], term: 'chair' } },
+          { sku: { $eq: 'EXACT-1' } },
+        ],
+      },
+    })
+
+    const dataStmt = capture.queries.find((s) => s.sql.includes('from "catalog_products"') && !s.sql.includes('om_count_probe'))
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain(`${IMMUTABLE_UNACCENT_FUNCTION}(coalesce("catalog_products"."title", '') || ' ' || coalesce("catalog_products"."sku", '')) ilike`)
+    expect(dataStmt!.parameters).toEqual(expect.arrayContaining(['chair', 'EXACT-1']))
+  })
+
+  it('rejects unknown or SQL-injection columns in $accentSearch (fail closed with TypeError)', async () => {
+    const capture = createCaptureDb({ columns: PRODUCT_COLUMNS })
+    const em = {
+      getMetadata: () => ({ find: () => ({ tableName: 'catalog_products' }) }),
+    } as any
+    const engine = new BasicQueryEngine(em, () => capture.db as any)
+
+    await expect(
+      engine.query('catalog:catalog_product', {
+        tenantId: '00000000-0000-4000-8000-000000000001',
+        organizationId: '00000000-0000-4000-8000-000000000002',
+        filters: { $accentSearch: { columns: ['title', 'does_not_exist'], term: 'abc' } },
+      }),
+    ).rejects.toThrow(TypeError)
+
+    await expect(
+      engine.query('catalog:catalog_product', {
+        tenantId: '00000000-0000-4000-8000-000000000001',
+        organizationId: '00000000-0000-4000-8000-000000000002',
+        filters: { $accentSearch: { columns: ['title"); drop table users; --'], term: 'abc' } },
+      }),
+    ).rejects.toThrow(TypeError)
   })
 })

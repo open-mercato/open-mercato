@@ -1,4 +1,5 @@
 {
+  "ledger_invoices.errors.accountInUse": "Ändern Sie die Einstellungen für die Buchung von Ausgangsrechnungen oder deaktivieren Sie die Buchung, bevor Sie dieses Konto löschen.",
   "ledger_invoices.errors.accountOutOfScope": "Jedes Konto muss ein aktives Hauptbuchkonto der ausgewählten Organisation sein.",
   "ledger_invoices.errors.forbidden": "Zugriff verweigert",
   "ledger_invoices.errors.invalidJson": "Der Anfragetext ist kein gültiges JSON.",
@@ -12,8 +13,8 @@
   "ledger_invoices.settings.errors.load": "Die Einstellungen konnten nicht geladen werden",
   "ledger_invoices.settings.flash.saved": "Einstellungen gespeichert",
   "ledger_invoices.settings.form.action.save": "Einstellungen speichern",
-  "ledger_invoices.settings.form.field.postingEnabled": "Ausgangsrechnungen dieser Organisation ins Hauptbuch buchen",
-  "ledger_invoices.settings.form.field.postingEnabledHelp": "Für eine Organisation, deren Rechnungen in einem anderen System ausgestellt und gebucht und hier importiert werden, deaktiviert lassen.",
+  "ledger_invoices.settings.form.field.postingEnabled": "Diese Organisation für die Buchung von Ausgangsrechnungen vorbereiten",
+  "ledger_invoices.settings.form.field.postingEnabledHelp": "Die Rechnungsbuchung ist noch nicht verfügbar. Beim Speichern dieser Einstellungen werden keine Buchungen erstellt.",
   "ledger_invoices.settings.form.field.receivableAccount": "Forderungskonto",
   "ledger_invoices.settings.form.field.roundingAccount": "Rundungskonto",
   "ledger_invoices.settings.form.field.roundingAccountHelp": "Nur für Fremdwährungsrechnungen mit Rundungsdifferenz erforderlich.",

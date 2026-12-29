@@ -112,6 +112,39 @@ describe('CrudForm custom field loading', () => {
     })
   })
 
+  it.each(['en', 'pl'] as const)('reports custom-field readiness before unchanged numeric keyboard submission in %s', async (locale) => {
+    const structure = { fields: [], definitions: [], metadata: { items: [], fieldsetsByEntity: {}, entitySettings: {} } }
+    const { promise, resolve } = Promise.withResolvers<typeof structure>()
+    fetchCustomFieldFormStructureMock.mockReturnValueOnce(promise)
+    const onSubmit = jest.fn()
+    const { container } = renderWithProviders(
+      <CrudForm
+        embedded
+        entityId="example:example_record"
+        fields={[{ id: 'amount', label: 'Amount', type: 'number' }]}
+        groups={[{ id: 'details', fields: ['amount'] }, { id: 'custom', kind: 'customFields' }]}
+        initialValues={{ amount: 7.5 }}
+        onSubmit={onSubmit}
+      />,
+      { locale },
+    )
+    const form = container.querySelector('form')!
+    const input = screen.getByRole('textbox', { name: 'Amount' })
+
+    await waitFor(() => expect(form).toHaveAttribute('aria-busy', 'true'))
+    fireEvent.focus(input)
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    await act(async () => { resolve(structure) })
+    await waitFor(() => expect(form).not.toHaveAttribute('aria-busy', 'true'))
+    expect(input).toHaveValue(locale === 'pl' ? '7,5' : '7.5')
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ amount: 7.5 }), undefined)
+  })
+
   it.each(['pl', 'en'] as const)('localizes persisted custom-field metadata in %s and preserves custom text and values', async (locale) => {
     const entityId = 'example:example_record'
     const definition: CustomFieldDefDto = {

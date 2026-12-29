@@ -31,6 +31,13 @@ const events = [
   { id: 'sales.order.confirmed', label: 'Sales Order Confirmed', entity: 'order', category: 'lifecycle' },
   { id: 'sales.order.cancelled', label: 'Sales Order Cancelled', entity: 'order', category: 'lifecycle' },
   { id: 'sales.order.revived', label: 'Sales Order Revived', entity: 'order', category: 'lifecycle' },
+  {
+    id: 'sales.order.staff_notification.requested',
+    label: 'Sales Order Staff Notification Requested',
+    entity: 'order',
+    category: 'system',
+    excludeFromTriggers: true,
+  },
 
   { id: 'sales.order.approval.approved', label: 'Sales Order Approval Approved', category: 'lifecycle', workflowEmittable: true },
   { id: 'sales.order.approval.rejected', label: 'Sales Order Approval Rejected', category: 'lifecycle', workflowEmittable: true },

@@ -963,9 +963,25 @@ describe('inbox-actions.generated.ts', () => {
     expectExports(content, ['inboxActionConfigEntries', 'inboxActions', 'getInboxAction', 'getRegisteredActionTypes'])
   })
 
-  it('has orders module entry with actions property', () => {
-    expectModuleIds(content, ['orders'])
-    expect(content).toContain('actions:')
+  it('omits action provider imports when Inbox Ops is disabled', () => {
+    expect(content).not.toContain('/modules/orders/inbox-actions')
+    expect(content).toContain('entriesRaw: InboxActionConfigEntry[] = []')
+  })
+
+  it('registers actions only while Inbox Ops is enabled, independent of module order', async () => {
+    const enabled = scaffoldFixture()
+    touchFile(pkgModulePath('inbox_ops', 'index.ts'), "export const metadata = { name: 'inbox_ops' }\n")
+    const inboxOps = { id: 'inbox_ops', from: '@open-mercato/core' }
+    await generateModuleRegistry({ resolver: createMockResolver([...enabled, inboxOps]), quiet: true })
+    const withInboxOps = readGenerated('inbox-actions.generated.ts')
+    expectModuleIds(withInboxOps, ['orders'])
+    expect(withInboxOps).toContain('/modules/orders/inbox-actions')
+    expect(withInboxOps).toContain('actions:')
+
+    await generateModuleRegistry({ resolver: createMockResolver(enabled), quiet: true })
+    const withoutInboxOps = readGenerated('inbox-actions.generated.ts')
+    expect(withoutInboxOps).not.toContain('/modules/orders/inbox-actions')
+    expect(withoutInboxOps).toContain('entriesRaw: InboxActionConfigEntry[] = []')
   })
 })
 

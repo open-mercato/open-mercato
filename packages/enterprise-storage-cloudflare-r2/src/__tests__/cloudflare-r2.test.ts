@@ -424,6 +424,8 @@ describe('@open-mercato/enterprise-storage-cloudflare-r2', () => {
 
       const fieldKeys = validated.driver.configFields.map((f) => f.key)
       expect(fieldKeys).toEqual(['bucket', 'jurisdiction', 'pathPrefix', 'credentialsEnvPrefix'])
+      const bucketField = validated.driver.configFields.find((f) => f.key === 'bucket')
+      expect(bucketField?.superAdminOrAllowlistedOnly).toBe(true)
       const credsPrefixField = validated.driver.configFields.find(
         (f) => f.key === 'credentialsEnvPrefix',
       )
@@ -1007,6 +1009,98 @@ describe('@open-mercato/enterprise-storage-cloudflare-r2', () => {
         code: 'invalid_config',
         missing: ['MISSING_PREF_ACCESS_KEY_ID', 'MISSING_PREF_SECRET_ACCESS_KEY'],
       })
+    })
+
+    it('restricts tenant-chosen bucket overrides when using operator credentials', async () => {
+      registerR2Manifest()
+      const baseEnv = createBaseEnv()
+
+      // Non-superadmin cannot pick an arbitrary bucket via storage-host or direct constructor
+      await expect(
+        resolveStorageProvider(CLOUDFLARE_R2_DRIVER_KEY, {
+          env: baseEnv,
+          config: { bucket: 'operator-backup-bucket' },
+          isSuperAdmin: false,
+          scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+        }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+
+      for (const superAdminFlag of [false, undefined] as const) {
+        expect(
+          () =>
+            new CloudflareR2StorageDriver({
+              settings: {
+                accountId: TEST_ACCOUNT_ID,
+                bucket,
+                accessKeyId: 'R2_DEFAULT_AK',
+                secretAccessKey: 'R2_DEFAULT_SK',
+                endpoint: mockServer.baseUrl,
+                allowInternalEndpoints: true,
+              },
+              config: { bucket: 'operator-backup-bucket' },
+              env: baseEnv,
+              ...(superAdminFlag !== undefined ? { isSuperAdmin: superAdminFlag } : {}),
+            }),
+        ).toThrow(expect.objectContaining({ code: 'permission_denied' }))
+      }
+
+      // Definition create() does not elevate trustedPartitionConfig to isSuperAdmin
+      expect(() =>
+        cloudflareR2StorageDriver.create(
+          {
+            settings: {
+              accountId: TEST_ACCOUNT_ID,
+              bucket,
+              accessKeyId: 'R2_DEFAULT_AK',
+              secretAccessKey: 'R2_DEFAULT_SK',
+              endpoint: mockServer.baseUrl,
+              allowInternalEndpoints: true,
+            },
+            config: { bucket: 'operator-backup-bucket' },
+            rawConfig: { bucket: 'operator-backup-bucket' },
+          },
+          {
+            logger: SILENT_LOGGER,
+            env: baseEnv,
+            trustedPartitionConfig: true,
+          } as Parameters<typeof cloudflareR2StorageDriver.create>[1],
+        ),
+      ).toThrow(expect.objectContaining({ code: 'permission_denied' }))
+
+      // Default bucket, allowlisted bucket (both primary & alias env vars), and superadmin succeed
+      const sameBucketDriver = new CloudflareR2StorageDriver({
+        settings: {
+          accountId: TEST_ACCOUNT_ID,
+          bucket,
+          accessKeyId: 'R2_DEFAULT_AK',
+          secretAccessKey: 'R2_DEFAULT_SK',
+          endpoint: mockServer.baseUrl,
+          allowInternalEndpoints: true,
+        },
+        config: { bucket },
+        env: baseEnv,
+        isSuperAdmin: false,
+      })
+      expect(sameBucketDriver.getBucket()).toBe(bucket)
+
+      const allowEnv = createBaseEnv({
+        OM_STORAGE_R2_ALLOWED_BUCKETS: 'tenant-approved-r2',
+      })
+      const allowDriver = await resolveStorageProvider(CLOUDFLARE_R2_DRIVER_KEY, {
+        env: allowEnv,
+        config: { bucket: 'tenant-approved-r2' },
+        isSuperAdmin: false,
+        scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+      })
+      expect((allowDriver as CloudflareR2StorageDriver).getBucket()).toBe('tenant-approved-r2')
+
+      const superDriver = await resolveStorageProvider(CLOUDFLARE_R2_DRIVER_KEY, {
+        env: baseEnv,
+        config: { bucket: 'superadmin-r2-bucket' },
+        isSuperAdmin: true,
+        scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+      })
+      expect((superDriver as CloudflareR2StorageDriver).getBucket()).toBe('superadmin-r2-bucket')
     })
 
     it('supports getSignedUrl, tenant-filtered listObjects, probe, normalizeStorageProviderBinding, and StorageProviderService end-to-end', async () => {

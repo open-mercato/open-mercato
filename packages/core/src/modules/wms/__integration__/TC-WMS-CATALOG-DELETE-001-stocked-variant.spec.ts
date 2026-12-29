@@ -2,13 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
-import {
-  createProductFixture,
-  createVariantFixture,
-  deleteCatalogProductIfExists,
-} from '@open-mercato/core/helpers/integration/catalogFixtures'
+import { deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { deleteGeneralEntityIfExists, expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { waitForApiMutation } from '@open-mercato/core/helpers/integration/ui'
+import { extractOperation, skipIfUndoTestsDisabled, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import { createCrudFixture, ensureRoleFeatures, postAction } from './helpers/wmsFixtures'
 import { ensureEnglishLocale } from './helpers/wmsUi'
 
@@ -34,6 +31,7 @@ type Fixture = {
   scope: ReturnType<typeof getTokenScope>
   suffix: string
   ids: { product?: string; variant?: string; warehouse?: string; location?: string; reservation?: string }
+  undoTokens: { products?: string; variants?: string }
   stock: number
   restoreAcl: () => Promise<void>
 }
@@ -43,12 +41,28 @@ async function createStockedVariant(request: APIRequestContext, quantity: number
   const scope = getTokenScope(token)
   const superadminToken = await getAuthToken(request, 'superadmin')
   const restoreAcl = await ensureRoleFeatures(request, superadminToken, scope.tenantId, 'admin', STOCK_FEATURES)
-  const fixture: Fixture = { token, scope, suffix: randomUUID().slice(0, 8), ids: {}, stock: 0, restoreAcl }
+  const fixture: Fixture = { token, scope, suffix: randomUUID().slice(0, 8), ids: {}, undoTokens: {}, stock: 0, restoreAcl }
   const { suffix, ids } = fixture
   const scoped = { organizationId: scope.organizationId, tenantId: scope.tenantId }
   try {
-    ids.product = await createProductFixture(request, token, { title: `TC-WMS-CATALOG-DELETE ${suffix}`, sku: `TCCD-P-${suffix}` })
-    ids.variant = await createVariantFixture(request, token, { productId: ids.product, name: `TCCD Variant ${suffix}`, sku: `TCCD-${suffix}` })
+    const product = await apiRequest(request, 'POST', '/api/catalog/products', {
+      token,
+      data: {
+        title: `TC-WMS-CATALOG-DELETE ${suffix}`,
+        sku: `TCCD-P-${suffix}`,
+        description: 'This catalog product is a test fixture for WMS inventory and catalog deletion safeguards.',
+      },
+    })
+    expect(product.ok(), 'product fixture creation').toBe(true)
+    ids.product = expectId((await readJsonSafe<{ id?: string }>(product))?.id, 'product fixture id')
+    fixture.undoTokens.products = extractOperation(product)?.undoToken
+    const variant = await apiRequest(request, 'POST', '/api/catalog/variants', {
+      token,
+      data: { productId: ids.product, name: `TCCD Variant ${suffix}`, sku: `TCCD-${suffix}`, isDefault: false, isActive: true },
+    })
+    expect(variant.ok(), 'variant fixture creation').toBe(true)
+    ids.variant = expectId((await readJsonSafe<{ id?: string }>(variant))?.id, 'variant fixture id')
+    fixture.undoTokens.variants = extractOperation(variant)?.undoToken
     ids.warehouse = await createCrudFixture(request, token, '/api/wms/warehouses', {
       ...scoped, name: `TC-WMS-CATALOG-DELETE ${suffix}`, code: `TCCD${suffix}`, isActive: true, timezone: 'UTC',
     })
@@ -127,6 +141,27 @@ async function isVariantListed(request: APIRequestContext, fixture: Fixture): Pr
 }
 
 test.describe('TC-WMS-CATALOG-DELETE-001: a catalog variant or product with warehouse stock cannot be deleted', () => {
+  for (const { resource, code, message } of [
+    { resource: 'products', code: 'product_has_stock', message: PRODUCT_MESSAGE },
+    { resource: 'variants', code: 'variant_has_stock', message: VARIANT_MESSAGE },
+  ] as const) {
+    test(`${resource} creation undo refuses stock and can be retried after stock is cleared`, async ({ request }) => {
+      skipIfUndoTestsDisabled()
+      const fixture = await createStockedVariant(request, 10, 4)
+      try {
+        const undoToken = expectId(fixture.undoTokens[resource], `${resource} creation undo token`)
+        await expectHasStockRefusal(await undoByToken(request, fixture.token, undoToken), code, message)
+        expect(await isVariantListed(request, fixture)).toBe(true)
+
+        await clearStock(request, fixture)
+        await undoOk(request, fixture.token, undoToken, `${resource} creation`)
+        expect(await isVariantListed(request, fixture)).toBe(false)
+      } finally {
+        await cleanupFixture(request, fixture)
+      }
+    })
+  }
+
   test('variant DELETE answers 409 while stock or a reservation remains and succeeds once both are cleared', async ({ request }) => {
     const fixture = await createStockedVariant(request, 10, 4)
     try {

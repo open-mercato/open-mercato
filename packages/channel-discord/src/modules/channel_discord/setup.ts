@@ -17,9 +17,11 @@ const logger = createLogger('channel_discord').child({ component: 'setup' })
  * the duplicate-providerKey error on dev-mode HMR + repeated test imports.
  *
  * Env presets (`OM_CHANNEL_DISCORD_*`, see `lib/preset.ts` and `.env.example`)
- * are optional operator conveniences applied on tenant creation and rerunnable
- * via `yarn mercato channel_discord configure-from-env`; the bot is normally
- * connected via the credential connect flow (`/backend/integrations`). The
+ * are optional operator conveniences applied through `applyIntegrationPresets`
+ * (only for the `mercato init` tenant or tenants listed in
+ * `OM_INTEGRATION_PRESET_TENANTS`, never for self-service sign-ups) and
+ * rerunnable via `yarn mercato channel_discord configure-from-env`; the bot is
+ * normally connected via the credential connect flow (`/backend/integrations`). The
  * gateway worker honours `OM_CHANNEL_DISCORD_GATEWAY_DISABLED` to skip the
  * socket in CI / send-only deployments.
  */
@@ -48,7 +50,10 @@ export const setup: ModuleSetupConfig = {
       'channel_discord.ai_auto_reply.run',
     ],
   },
-  async onTenantCreated({ em, organizationId, tenantId }) {
+  async onTenantCreated() {
+    ensureDiscordAdapterRegistered()
+  },
+  async applyIntegrationPresets({ em, organizationId, tenantId }) {
     ensureDiscordAdapterRegistered()
 
     const integrationLogService = createIntegrationLogService(em)

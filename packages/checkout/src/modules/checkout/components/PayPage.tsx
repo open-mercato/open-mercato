@@ -329,6 +329,20 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max)
 }
 
+const PAY_PAGE_PAYLOAD_TOO_LARGE_KEY = 'checkout.payPage.errors.payloadTooLarge'
+const PAY_PAGE_PAYLOAD_TOO_LARGE_FALLBACK = 'Your submission is too large to send. Shorten the text in the form fields and try again.'
+
+function isPayloadTooLargeError(error: unknown, message?: string | null): boolean {
+  if (message?.trim() === 'payload_too_large') return true
+  if (error instanceof Error && error.message.trim() === 'payload_too_large') return true
+  if (error && typeof error === 'object') {
+    const record = error as { status?: unknown; error?: unknown }
+    if (record.status === 413) return true
+    if (record.error === 'payload_too_large') return true
+  }
+  return false
+}
+
 function readErrorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
 }
@@ -338,6 +352,9 @@ function readTranslatedErrorMessage(
   translate: (key: string, fallback: string) => string,
   fallback: string,
 ) {
+  if (isPayloadTooLargeError(error)) {
+    return translate(PAY_PAGE_PAYLOAD_TOO_LARGE_KEY, PAY_PAGE_PAYLOAD_TOO_LARGE_FALLBACK)
+  }
   return translate(readErrorMessage(error, fallback), fallback)
 }
 
@@ -2038,7 +2055,15 @@ function PayPageContent({
       }
       router.push(`/pay/${encodeURIComponent(slug)}/success/${encodeURIComponent(result.transactionId)}`)
     } catch (error) {
+      if (isPayloadTooLargeError(error)) {
+        setSubmissionError(t(PAY_PAGE_PAYLOAD_TOO_LARGE_KEY, PAY_PAGE_PAYLOAD_TOO_LARGE_FALLBACK))
+        return
+      }
       const normalized = mapCrudServerErrorToFormErrors(error)
+      if (isPayloadTooLargeError(error, normalized.message)) {
+        setSubmissionError(t(PAY_PAGE_PAYLOAD_TOO_LARGE_KEY, PAY_PAGE_PAYLOAD_TOO_LARGE_FALLBACK))
+        return
+      }
       const nextFieldErrors = await transformValidationErrors(Object.fromEntries(
         Object.entries(normalized.fieldErrors ?? {}).map(([fieldPath, message]) => [
           fieldPath,

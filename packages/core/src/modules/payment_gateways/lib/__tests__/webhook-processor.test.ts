@@ -153,4 +153,63 @@ describe('processPaymentGatewayWebhookJob status mapping', () => {
     const passedEvent = mapStatus.mock.calls[0][2]
     expect(passedEvent?.timestamp).toEqual(new Date('2026-01-01T00:00:00.000Z'))
   })
+
+  it('strips buyer PII and client secrets before persisting webhook providerData (#13911)', async () => {
+    const scope = { organizationId: 'o-1', tenantId: 't-1' }
+    const mapStatus = jest.fn<GatewayAdapter['mapStatus']>(() => 'captured' as UnifiedPaymentStatus)
+    registerGatewayAdapter({ providerKey: 'acme', mapStatus } as unknown as GatewayAdapter)
+    const syncTransactionStatus = jest.fn(async () => {})
+    const deps = {
+      em: {} as never,
+      paymentGatewayService: {
+        findTransaction: jest.fn(async () => ({ id: 'tx-1', ...scope })),
+        findTransactionBySessionId: jest.fn(),
+        syncTransactionStatus,
+      } as unknown as PaymentGatewayService,
+      integrationLogService: {
+        scoped: jest.fn(),
+        write: jest.fn(async () => {}),
+      } as unknown as IntegrationLogService,
+    }
+    const rawData = {
+      id: 'ch_pii_1',
+      object: 'charge',
+      status: 'succeeded',
+      amount: 2500,
+      currency: 'eur',
+      client_secret: 'pi_secret_should_strip',
+      billing_details: { name: 'Buyer Name', email: 'buyer@example.com', phone: '+48123456789' },
+      receipt_email: 'buyer@example.com',
+      shipping: { name: 'Buyer Name', address: { line1: 'Main St 1' } },
+      customUnsafe: { nested: 'raw' },
+    }
+
+    await processPaymentGatewayWebhookJob(deps, markQueueJobOrigin({
+      providerKey: 'acme',
+      event: {
+        eventType: 'payment_intent.succeeded',
+        eventId: 'evt_pii_1',
+        idempotencyKey: 'evt_pii_1',
+        timestamp: new Date('2026-01-01T00:00:00.000Z'),
+        data: rawData,
+      },
+      transactionId: 'tx-1',
+      scope,
+    }, 'inbound-webhook'))
+
+    expect(syncTransactionStatus).toHaveBeenCalledWith(
+      'tx-1',
+      expect.objectContaining({
+        unifiedStatus: 'captured',
+        providerData: {
+          id: 'ch_pii_1',
+          object: 'charge',
+          status: 'succeeded',
+          amount: 2500,
+          currency: 'eur',
+        },
+      }),
+      scope,
+    )
+  })
 })

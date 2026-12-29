@@ -6,13 +6,17 @@ const scheduleId = '44444444-4444-4444-8444-444444444444'
 const userId = '33333333-3333-4333-8333-333333333333'
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const secondaryOrganizationId = '66666666-6666-4666-8666-666666666666'
 
 const commandBusExecuteMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
+const resolveScopeForRequestMock = jest.fn()
+const reportErrorMock = jest.fn()
 
 const container = {
   resolve: jest.fn((token: string) => {
     if (token === 'commandBus') return { execute: commandBusExecuteMock }
+    if (token === 'organizationScopeService') return { resolveForRequest: resolveScopeForRequestMock }
     return {}
   }),
 }
@@ -29,6 +33,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (key: string, fallback?: string) => fallback ?? key,
   }),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
 }))
 
 import { POST } from '../route'
@@ -58,6 +66,19 @@ describe('POST /api/scheduler/trigger', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+    resolveScopeForRequestMock.mockResolvedValue({
+      tenantId,
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+    })
+  })
+
+  it('uses the dispatcher auth result without attempting a second resolution', async () => {
+    const response = await POST(request(), { auth: null })
+    expect(response.status).toBe(401)
+    expect(getAuthFromRequestMock).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
   it('answers 401 without dispatching the command when there is no actor', async () => {
@@ -96,7 +117,7 @@ describe('POST /api/scheduler/trigger', () => {
     ['not_found' as const, 404],
     ['forbidden' as const, 403],
     ['strategy_unsupported' as const, 400],
-    ['failed' as const, 400],
+    ['failed' as const, 500],
   ])('maps the %s outcome to HTTP %i', async (value, status) => {
     commandBusExecuteMock.mockResolvedValue({
       result: outcome({ outcome: value, queueJobId: value === 'enqueued' ? 'job-1' : null }),
@@ -121,15 +142,15 @@ describe('POST /api/scheduler/trigger', () => {
     expect(await response.json()).toEqual(expect.objectContaining({ ok: true, jobId: 'job-1' }))
   })
 
-  it('surfaces the failure reason a failed outcome carries', async () => {
+  it('redacts the internal failure reason and reports an infrastructure failure', async () => {
     commandBusExecuteMock.mockResolvedValue({
       result: outcome({ outcome: 'failed', error: 'Redis unavailable' }),
     })
 
     const response = await POST(request())
 
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'Redis unavailable' })
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Failed to trigger schedule' })
   })
 
   // A `before` interceptor can block the dispatch with a deliberate status and body;
@@ -155,15 +176,111 @@ describe('POST /api/scheduler/trigger', () => {
     const response = await POST(request())
 
     expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'Blocked' })
+    expect(await response.json()).toEqual({ error: 'Failed to trigger schedule' })
   })
 
-  it('answers 400 when the bus throws after the enqueue, e.g. a failing audit store', async () => {
+  it('answers 500 when the bus throws after the enqueue, e.g. a failing audit store', async () => {
     commandBusExecuteMock.mockRejectedValue(new Error('action log write failed'))
 
     const response = await POST(request())
 
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'action log write failed' })
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Failed to trigger schedule' })
+    expect(reportErrorMock).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'scheduler.trigger_failed' }))
+  })
+
+  it('resolves organization scope for the request and passes it into the command context', async () => {
+    const resolvedScope = {
+      tenantId,
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [organizationId, secondaryOrganizationId],
+    }
+    resolveScopeForRequestMock.mockResolvedValueOnce(resolvedScope)
+    commandBusExecuteMock.mockResolvedValue({
+      result: outcome({ outcome: 'enqueued', queueJobId: 'job-2' }),
+    })
+
+    const req = request()
+    const response = await POST(req)
+
+    expect(response.status).toBe(200)
+    expect(resolveScopeForRequestMock).toHaveBeenCalledWith({
+      auth: { sub: userId, tenantId, orgId: organizationId },
+      request: req,
+    })
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(
+      'scheduler.jobs.trigger',
+      expect.objectContaining({
+        input: { id: scheduleId },
+        ctx: expect.objectContaining({
+          auth: expect.objectContaining({ sub: userId, tenantId, orgId: secondaryOrganizationId }),
+          organizationScope: resolvedScope,
+          selectedOrganizationId: secondaryOrganizationId,
+          organizationIds: [secondaryOrganizationId],
+        }),
+      }),
+    )
+  })
+
+  it('passes null organizationIds for an explicit unrestricted All organizations scope', async () => {
+    const allOrgsScope = {
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    resolveScopeForRequestMock.mockResolvedValueOnce(allOrgsScope)
+    commandBusExecuteMock.mockResolvedValue({
+      result: outcome({ outcome: 'enqueued', queueJobId: 'job-3' }),
+    })
+
+    const response = await POST(request())
+
+    expect(response.status).toBe(200)
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(
+      'scheduler.jobs.trigger',
+      expect.objectContaining({
+        ctx: expect.objectContaining({
+          auth: expect.objectContaining({ orgId: null }),
+          organizationScope: allOrgsScope,
+          selectedOrganizationId: null,
+          organizationIds: null,
+        }),
+      }),
+    )
+  })
+
+  it('fails closed with 500 without dispatching the command when organizationScopeService fails', async () => {
+    const scopeError = new Error('private scope backend connection error')
+    resolveScopeForRequestMock.mockRejectedValueOnce(scopeError)
+
+    const response = await POST(request())
+    const body = await response.json()
+
+    expect(response.status).toBe(500)
+    expect(body).toEqual({ error: 'Failed to trigger schedule' })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    expect(reportErrorMock).toHaveBeenCalledWith(scopeError, {
+      module: 'scheduler',
+      code: 'scheduler.trigger_scope_resolution_failed',
+    })
+  })
+
+  it('rejects a rejected organization selection with 422 before dispatching the trigger command', async () => {
+    resolveScopeForRequestMock.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      selectionRejected: true,
+    })
+
+    const response = await POST(request())
+    const body = await response.json()
+
+    expect(response.status).toBe(422)
+    expect(body).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 })

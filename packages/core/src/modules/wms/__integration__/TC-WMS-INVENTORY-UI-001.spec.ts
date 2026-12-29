@@ -14,6 +14,7 @@ import {
   getTokenScope,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
+  clearInventoryFixtureStock,
   createCrudFixture,
   ensureRoleFeatures,
   fetchBalance,
@@ -23,6 +24,7 @@ import {
 } from './helpers/wmsFixtures'
 import {
   fillCombobox,
+  setWmsLocale,
   waitForInventoryMutationScope,
   WMS_INVENTORY_MUTATION_FEATURES,
 } from './helpers/wmsUi'
@@ -36,7 +38,7 @@ export const integrationMeta = {
  * UI adjust and 3-step cycle count from /backend/wms/inventory
  */
 test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
-  test('posts a positive adjust and refreshes balances in the console', async ({ page, request }) => {
+  test('refreshes balances after a positive adjustment and a Polish decimal receipt', async ({ page, request }) => {
     test.slow()
 
     const adminToken = await getAuthToken(request, 'admin')
@@ -49,10 +51,11 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
       superadminToken,
       scope.tenantId,
       'admin',
-      [...WMS_INVENTORY_MUTATION_FEATURES],
+      [...WMS_INVENTORY_MUTATION_FEATURES, 'wms.receive_inventory'],
     )
 
     let productId: string | null = null
+    let variantId: string | null = null
     let warehouseId: string | null = null
     let locationId: string | null = null
     let profileId: string | null = null
@@ -67,7 +70,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         title: `TC-WMS-INV-UI Adjust ${suffix}`,
         sku: `TCIUI-P-${suffix}`,
       })
-      const variantId = await createVariantFixture(request, adminToken, {
+      variantId = await createVariantFixture(request, adminToken, {
         productId,
         name: `TC-WMS-INV-UI Variant ${suffix}`,
         sku: variantSku,
@@ -142,12 +145,45 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
 
       const balance = await fetchBalance(request, adminToken, warehouseId, variantId)
       expect(toNumber(balance?.quantity_on_hand)).toBe(adjustDelta)
+
+      await setWmsLocale(page, 'pl')
+      await page.reload()
+      await waitForInventoryMutationScope(page)
+      await page.getByRole('button', { name: 'Przyjmij towar (bez ASN)', exact: true }).click()
+      const receipt = page.getByRole('dialog', { name: 'Przyjmij towar (bez ASN)' })
+      await fillCombobox(page, 'Szukaj wariantu lub SKU', variantSku, {
+        scope: receipt,
+        suggestionsApiPath: '/api/wms/catalog-variant-labels',
+      })
+      await fillCombobox(page, 'Wybierz magazyn', warehouseName, {
+        scope: receipt,
+        suggestionsApiPath: '/api/wms/warehouses',
+        waitForEnabledPlaceholder: 'Wybierz lokalizację',
+      })
+      await fillCombobox(page, 'Wybierz lokalizację', locationCode, {
+        scope: receipt,
+        suggestionsApiPath: '/api/wms/locations',
+      })
+      const quantity = receipt.locator('input[inputmode="decimal"]')
+      await quantity.click()
+      await quantity.selectText()
+      await quantity.pressSequentially('1,25')
+      await expect(quantity).toHaveValue('1,25')
+      await receipt.getByRole('button', { name: 'Przyjmij', exact: true }).click()
+      await expect(receipt).toHaveCount(0)
+      await page.reload()
+      const received = await fetchBalance(request, adminToken, warehouseId, variantId)
+      expect(toNumber(received?.quantity_on_hand)).toBe(adjustDelta + 1.25)
     } finally {
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
+      try {
+        await clearInventoryFixtureStock(request, adminToken, { warehouseId, locationId, variantId })
+      } finally {
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+        await deleteCatalogProductIfExists(request, adminToken, productId)
+        await restoreAdminAcl()
+      }
     }
   })
 

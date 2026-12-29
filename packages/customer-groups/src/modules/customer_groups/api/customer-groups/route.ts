@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { withCreateConflictRecheck } from '../../lib/createConflictRecheck'
 import { customerGroupCrud, customerGroupListQuerySchema, customerGroupRouteMetadata } from './crud'
 import { customerGroupCreateSchema, customerGroupUpdateSchema } from '../../data/validators'
 import { createCustomerGroupsCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
@@ -13,7 +12,7 @@ import { createCustomerGroupsCrudOpenApi, createPagedListResponseSchema, default
 export const metadata = customerGroupRouteMetadata
 
 export const GET = customerGroupCrud.GET
-export const POST = withCreateConflictRecheck(customerGroupCrud.POST)
+export const POST = customerGroupCrud.POST
 export const PUT = customerGroupCrud.PUT
 export const DELETE = customerGroupCrud.DELETE
 

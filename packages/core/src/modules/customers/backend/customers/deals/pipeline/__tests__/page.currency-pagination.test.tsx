@@ -67,7 +67,7 @@ jest.mock('@open-mercato/ui/backend/utils/bulkDelete', () => ({
 jest.mock('../../../../../components/detail/hooks/useCurrencyDictionary', () => ({
   useCurrencyDictionary: () => ({ data: undefined }),
 }))
-jest.mock('../../../../../components/detail/assignableStaff', () => ({
+jest.mock('@open-mercato/core/modules/customers/lib/assignableStaff', () => ({
   fetchAssignableStaffMembers: async () => [],
 }))
 jest.mock('../components/Lane', () => ({

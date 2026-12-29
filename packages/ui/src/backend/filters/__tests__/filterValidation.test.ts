@@ -6,6 +6,7 @@ import type { FilterFieldDef } from '@open-mercato/shared/lib/query/advanced-fil
 const fields: FilterFieldDef[] = [
   { key: 'name', label: 'Name', type: 'text' },
   { key: 'created_at', label: 'Created', type: 'date' },
+  { key: 'amount', label: 'Amount', type: 'number' },
   { key: 'tags', label: 'Tags', type: 'tags' },
   { key: 'status', label: 'Status', type: 'select' },
 ]
@@ -58,6 +59,95 @@ describe('validateTreeForApply', () => {
     const t = tree({ id: 'a', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-01-01', ''] })
     const r = validateTreeForApply(t, fields)
     expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.errors[0].messageKey).toBe('ui.advancedFilter.error.betweenIncomplete')
+  })
+
+  it('flags reversed date between range when end day is before start day', () => {
+    const t = tree({ id: 'a', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-10-13', '2026-10-11'] })
+    const r = validateTreeForApply(t, fields)
+    expect(r).toEqual({
+      ok: false,
+      errors: [
+        {
+          ruleId: 'a',
+          messageKey: 'ui.advancedFilter.error.betweenReversed',
+          message: 'End date must be on or after start date',
+        },
+      ],
+    })
+  })
+
+  it('accepts inclusive same-day and ascending date between ranges', () => {
+    const sameDay = tree({ id: 'a', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-10-13', '2026-10-13'] })
+    const ascending = tree({ id: 'b', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-10-11', '2026-10-13'] })
+    expect(validateTreeForApply(sameDay, fields)).toEqual({ ok: true })
+    expect(validateTreeForApply(ascending, fields)).toEqual({ ok: true })
+  })
+
+  it('flags reversed ISO datetime ranges on date fields and accepts ascending timestamps', () => {
+    const reversed = tree({
+      id: 'a',
+      type: 'rule',
+      field: 'created_at',
+      operator: 'between',
+      value: ['2026-10-13T00:00:00.000Z', '2026-10-11T23:59:59.999Z'],
+    })
+    const valid = tree({
+      id: 'b',
+      type: 'rule',
+      field: 'created_at',
+      operator: 'between',
+      value: ['2026-10-13T00:00:00.000Z', '2026-10-13T23:59:59.999Z'],
+    })
+    expect(validateTreeForApply(reversed, fields).ok).toBe(false)
+    expect(validateTreeForApply(valid, fields)).toEqual({ ok: true })
+  })
+
+  it('flags reversed YYYY-MM-DD between ranges even before field definitions hydrate', () => {
+    const t = tree({ id: 'a', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-10-13', '2026-10-11'] })
+    const r = validateTreeForApply(t, [])
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.errors[0].messageKey).toBe('ui.advancedFilter.error.betweenReversed')
+  })
+
+  it('preserves full calendar years 0001-0099 when validating date between ranges', () => {
+    const reversed = tree({ id: 'a', type: 'rule', field: 'created_at', operator: 'between', value: ['0050-10-13', '0050-10-11'] })
+    const reversedYear1 = tree({ id: 'b', type: 'rule', field: 'created_at', operator: 'between', value: ['0001-01-02', '0001-01-01'] })
+    const sameDay = tree({ id: 'c', type: 'rule', field: 'created_at', operator: 'between', value: ['0004-02-29', '0004-02-29'] })
+    const ascending = tree({ id: 'd', type: 'rule', field: 'created_at', operator: 'between', value: ['0001-01-01', '0099-12-31'] })
+
+    expect(validateTreeForApply(reversed, fields)).toEqual({
+      ok: false,
+      errors: [
+        {
+          ruleId: 'a',
+          messageKey: 'ui.advancedFilter.error.betweenReversed',
+          message: 'End date must be on or after start date',
+        },
+      ],
+    })
+    expect(validateTreeForApply(reversedYear1, fields).ok).toBe(false)
+    expect(validateTreeForApply(sameDay, fields)).toEqual({ ok: true })
+    expect(validateTreeForApply(ascending, fields)).toEqual({ ok: true })
+  })
+
+  it('does not flag numeric between ranges as date errors', () => {
+    const t = tree({ id: 'a', type: 'rule', field: 'amount', operator: 'between', value: ['100', '200'] })
+    expect(validateTreeForApply(t, fields)).toEqual({ ok: true })
+  })
+
+  it('flags reversed date between ranges nested inside sub-groups', () => {
+    const t = tree({
+      id: 'g1',
+      type: 'group',
+      combinator: 'or',
+      children: [
+        { id: 'nested', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-10-13', '2026-10-11'] },
+      ],
+    })
+    const r = validateTreeForApply(t, fields)
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.errors.map((e) => [e.ruleId, e.messageKey])).toEqual([['nested', 'ui.advancedFilter.error.betweenReversed']])
   })
 
   it('walks nested groups and reports errors from sub-groups', () => {

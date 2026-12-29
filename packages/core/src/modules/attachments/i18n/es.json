@@ -3,6 +3,10 @@
   "attachments.access.notFound": "No se encontró el archivo adjunto.",
   "attachments.access.timeout": "Se agotó el tiempo de comprobación de acceso al archivo adjunto. Inténtalo de nuevo.",
   "attachments.access.unauthorized": "No autorizado",
+  "attachments.audit.attachment.create": "Subir archivo adjunto",
+  "attachments.audit.attachment.delete": "Eliminar archivo adjunto",
+  "attachments.audit.attachment.transfer": "Reasignar archivos adjuntos",
+  "attachments.audit.attachment.update": "Actualizar archivo adjunto",
   "attachments.errors.activeContentBlocked": "No se permite la carga de contenido activo.",
   "attachments.errors.dangerousExecutable": "No se permiten archivos ejecutables como adjuntos.",
   "attachments.errors.dataExitPrivate": "La partición de exportación de datos debe seguir siendo privada.",
@@ -230,7 +234,6 @@
   "attachments.partitions.table.title": "Título",
   "attachments.partitions.table.visibility": "Visibilidad",
   "attachments.partitions.title": "Particiones de archivos adjuntos",
-  "attachments.search.badge.section": "Sección",
   "attachments.search.fallback.title": "Sección del documento",
   "attachments.storage.nav.title": "Almacenamiento",
   "attachments.storageProviders.auth.env": "Variables de entorno",
@@ -258,6 +261,7 @@
   "attachments.storageProviders.errors.providerRequired": "Se requiere un proveedor de almacenamiento.",
   "attachments.storageProviders.errors.providerUnavailable": "La configuración del proveedor de almacenamiento no está disponible.",
   "attachments.storageProviders.errors.publicLinkExpired": "El enlace público ha caducado.",
+  "attachments.storageProviders.errors.reservedPartitionDenied": "Acceso denegado: esta partición de almacenamiento está reservada para uso del sistema.",
   "attachments.storageProviders.errors.uploadTokenInvalid": "El token de carga no es válido o ha caducado.",
   "attachments.storageProviders.gcs.description": "Almacena archivos en depósitos de Google Cloud Storage.",
   "attachments.storageProviders.gcs.label": "Almacenamiento en Google Cloud",
@@ -317,5 +321,6 @@
   "attachments.structure.status.pending": "En cola",
   "attachments.structure.status.processing": "Procesando",
   "attachments.structure.status.skipped": "Omitido",
-  "attachments.structure.summary": "{pages} páginas — {sections} secciones"
+  "attachments.structure.summary": "{pages} páginas — {sections} secciones",
+  "search.entityType.attachments.attachment_document_section": "Sección del documento"
 }

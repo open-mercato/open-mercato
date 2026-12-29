@@ -5,6 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
 import { Attachment } from '../data/entities'
+import { isOwnerManagedTextAttachment } from '../lib/metadata'
 import {
   enqueueDocumentStructureExtraction,
   type DocumentStructureQueueContainer,
@@ -58,7 +59,7 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
       undefined,
       scope,
     )
-    if (!attachment) return
+    if (!attachment || isOwnerManagedTextAttachment(attachment.storageMetadata)) return
     const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment, { decrypt: true })
     if (!partition || !partition.extractDocumentStructure) return
     await enqueueDocumentStructureExtraction(toQueueContainer(ctx), {

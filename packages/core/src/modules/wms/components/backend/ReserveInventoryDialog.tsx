@@ -30,7 +30,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { buildInventoryMutationReferenceId } from '../../lib/inventoryMutationUi'
+import { useInventoryMutationReference } from './useInventoryMutationReference'
 import {
   loadCatalogVariantOptions,
   loadInventoryProfileForVariant,
@@ -78,6 +78,7 @@ export function ReserveInventoryDialog({
 }: ReserveInventoryDialogProps) {
   const t = useT()
   const queryClient = useQueryClient()
+  const { referenceFor, clearRejected } = useInventoryMutationReference(open)
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     retryLastMutation: () => Promise<boolean>
   }>({
@@ -299,12 +300,13 @@ export function ReserveInventoryDialog({
           catalogVariantId: catalogVariantId.trim(),
           quantity: qty,
           sourceType,
-          sourceId: buildInventoryMutationReferenceId(),
         }
         if (resolvedLotId) body.lotId = resolvedLotId
         const serial = serialNumber.trim()
         if (serial) body.serialNumber = serial
 
+        const sourceId = referenceFor(body)
+        body.sourceId = sourceId
         await runMutation({
           operation: async () => {
             const call = await apiCall<z.infer<typeof reserveSuccessSchema>>(
@@ -316,6 +318,7 @@ export function ReserveInventoryDialog({
               },
             )
             if (!call.ok) {
+              clearRejected(sourceId, call.status)
               const errorBody = await readJsonSafe<{ error?: string }>(call.response.clone(), null)
               if (errorBody?.error === 'insufficient_stock') {
                 throw new Error(
@@ -357,6 +360,8 @@ export function ReserveInventoryDialog({
       quantity,
       queryClient,
       resolveLotInput,
+      referenceFor,
+      clearRejected,
       runMutation,
       serialNumber,
       sourceType,

@@ -35,6 +35,10 @@ Modules listed below as **Pre-GA** are temporarily exempt from deprecation proto
 - **Boundaries that still apply:** other `packages/enterprise/package.json` entry points and shared/core OSS contract surfaces touched outside `agent_orchestrator` remain governed by this contract.
 - **Ending the exemption:** promoting a module to GA removes its entry here and subjects subsequent changes to the standard deprecation protocol.
 
+### Single-Stage Removal Exemptions
+
+- **OpenCode & Legacy Command Palette**: maintainer-authorized (`@kmrosiek`) single-stage removal. Full surface/env list & migration paths: [record](upgrade-notes/compatibility-records/2026-12-24-remove-opencode-and-legacy-command-palette.md).
+
 ---
 
 ## Contract Surface Categories
@@ -184,8 +188,6 @@ Signatures MUST NOT change incompatibly. New optional parameters may be added.
 |Built-in `CrudFormGroup.id` values|any module's form-group builder (e.g. `createCompanyFormGroups`)|MUST NOT rename or remove an id a shipped form declares — `CrudForm`'s `hiddenGroupIds` addresses groups by id, and an unmatched id is ignored, so a rename makes a card the host hid silently reappear in production. Renames follow the deprecation protocol; pin a builder's ids with a guard test (pattern: `packages/core/src/modules/customers/components/__tests__/companyFormHiddenGroups.test.tsx`). MAY add new groups freely|
 |`DataTable` component props|`@open-mercato/ui/backend`|MUST NOT remove existing props|
 |`parseBooleanToken` / `parseBooleanWithDefault`|`@open-mercato/shared/lib/boolean`|MUST NOT change|
-
-Payment gateway `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinRemaining`, `reserveCaptureAmount`, `settleCapturedAmount`, `releaseCaptureAmount`, `parseAmountUnits` and `formatAmountUnits` keep their four-decimal bigint contracts as deprecated bridges until no earlier than 0.11.0.
 
 `createKmsService()`: a non-empty `VAULT_ADDR` is Vault mode, token or not; writes then never use the env-derived key ([p3]).
 

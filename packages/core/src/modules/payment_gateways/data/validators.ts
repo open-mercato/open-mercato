@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { moneyInputSchema, moneySnapshotSchema } from '@open-mercato/shared/lib/money'
-import { decimalToNumber, isDecimalInput, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { decimalToNumber, decimalToString, isDecimalInput, toDecimal } from '@open-mercato/shared/lib/decimal'
 
 /**
  * A positive amount sent as a JSON number or as a decimal string. The parsed value stays a
@@ -99,10 +99,22 @@ export const listTransactionsQuerySchema = z.object({
 
 export type ListTransactionsQuery = z.infer<typeof listTransactionsQuerySchema>
 
-const positiveMoneyInputSchema = moneyInputSchema.refine(
-  ({ amount }) => toDecimal(amount).gt(0),
-  { message: 'payment_gateways.errors.amountMustBePositive' },
-)
+const positiveMoneyAmountSchema = z
+  .string({ error: 'payment_gateways.errors.amountInvalid' })
+  .superRefine((value, ctx) => {
+    if (!isDecimalInput(value)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountInvalid' })
+      return
+    }
+    if (!toDecimal(value).gt(0)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountMustBePositive' })
+    }
+  })
+  .transform((value) => decimalToString(value))
+
+const positiveMoneyInputSchema = moneyInputSchema.extend({
+  amount: positiveMoneyAmountSchema,
+})
 
 export const reconciliationResolutionSchema = z.object({
   refundReference: z.string().trim().min(1).max(200),

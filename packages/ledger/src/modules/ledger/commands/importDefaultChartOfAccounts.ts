@@ -14,12 +14,15 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { JournalEntryLine, LedgerAccount, LedgerAccountGroup, LedgerAccountType } from '../data/entities'
 import { ledgerAccountCreateSchema, ledgerAccountTypeCreateSchema } from '../data/validators'
 import {
+  checkAccountDeletion,
   ledgerAccountCrudEvents,
   ledgerAccountCrudIndexer,
   ledgerAccountTypeCrudEvents,
   ledgerAccountTypeCrudIndexer,
 } from '../lib/ledgerAccountCrud'
 import { DEFAULT_CHART_OF_ACCOUNTS_PL, type DefaultChartOfAccountsAccountTypeSeed } from '../lib/defaultChartOfAccounts'
+import { chartImportResponse } from '../lib/defaultChartOfAccountsCounts'
+import { completeIdempotencyReceiptInTransaction } from '../lib/idempotency'
 import { PL_JURISDICTION, accountNumberFitsType, checkTypeNumber } from '../lib/accountNumbering'
 import { seedPolishAccountGroups } from '../lib/seeds'
 
@@ -278,6 +281,11 @@ const importDefaultChartOfAccountsCommand: CommandHandler<
           ],
           { transaction: true, label: 'ledger.importDefaultChartOfAccounts' },
         )
+        await completeIdempotencyReceiptInTransaction(em, ctx.request, {
+          status: 200,
+          body: chartImportResponse(createdTypeRecords.length, createdAccountRecords.length),
+          outcomeRef: scope.organizationId,
+        })
       })
     } catch (err) {
       // Two concurrent imports against the same empty chart of accounts can
@@ -448,6 +456,8 @@ const importDefaultChartOfAccountsCommand: CommandHandler<
           )
         }
       }
+
+      await checkAccountDeletion(ctx.container, em, { tenantId, organizationId }, accounts.map((account) => account.id))
 
       // `withAtomicFlush` joins the transaction opened above.
       await withAtomicFlush(

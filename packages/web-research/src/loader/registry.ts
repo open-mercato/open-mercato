@@ -1,4 +1,4 @@
-import type { AdapterModule, SearchAdapter } from '../contract/adapter'
+import type { AdapterHostCapabilities, AdapterModule, SearchAdapter } from '../contract/adapter'
 import { notReady } from '../contract/adapter'
 import { errorMessage } from '../contract/errors'
 import { unavailable } from '../contract/outcomes'
@@ -130,6 +130,7 @@ export type InstantiatedAdapter = {
 export function instantiateAdapter(
   entry: LoadedAdapterModule,
   rawOptions: unknown,
+  hostCapabilities?: AdapterHostCapabilities,
 ): InstantiatedAdapter {
   const { module, packageName } = entry
   const parsed = module.optionsSchema.safeParse(rawOptions ?? {})
@@ -138,7 +139,10 @@ export function instantiateAdapter(
     return { id: module.id, packageName, adapter: createUnavailableAdapter(module.id, reason), error: reason }
   }
   try {
-    const adapter = module.createAdapter(parsed.data)
+    const hasHost = hostCapabilities !== undefined && Object.keys(hostCapabilities).length > 0
+    const adapter = hasHost
+      ? module.createAdapter(parsed.data, hostCapabilities)
+      : module.createAdapter(parsed.data)
     if (typeof adapter?.search !== 'function' || typeof adapter?.readiness !== 'function') {
       const reason = `adapter "${module.id}" returned an object that does not implement SearchAdapter`
       return {

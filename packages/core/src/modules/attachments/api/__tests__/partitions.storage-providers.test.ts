@@ -204,6 +204,13 @@ function registerTestProviders() {
       credentialsEnvPrefix: z.string().optional(),
     })
     .passthrough()
+  const azureConfigSchema = z
+    .object({
+      container: z.string().min(1).optional(),
+      pathPrefix: z.string().optional(),
+      credentialsEnvPrefix: z.string().optional(),
+    })
+    .passthrough()
 
   const dummyDriver = {
     key: 'local',
@@ -292,6 +299,54 @@ function registerTestProviders() {
           create: () => ({ ...dummyDriver, key: 'cloudflare-r2', providerId: 'open-mercato/enterprise-r2' }),
         }),
     }),
+    defineStorageProviderRegistration({
+      packageMetadata: {
+        name: '@open-mercato/enterprise-storage-azure-blob',
+        openMercato: {
+          storageDriver: {
+            contractVersion: 1,
+            id: 'open-mercato/azure-blob',
+            driverKey: 'azure-blob',
+            mode: 'remote',
+            edition: 'enterprise',
+            capabilities: { ...dummyDriver.capabilities, signedUrls: true },
+            configFields: [
+              {
+                key: 'container',
+                labelKey: 'attachments.partitions.form.containerLabel',
+                defaultLabel: 'Container',
+                type: 'text',
+                required: false,
+                superAdminOrAllowlistedOnly: true,
+              },
+              {
+                key: 'credentialsEnvPrefix',
+                labelKey: 'attachments.partitions.form.credentialsEnvPrefixLabel',
+                defaultLabel: 'Credentials Env Prefix',
+                type: 'text',
+                superAdminOrAllowlistedOnly: true,
+              },
+            ],
+          },
+        },
+      },
+      settings: (env = process.env) => ({
+        container: env.OM_STORAGE_AZURE_CONTAINER || 'default-azure-container',
+      }),
+      load: async () =>
+        defineStorageDriver({
+          contractVersion: 1,
+          id: 'open-mercato/azure-blob',
+          driverKey: 'azure-blob',
+          mode: 'remote',
+          edition: 'enterprise',
+          capabilities: { ...dummyDriver.capabilities, signedUrls: true },
+          settingsSchema: emptySchema,
+          configSchema: azureConfigSchema,
+          validateConfig: () => true,
+          create: () => ({ ...dummyDriver, key: 'azure-blob', providerId: 'open-mercato/azure-blob' }),
+        }),
+    }),
   ])
 }
 
@@ -347,7 +402,7 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
     expect((await entRes.json()).code).toBe('EDITION_UNAVAILABLE')
   })
 
-  it('enforces credentialsEnvPrefix allowlist / superadmin check for Enterprise providers', async () => {
+  it('enforces credentialsEnvPrefix and bucket allowlist / superadmin check for Enterprise providers', async () => {
     // Non-superadmin without allowlist -> 403
     const denied = await POST(
       makeReq('POST', {
@@ -359,8 +414,20 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
     )
     expect(denied.status).toBe(403)
 
-    // Allowlisted prefix -> 201
+    // Allowlisted prefix without allowlisted bucket -> still 403
     process.env.OM_STORAGE_CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES = 'TEAM_A_R2'
+    const bucketDenied = await POST(
+      makeReq('POST', {
+        code: 'r2docs',
+        title: 'R2 Docs',
+        storageDriver: 'cloudflare-r2',
+        configJson: { bucket: 'b1', credentialsEnvPrefix: 'TEAM_A_R2' },
+      }),
+    )
+    expect(bucketDenied.status).toBe(403)
+
+    // Allowlisted prefix + allowlisted bucket -> 201
+    process.env.OM_STORAGE_R2_ALLOWED_BUCKETS = 'b1'
     const allowed = await POST(
       makeReq('POST', {
         code: 'r2docs',
@@ -370,6 +437,161 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
       }),
     )
     expect(allowed.status).toBe(201)
+
+    // PUT omitting configJson on an existing partition storing restricted keys re-validates persisted configJson and returns 403
+    const existingId = '55555555-5555-4555-8555-555555555555'
+    store.partitions.push({
+      id: existingId,
+      code: 'legacy-restricted-r2',
+      title: 'Legacy Restricted R2',
+      description: null,
+      storageDriver: 'cloudflare-r2',
+      configJson: { bucket: 'unallowlisted-bucket', credentialsEnvPrefix: 'UNALLOWLISTED_PREFIX' },
+      isPublic: false,
+      requiresOcr: false,
+      ocrModel: null,
+      extractDocumentStructure: false,
+      indexDocumentSections: false,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      createdAt: new Date('2026-12-14T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-14T10:00:00.000Z'),
+    })
+    const putOmittedConfigRes = await PUT(
+      makeReq('PUT', {
+        id: existingId,
+        code: 'legacy-restricted-r2',
+        title: 'Legacy Restricted R2 Renamed',
+        storageDriver: 'cloudflare-r2',
+      }),
+    )
+    expect(putOmittedConfigRes.status).toBe(403)
+  })
+
+  it('enforces Azure Blob container allowlist / superadmin check on POST and PUT (#14665)', async () => {
+    delete process.env.OM_STORAGE_AZURE_ALLOWED_CONTAINERS
+    delete process.env.OM_STORAGE_AZURE_BLOB_ALLOWED_CONTAINERS
+    process.env.OM_STORAGE_AZURE_CONTAINER = 'default-azure-container'
+
+    // Non-superadmin pointing at another container -> 403 FORBIDDEN_CONFIG_FIELD
+    const deniedPost = await POST(
+      makeReq('POST', {
+        code: 'azother',
+        title: 'Azure Other Container',
+        storageDriver: 'azure-blob',
+        configJson: { container: 'operator-other-container' },
+      }),
+    )
+    expect(deniedPost.status).toBe(403)
+    const deniedPostBody = await deniedPost.json()
+    expect(deniedPostBody.code).toBe('FORBIDDEN_CONFIG_FIELD')
+    expect(deniedPostBody.fieldErrors?.['configJson.container']).toBeTruthy()
+
+    // Non-superadmin using operator default container -> 201
+    const defaultPost = await POST(
+      makeReq('POST', {
+        code: 'azdefault',
+        title: 'Azure Default Container',
+        storageDriver: 'azure-blob',
+        configJson: { container: 'default-azure-container' },
+      }),
+    )
+    expect(defaultPost.status).toBe(201)
+    const createdAzure = (await defaultPost.json()).item
+
+    // Non-superadmin cannot escalate container via PUT -> 403 FORBIDDEN_CONFIG_FIELD
+    const deniedPut = await PUT(
+      makeReq('PUT', {
+        id: createdAzure.id,
+        code: 'azdefault',
+        title: 'Azure Escalated',
+        storageDriver: 'azure-blob',
+        configJson: { container: 'operator-other-container' },
+      }),
+    )
+    expect(deniedPut.status).toBe(403)
+    const deniedPutBody = await deniedPut.json()
+    expect(deniedPutBody.code).toBe('FORBIDDEN_CONFIG_FIELD')
+    expect(deniedPutBody.fieldErrors?.['configJson.container']).toBeTruthy()
+
+    // Allowlisted container passes POST and PUT for non-superadmin
+    process.env.OM_STORAGE_AZURE_ALLOWED_CONTAINERS = 'tenant-approved-container'
+    const allowPost = await POST(
+      makeReq('POST', {
+        code: 'azallow',
+        title: 'Azure Allowlisted',
+        storageDriver: 'azure-blob',
+        configJson: { container: 'tenant-approved-container' },
+      }),
+    )
+    expect(allowPost.status).toBe(201)
+
+    const allowPut = await PUT(
+      makeReq('PUT', {
+        id: createdAzure.id,
+        code: 'azdefault',
+        title: 'Azure Switched To Allowlisted',
+        storageDriver: 'azure-blob',
+        configJson: { container: 'tenant-approved-container' },
+      }),
+    )
+    expect(allowPut.status).toBe(200)
+
+    // Alias env var also allows the container
+    delete process.env.OM_STORAGE_AZURE_ALLOWED_CONTAINERS
+    process.env.OM_STORAGE_AZURE_BLOB_ALLOWED_CONTAINERS = 'alias-approved-container'
+    const aliasPost = await POST(
+      makeReq('POST', {
+        code: 'azalias',
+        title: 'Azure Alias Allowlisted',
+        storageDriver: 'azure-blob',
+        configJson: { container: 'alias-approved-container' },
+      }),
+    )
+    expect(aliasPost.status).toBe(201)
+
+    // PUT omitting configJson on a persisted partition with unallowlisted container re-validates and returns 403
+    delete process.env.OM_STORAGE_AZURE_BLOB_ALLOWED_CONTAINERS
+    const legacyAzureId = '66666666-6666-4666-8666-666666666666'
+    store.partitions.push({
+      id: legacyAzureId,
+      code: 'legacy-az-other',
+      title: 'Legacy Azure Other',
+      description: null,
+      storageDriver: 'azure-blob',
+      configJson: { container: 'unallowlisted-container' },
+      isPublic: false,
+      requiresOcr: false,
+      ocrModel: null,
+      extractDocumentStructure: false,
+      indexDocumentSections: false,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      createdAt: new Date('2026-12-14T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-14T10:00:00.000Z'),
+    })
+    const putOmittedAzure = await PUT(
+      makeReq('PUT', {
+        id: legacyAzureId,
+        code: 'legacy-az-other',
+        title: 'Legacy Azure Renamed',
+        storageDriver: 'azure-blob',
+      }),
+    )
+    expect(putOmittedAzure.status).toBe(403)
+    expect((await putOmittedAzure.json()).code).toBe('FORBIDDEN_CONFIG_FIELD')
+
+    // Superadmin can save another container without allowlist
+    currentAuth = { sub: 'sa1', tenantId: 'tenant-1', orgId: 'org-1', isSuperAdmin: true }
+    const superPost = await POST(
+      makeReq('POST', {
+        code: 'azsuper',
+        title: 'Azure Superadmin Container',
+        storageDriver: 'azure-blob',
+        configJson: { container: 'operator-other-container' },
+      }),
+    )
+    expect(superPost.status).toBe(201)
   })
 
   it('canonicalizes provider ID to driverKey and reports hasAttachments in GET', async () => {
@@ -393,6 +615,7 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
   })
 
   it('enforces atomic remote binding guard on PUT while allowing metadata edits and local-to-cloud upgrades', async () => {
+    process.env.OM_STORAGE_R2_ALLOWED_BUCKETS = 'bucket-a,bucket-b,bucket-c'
     const partId = '11111111-1111-4111-8111-111111111111'
     store.partitions.push({
       id: partId,
@@ -555,6 +778,7 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
   })
 
   it('allows local->cloud upgrade when only historical legacyPublic attachments exist and re-checks optimistic lock inside transaction', async () => {
+    process.env.OM_STORAGE_R2_ALLOWED_BUCKETS = 'bucket-legacy'
     const partId = '33333333-3333-4333-8333-333333333333'
     const row: PartitionRow = {
       id: partId,

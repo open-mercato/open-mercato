@@ -4,6 +4,14 @@ import {
   resolveSearchConfig,
   type SearchConfig,
 } from '@open-mercato/shared/lib/search/config'
+import {
+  extractSearchTokenTexts,
+  isKnownNumericSearchField,
+  isTokenExcludedSearchField,
+  resolveEntitySearchFieldPolicy,
+  resolveJsonTokenPathsForField,
+  type ResolvedEntitySearchFieldPolicy,
+} from '@open-mercato/shared/lib/search/fieldPolicy'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
 import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
@@ -173,6 +181,7 @@ function collectAggregateSearchValues(
   entityType: string | null,
   config: SearchConfig,
   guardCiphertext: boolean,
+  policy: ResolvedEntitySearchFieldPolicy | undefined,
 ): string[] {
   const lower = field.toLowerCase()
   if (
@@ -188,23 +197,16 @@ function collectAggregateSearchValues(
 
   if (isSearchFieldBlocklisted(field, entityType, config)) return []
   if (isIndexDocEnrichedKey(entityType, field)) return []
+  if (isTokenExcludedSearchField(policy, field)) return []
 
   const isIndexable = (entry: string) =>
     entry.length > 0 && !(guardCiphertext && looksLikeEncryptedPayload(entry))
 
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    return isIndexable(trimmed) ? [trimmed] : []
-  }
-
-  if (Array.isArray(value)) {
-    return value
-      .filter((entry): entry is string => typeof entry === 'string')
-      .map((entry) => entry.trim())
-      .filter(isIndexable)
-  }
-
-  return []
+  const jsonPaths = resolveJsonTokenPathsForField(policy, field)
+  const suppressDecimalStrings = isKnownNumericSearchField(field, policy)
+  const extracted = extractSearchTokenTexts(value, jsonPaths, { suppressDecimalStrings })
+  if (!extracted.length) return []
+  return extracted.map((entry) => entry.trim()).filter(isIndexable)
 }
 
 /**
@@ -219,6 +221,7 @@ export function attachAggregateSearchField(
   const config = options.config ?? resolveSearchConfig()
   const entityType = options.entityType ?? null
   const guardCiphertext = options.guardCiphertext === true
+  const policy = entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined
   const parts: string[] = []
   const seen = new Set<string>()
 
@@ -227,7 +230,7 @@ export function attachAggregateSearchField(
       delete doc[field]
       continue
     }
-    const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext)
+    const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext, policy)
     for (const entry of values) {
       const key = entry.toLowerCase()
       if (seen.has(key)) continue

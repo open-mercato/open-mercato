@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
-import { getCustomerAuthFromRequest, readCookieFromHeader } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import {
+  CUSTOMER_SESSION_COOKIE_NAME,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
@@ -25,15 +29,8 @@ export async function GET(req: Request) {
 
   // Determine current session
   const cookieHeader = req.headers.get('cookie') || ''
-  const sessionToken = readCookieFromHeader(cookieHeader, 'customer_session_token')
-  let currentSessionHash: string | null = null
-  if (sessionToken) {
-    try {
-      currentSessionHash = hashToken(decodeURIComponent(sessionToken))
-    } catch {
-      currentSessionHash = hashToken(sessionToken)
-    }
-  }
+  const sessionRead = readUniqueSessionCookieFromHeader(cookieHeader, CUSTOMER_SESSION_COOKIE_NAME)
+  const currentSessionHash = sessionRead.status === 'present' ? hashToken(sessionRead.value) : null
 
   const items = sessions.map((s) => ({
     id: s.id,

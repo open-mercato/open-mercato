@@ -70,11 +70,15 @@ describe('audit logs stay out of the search token index (#6182)', () => {
     }
   })
 
-  it('continues indexing customer base entities and ordinary JSON-looking text', () => {
+  it('continues indexing customer base entities and ordinary JSON-looking text while skipping raw JSON objects', () => {
     const rows = buildSearchTokenRows({
       entityType: 'customers:customer_entity',
       recordId: 'customer-1',
-      doc: { display_name: 'Ada Lovelace', description: snapshot },
+      doc: {
+        display_name: 'Ada Lovelace',
+        description: `Summary referencing ${snapshot}`,
+        raw_json_blob: snapshot,
+      },
       guardCiphertext: false,
     })
 

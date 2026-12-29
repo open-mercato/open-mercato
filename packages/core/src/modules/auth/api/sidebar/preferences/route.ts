@@ -259,6 +259,9 @@ export async function GET(req: Request) {
 }
 
 export async function PUT(req: Request) {
+  // Display-only exception for issue #13902: sidebar preferences change navigation
+  // chrome for a user or role. They are not tenant-wide business settings, so a
+  // limited admin with `auth.sidebar.manage` may still write them.
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   // For API key auth, use userId (the actual user) if available

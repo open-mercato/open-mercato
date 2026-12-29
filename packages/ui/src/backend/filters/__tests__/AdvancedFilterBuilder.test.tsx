@@ -207,6 +207,53 @@ describe('AdvancedFilterBuilder — rewrite', () => {
     expect(container.querySelector('.border-status-error-border')).not.toBeNull()
     expect(container.textContent).toContain('Pick a value')
   })
+
+  it('marks reversed date between inputs invalid and links them to the inline error message', () => {
+    const dateFields = [
+      { key: 'created_at', label: 'Created', type: 'date' as const, group: 'Dates' },
+    ]
+    const tree = {
+      root: {
+        id: 'r',
+        type: 'group' as const,
+        combinator: 'and' as const,
+        children: [
+          {
+            id: 'date-rule',
+            type: 'rule' as const,
+            field: 'created_at',
+            operator: 'between' as const,
+            value: ['2026-10-13', '2026-10-11'],
+          },
+        ],
+      },
+    }
+    const errors = [
+      {
+        ruleId: 'date-rule',
+        messageKey: 'ui.advancedFilter.error.betweenReversed',
+        message: 'End date must be on or after start date',
+      },
+    ]
+    render(
+      <AdvancedFilterBuilder
+        fields={dateFields}
+        value={tree}
+        onChange={() => {}}
+        onApply={() => {}}
+        onClear={() => {}}
+        pendingErrors={errors}
+      />,
+    )
+    const errorEl = screen.getByTestId('filter-rule-error')
+    expect(errorEl).toHaveTextContent('End date must be on or after start date')
+    const startInput = screen.getByLabelText('Start')
+    const endInput = screen.getByLabelText('End')
+    expect(startInput).toHaveAttribute('aria-invalid', 'true')
+    expect(endInput).toHaveAttribute('aria-invalid', 'true')
+    expect(startInput).toHaveAttribute('aria-describedby', errorEl.id)
+    expect(endInput).toHaveAttribute('aria-describedby', errorEl.id)
+  })
 })
 
 describe('AdvancedFilterBuilder — tags fields (#7459)', () => {

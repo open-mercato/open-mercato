@@ -324,4 +324,80 @@ describe('TopbarSearchInline search feedback', () => {
     expect(screen.queryByRole('combobox')).toBeNull()
     expect(screen.getByRole('button', { name: 'Open global search' })).toBeTruthy()
   })
+
+  it('keeps the entity-type label from collapsing when a long subtitle is present (#14145)', async () => {
+    const longSubtitle =
+      'Comprehensive annual cloud infrastructure monitoring, maintenance, and incident response retainer package'
+    mockFetchResults.mockResolvedValue({
+      results: [{
+        entityId: 'catalog:catalog_service',
+        recordId: 'svc-1',
+        score: 1,
+        source: 'tokens',
+        url: '/backend/catalog/products/svc-1',
+        presenter: { title: 'Managed Cloud Retainer', subtitle: longSubtitle },
+      }],
+      error: null,
+    })
+
+    render(
+      <I18nProvider locale="en" dict={{ 'search.entityType.catalog.catalog_service': 'Service' }}>
+        <TopbarSearchInline embeddingConfigured missingConfigMessage="" />
+      </I18nProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Open global search' }))
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'Retainer' } })
+    await finishSearch()
+
+    const typeLabel = screen.getByText('Service')
+    const subtitle = screen.getByText(longSubtitle)
+    const separator = typeLabel.nextElementSibling as HTMLElement | null
+    const metadataRow = typeLabel.parentElement as HTMLElement | null
+
+    expect(metadataRow?.className).toContain('flex')
+    expect(metadataRow?.className).toContain('min-w-0')
+    expect(typeLabel.className).toContain('shrink-0')
+    expect(typeLabel.className).toContain('max-w-[45%]')
+    expect(typeLabel.className).toContain('truncate')
+    expect(separator?.textContent).toBe('·')
+    expect(separator?.getAttribute('aria-hidden')).toBe('true')
+    expect(separator?.className).toContain('shrink-0')
+    expect(subtitle.className).toContain('min-w-0')
+    expect(subtitle.className).toContain('flex-1')
+    expect(subtitle.className).toContain('truncate')
+  })
+
+  it('lets the entity-type label use full row width when no subtitle is present (#14145)', async () => {
+    mockFetchResults.mockResolvedValue({
+      results: [{
+        entityId: 'catalog:catalog_service',
+        recordId: 'svc-2',
+        score: 1,
+        source: 'tokens',
+        url: '/backend/catalog/products/svc-2',
+        presenter: { title: 'Standard Onboarding' },
+      }],
+      error: null,
+    })
+
+    render(
+      <I18nProvider locale="en" dict={{ 'search.entityType.catalog.catalog_service': 'Service' }}>
+        <TopbarSearchInline embeddingConfigured missingConfigMessage="" />
+      </I18nProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Open global search' }))
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'Onboarding' } })
+    await finishSearch()
+
+    const typeLabel = screen.getByText('Service')
+    expect(typeLabel.className).toContain('truncate')
+    expect(typeLabel.className).toContain('min-w-0')
+    expect(typeLabel.className).not.toContain('max-w-[45%]')
+    expect(typeLabel.className).not.toContain('shrink-0')
+    expect(typeLabel.nextElementSibling).toBeNull()
+  })
 })

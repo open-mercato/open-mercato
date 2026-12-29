@@ -117,8 +117,8 @@ async function cleanupFixture(request: APIRequestContext, token: string, fixture
 async function editOrderComment(page: Page, orderId: string, lineName: string, comment: string): Promise<void> {
   await page.goto(`/backend/sales/orders/${encodeURIComponent(orderId)}`, { waitUntil: 'domcontentloaded' })
   await expect(page.getByText(lineName, { exact: true }).first()).toBeVisible({ timeout: 10_000 })
-  const commentButton = page.getByRole('button', { name: 'Comment Not set', exact: true })
-  const editor = page.getByPlaceholder('Add comment', { exact: true })
+  const commentButton = page.getByRole('button', { name: 'Document note Not set', exact: true })
+  const editor = page.getByPlaceholder('Add document note', { exact: true })
   const openDeadline = Date.now() + 8_000
   while (Date.now() < openDeadline) {
     if (await editor.isVisible().catch(() => false)) break
@@ -221,7 +221,7 @@ test.describe('TC-SALES-055: Version History undo keeps a later tracking-number 
     await setTrackingNumbers(request, adminToken, fixture, ['TRACK-1', 'TRACK-2'])
 
     await undoOwnOrderChange(page, 200)
-    await expect(page.getByRole('button', { name: 'Comment Not set', exact: true })).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByRole('button', { name: 'Document note Not set', exact: true })).toBeVisible({ timeout: 10_000 })
 
     const [savedComment, savedTracking] = await Promise.all([
       readOrderComment(request, adminToken, fixture.orderId as string),

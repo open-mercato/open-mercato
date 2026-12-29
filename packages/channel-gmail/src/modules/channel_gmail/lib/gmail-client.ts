@@ -44,6 +44,7 @@ const GMAIL_UPLOAD_MIN_BYTES_PER_SECOND = 512 * 1024
 type GmailRequestInit = GmailRequestOptions & {
   rawBody?: { body: Uint8Array; contentType: string }
   maxResponseBytes?: number
+  messageSend?: boolean
 }
 
 function buildMultipartSendBody(input: GmailSendRawInput): { body: Uint8Array; contentType: string } {
@@ -226,6 +227,19 @@ const GMAIL_BACKOFF_BASE_MS = 500
 const GMAIL_BACKOFF_CAP_MS = 8_000
 const GMAIL_DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 
+const GMAIL_NETWORK_ERRORS = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EPIPE',
+  'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT', 'UND_ERR_CLOSED',
+])
+
+function isNetworkError(error: unknown): boolean {
+  if (error instanceof TypeError && (error.message === 'fetch failed' || error.message === 'terminated')) return true
+  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null
+  const code = failure?.code ?? failure?.cause?.code
+  return typeof code === 'string' && GMAIL_NETWORK_ERRORS.has(code)
+}
+
 function resolveGmailRequestTimeoutMs(): number {
   const fromEnv = Number.parseInt(process.env.OM_CHANNEL_GMAIL_REQUEST_TIMEOUT_MS ?? '', 10)
   return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : GMAIL_DEFAULT_REQUEST_TIMEOUT_MS
@@ -280,18 +294,23 @@ class FetchGmailApiClient implements GmailApiClient {
         return await this.requestJson<GmailSendResponse>(auth, url, 'POST', {
           raw: input.rawBase64Url,
           threadId: input.threadId,
-        })
+        }, { messageSend: true })
       }
       const url = new URL(`${GMAIL_UPLOAD_BASE}/users/me/messages/send`)
       url.searchParams.set('uploadType', 'multipart')
       const rawBody = buildMultipartSendBody(input)
       return await this.requestJson<GmailSendResponse>(auth, url, 'POST', undefined, {
         rawBody,
+        messageSend: true,
         timeoutMs:
           resolveGmailRequestTimeoutMs() +
           Math.ceil(rawBody.body.byteLength / GMAIL_UPLOAD_MIN_BYTES_PER_SECOND) * 1000,
       })
     } catch (error) {
+      if (!(error instanceof GmailApiError) || error.status === 408 || error.status >= 500) {
+        const status = error instanceof GmailApiError ? error.status : 599
+        throw new GmailApiError('delivery_outcome_unknown', status, 'delivery_outcome_unknown', { transient: false })
+      }
       throw asMessageTooLarge(error)
     }
   }
@@ -374,14 +393,16 @@ class FetchGmailApiClient implements GmailApiClient {
         // not subclass Error across realms) — treat both as transient.
         const errName = (err as { name?: unknown } | null)?.name
         const aborted = err instanceof FetchTimeoutError || errName === 'TimeoutError' || errName === 'AbortError'
-        if (!aborted) throw err
-        const timeoutError = new GmailApiError(
-          `Gmail API ${method} ${url.pathname} timed out`,
+        if (!aborted && !(method === 'GET' && isNetworkError(err))) throw err
+        const detail = aborted ? 'request timed out' : 'network error'
+        const transportError = new GmailApiError(
+          `Gmail API ${method} ${url.pathname} ${detail}`,
           599,
-          'request timed out',
+          detail,
+          { transient: true },
         )
-        if (attempt === maxRetries) throw timeoutError
-        lastError = timeoutError
+        if (options?.messageSend || attempt === maxRetries) throw transportError
+        lastError = transportError
         await sleep(computeBackoff(attempt))
         attempt += 1
         continue
@@ -391,24 +412,26 @@ class FetchGmailApiClient implements GmailApiClient {
         return JSON.parse(text) as T
       }
       const detail = parseErrorMessage(text) ?? `${res.status} ${res.statusText}`
-      const apiError = new GmailApiError(
-        `Gmail API ${method} ${url.pathname} failed: ${detail}`,
-        res.status,
-        detail,
-      )
       const transient =
+        (method === 'GET' && res.status === 408) ||
         res.status === 429 ||
         (res.status >= 500 && res.status < 600) ||
         // Gmail signals per-user/project quota exhaustion with HTTP 403 +
         // `rateLimitExceeded`/`userRateLimitExceeded` (not only 429).
         (res.status === 403 && isRateLimit403(text))
-      if (!transient || attempt === maxRetries) {
+      const retryAt = transient ? resolveRetryAt(res.headers.get('retry-after'), text) : undefined
+      const apiError = new GmailApiError(
+        `Gmail API ${method} ${url.pathname} failed: ${detail}`,
+        res.status,
+        detail,
+        { transient, retryAt },
+      )
+      if (!transient || attempt === maxRetries || (options?.messageSend && res.status >= 500)) {
         throw apiError
       }
       lastError = apiError
-      const retryAfterHeader = res.headers.get('retry-after')
-      const waitMs =
-        parseRetryAfter(retryAfterHeader) ?? computeBackoff(attempt)
+      const retryDelta = retryAt ? retryAt.getTime() - Date.now() : 0
+      const waitMs = retryDelta > 0 ? Math.min(retryDelta, GMAIL_BACKOFF_CAP_MS) : computeBackoff(attempt)
       await sleep(waitMs)
       attempt += 1
     }
@@ -424,18 +447,21 @@ class FetchGmailApiClient implements GmailApiClient {
  */
 export { isRateLimit403 }
 
-function parseRetryAfter(value: string | null): number | null {
-  if (!value) return null
-  const asNumber = Number(value)
-  if (Number.isFinite(asNumber) && asNumber >= 0) {
-    return Math.min(asNumber * 1000, GMAIL_BACKOFF_CAP_MS)
+/**
+ * Absolute retry time from `Retry-After` (seconds or HTTP date) or, when the
+ * header is missing, from the Gmail error body ("Retry after 2026-11-20T10:00:00.000Z").
+ */
+export function resolveRetryAt(header: string | null, body: string): Date | undefined {
+  if (header) {
+    const seconds = Number(header)
+    if (Number.isFinite(seconds) && seconds >= 0) return new Date(Date.now() + seconds * 1000)
+    const asDate = Date.parse(header)
+    if (Number.isFinite(asDate)) return new Date(asDate)
   }
-  const asDate = Date.parse(value)
-  if (Number.isFinite(asDate)) {
-    const delta = asDate - Date.now()
-    if (delta > 0) return Math.min(delta, GMAIL_BACKOFF_CAP_MS)
-  }
-  return null
+  const match = /retry after\s+(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2}))/i.exec(body)
+  if (!match) return undefined
+  const parsed = Date.parse(match[1])
+  return Number.isFinite(parsed) ? new Date(parsed) : undefined
 }
 
 function computeBackoff(attempt: number): number {
@@ -451,11 +477,15 @@ function sleep(ms: number): Promise<void> {
 export class GmailApiError extends Error {
   readonly status: number
   readonly detail: string
-  constructor(message: string, status: number, detail: string) {
+  readonly transient?: boolean
+  readonly retryAt?: Date
+  constructor(message: string, status: number, detail: string, hints: { transient?: boolean; retryAt?: Date } = {}) {
     super(message)
     this.name = 'GmailApiError'
     this.status = status
     this.detail = detail
+    this.transient = hints.transient
+    this.retryAt = hints.retryAt
   }
 }
 

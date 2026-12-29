@@ -215,6 +215,50 @@ describe('SmtpChannelAdapter.sendMessage', () => {
     }))
   })
 
+  it('carries the temporarily refused recipients so the hub can retry them', async () => {
+    stubTransport({
+      async send() {
+        return {
+          messageId: '<partial@example.com>',
+          response: '250 OK',
+          accepted: ['one@example.com'],
+          rejected: ['two@example.com'],
+          rejectedTransient: ['two@example.com'],
+        }
+      },
+    })
+    const result = await getSmtpChannelAdapter().sendMessage({
+      credentials,
+      scope,
+      content: { text: 'Body' },
+      metadata: { to: 'one@example.com, two@example.com', subject: 'Welcome' },
+    })
+
+    expect(result.metadata).toEqual(expect.objectContaining({ rejectedTransient: ['two@example.com'] }))
+  })
+
+  it.each([
+    [450, 550, false, ['a@example.com']],
+    [451, 452, true, ['a@example.com', 'b@example.com']],
+    [550, 551, false, []],
+  ] as const)('reports individual RCPT failures when every recipient is rejected (%i, %i)', async (first, second, transient, temporary) => {
+    const to = ['a@example.com', 'b@example.com']
+    stubTransport({
+      async send() {
+        throw Object.assign(new Error('All recipients were rejected'), {
+          code: 'EENVELOPE',
+          rejected: to,
+          rejectedErrors: [{ recipient: to[0], responseCode: first }, { recipient: to[1], responseCode: second }],
+        })
+      },
+    })
+    await expect(getSmtpChannelAdapter().sendMessage({
+      credentials, scope, content: { text: 'Body' }, metadata: { to, subject: 'Test' },
+    })).resolves.toMatchObject({
+      status: 'failed', transient, metadata: { accepted: [], rejected: to, rejectedTransient: temporary },
+    })
+  })
+
   it('reports a fully accepted multi-recipient send as sent and carries the accepted list', async () => {
     stubTransport({
       async send() {

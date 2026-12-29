@@ -120,12 +120,13 @@ const test = base.extend<{
     const { pollOnboardingStatus } = await import('@open-mercato/onboarding/modules/onboarding/__integration__/helpers/statusPolling')
     const email = `health-${randomUUID()}@example.test`
     const password = `Health!7${randomUUID()}`
+    const organizationName = `Health ${randomUUID()}`
     let provisionedTenantId: string | null = null
     try {
       const start = await request.post('/api/onboarding/onboarding', {
         data: {
-          email, password, confirmPassword: password, firstName: 'Relationship', lastName: 'Health',
-          organizationName: `Health ${randomUUID()}`, termsAccepted: true, marketingConsent: false, locale: 'en',
+          email, firstName: 'Relationship', lastName: 'Health',
+          organizationName, termsAccepted: true, marketingConsent: false, locale: 'en',
         },
       })
       await json(start, z.object({ ok: z.literal(true) }))
@@ -133,11 +134,30 @@ const test = base.extend<{
       await expect(async () => {
         path = await verificationPath(email, capturePath)
       }).toPass({ timeout: 10_000 })
-      const verification = await request.get(path, { maxRedirects: 0, timeout: 120_000 })
-      expect(verification.status()).toBe(307)
-      const location = new URL(verification.headers().location, verification.url())
-      expect(location.pathname).toBe('/onboarding/preparing')
-      const tenantId = z.string().uuid().parse(location.searchParams.get('tenant'))
+      const verifyRedirect = await request.get(path, { maxRedirects: 0 })
+      expect(verifyRedirect.status()).toBe(307)
+      const verifyLocation = new URL(verifyRedirect.headers().location, verifyRedirect.url())
+      expect(verifyLocation.pathname).toBe('/onboarding/verify')
+      const verifyToken = z.string().min(32).parse(verifyLocation.searchParams.get('token'))
+      const verification = await request.post('/api/onboarding/verify', {
+        data: {
+          token: verifyToken,
+          firstName: 'Relationship',
+          lastName: 'Health',
+          organizationName,
+          password,
+          confirmPassword: password,
+          locale: 'en',
+        },
+        timeout: 120_000,
+      })
+      const verified = await json(verification, z.object({
+        ok: z.literal(true),
+        tenantId: z.string().uuid(),
+        redirectUrl: z.string(),
+      }))
+      expect(verified.redirectUrl).toContain('/onboarding/preparing')
+      const tenantId = verified.tenantId
       provisionedTenantId = tenantId
       await expect.poll(async () => {
         const status = await pollOnboardingStatus(request, tenantId)

@@ -1,8 +1,12 @@
+import { asFunction, asValue, createContainer, type AwilixContainer } from 'awilix'
 import { createHash } from 'node:crypto'
 import { PushNotificationDelivery } from '../../data/entities'
 import { enqueuePushDelivery } from '../queue'
 import { emitPushNotificationsEvent } from '../../events'
-import { processPushDeliveryJob } from '../push-delivery'
+import { processPushDeliveryJob, softDeleteUnregisteredDevice } from '../push-delivery'
+import { CommandBus, commandRegistry, registerCommand, clearMemoryCommandOperationStore, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { SafeCommandPreconditionError } from '@open-mercato/shared/lib/commands/safe-recovery-contract'
+import sendPushWorker from '../../workers/send-push.worker'
 
 jest.mock('../queue', () => ({
   enqueuePushDelivery: jest.fn(async () => 'job-id'),
@@ -58,11 +62,18 @@ function makeDevice(overrides: Record<string, unknown> = {}) {
     userId: 'user-1',
     organizationId: null,
     pushToken: 'tok-123456789',
+    pushProvider: 'push_stub',
     platform: 'ios',
     deletedAt: null,
     ...overrides,
   }
 }
+
+const ownedContainers: AwilixContainer[] = []
+
+afterEach(async () => {
+  for (const container of ownedContainers.splice(0)) await container.dispose()
+})
 
 function makeHarness(opts: {
   delivery: PushNotificationDelivery | null
@@ -114,18 +125,19 @@ function makeHarness(opts: {
     flush: jest.fn(async () => undefined),
   }
 
-  const resolve = (<T,>(name: string): T => {
-    const map: Record<string, unknown> = {
-      UserDevice: deviceRef,
-      CommunicationChannel: channelRef,
-      channelAdapterRegistry: registry,
-      integrationCredentialsService: credentialsService,
-      commandBus,
-    }
-    return map[name] as T
-  })
+  const services: Record<string, unknown> = {
+    UserDevice: deviceRef,
+    CommunicationChannel: channelRef,
+    channelAdapterRegistry: registry,
+    integrationCredentialsService: credentialsService,
+    commandBus,
+  }
+  const container = createContainer()
+  ownedContainers.push(container)
+  container.register(Object.fromEntries(Object.entries(services).map(([name, value]) => [name, asValue(value)])))
+  const resolve = container.resolve.bind(container)
 
-  return { em, resolve, sendMessage, registry, commandBus, credentialsService }
+  return { em, resolve, container, sendMessage, registry, commandBus, credentialsService }
 }
 
 const job = { deliveryId: 'del-1', tenantId: TENANT, organizationId: null }
@@ -140,7 +152,7 @@ describe('processPushDeliveryJob', () => {
     const delivery = makeDelivery()
     const h = makeHarness({ delivery })
 
-    const result = await processPushDeliveryJob(h.em as never, job, h.resolve)
+    const result = await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(result?.status).toBe('sent')
     expect(delivery.status).toBe('sent')
@@ -187,7 +199,7 @@ describe('processPushDeliveryJob', () => {
       return { externalMessageId: 'm1', status: 'sent', metadata: { stub: true } }
     })
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     // The increment was already visible AND already persisted (via the claim update) when the adapter
     // was invoked — the flow no longer relies on a separate `em.flush()`.
@@ -207,7 +219,7 @@ describe('processPushDeliveryJob', () => {
     })
     const h = makeHarness({ delivery })
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     const raw = (h.sendMessage.mock.calls[0][0] as { content: { raw: Record<string, unknown> } }).content.raw
     expect(raw).toMatchObject({
@@ -223,7 +235,7 @@ describe('processPushDeliveryJob', () => {
     const delivery = makeDelivery({ status: 'sent' })
     const h = makeHarness({ delivery })
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(h.sendMessage).not.toHaveBeenCalled()
   })
@@ -232,7 +244,7 @@ describe('processPushDeliveryJob', () => {
     const delivery = makeDelivery()
     const h = makeHarness({ delivery, device: null })
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(delivery.status).toBe('skipped')
     expect(delivery.lastError).toBe('device_unavailable')
@@ -243,10 +255,38 @@ describe('processPushDeliveryJob', () => {
     const delivery = makeDelivery()
     const h = makeHarness({ delivery, adapterPresent: false })
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(delivery.status).toBe('failed')
     expect(delivery.lastError).toBe('no_adapter')
+  })
+
+  it.each(['apns', null])('skips an Expo job after the provider changed to %s', async (pushProvider) => {
+    const delivery = makeDelivery({ provider: 'expo' })
+    const device = makeDevice({ pushProvider, pushToken: 'replacement' })
+    const harness = makeHarness({ delivery, device, channel: { providerKey: 'expo' } })
+    await processPushDeliveryJob(harness.em as never, job, harness.resolve, harness.container)
+    expect(delivery).toMatchObject({ status: 'skipped', lastError: 'device_provider_changed' })
+    expect(harness.sendMessage).not.toHaveBeenCalled()
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('guards deactivation with the original provider when the provider changes in flight', async () => {
+    const delivery = makeDelivery({ provider: 'expo' })
+    const device = makeDevice({ pushProvider: 'expo' })
+    const harness = makeHarness({ delivery, device, channel: { providerKey: 'expo' } })
+    harness.sendMessage.mockImplementationOnce(async () => {
+      device.pushProvider = 'apns'
+      return { externalMessageId: '', status: 'failed', error: 'device_unregistered' }
+    })
+    await processPushDeliveryJob(harness.em as never, job, harness.resolve, harness.container)
+    expect(harness.commandBus.execute).toHaveBeenCalledWith(
+      'devices.user_devices.deactivate',
+      expect.objectContaining({
+        input: expect.objectContaining({ expectedPushToken: expect.objectContaining({ provider: 'expo' }) }),
+      }),
+    )
   })
 
   it('soft-deletes the device through the devices command on unregistered', async () => {
@@ -256,7 +296,7 @@ describe('processPushDeliveryJob', () => {
       sendResult: { externalMessageId: '', status: 'failed', error: 'device_unregistered', metadata: { unregistered: true } },
     })
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(delivery.status).toBe('failed')
     expect(delivery.lastError).toBe('device_unregistered')
@@ -271,7 +311,7 @@ describe('processPushDeliveryJob', () => {
     const delivery = makeDelivery()
     const h = makeHarness({ delivery, channel: null })
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(delivery.status).toBe('failed')
     expect(delivery.lastError).toBe('channel_unavailable')
@@ -284,7 +324,7 @@ describe('processPushDeliveryJob', () => {
     const h = makeHarness({ delivery })
     h.sendMessage.mockRejectedValueOnce(new Error('socket hang up'))
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(delivery.status).toBe('pending')
     expect(delivery.attempts).toBe(1)
@@ -331,7 +371,7 @@ describe('processPushDeliveryJob', () => {
       return { externalMessageId: '', status: 'failed', error: 'boom' }
     })
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(enqueueMock).not.toHaveBeenCalled()
     expect(delivery.attempts).toBe(2)
@@ -350,7 +390,7 @@ describe('processPushDeliveryJob', () => {
       // Never resolves — the timeout must win.
       h.sendMessage.mockImplementationOnce(() => new Promise<never>(() => {}))
 
-      await processPushDeliveryJob(h.em as never, job, h.resolve)
+      await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
       expect(delivery.status).toBe('pending')
       expect(delivery.lastError).toBe('send_timeout')
@@ -400,9 +440,261 @@ describe('processPushDeliveryJob', () => {
     const delivery = makeDelivery({ status: 'sending' })
     const h = makeHarness({ delivery })
 
-    const result = await processPushDeliveryJob(h.em as never, job, h.resolve)
+    const result = await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(result?.status).toBe('sending')
     expect(h.sendMessage).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('device deactivation through real command admission', () => {
+  const commandId = 'devices.user_devices.deactivate'
+  const input = {
+    id: 'dev-1', tenantId: TENANT, userId: 'user-1', organizationId: null,
+    expectedPushToken: { hash: 'token-generation', updatedAt: new Date('2026-07-01T00:00:00.000Z') },
+  }
+  let previousHandler: ReturnType<typeof commandRegistry.get>
+
+  beforeEach(() => {
+    previousHandler = commandRegistry.get(commandId)
+    commandRegistry.unregister(commandId)
+    clearMemoryCommandOperationStore()
+  })
+
+  afterEach(() => {
+    commandRegistry.unregister(commandId)
+    if (previousHandler) registerCommand(previousHandler)
+    clearMemoryCommandOperationStore()
+  })
+
+  function fixture(kind: 'absent' | 'unprotected' | 'protected' = 'absent') {
+    const container = createContainer()
+    ownedContainers.push(container)
+    const bus = new CommandBus()
+    const execute = jest.spyOn(bus, 'execute')
+    const seen: CommandRuntimeContext[] = []
+    const effect = jest.fn(async () => undefined)
+    const admission = jest.fn(async () => {
+      if (kind === 'protected') throw new SafeCommandPreconditionError('migration_required')
+    })
+    container.register({ commandBus: asValue(bus), em: asValue({ clear: jest.fn() }), dataEngine: asValue({ flushOrmEntityChanges: async () => undefined, drainPendingOrmEntityChanges: () => [] }) })
+    if (kind !== 'absent') container.register({ commandOperationLedger: asValue({ protocol: 'command-recovery/v1', assertLegacyWriteAllowed: admission }) })
+    registerCommand({
+      id: commandId,
+      async execute(received: unknown, ctx: CommandRuntimeContext) {
+        expect(received).toBe(input)
+        seen.push(ctx)
+        await effect()
+        return {}
+      },
+    })
+    return { container, execute, seen, effect, admission, resolve: container.resolve.bind(container) }
+  }
+
+  it('keeps the existing required JavaScript argument counts', () => {
+    expect(softDeleteUnregisteredDevice).toHaveLength(2)
+    expect(processPushDeliveryJob).toHaveLength(3)
+  })
+
+  it.each(['absent', 'unprotected'] as const)('preserves actual container, null-org system scope and token generation with %s ledger', async (kind) => {
+    const context = fixture(kind)
+    await softDeleteUnregisteredDevice(context.resolve, input, context.container)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(context.seen[0].container).toBe(context.container)
+    expect(context.seen[0]).toMatchObject({ auth: null, systemActor: true, tenantId: TENANT, selectedOrganizationId: null, organizationIds: null })
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    if (kind === 'unprotected') expect(context.admission).toHaveBeenCalledWith({ tenantId: TENANT, organizationId: null }, commandId, 'execute')
+    else expect(context.admission).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses protected legacy deactivation before a domain effect', async () => {
+    const context = fixture('protected')
+    await softDeleteUnregisteredDevice(context.resolve, input, context.container)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'migration_required', mutationStarted: false })
+    expect(context.admission).toHaveBeenCalledWith({ tenantId: TENANT, organizationId: null }, commandId, 'execute')
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 'registered'])('refuses malformed ledger registration %s through real admission', async (membership) => {
+    const context = fixture()
+    const hasRegistration = context.container.hasRegistration.bind(context.container)
+    jest.spyOn(context.container, 'hasRegistration').mockImplementation((name) => name === 'commandOperationLedger' ? membership as never : hasRegistration(name))
+    await softDeleteUnregisteredDevice(context.resolve, input, context.container)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'unsupported_host', mutationStarted: false })
+    expect(context.admission).not.toHaveBeenCalled()
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['absent', 'unprotected'] as const)('preserves original 2-arg softDeleteUnregisteredDevice call contract with %s ledger', async (kind) => {
+    const context = fixture(kind)
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(context.seen[0]).toMatchObject({ auth: null, systemActor: true, tenantId: TENANT, selectedOrganizationId: null, organizationIds: null })
+    if (kind === 'unprotected') expect(context.admission).toHaveBeenCalledWith({ tenantId: TENANT, organizationId: null }, commandId, 'execute')
+    else expect(context.admission).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves original 2-arg softDeleteUnregisteredDevice with a plain resolver map', async () => {
+    const context = fixture('absent')
+    const services: Record<string, unknown> = {
+      commandBus: context.container.resolve('commandBus'),
+      em: context.container.resolve('em'),
+      dataEngine: context.container.resolve('dataEngine'),
+    }
+    const plainResolve = <T = unknown>(name: string): T => services[name] as T
+    await softDeleteUnregisteredDevice(plainResolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses protected legacy deactivation through original 2-arg softDeleteUnregisteredDevice', async () => {
+    const context = fixture('protected')
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'migration_required', mutationStarted: false })
+    expect(context.admission).toHaveBeenCalledWith({ tenantId: TENANT, organizationId: null }, commandId, 'execute')
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+  })
+
+  it('stays fail-closed when original 2-arg resolver throws constructing commandOperationLedger', async () => {
+    const context = fixture('absent')
+    context.container.register({
+      commandOperationLedger: asFunction(() => {
+        throw new Error('[internal] ledger factory unavailable')
+      }),
+    })
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'ledger_unavailable', mutationStarted: false })
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+  })
+
+  it('stays fail-closed when original 2-arg resolver hits an AwilixResolutionError for a missing nested dependency of commandOperationLedger', async () => {
+    const context = fixture('absent')
+    context.container.register({
+      commandOperationLedger: asFunction((cradle: { missingLedgerDependency: unknown }) => ({
+        protocol: 'command-recovery/v1',
+        dep: cradle.missingLedgerDependency,
+      })),
+    })
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'ledger_unavailable', mutationStarted: false })
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+  })
+
+  it('stays fail-closed when original 2-arg resolver hits a cyclic AwilixResolutionError for commandOperationLedger', async () => {
+    const context = fixture('absent')
+    context.container.register({
+      commandOperationLedger: asFunction((cradle: { cyclicLedgerHelper: unknown }) => ({
+        protocol: 'command-recovery/v1',
+        helper: cradle.cyclicLedgerHelper,
+      })),
+      cyclicLedgerHelper: asFunction((cradle: { commandOperationLedger: unknown }) => ({
+        ledger: cradle.commandOperationLedger,
+      })),
+    })
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'ledger_unavailable', mutationStarted: false })
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+  })
+
+  it('stays fail-closed when original 2-arg resolver hits a lifetime AwilixResolutionError for commandOperationLedger', async () => {
+    const context = fixture('absent')
+    context.container.register({
+      commandOperationLedger: asFunction(() => ({ protocol: 'command-recovery/v1' }), {
+        lifetime: 'INVALID_LIFETIME' as never,
+      }),
+    })
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'ledger_unavailable', mutationStarted: false })
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+  })
+
+  it('preserves original 3-arg processPushDeliveryJob deactivation when container is omitted', async () => {
+    const context = fixture('absent')
+    const delivery = makeDelivery()
+    const harness = makeHarness({ delivery, sendResult: { externalMessageId: '', status: 'failed', error: 'device_unregistered' } })
+    harness.container.register({
+      commandBus: asValue(context.container.resolve('commandBus')),
+      em: asValue({ clear: jest.fn() }),
+      dataEngine: asValue({ flushOrmEntityChanges: async () => undefined, drainPendingOrmEntityChanges: () => [] }),
+    })
+    commandRegistry.unregister(commandId)
+    registerCommand({
+      id: commandId,
+      async execute(received: unknown, ctx: CommandRuntimeContext) {
+        expect(received).toMatchObject({ id: 'dev-1', tenantId: TENANT, userId: 'user-1', organizationId: null })
+        context.seen.push(ctx)
+        await context.effect()
+        return {}
+      },
+    })
+    await processPushDeliveryJob(harness.em as never, job, harness.resolve)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(delivery.lastError).toBe('device_unregistered')
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('forwards the worker container to real device command admission', async () => {
+    const context = fixture()
+    const delivery = makeDelivery()
+    const harness = makeHarness({ delivery, sendResult: { externalMessageId: '', status: 'failed', error: 'device_unregistered' } })
+    harness.container.register({ commandBus: asValue(context.container.resolve('commandBus')), em: asValue({ fork: () => harness.em }), dataEngine: asValue({ flushOrmEntityChanges: async () => undefined, drainPendingOrmEntityChanges: () => [] }) })
+    commandRegistry.unregister(commandId)
+    registerCommand({
+      id: commandId,
+      async execute(received: unknown, ctx: CommandRuntimeContext) {
+        expect(received).toMatchObject({ id: 'dev-1', tenantId: TENANT, userId: 'user-1', organizationId: null })
+        expect(ctx.container).toBe(harness.container)
+        context.seen.push(ctx)
+        await context.effect()
+        return {}
+      },
+    })
+    await sendPushWorker({ id: 'push-job', createdAt: '2026-07-01T00:00:00.000Z', payload: job }, {
+      jobId: 'push-job', attemptNumber: 1, queueName: 'push-deliveries', resolve: harness.resolve, container: harness.container,
+    })
+    expect(harness.sendMessage).toHaveBeenCalledTimes(1)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(delivery.lastError).toBe('device_unregistered')
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 })

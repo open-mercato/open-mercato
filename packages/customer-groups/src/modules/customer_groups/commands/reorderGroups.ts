@@ -1,6 +1,8 @@
+import { z } from 'zod'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { canonicalizeResourceTag, invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
@@ -9,6 +11,12 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomerGroup } from '../data/entities'
 import { customerGroupReorderSchema, type CustomerGroupReorderInput } from '../data/validators'
 import { emitCustomerGroupLifecycleEvent } from '../lib/groupEvents'
+import {
+  assertAllOrganizationsAccess,
+  assertGroupMembershipsInScope,
+  resolvePermittedOrganizationIdsForFeature,
+} from '../lib/customerScope'
+import { afterCustomerGroupCommit, assertCustomerGroupReplayFeature, indexCustomerGroupChange } from './writeSupport'
 
 // Spec §14 Phase 1, R4 mitigation: "Import assigns priorities in gaps of 10 and
 // renumbers on conflict; the admin list supports drag-reorder which rewrites
@@ -25,7 +33,6 @@ const PRIORITY_STEP = 10
 // (A 10→20 while B still holds 20). Any remaining unique violation (a concurrent
 // create/adopt/reorder that landed between our read and our write) is surfaced as a
 // clean 409 instead of a raw 500.
-const CUSTOMER_GROUP_PRIORITY_UNIQUE_CONSTRAINT = 'customer_groups_tenant_priority_unique'
 
 // The group list route's CRUD cache resource kind. `customer_groups.group` is the
 // events-derived kind; `CustomerGroup` is the entity-name-derived fallback
@@ -84,77 +91,136 @@ function planPriorityAssignments(ids: string[], tenantGroups: CustomerGroup[]): 
   }))
 }
 
-const reorderCustomerGroupsCommand: CommandHandler<CustomerGroupReorderInput, void> = {
+const reorderSnapshotSchema = z.object({
+  tenantId: z.string().uuid(),
+  priorities: z.array(z.object({ id: z.string().uuid(), before: z.number().int(), after: z.number().int() })),
+})
+type ReorderSnapshot = z.infer<typeof reorderSnapshotSchema>
+
+async function priorityConflict() {
+  const { translate } = await resolveTranslations()
+  return conflict(translate(
+    'customer_groups.errors.reorderConflict',
+    'Another change affected group priorities. Reload and try again.',
+  ))
+}
+
+async function writePriorities(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+  assignments: PriorityAssignment[],
+): Promise<void> {
+  try {
+    await withAtomicFlush(
+      em,
+      [
+        () => {
+          for (const assignment of assignments) assignment.group.priority = assignment.temporary
+        },
+        () => {
+          const now = new Date()
+          for (const assignment of assignments) {
+            assignment.group.priority = assignment.final
+            assignment.group.updatedAt = now
+          }
+        },
+      ],
+      { transaction: !ctx.transactionalEm, label: 'customer_groups.groups.reorder' },
+    )
+  } catch (err) {
+    if (isUniqueViolation(err)) throw await priorityConflict()
+    throw err
+  }
+
+  await afterCustomerGroupCommit(ctx, async () => {
+    for (const { group, final, original } of assignments) {
+      const identifiers = { id: group.id, tenantId, organizationId: null }
+      await indexCustomerGroupChange(ctx, group, 'updated', 'customer_groups:customer_group')
+      await invalidateCrudCache(ctx.container, CUSTOMER_GROUP_CACHE_RESOURCE, identifiers, tenantId, 'updated', CUSTOMER_GROUP_CACHE_ALIASES)
+      if (final !== original) await emitCustomerGroupLifecycleEvent('customer_groups.group.updated', { id: group.id, tenantId })
+    }
+  })
+}
+
+async function loadTenantGroups(em: EntityManager, ctx: CommandRuntimeContext, tenantId: string) {
+  return em.find(CustomerGroup, { tenantId, deletedAt: null }, ctx.transactionalEm ? {
+    lockMode: LockMode.PESSIMISTIC_WRITE,
+    orderBy: { id: 'asc' },
+  } : undefined)
+}
+
+const reorderCustomerGroupsCommand: CommandHandler<CustomerGroupReorderInput, ReorderSnapshot | undefined> = {
   id: 'customer_groups.groups.reorder',
+  atomicWrite: true,
+  atomicReplay: true,
+  authorizeReplay: ({ ctx }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.groups.manage'),
   async execute(rawInput, ctx) {
     const parsed = customerGroupReorderSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
-
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-
-    // Every non-deleted group in the tenant: needed to decide the full vs. partial
-    // regime and to pick temporary values that cannot collide with any row the
-    // partial unique index covers.
-    const tenantGroups = await em.find(CustomerGroup, { tenantId: parsed.tenantId, deletedAt: null })
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    await ctx.beforeTransactionalWrite?.(em, parsed)
+    const tenantGroups = await loadTenantGroups(em, ctx, parsed.tenantId)
     const assignments = planPriorityAssignments(parsed.ids, tenantGroups)
-    if (!assignments.length) return
-
-    try {
-      // Two phases, each flushed inside ONE transaction by `withAtomicFlush`: park the
-      // rewritten rows on temporary values first, then write the final values once
-      // no listed row still occupies a slot another listed row needs.
-      await withAtomicFlush(
+    const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.groups.manage')
+    if (organizationIds !== null) {
+      const { translate } = await resolveTranslations()
+      await assertGroupMembershipsInScope(
         em,
-        [
-          () => {
-            for (const assignment of assignments) {
-              assignment.group.priority = assignment.temporary
-            }
-          },
-          () => {
-            const now = new Date()
-            for (const assignment of assignments) {
-              assignment.group.priority = assignment.final
-              assignment.group.updatedAt = now
-            }
-          },
-        ],
-        { transaction: true, label: 'customer_groups.groups.reorder' },
-      )
-    } catch (err) {
-      if (isUniqueViolation(err, CUSTOMER_GROUP_PRIORITY_UNIQUE_CONSTRAINT) || isUniqueViolation(err)) {
-        const { translate } = await resolveTranslations()
-        throw conflict(
-          translate(
-            'customer_groups.errors.reorderConflict',
-            'Another change affected group priorities. Reload and try again.',
-          ),
-        )
-      }
-      throw err
-    }
-
-    for (const assignment of assignments) {
-      await invalidateCrudCache(
-        ctx.container,
-        CUSTOMER_GROUP_CACHE_RESOURCE,
-        { id: assignment.group.id, tenantId: parsed.tenantId, organizationId: null },
         parsed.tenantId,
-        'updated',
-        CUSTOMER_GROUP_CACHE_ALIASES,
+        assignments.map(({ group }) => group.id),
+        organizationIds,
+        translate,
+        'reorder',
       )
+      assertAllOrganizationsAccess(organizationIds, translate, 'priority')
     }
-
-    // The reorder bypasses the group CRUD route, so it emits that route's
-    // `customer_groups.group.updated` itself — only for rows whose priority actually
-    // changed, since a no-op position must not invalidate downstream caches.
-    for (const assignment of assignments) {
-      if (assignment.final === assignment.original) continue
-      await emitCustomerGroupLifecycleEvent('customer_groups.group.updated', {
-        id: assignment.group.id,
-        tenantId: parsed.tenantId,
-      })
+    if (!assignments.length) return
+    await writePriorities(em, ctx, parsed.tenantId, assignments)
+    return {
+      tenantId: parsed.tenantId,
+      priorities: assignments.map(({ group, original, final }) => ({ id: group.id, before: original, after: final })),
     }
+  },
+  async buildLog({ result, ctx }) {
+    if (!result) return null
+    const { translate } = await resolveTranslations()
+    return {
+      tenantId: result.tenantId,
+      organizationId: ctx.selectedOrganizationId,
+      resourceKind: 'customer_groups.group',
+      resourceId: result.tenantId,
+      actionLabel: translate('customer_groups.audit.groups.reorder', 'Reorder customer groups'),
+      payload: { undo: result },
+    }
+  },
+  async undo({ logEntry, ctx }) {
+    const snapshot = reorderSnapshotSchema.parse(extractUndoPayload(logEntry))
+    ensureTenantScope(ctx, snapshot.tenantId)
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    const tenantGroups = await loadTenantGroups(em, ctx, snapshot.tenantId)
+    const byId = new Map(tenantGroups.map((group) => [group.id, group]))
+    const temporaryBase = tenantGroups.reduce((min, group) => Math.min(min, group.priority), 0) - 1
+    const assignments = []
+    for (const entry of snapshot.priorities) {
+      const group = byId.get(entry.id)
+      if (!group || group.priority !== entry.after) throw await priorityConflict()
+      assignments.push({ group, original: entry.after, temporary: temporaryBase - assignments.length, final: entry.before })
+    }
+    const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.groups.manage')
+    if (organizationIds !== null) {
+      const { translate } = await resolveTranslations()
+      await assertGroupMembershipsInScope(
+        em,
+        snapshot.tenantId,
+        assignments.map(({ group }) => group.id),
+        organizationIds,
+        translate,
+        'reorder',
+      )
+      assertAllOrganizationsAccess(organizationIds, translate, 'priority')
+    }
+    await writePriorities(em, ctx, snapshot.tenantId, assignments)
   },
 }
 

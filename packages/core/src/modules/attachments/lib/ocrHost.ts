@@ -145,7 +145,9 @@ function wrapProviderInstance(
   const processPdf = async (input: OcrInput & { signal?: AbortSignal }): Promise<OcrResult> => {
     const startTime = Date.now()
     const { preparePdfPagesForOcr } = await import('./pdfProcessing')
-    const preparedPdf = await preparePdfPagesForOcr(input.filePath)
+    const preparedPdf = input.signal
+      ? await preparePdfPagesForOcr(input.filePath, { expansionBudget: { signal: input.signal } })
+      : await preparePdfPagesForOcr(input.filePath)
     if (preparedPdf.pageCount === 0) {
       return { content: '', pageCount: 0, processingTimeMs: Date.now() - startTime }
     }

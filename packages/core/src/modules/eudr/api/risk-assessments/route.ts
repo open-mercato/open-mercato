@@ -1,6 +1,6 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { withScopedPayload } from '@open-mercato/shared/lib/api/scoped'
@@ -9,7 +9,8 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { EudrDueDiligenceStatement, EudrRiskAssessment } from '../../data/entities'
-import { resolveDetailReadScope } from '../../lib/detail-read-scope'
+import { labelIdFilter } from '../../lib/list-search'
+import { resolveDetailReadScope, type DetailReadScope } from '../../lib/detail-read-scope'
 import {
   EUDR_RISK_CONCLUSIONS,
   EUDR_RISK_TIERS,
@@ -78,7 +79,7 @@ function resolveDeleteInput(parsed: unknown, ctx: { request?: Request }, transla
   return { id }
 }
 
-function buildFilters(query: RiskAssessmentListQuery): Record<string, unknown> {
+function buildFilters(query: RiskAssessmentListQuery, ctx: CrudCtx): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
   if (query.statementId) filters.statement_id = { $eq: query.statementId }
@@ -87,7 +88,11 @@ function buildFilters(query: RiskAssessmentListQuery): Record<string, unknown> {
   if (query.reviewDueBefore) filters.review_due_at = { $lte: query.reviewDueBefore }
   const search = typeof query.search === 'string' ? query.search.trim() : ''
   if (search) {
-    filters.assessed_by_name = { $ilike: buildIlikeTerm(search) }
+    const searchPattern = buildIlikeTerm(search)
+    filters.$or = [
+      { assessed_by_name: { $ilike: searchPattern } },
+      { statement_id: labelIdFilter(ctx, 'eudr_due_diligence_statements', searchPattern) },
+    ]
   }
   return filters
 }
@@ -116,7 +121,7 @@ function transformRiskAssessmentItem(item: unknown) {
 async function attachStatementTitles(
   em: EntityManager,
   items: unknown[],
-  scope: { tenantId: string; organizationIds: string[] },
+  scope: DetailReadScope,
 ): Promise<void> {
   const statementIds = [...new Set(
     items
@@ -128,7 +133,7 @@ async function attachStatementTitles(
     id: { $in: statementIds },
     deletedAt: null,
     tenantId: scope.tenantId,
-    organizationId: { $in: scope.organizationIds },
+    ...(scope.organizationFilter === null ? {} : { organizationId: scope.organizationFilter }),
   }
   const statements = await em.find(EudrDueDiligenceStatement, where, { fields: ['id', 'title'] })
   const titleById = new Map(statements.map((statement) => [statement.id, statement.title]))
@@ -233,29 +238,22 @@ const crud = makeCrudRoute({
     afterList: async (payload, ctx) => {
       const items: unknown[] = Array.isArray(payload?.items) ? payload.items : []
       if (!items.length) return
-      const tenantId = ctx.auth?.tenantId ?? null
-      const organizationIds = ctx.organizationIds ?? (ctx.selectedOrganizationId
-        ? [ctx.selectedOrganizationId]
-        : (ctx.auth?.orgId ? [ctx.auth.orgId] : null))
-      if (tenantId && organizationIds?.length) {
-        const em = ctx.container.resolve('em') as EntityManager
-        await attachStatementTitles(em, items, { tenantId, organizationIds })
-      }
+      const scope = resolveDetailReadScope(ctx)
+      if (!scope) return
+      const em = ctx.container.resolve('em') as EntityManager
+      await attachStatementTitles(em, items, scope)
       const detailRead = (typeof ctx.query.id === 'string' && ctx.query.id.length > 0)
         || (typeof ctx.query.ids === 'string' && ctx.query.ids.length > 0)
       if (!detailRead) return
-      const scope = resolveDetailReadScope(ctx)
-      if (!scope) return
       const ids = items
         .map((item) => (item && typeof item === 'object' ? asStringOrNull((item as Record<string, unknown>).id) : null))
         .filter((id): id is string => id !== null)
       if (!ids.length) return
-      const em = ctx.container.resolve('em') as EntityManager
       const where: FilterQuery<EudrRiskAssessment> = {
         id: { $in: ids },
         deletedAt: null,
         tenantId: scope.tenantId,
-        organizationId: scope.organizationFilter,
+        ...(scope.organizationFilter === null ? {} : { organizationId: scope.organizationFilter }),
       }
       const decrypted = await findWithDecryption(
         em,

@@ -11,7 +11,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { canRenderInlineAttachment } from '@open-mercato/core/modules/attachments/lib/security'
 import { FormSubmission, FormVersion } from '../data/entities'
-import type { FormVersionCompiler } from '../services/form-version-compiler'
+import { isFormCompilationError, type FormVersionCompiler } from '../services/form-version-compiler'
 import type { RolePolicyResolution, RolePolicyService } from '../services/role-policy-service'
 import { AttachmentServiceError, isAttachmentServiceError } from '../services/attachment-service'
 import { resolveMaxUploadBytes } from '../services/upload-validation'
@@ -54,6 +54,12 @@ export type FieldUploadConfig = {
 export function mapAttachmentError(error: unknown): NextResponse {
   if (isAttachmentServiceError(error)) {
     return NextResponse.json({ error: error.code, message: error.message }, { status: error.httpStatus })
+  }
+  if (isFormCompilationError(error)) {
+    return NextResponse.json(
+      { error: 'INVALID_FORM_SCHEMA', code: error.code, message: error.message },
+      { status: 422 },
+    )
   }
   const message = error instanceof Error ? error.message : 'Unknown error'
   return NextResponse.json({ error: 'INTERNAL_ERROR', message }, { status: 500 })

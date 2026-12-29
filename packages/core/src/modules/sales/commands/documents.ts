@@ -1,8 +1,16 @@
 // @ts-nocheck
 
 import { calculateDocumentTotalsInCurrency } from '../lib/documentCurrency'
+import {
+  buildPaymentMethodSnapshotFromEntity,
+  buildShippingMethodSnapshotFromEntity,
+  sanitizeDocumentCommandInput,
+  sanitizeMethodSnapshot,
+  sanitizeProviderAdjustmentMetadata,
+} from '../lib/providers/sanitization'
 
 import { randomUUID } from "crypto";
+import { enforceSalesDocumentWorkflowPolicy, isSalesDocumentWorkflowGuardEnabled, withSalesDocumentWorkflowTransaction } from "../lib/documentWorkflowPolicy";
 import { isDeepStrictEqual } from "node:util";
 import { asValue } from "awilix";
 import { z } from "zod";
@@ -1895,35 +1903,12 @@ async function applyDocumentUpdate({
         input.shippingMethodCode ?? shippingMethod?.code ?? null;
     }
     if (input.shippingMethodSnapshot !== undefined) {
-      (entity as any).shippingMethodSnapshot =
-        input.shippingMethodSnapshot ?? null;
-    } else if (input.shippingMethodId !== undefined) {
-      (entity as any).shippingMethodSnapshot = shippingMethod
-        ? {
-            id: shippingMethod.id,
-            code: shippingMethod.code,
-            name: shippingMethod.name,
-            description: shippingMethod.description ?? null,
-            carrierCode: shippingMethod.carrierCode ?? null,
-            providerKey: shippingMethod.providerKey ?? null,
-            serviceLevel: shippingMethod.serviceLevel ?? null,
-            estimatedTransitDays: shippingMethod.estimatedTransitDays ?? null,
-            baseRateNet: shippingMethod.baseRateNet,
-            baseRateGross: shippingMethod.baseRateGross,
-            currencyCode: shippingMethod.currencyCode ?? null,
-            metadata: shippingMethod.metadata
-              ? cloneJson(shippingMethod.metadata)
-              : null,
-            providerSettings:
-              shippingMethod.metadata &&
-              typeof shippingMethod.metadata === "object"
-                ? cloneJson(
-                    (shippingMethod.metadata as Record<string, unknown>)
-                      .providerSettings ?? null,
-                  )
-                : null,
-          }
+      (entity as any).shippingMethodSnapshot = input.shippingMethodSnapshot
+        ? sanitizeMethodSnapshot("shipping", input.shippingMethodSnapshot)
         : null;
+    } else if (input.shippingMethodId !== undefined) {
+      (entity as any).shippingMethodSnapshot =
+        buildShippingMethodSnapshotFromEntity(shippingMethod);
     }
   }
   if (
@@ -1960,30 +1945,12 @@ async function applyDocumentUpdate({
         input.paymentMethodCode ?? paymentMethod?.code ?? null;
     }
     if (input.paymentMethodSnapshot !== undefined) {
-      (entity as any).paymentMethodSnapshot =
-        input.paymentMethodSnapshot ?? null;
-    } else if (input.paymentMethodId !== undefined) {
-      (entity as any).paymentMethodSnapshot = paymentMethod
-        ? {
-            id: paymentMethod.id,
-            code: paymentMethod.code,
-            name: paymentMethod.name,
-            description: paymentMethod.description ?? null,
-            providerKey: paymentMethod.providerKey ?? null,
-            terms: paymentMethod.terms ?? null,
-            metadata: paymentMethod.metadata
-              ? cloneJson(paymentMethod.metadata)
-              : null,
-            providerSettings:
-              paymentMethod.metadata &&
-              typeof paymentMethod.metadata === "object"
-                ? cloneJson(
-                    (paymentMethod.metadata as Record<string, unknown>)
-                      .providerSettings ?? null,
-                  )
-                : null,
-          }
+      (entity as any).paymentMethodSnapshot = input.paymentMethodSnapshot
+        ? sanitizeMethodSnapshot("payment", input.paymentMethodSnapshot)
         : null;
+    } else if (input.paymentMethodId !== undefined) {
+      (entity as any).paymentMethodSnapshot =
+        buildPaymentMethodSnapshotFromEntity(paymentMethod);
     }
   }
 
@@ -2206,13 +2173,13 @@ async function loadQuoteSnapshot(
       paymentMethodCode: quote.paymentMethodCode ?? null,
       channelId: quote.channelId ?? null,
       shippingMethodSnapshot: quote.shippingMethodSnapshot
-        ? cloneJson(quote.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", quote.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: quote.deliveryWindowSnapshot
         ? cloneJson(quote.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: quote.paymentMethodSnapshot
-        ? cloneJson(quote.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", quote.paymentMethodSnapshot)
         : null,
       metadata: quote.metadata ? cloneJson(quote.metadata) : null,
       approvalRequirement: quote.approvalRequirement
@@ -2293,7 +2260,9 @@ async function loadQuoteSnapshot(
       amountNet: adj.amountNet,
       amountGross: adj.amountGross,
       currencyCode: adj.currencyCode ?? null,
-      metadata: adj.metadata ? cloneJson(adj.metadata) : null,
+      metadata: adj.metadata
+        ? sanitizeProviderAdjustmentMetadata(adj.calculatorKey ?? null, cloneJson(adj.metadata))
+        : null,
       position: adj.position,
       quoteLineId:
         typeof adj.quoteLine === "string"
@@ -2515,13 +2484,13 @@ async function loadOrderSnapshot(
       comments: order.comments ?? null,
       internalNotes: order.internalNotes ?? null,
       shippingMethodSnapshot: order.shippingMethodSnapshot
-        ? cloneJson(order.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", order.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: order.deliveryWindowSnapshot
         ? cloneJson(order.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: order.paymentMethodSnapshot
-        ? cloneJson(order.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", order.paymentMethodSnapshot)
         : null,
       metadata: order.metadata ? cloneJson(order.metadata) : null,
       customFieldSetId: order.customFieldSetId ?? null,
@@ -2613,7 +2582,9 @@ async function loadOrderSnapshot(
       amountNet: adj.amountNet,
       amountGross: adj.amountGross,
       currencyCode: adj.currencyCode ?? null,
-      metadata: adj.metadata ? cloneJson(adj.metadata) : null,
+      metadata: adj.metadata
+        ? sanitizeProviderAdjustmentMetadata(adj.calculatorKey ?? null, cloneJson(adj.metadata))
+        : null,
       position: adj.position,
       orderLineId:
         typeof adj.orderLine === "string"
@@ -3410,66 +3381,44 @@ function normalizeShippingMethodContext(
   code?: string | null,
   currencyCode?: string,
 ): ShippingMethodContext | null {
-  if (!snapshot || typeof snapshot !== "object") return null;
-  const metadata = (snapshot as Record<string, unknown>).metadata;
-  const providerSettings =
-    (snapshot as Record<string, unknown>).providerSettings ??
-    (metadata && typeof metadata === "object"
-      ? ((metadata as Record<string, unknown>).providerSettings ?? null)
-      : null);
+  const sanitized = sanitizeMethodSnapshot("shipping", snapshot);
+  if (!sanitized) return null;
+  const providerSettings = sanitized.providerSettings ?? null;
   return {
-    id:
-      ((snapshot as Record<string, unknown>).id as string | undefined) ??
-      id ??
-      null,
-    code:
-      typeof (snapshot as Record<string, unknown>).code === "string"
-        ? ((snapshot as Record<string, unknown>).code as string)
-        : (code ?? null),
-    name:
-      typeof (snapshot as Record<string, unknown>).name === "string"
-        ? ((snapshot as Record<string, unknown>).name as string)
-        : null,
+    id: (sanitized.id as string | undefined) ?? id ?? null,
+    code: typeof sanitized.code === "string" ? sanitized.code : (code ?? null),
+    name: typeof sanitized.name === "string" ? sanitized.name : null,
     providerKey:
-      typeof (snapshot as Record<string, unknown>).providerKey === "string"
-        ? ((snapshot as Record<string, unknown>).providerKey as string)
-        : null,
+      typeof sanitized.providerKey === "string" ? sanitized.providerKey : null,
     currencyCode:
-      typeof (snapshot as Record<string, unknown>).currencyCode === "string"
-        ? ((snapshot as Record<string, unknown>).currencyCode as string)
+      typeof sanitized.currencyCode === "string"
+        ? sanitized.currencyCode
         : (currencyCode ?? null),
     baseRateNet: toNumeric(
-      ((snapshot as Record<string, unknown>).baseRateNet ??
-        (snapshot as Record<string, unknown>).base_rate_net) as
+      (sanitized.baseRateNet ?? sanitized.base_rate_net) as
         | string
         | number
         | null,
     ),
     baseRateGross: toNumeric(
-      ((snapshot as Record<string, unknown>).baseRateGross ??
-        (snapshot as Record<string, unknown>).base_rate_gross) as
+      (sanitized.baseRateGross ?? sanitized.base_rate_gross) as
         | string
         | number
         | null,
     ),
     baseRateNetExact: toNumericString(
-      ((snapshot as Record<string, unknown>).baseRateNet ??
-        (snapshot as Record<string, unknown>).base_rate_net) as
+      (sanitized.baseRateNet ?? sanitized.base_rate_net) as
         | string
         | number
         | null,
     ),
     baseRateGrossExact: toNumericString(
-      ((snapshot as Record<string, unknown>).baseRateGross ??
-        (snapshot as Record<string, unknown>).base_rate_gross) as
+      (sanitized.baseRateGross ?? sanitized.base_rate_gross) as
         | string
         | number
         | null,
     ),
-    metadata:
-      metadata && typeof metadata === "object"
-        ? cloneJson(metadata as Record<string, unknown>)
-        : null,
+    metadata: null,
     providerSettings:
       providerSettings && typeof providerSettings === "object"
         ? cloneJson(providerSettings as Record<string, unknown>)
@@ -3482,38 +3431,17 @@ function normalizePaymentMethodContext(
   id?: string | null,
   code?: string | null,
 ): PaymentMethodContext | null {
-  if (!snapshot || typeof snapshot !== "object") return null;
-  const metadata = (snapshot as Record<string, unknown>).metadata;
-  const providerSettings =
-    (snapshot as Record<string, unknown>).providerSettings ??
-    (metadata && typeof metadata === "object"
-      ? ((metadata as Record<string, unknown>).providerSettings ?? null)
-      : null);
+  const sanitized = sanitizeMethodSnapshot("payment", snapshot);
+  if (!sanitized) return null;
+  const providerSettings = sanitized.providerSettings ?? null;
   return {
-    id:
-      ((snapshot as Record<string, unknown>).id as string | undefined) ??
-      id ??
-      null,
-    code:
-      typeof (snapshot as Record<string, unknown>).code === "string"
-        ? ((snapshot as Record<string, unknown>).code as string)
-        : (code ?? null),
-    name:
-      typeof (snapshot as Record<string, unknown>).name === "string"
-        ? ((snapshot as Record<string, unknown>).name as string)
-        : null,
+    id: (sanitized.id as string | undefined) ?? id ?? null,
+    code: typeof sanitized.code === "string" ? sanitized.code : (code ?? null),
+    name: typeof sanitized.name === "string" ? sanitized.name : null,
     providerKey:
-      typeof (snapshot as Record<string, unknown>).providerKey === "string"
-        ? ((snapshot as Record<string, unknown>).providerKey as string)
-        : null,
-    terms:
-      typeof (snapshot as Record<string, unknown>).terms === "string"
-        ? ((snapshot as Record<string, unknown>).terms as string)
-        : null,
-    metadata:
-      metadata && typeof metadata === "object"
-        ? cloneJson(metadata as Record<string, unknown>)
-        : null,
+      typeof sanitized.providerKey === "string" ? sanitized.providerKey : null,
+    terms: typeof sanitized.terms === "string" ? sanitized.terms : null,
+    metadata: null,
     providerSettings:
       providerSettings && typeof providerSettings === "object"
         ? cloneJson(providerSettings as Record<string, unknown>)
@@ -3589,7 +3517,9 @@ function mapOrderAdjustmentToDraft(
     amountGross: toNumeric(adjustment.amountGross),
     amountGrossExact: toNumericString(adjustment.amountGross) ?? "0",
     currencyCode: adjustment.currencyCode ?? null,
-    metadata: adjustment.metadata ? cloneJson(adjustment.metadata) : null,
+    metadata: adjustment.metadata
+      ? sanitizeProviderAdjustmentMetadata(adjustment.calculatorKey ?? null, cloneJson(adjustment.metadata))
+      : null,
     position: adjustment.position ?? 0,
   };
 }
@@ -3611,7 +3541,9 @@ function mapQuoteAdjustmentToDraft(
     amountGross: toNumeric(adjustment.amountGross),
     amountGrossExact: toNumericString(adjustment.amountGross) ?? "0",
     currencyCode: adjustment.currencyCode ?? null,
-    metadata: adjustment.metadata ? cloneJson(adjustment.metadata) : null,
+    metadata: adjustment.metadata
+      ? sanitizeProviderAdjustmentMetadata(adjustment.calculatorKey ?? null, cloneJson(adjustment.metadata))
+      : null,
     position: adjustment.position ?? 0,
   };
 }
@@ -3872,7 +3804,9 @@ function convertAdjustmentResultToEntityInput(
   document: { organizationId: string; tenantId: string },
   index: number,
 ) {
-  const metadata = adjustment.metadata ? cloneJson(adjustment.metadata) : null;
+  const metadata = adjustment.metadata
+    ? sanitizeProviderAdjustmentMetadata(adjustment.calculatorKey ?? null, cloneJson(adjustment.metadata))
+    : null;
   const resolvedPosition =
     sourceAdjustment?.position ??
     (adjustment.position !== null && adjustment.position !== undefined
@@ -4467,12 +4401,23 @@ function resolveExistingPaymentTotals(order: SalesOrder) {
   return resolveOrderPaymentTotals(order);
 }
 
+async function translateQuoteNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations();
+  return translate("sales.errors.quoteNotFound", "Sales quote not found");
+}
+
+async function translateOrderNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations();
+  return translate("sales.errors.orderNotFound", "Sales order not found");
+}
+
 function ensureQuoteScope(
   ctx: Parameters<typeof ensureTenantScope>[0],
   organizationId: string,
   tenantId: string,
+  notFoundMessage?: string,
 ): void {
-  ensureTenantScope(ctx, tenantId);
+  ensureTenantScope(ctx, tenantId, notFoundMessage);
   ensureOrganizationScope(ctx, organizationId);
 }
 
@@ -4480,8 +4425,9 @@ function ensureOrderScope(
   ctx: Parameters<typeof ensureTenantScope>[0],
   organizationId: string,
   tenantId: string,
+  notFoundMessage?: string,
 ): void {
-  ensureTenantScope(ctx, tenantId);
+  ensureTenantScope(ctx, tenantId, notFoundMessage);
   ensureOrganizationScope(ctx, organizationId);
 }
 
@@ -4806,13 +4752,13 @@ function applyQuoteSnapshot(
   quote.paymentMethodId = snapshot.paymentMethodId ?? null;
   quote.paymentMethodCode = snapshot.paymentMethodCode ?? null;
   quote.shippingMethodSnapshot = snapshot.shippingMethodSnapshot
-    ? cloneJson(snapshot.shippingMethodSnapshot)
+    ? sanitizeMethodSnapshot("shipping", snapshot.shippingMethodSnapshot)
     : null;
   quote.deliveryWindowSnapshot = snapshot.deliveryWindowSnapshot
     ? cloneJson(snapshot.deliveryWindowSnapshot)
     : null;
   quote.paymentMethodSnapshot = snapshot.paymentMethodSnapshot
-    ? cloneJson(snapshot.paymentMethodSnapshot)
+    ? sanitizeMethodSnapshot("payment", snapshot.paymentMethodSnapshot)
     : null;
   quote.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
   if (snapshot.approvalRequirement !== undefined) {
@@ -4880,13 +4826,13 @@ function applyOrderSnapshot(
   order.comments = snapshot.comments ?? null;
   order.internalNotes = snapshot.internalNotes ?? null;
   order.shippingMethodSnapshot = snapshot.shippingMethodSnapshot
-    ? cloneJson(snapshot.shippingMethodSnapshot)
+    ? sanitizeMethodSnapshot("shipping", snapshot.shippingMethodSnapshot)
     : null;
   order.deliveryWindowSnapshot = snapshot.deliveryWindowSnapshot
     ? cloneJson(snapshot.deliveryWindowSnapshot)
     : null;
   order.paymentMethodSnapshot = snapshot.paymentMethodSnapshot
-    ? cloneJson(snapshot.paymentMethodSnapshot)
+    ? sanitizeMethodSnapshot("payment", snapshot.paymentMethodSnapshot)
     : null;
   order.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
   order.customFieldSetId = snapshot.customFieldSetId ?? null;
@@ -5095,13 +5041,13 @@ async function restoreQuoteGraph(
       paymentMethodId: snapshot.quote.paymentMethodId ?? null,
       paymentMethodCode: snapshot.quote.paymentMethodCode ?? null,
       shippingMethodSnapshot: snapshot.quote.shippingMethodSnapshot
-        ? cloneJson(snapshot.quote.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", snapshot.quote.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: snapshot.quote.deliveryWindowSnapshot
         ? cloneJson(snapshot.quote.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: snapshot.quote.paymentMethodSnapshot
-        ? cloneJson(snapshot.quote.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", snapshot.quote.paymentMethodSnapshot)
         : null,
       metadata: snapshot.quote.metadata
         ? cloneJson(snapshot.quote.metadata)
@@ -5785,13 +5731,13 @@ async function restoreOrderGraph(
       comments: snapshot.order.comments ?? null,
       internalNotes: snapshot.order.internalNotes ?? null,
       shippingMethodSnapshot: snapshot.order.shippingMethodSnapshot
-        ? cloneJson(snapshot.order.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", snapshot.order.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: snapshot.order.deliveryWindowSnapshot
         ? cloneJson(snapshot.order.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: snapshot.order.paymentMethodSnapshot
-        ? cloneJson(snapshot.order.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", snapshot.order.paymentMethodSnapshot)
         : null,
       metadata: snapshot.order.metadata
         ? cloneJson(snapshot.order.metadata)
@@ -6231,33 +6177,8 @@ const createQuoteCommand = {
       paymentMethodCode:
         parsed.paymentMethodCode ?? paymentMethod?.code ?? null,
       shippingMethodSnapshot: parsed.shippingMethodSnapshot
-        ? cloneJson(parsed.shippingMethodSnapshot)
-        : shippingMethod
-          ? {
-              id: shippingMethod.id,
-              code: shippingMethod.code,
-              name: shippingMethod.name,
-              description: shippingMethod.description ?? null,
-              carrierCode: shippingMethod.carrierCode ?? null,
-              providerKey: shippingMethod.providerKey ?? null,
-              serviceLevel: shippingMethod.serviceLevel ?? null,
-              estimatedTransitDays: shippingMethod.estimatedTransitDays ?? null,
-              baseRateNet: shippingMethod.baseRateNet,
-              baseRateGross: shippingMethod.baseRateGross,
-              currencyCode: shippingMethod.currencyCode ?? null,
-              metadata: shippingMethod.metadata
-                ? cloneJson(shippingMethod.metadata)
-                : null,
-              providerSettings:
-                shippingMethod.metadata &&
-                typeof shippingMethod.metadata === "object"
-                  ? cloneJson(
-                      (shippingMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("shipping", parsed.shippingMethodSnapshot)
+        : buildShippingMethodSnapshotFromEntity(shippingMethod),
       deliveryWindowSnapshot: parsed.deliveryWindowSnapshot
         ? cloneJson(parsed.deliveryWindowSnapshot)
         : deliveryWindow
@@ -6272,28 +6193,8 @@ const createQuoteCommand = {
             }
           : null,
       paymentMethodSnapshot: parsed.paymentMethodSnapshot
-        ? cloneJson(parsed.paymentMethodSnapshot)
-        : paymentMethod
-          ? {
-              id: paymentMethod.id,
-              code: paymentMethod.code,
-              name: paymentMethod.name,
-              description: paymentMethod.description ?? null,
-              providerKey: paymentMethod.providerKey ?? null,
-              terms: paymentMethod.terms ?? null,
-              metadata: paymentMethod.metadata
-                ? cloneJson(paymentMethod.metadata)
-                : null,
-              providerSettings:
-                paymentMethod.metadata &&
-                typeof paymentMethod.metadata === "object"
-                  ? cloneJson(
-                      (paymentMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("payment", parsed.paymentMethodSnapshot)
+        : buildPaymentMethodSnapshotFromEntity(paymentMethod),
       metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
       channelId: parsed.channelId ?? null,
       customFieldSetId: parsed.customFieldSetId ?? null,
@@ -6548,7 +6449,7 @@ const createQuoteCommand = {
   },
   captureAfter: async (_input, result, ctx) =>
     result.duplicate ? null : captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
-  buildLog: async ({ result, snapshots }) => {
+  buildLog: async ({ input, result, snapshots }) => {
     if (result?.duplicate) return { skipLog: true };
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
@@ -6560,6 +6461,7 @@ const createQuoteCommand = {
       tenantId: after.quote.tenantId,
       organizationId: after.quote.organizationId,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       payload: {
         undo: {
           after,
@@ -6637,6 +6539,7 @@ const deleteQuoteCommand: CommandHandler<
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        await translateQuoteNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -6646,8 +6549,13 @@ const deleteQuoteCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const existingQuote = await findOneWithDecryption(em, SalesQuote, { id });
     if (!existingQuote)
-      throw notFound("Sales quote not found");
-    ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+      throw notFound(await translateQuoteNotFound());
+    ensureQuoteScope(
+      ctx,
+      existingQuote.organizationId,
+      existingQuote.tenantId,
+      await translateQuoteNotFound(),
+    );
     const scope = { tenantId: existingQuote.tenantId, organizationId: existingQuote.organizationId };
     const deletedEntities: Array<[entities: DeletableEntity | DeletableEntity[], entityType: string]> = [];
     // Delete the quote and its cascade atomically so a mid-cascade failure
@@ -6801,7 +6709,7 @@ async function lockOrderForTotalsWrite(
     resolveRequestDecryptionScope(ctx),
   );
   if (!existingOrder) throw notFound(missingOrderMessage);
-  ensureOrderScope(ctx, existingOrder.organizationId, existingOrder.tenantId);
+  ensureOrderScope(ctx, existingOrder.organizationId, existingOrder.tenantId, missingOrderMessage);
   const scope = {
     tenantId: existingOrder.tenantId,
     organizationId: existingOrder.organizationId,
@@ -6835,7 +6743,7 @@ async function lockQuoteForTotalsWrite(
     resolveRequestDecryptionScope(ctx),
   );
   if (!existingQuote) throw notFound(missingQuoteMessage);
-  ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+  ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId, missingQuoteMessage);
   const scope = {
     tenantId: existingQuote.tenantId,
     organizationId: existingQuote.organizationId,
@@ -7015,6 +6923,23 @@ async function captureLockedQuoteGraphAfter(
   return loadQuoteSnapshot(em, quoteId, recurrence);
 }
 
+async function invalidateSentQuoteAcceptance(
+  em: EntityManager,
+  quote: SalesQuote,
+  wasSent = (quote.status ?? null) === "sent",
+): Promise<boolean> {
+  if (!wasSent) return false;
+  quote.acceptanceToken = null;
+  quote.sentAt = null;
+  quote.status = "draft";
+  quote.statusEntryId = await resolveStatusEntryIdByValue(em, {
+    tenantId: quote.tenantId,
+    organizationId: quote.organizationId,
+    value: "draft",
+  });
+  return true;
+}
+
 type UpdateQuoteResult = { quote: SalesQuote; recurrence: QuoteRecurrenceSnapshot | null };
 
 const updateQuoteCommand = {
@@ -7029,6 +6954,7 @@ const updateQuoteCommand = {
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        await translateQuoteNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -7066,7 +6992,7 @@ const updateQuoteCommand = {
       em,
       [
         async () => {
-          quote = await lockQuoteForTotalsWrite(em, ctx, parsed.id, "Sales quote not found");
+          quote = await lockQuoteForTotalsWrite(em, ctx, parsed.id, await translateQuoteNotFound());
           if (parsed.recurrence !== undefined) {
             await ensureRecurrenceWritePermission(ctx, "quote", {
               tenantId: quote.tenantId,
@@ -7091,16 +7017,7 @@ const updateQuoteCommand = {
           // After applyDocumentUpdate, not before it: the reset must not happen
           // for an update that turns out to be invalid, or a rejected payload
           // still strips a sent quote of its acceptance link.
-          if (shouldInvalidateSentToken) {
-            quote.acceptanceToken = null;
-            quote.sentAt = null;
-            quote.status = "draft";
-            quote.statusEntryId = await resolveStatusEntryIdByValue(em, {
-              tenantId: quote.tenantId,
-              organizationId: quote.organizationId,
-              value: "draft",
-            });
-          }
+          await invalidateSentQuoteAcceptance(em, quote, shouldInvalidateSentToken);
         },
         async () => {
           const writtenRecurrence = await writeQuoteRecurrence(em, quote, parsed.recurrence);
@@ -7266,6 +7183,7 @@ const updateQuoteCommand = {
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       changes: Object.keys(changes).length ? changes : null,
     };
   },
@@ -7390,6 +7308,7 @@ const updateOrderCommand = {
         ctx,
         snapshot.order.organizationId,
         snapshot.order.tenantId,
+        await translateOrderNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -7434,7 +7353,7 @@ const updateOrderCommand = {
       em,
       [
         async () => {
-          order = await lockOrderForTotalsWrite(em, ctx, parsed.id, "Sales order not found");
+          order = await lockOrderForTotalsWrite(em, ctx, parsed.id, await translateOrderNotFound());
           if (parsed.expectedStatusEntryId !== undefined) {
             await assertOrderStatusFence(em, order, {
               expectedStatusEntryId: parsed.expectedStatusEntryId,
@@ -7740,6 +7659,7 @@ const updateOrderCommand = {
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       changes: Object.keys(changes).length ? changes : null,
     };
   },
@@ -7991,33 +7911,8 @@ const createOrderCommand = {
       comments: parsed.comments ?? null,
       internalNotes: parsed.internalNotes ?? null,
       shippingMethodSnapshot: parsed.shippingMethodSnapshot
-        ? cloneJson(parsed.shippingMethodSnapshot)
-        : shippingMethod
-          ? {
-              id: shippingMethod.id,
-              code: shippingMethod.code,
-              name: shippingMethod.name,
-              description: shippingMethod.description ?? null,
-              carrierCode: shippingMethod.carrierCode ?? null,
-              providerKey: shippingMethod.providerKey ?? null,
-              serviceLevel: shippingMethod.serviceLevel ?? null,
-              estimatedTransitDays: shippingMethod.estimatedTransitDays ?? null,
-              baseRateNet: shippingMethod.baseRateNet,
-              baseRateGross: shippingMethod.baseRateGross,
-              currencyCode: shippingMethod.currencyCode ?? null,
-              metadata: shippingMethod.metadata
-                ? cloneJson(shippingMethod.metadata)
-                : null,
-              providerSettings:
-                shippingMethod.metadata &&
-                typeof shippingMethod.metadata === "object"
-                  ? cloneJson(
-                      (shippingMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("shipping", parsed.shippingMethodSnapshot)
+        : buildShippingMethodSnapshotFromEntity(shippingMethod),
       deliveryWindowSnapshot: parsed.deliveryWindowSnapshot
         ? cloneJson(parsed.deliveryWindowSnapshot)
         : deliveryWindow
@@ -8032,28 +7927,8 @@ const createOrderCommand = {
             }
           : null,
       paymentMethodSnapshot: parsed.paymentMethodSnapshot
-        ? cloneJson(parsed.paymentMethodSnapshot)
-        : paymentMethod
-          ? {
-              id: paymentMethod.id,
-              code: paymentMethod.code,
-              name: paymentMethod.name,
-              description: paymentMethod.description ?? null,
-              providerKey: paymentMethod.providerKey ?? null,
-              terms: paymentMethod.terms ?? null,
-              metadata: paymentMethod.metadata
-                ? cloneJson(paymentMethod.metadata)
-                : null,
-              providerSettings:
-                paymentMethod.metadata &&
-                typeof paymentMethod.metadata === "object"
-                  ? cloneJson(
-                      (paymentMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("payment", parsed.paymentMethodSnapshot)
+        : buildPaymentMethodSnapshotFromEntity(paymentMethod),
       metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
       customFieldSetId: parsed.customFieldSetId ?? null,
       subtotalNetAmount: "0",
@@ -8316,7 +8191,7 @@ const createOrderCommand = {
   },
   captureAfter: async (_input, result, ctx) =>
     result.duplicate ? null : captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),
-  buildLog: async ({ result, snapshots }) => {
+  buildLog: async ({ input, result, snapshots }) => {
     if (result?.duplicate) return { skipLog: true };
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
@@ -8328,6 +8203,7 @@ const createOrderCommand = {
       tenantId: after.order.tenantId,
       organizationId: after.order.organizationId,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       payload: {
         undo: {
           after,
@@ -8405,6 +8281,7 @@ const deleteOrderCommand: CommandHandler<
         ctx,
         snapshot.order.organizationId,
         snapshot.order.tenantId,
+        await translateOrderNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -8414,8 +8291,8 @@ const deleteOrderCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const order = await findOneWithDecryption(em, SalesOrder, { id });
     if (!order)
-      throw notFound("Sales order not found");
-    ensureOrderScope(ctx, order.organizationId, order.tenantId);
+      throw notFound(await translateOrderNotFound());
+    ensureOrderScope(ctx, order.organizationId, order.tenantId, await translateOrderNotFound());
     const graphRows = await loadOrderGraphRows(em, order);
     // Delete the order and its cascade atomically so a mid-cascade failure
     // cannot leave a partially-deleted order committed (#2336).
@@ -8511,12 +8388,18 @@ const convertQuoteToOrderCommand = {
     if (!quoteId) return {};
     const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager);
     const snapshot = await loadQuoteSnapshot(em, quoteId);
-    if (snapshot)
+    if (snapshot) {
+      const { translate } = await resolveTranslations();
       ensureQuoteScope(
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        translate(
+          "sales.documents.detail.error",
+          "Document not found or inaccessible.",
+        ),
       );
+    }
     return snapshot ? { before: snapshot } : {};
   },
   async execute(
@@ -8552,7 +8435,15 @@ const convertQuoteToOrderCommand = {
             "sales.documents.detail.error",
             "Document not found or inaccessible.",
           ));
-      ensureQuoteScope(ctx, quote.organizationId, quote.tenantId);
+      ensureQuoteScope(
+        ctx,
+        quote.organizationId,
+        quote.tenantId,
+        translate(
+          "sales.documents.detail.error",
+          "Document not found or inaccessible.",
+        ),
+      );
       if (payload.orderNumber) {
         await ensureDocumentNumberEditPermission(ctx, quote);
       }
@@ -8697,13 +8588,13 @@ const convertQuoteToOrderCommand = {
         comments: snapshot.quote.comments ?? null,
         internalNotes: null,
         shippingMethodSnapshot: snapshot.quote.shippingMethodSnapshot
-          ? cloneJson(snapshot.quote.shippingMethodSnapshot)
+          ? sanitizeMethodSnapshot("shipping", snapshot.quote.shippingMethodSnapshot)
           : null,
         deliveryWindowSnapshot: snapshot.quote.deliveryWindowSnapshot
           ? cloneJson(snapshot.quote.deliveryWindowSnapshot)
           : null,
         paymentMethodSnapshot: snapshot.quote.paymentMethodSnapshot
-          ? cloneJson(snapshot.quote.paymentMethodSnapshot)
+          ? sanitizeMethodSnapshot("payment", snapshot.quote.paymentMethodSnapshot)
           : null,
         metadata: snapshot.quote.metadata
           ? cloneJson(snapshot.quote.metadata)
@@ -8816,7 +8707,9 @@ const convertQuoteToOrderCommand = {
           amountNet: adj.amountNet,
           amountGross: adj.amountGross,
           currencyCode: adj.currencyCode ?? null,
-          metadata: adj.metadata ? cloneJson(adj.metadata) : null,
+          metadata: adj.metadata
+            ? sanitizeProviderAdjustmentMetadata(adj.calculatorKey ?? null, cloneJson(adj.metadata))
+            : null,
           position: adj.position ?? index,
           createdAt: new Date(),
           updatedAt: new Date(),
@@ -9861,7 +9754,7 @@ const orderLineUpsertCommand: CommandHandler<
       rawBody,
       LINE_EXACT_AMOUNT_FIELDS,
     );
-    return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
       await assertOrderRecurrenceUnlocked(em, order);
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesOrderLine, { order }, { orderBy: { lineNumber: "asc" } }),
@@ -10236,7 +10129,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
       ...parsedBody,
       lines: withExactListAmounts(parsedBody.lines, rawBody, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsedBody.lines,
     };
-    return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
       await assertOrderRecurrenceUnlocked(em, order);
       const totalsMode: SalesAmountsMode = order.totalsMode ?? "computed";
       await assertUniformAmountsMode(totalsMode, parsed.lines);
@@ -10518,7 +10411,7 @@ const quoteLineUpsertCommand: CommandHandler<
       LINE_EXACT_AMOUNT_FIELDS,
     );
     await assertAmountsModeUnsupportedOnQuote([parsed]);
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesQuoteLine, { quote }, { orderBy: { lineNumber: "asc" } }),
         em.find(
@@ -10819,6 +10712,8 @@ const quoteLineUpsertCommand: CommandHandler<
         replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, lineId }, calculation };
     });
   },
@@ -10878,7 +10773,7 @@ const quoteLineDeleteCommand: CommandHandler<
     const parsed = quoteLineDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       const existingLines = await em.find(
         SalesQuoteLine,
         { quote },
@@ -10938,6 +10833,8 @@ const quoteLineDeleteCommand: CommandHandler<
         existingLines,
       });
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, lineId: parsed.id }, calculation };
     });
   },
@@ -10985,7 +10882,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
       input?.body,
       ADJUSTMENT_EXACT_AMOUNT_FIELDS,
     );
-    return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
       await assertOrderRecurrenceUnlocked(em, order);
       if (isExternalAmountsMode(order.totalsMode ?? "computed")) await refuseOnExternalOrder();
       if (parsed.scope === "line") {
@@ -11008,14 +10905,16 @@ const orderAdjustmentUpsertCommand: CommandHandler<
         ? (adjustmentDrafts.find((adj) => adj.id === parsed.id) ?? null)
         : null;
       const adjustmentId = parsed.id ?? existingSnapshot?.id ?? randomUUID();
-      let metadata =
+      const calculatorKey =
+        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+      let metadata = sanitizeProviderAdjustmentMetadata(
+        calculatorKey,
         typeof parsed.metadata === "object" && parsed.metadata
           ? cloneJson(parsed.metadata)
           : existingSnapshot?.metadata
             ? cloneJson(existingSnapshot.metadata)
-            : null;
-      const calculatorKey =
-        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+            : null,
+      );
       if (
         parsed.id &&
         calculatorKey &&
@@ -11217,7 +11116,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
   },
   captureAfter: async (_input, result, ctx) =>
     captureLockedOrderGraphAfter(ctx, result, result.orderId),
-  buildLog: async ({ snapshots, result }) => {
+  buildLog: async ({ input, snapshots, result }) => {
     const before = resolveLockedOrderGraphBefore(result, snapshots.before);
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
@@ -11233,6 +11132,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11255,7 +11155,7 @@ const orderAdjustmentDeleteCommand: CommandHandler<
     const parsed = orderAdjustmentDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
-    return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
       await assertOrderRecurrenceUnlocked(em, order);
       if (isExternalAmountsMode(order.totalsMode ?? "computed")) await refuseOnExternalOrder();
       const [existingLines, adjustments] = await Promise.all([
@@ -11374,7 +11274,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       input?.body,
       ADJUSTMENT_EXACT_AMOUNT_FIELDS,
     );
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       if (parsed.scope === "line") {
         throw new CrudHttpError(400, {
           error: "Line-scoped adjustments are not supported yet.",
@@ -11395,14 +11295,16 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
         ? (adjustmentDrafts.find((adj) => adj.id === parsed.id) ?? null)
         : null;
       const adjustmentId = parsed.id ?? existingSnapshot?.id ?? randomUUID();
-      let metadata =
+      const calculatorKey =
+        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+      let metadata = sanitizeProviderAdjustmentMetadata(
+        calculatorKey,
         typeof parsed.metadata === "object" && parsed.metadata
           ? cloneJson(parsed.metadata)
           : existingSnapshot?.metadata
             ? cloneJson(existingSnapshot.metadata)
-            : null;
-      const calculatorKey =
-        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+            : null,
+      );
       if (
         parsed.id &&
         calculatorKey &&
@@ -11596,13 +11498,14 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       }));
       await replaceQuoteAdjustments(em, quote, calculation, adjustmentInputs);
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
       quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, adjustmentId }, calculation };
     });
   },
   captureAfter: async (_input, result, ctx) =>
     captureLockedQuoteGraphAfter(ctx, result, result.quoteId),
-  buildLog: async ({ snapshots, result }) => {
+  buildLog: async ({ input, snapshots, result }) => {
     const before = resolveLockedQuoteGraphBefore(result, snapshots.before);
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
@@ -11618,6 +11521,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11640,7 +11544,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
     const parsed = quoteAdjustmentDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesQuoteLine, { quote }, { orderBy: { lineNumber: "asc" } }),
         em.find(
@@ -11708,6 +11612,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
       }));
       await replaceQuoteAdjustments(em, quote, calculation, adjustmentInputs);
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
       quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, adjustmentId: parsed.id }, calculation };
     });
@@ -12161,106 +12066,114 @@ const createInvoiceCommand: CommandHandler<
       );
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const status = await resolveSalesStatusValue(
-      em,
-      parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    );
-
-    // Validate orderId belongs to same org/tenant
-    if (parsed.orderId) {
-      const orderExists = await findOneWithDecryption(
+    const replay = readDocumentCreateReplay(ctx, parsed);
+    const isReplay = Boolean(replay);
+    const { invoice, after } = await withSalesDocumentWorkflowTransaction(em, async (em) => {
+      const status = await resolveSalesStatusValue(
         em,
-        SalesOrder,
-        {
-          id: parsed.orderId,
-          organizationId: parsed.organizationId,
-          tenantId: parsed.tenantId,
-          deletedAt: null,
-        },
-        {},
-        {
-          tenantId: parsed.tenantId,
-          organizationId: parsed.organizationId,
-        },
+        parsed.statusEntryId ?? null,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
       );
-      if (!orderExists) {
-        throw new CrudHttpError(400, { error: "Referenced order not found in current scope." });
+
+      // Validate orderId belongs to same org/tenant
+      if (parsed.orderId) {
+        const orderExists = await findOneWithDecryption(
+          em,
+          SalesOrder,
+          {
+            id: parsed.orderId,
+            organizationId: parsed.organizationId,
+            tenantId: parsed.tenantId,
+            deletedAt: null,
+          },
+          !isReplay && isSalesDocumentWorkflowGuardEnabled() ? { lockMode: LockMode.PESSIMISTIC_WRITE } : {},
+          {
+            tenantId: parsed.tenantId,
+            organizationId: parsed.organizationId,
+          },
+        );
+        if (!orderExists) {
+          throw new CrudHttpError(400, { error: "Referenced order not found in current scope." });
+        }
+        if (!isReplay) {
+          await enforceSalesDocumentWorkflowPolicy(ctx, orderExists, "invoice");
+        }
       }
-    }
-    await assertInvoiceOrderLinesInScope(em, parsed.lines, {
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-    });
-    await assertLineServicesExistInScope(
-      em,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-      inputLines.map((line, index) => ({
-        serviceId: line.serviceId,
-        lineNumber: line.lineNumber ?? index + 1,
-      })),
-      { includeDeleted: true },
-    );
+      await assertInvoiceOrderLinesInScope(em, parsed.lines, {
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+      });
+      await assertLineServicesExistInScope(
+        em,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+        inputLines.map((line, index) => ({
+          serviceId: line.serviceId,
+          lineNumber: line.lineNumber ?? index + 1,
+        })),
+        { includeDeleted: true },
+      );
 
-    const invoiceId = readDocumentCreateReplay(ctx, parsed)?.id ?? randomUUID();
-    const invoice = em.create(SalesInvoice, {
-      id: invoiceId,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      invoiceNumber: ensuredInvoiceNumber,
-      order: parsed.orderId ? em.getReference(SalesOrder, parsed.orderId) : null,
-      statusEntryId: parsed.statusEntryId ?? null,
-      status,
-      issueDate: parsed.issueDate ?? new Date(),
-      dueDate: parsed.dueDate ?? null,
-      currencyCode: parsed.currencyCode,
-      subtotalNetAmount: exactAmountString(parsed.subtotalNetAmountExact, parsed.subtotalNetAmount ?? 0),
-      subtotalGrossAmount: exactAmountString(parsed.subtotalGrossAmountExact, parsed.subtotalGrossAmount ?? 0),
-      discountTotalAmount: exactAmountString(parsed.discountTotalAmountExact, parsed.discountTotalAmount ?? 0),
-      taxTotalAmount: exactAmountString(parsed.taxTotalAmountExact, parsed.taxTotalAmount ?? 0),
-      grandTotalNetAmount: exactAmountString(parsed.grandTotalNetAmountExact, parsed.grandTotalNetAmount ?? 0),
-      grandTotalGrossAmount: exactAmountString(parsed.grandTotalGrossAmountExact, parsed.grandTotalGrossAmount ?? 0),
-      paidTotalAmount: exactAmountString(parsed.paidTotalAmountExact, parsed.paidTotalAmount ?? 0),
-      outstandingAmount: exactAmountString(parsed.outstandingAmountExact, parsed.outstandingAmount ?? 0),
-      metadata: parsed.metadata ?? null,
-      customFieldSetId: parsed.customFieldSetId ?? null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
+      const invoiceId = replay?.id ?? randomUUID();
+      const invoice = em.create(SalesInvoice, {
+        id: invoiceId,
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+        invoiceNumber: ensuredInvoiceNumber,
+        order: parsed.orderId ? em.getReference(SalesOrder, parsed.orderId) : null,
+        statusEntryId: parsed.statusEntryId ?? null,
+        status,
+        issueDate: parsed.issueDate ?? new Date(),
+        dueDate: parsed.dueDate ?? null,
+        currencyCode: parsed.currencyCode,
+        subtotalNetAmount: exactAmountString(parsed.subtotalNetAmountExact, parsed.subtotalNetAmount ?? 0),
+        subtotalGrossAmount: exactAmountString(parsed.subtotalGrossAmountExact, parsed.subtotalGrossAmount ?? 0),
+        discountTotalAmount: exactAmountString(parsed.discountTotalAmountExact, parsed.discountTotalAmount ?? 0),
+        taxTotalAmount: exactAmountString(parsed.taxTotalAmountExact, parsed.taxTotalAmount ?? 0),
+        grandTotalNetAmount: exactAmountString(parsed.grandTotalNetAmountExact, parsed.grandTotalNetAmount ?? 0),
+        grandTotalGrossAmount: exactAmountString(parsed.grandTotalGrossAmountExact, parsed.grandTotalGrossAmount ?? 0),
+        paidTotalAmount: exactAmountString(parsed.paidTotalAmountExact, parsed.paidTotalAmount ?? 0),
+        outstandingAmount: exactAmountString(parsed.outstandingAmountExact, parsed.outstandingAmount ?? 0),
+        metadata: parsed.metadata ?? null,
+        customFieldSetId: parsed.customFieldSetId ?? null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
 
-    let after: InvoiceGraphSnapshot | null = null;
-    await withAtomicFlush(
-      em,
-      [
-        () => {
-          em.persist(invoice);
-          (parsed.lines ?? []).forEach((line, index) => {
-            em.persist(
-              buildInvoiceLineEntity(
-                em,
-                invoice,
-                withExactAmounts(line, rawListItem(rawInput, "lines", index), LINE_EXACT_AMOUNT_FIELDS),
-                index,
-                parsed.currencyCode,
-              ),
+      let after: InvoiceGraphSnapshot | null = null;
+      await withAtomicFlush(
+        em,
+        [
+          () => {
+            em.persist(invoice);
+            (parsed.lines ?? []).forEach((line, index) => {
+              em.persist(
+                buildInvoiceLineEntity(
+                  em,
+                  invoice,
+                  withExactAmounts(line, rawListItem(rawInput, "lines", index), LINE_EXACT_AMOUNT_FIELDS),
+                  index,
+                  parsed.currencyCode,
+                ),
+              );
+            });
+          },
+          async () => {
+            await writeInvoiceCustomFields(
+              em,
+              invoiceId,
+              { organizationId: parsed.organizationId, tenantId: parsed.tenantId },
+              parsed.customFields,
             );
-          });
-        },
-        async () => {
-          await writeInvoiceCustomFields(
-            em,
-            invoiceId,
-            { organizationId: parsed.organizationId, tenantId: parsed.tenantId },
-            parsed.customFields,
-          );
-        },
-        async () => {
-          em.clear();
-          after = await loadInvoiceSnapshot(em, invoiceId);
-        },
-      ],
-      { transaction: true, label: "sales.invoices.create" },
-    );
+          },
+          async () => {
+            em.clear();
+            after = await loadInvoiceSnapshot(em, invoiceId);
+          },
+        ],
+        { transaction: true, label: "sales.invoices.create" },
+      );
+      return { invoice, after };
+    });
     const result = { invoiceId: invoice.id };
     invoiceCreateSnapshots.set(result, after);
 
@@ -12489,8 +12402,13 @@ const updateInvoiceCommand: CommandHandler<
       resolveRequestDecryptionScope(ctx),
     );
     if (invoice) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        invoice.tenantId,
+        translate("sales.documents.errors.invoiceNotFound", "Invoice not found."),
+      );
       ensureOrganizationScope(ctx, invoice.organizationId);
-      ensureTenantScope(ctx, invoice.tenantId);
     }
     return {};
   },
@@ -12534,8 +12452,8 @@ const updateInvoiceCommand: CommandHandler<
             resolveRequestDecryptionScope(ctx),
           );
           if (!existing) throw notFound(missingMessage);
+          ensureTenantScope(ctx, existing.tenantId, missingMessage);
           ensureOrganizationScope(ctx, existing.organizationId);
-          ensureTenantScope(ctx, existing.tenantId);
           scope = { organizationId: existing.organizationId, tenantId: existing.tenantId };
           await assertInvoiceOrderLinesInScope(em, replacementLines, scope);
           await assertLineServicesExistInScope(
@@ -12767,8 +12685,13 @@ const deleteInvoiceCommand: CommandHandler<
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadInvoiceSnapshot(em, id);
     if (snapshot) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.invoice.tenantId,
+        translate("sales.documents.detail.notFound", "Document not found."),
+      );
       ensureOrganizationScope(ctx, snapshot.invoice.organizationId);
-      ensureTenantScope(ctx, snapshot.invoice.tenantId);
     }
     return snapshot ? { before: snapshot } : {};
   },
@@ -13262,8 +13185,9 @@ const updateCreditMemoCommand: CommandHandler<
             const { translate } = await resolveTranslations();
             throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
+          const { translate } = await resolveTranslations();
+          ensureTenantScope(ctx, locked.tenantId, translate("sales.documents.detail.notFound", "Document not found."));
           ensureOrganizationScope(ctx, locked.organizationId);
-          ensureTenantScope(ctx, locked.tenantId);
           await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
           if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
             await ensureDocumentNumberEditPermission(ctx, locked);
@@ -13404,8 +13328,13 @@ const deleteCreditMemoCommand: CommandHandler<
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadCreditMemoSnapshot(em, id);
     if (snapshot) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.creditMemo.tenantId,
+        translate("sales.documents.detail.notFound", "Document not found."),
+      );
       ensureOrganizationScope(ctx, snapshot.creditMemo.organizationId);
-      ensureTenantScope(ctx, snapshot.creditMemo.tenantId);
     }
     return snapshot ? { before: snapshot } : {};
   },

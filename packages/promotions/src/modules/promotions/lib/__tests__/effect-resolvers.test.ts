@@ -320,6 +320,396 @@ describe('buy_x_get_y', () => {
   })
 })
 
+describe('fractional quantities across unit-supporting benefit types (#13922)', () => {
+  const unitPriceNet = '100.00'
+  const unitPriceGross = '123.00'
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-61.50'],
+    ['1.0001', 1, '-50.00', '-61.50'],
+    ['2.5', 2, '-100.00', '-123.00'],
+  ])('product_discount (50%% per unit, maxQuantity 2) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('product_discount', 'unit', {
+      productId: null,
+      limitToCategoryId: null,
+      discountType: 'percentage',
+      value: '50',
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: 2,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      type: 'LINE_DISCOUNT',
+      appliesTo: 'unit',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', '-25.00', '-30.75'],
+    ['1', '-50.00', '-61.50'],
+    ['1.0001', '-50.01', '-61.51'],
+    ['2.5', '-125.00', '-153.75'],
+  ])('product_discount (50%% per line control) keeps fractional qty %s proportional', (qty, expectedNet, expectedGross) => {
+    const b = benefit('product_discount', 'line', {
+      productId: null,
+      limitToCategoryId: null,
+      discountType: 'percentage',
+      value: '50',
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const [effect] = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    expect(effect).toMatchObject({
+      type: 'LINE_DISCOUNT',
+      appliesTo: 'line',
+      lineQuantity: Number(qty),
+      appliedQuantity: Number(qty),
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-50.00'],
+    ['1.0001', 1, '-50.00', '-50.00'],
+    ['2.5', 2, '-100.00', '-100.00'],
+  ])('product_discount (fixed 50 per unit) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('product_discount', 'unit', {
+      productId: null,
+      limitToCategoryId: null,
+      discountType: 'fixed',
+      value: '50',
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-61.50'],
+    ['1.0001', 1, '-50.00', '-61.50'],
+    ['2.5', 2, '-100.00', '-123.00'],
+  ])('buy_x_get_y (50%% off reward, applies_to: unit) for reward qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('buy_x_get_y', 'unit', {
+      triggerProductId: 'trigger-product',
+      triggerCategoryId: null,
+      triggerQuantity: 2,
+      rewardProductId: 'reward-product',
+      rewardVariantId: null,
+      rewardQuantity: 2,
+      discountType: 'percentage',
+      value: '50',
+      maxApplications: null,
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [
+      item({ lineId: 'line-trigger', productId: 'trigger-product', quantity: '4' }),
+      item({ lineId: 'line-reward', productId: 'reward-product', quantity: qty, unitPriceNet, unitPriceGross }),
+    ]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-reward',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-61.50'],
+    ['1.0001', 1, '-50.00', '-61.50'],
+    ['2.5', 2, '-100.00', '-123.00'],
+  ])('tiered_discount (50%% off, applies_to: unit) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('tiered_discount', 'unit', {
+      limitToCategoryId: null,
+      tiers: [{ threshold: '10', discountType: 'percentage', value: '50' }],
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-a',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-50.00'],
+    ['1.0001', 1, '-50.00', '-50.00'],
+    ['2.5', 2, '-100.00', '-100.00'],
+  ])('buy_x_get_y (fixed 50 off reward, applies_to: unit) for reward qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('buy_x_get_y', 'unit', {
+      triggerProductId: 'trigger-product',
+      triggerCategoryId: null,
+      triggerQuantity: 2,
+      rewardProductId: 'reward-product',
+      rewardVariantId: null,
+      rewardQuantity: 2,
+      discountType: 'fixed',
+      value: '50',
+      maxApplications: null,
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [
+      item({ lineId: 'line-trigger', productId: 'trigger-product', quantity: '4' }),
+      item({ lineId: 'line-reward', productId: 'reward-product', quantity: qty, unitPriceNet, unitPriceGross }),
+    ]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-reward',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-50.00'],
+    ['1.0001', 1, '-50.00', '-50.00'],
+    ['2.5', 2, '-100.00', '-100.00'],
+  ])('tiered_discount (fixed 50 off, applies_to: unit) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('tiered_discount', 'unit', {
+      limitToCategoryId: null,
+      tiers: [{ threshold: '10', discountType: 'fixed', value: '50' }],
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-a',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it('buy_x_get_y uses exact decimal trigger totals and ignores NaN/negative trigger lines (M3)', () => {
+    const b = benefit('buy_x_get_y', 'unit', {
+      triggerProductId: 'trigger-product',
+      triggerCategoryId: null,
+      triggerQuantity: 1,
+      rewardProductId: 'reward-product',
+      rewardVariantId: null,
+      rewardQuantity: 1,
+      discountType: 'percentage',
+      value: '100',
+      maxApplications: null,
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+
+    expect(resolveEffects([b], context({ items: [item({ productId: 'trigger-product', quantity: '0.99999999999999999' })] }), 'promo-1')).toEqual([])
+
+    const exactOne = [
+      item({ lineId: 't1', productId: 'trigger-product', quantity: '0.3' }),
+      item({ lineId: 't2', productId: 'trigger-product', quantity: '0.3' }),
+      item({ lineId: 't3', productId: 'trigger-product', quantity: '0.3' }),
+      item({ lineId: 't4', productId: 'trigger-product', quantity: '0.1' }),
+    ]
+    const [effect] = resolveEffects([b], context({ items: exactOne }), 'promo-1') as AddFreeItemEffect[]
+    expect(effect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+
+    expect(resolveEffects([b], context({ items: [item({ productId: 'trigger-product', quantity: 'NaN' })] }), 'promo-1')).toEqual([])
+    const withNegative = [
+      item({ lineId: 't-pos', productId: 'trigger-product', quantity: '1' }),
+      item({ lineId: 't-neg', productId: 'trigger-product', quantity: '-1' }),
+    ]
+    const [negEffect] = resolveEffects([b], context({ items: withNegative }), 'promo-1') as AddFreeItemEffect[]
+    expect(negEffect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+  })
+
+  it('buy_x_get_y fails closed on invalid maxApplications, handles 300-digit boundary, and trims line entitlement with exact decimals (F1, F2, F3)', () => {
+    const lineBxgy = (overrides: Record<string, unknown> = {}) =>
+      benefit('buy_x_get_y', 'line', {
+        triggerProductId: 'trigger-product',
+        triggerCategoryId: null,
+        triggerQuantity: 1,
+        rewardProductId: 'reward-product',
+        rewardVariantId: null,
+        rewardQuantity: 1,
+        discountType: 'percentage',
+        value: '50',
+        maxApplications: null,
+        maxDiscount: null,
+        labels,
+        selector: 'cart_order',
+        maxQuantity: null,
+        maxLines: null,
+        quantityStep: null,
+        nthPosition: null,
+        ...overrides,
+      })
+
+    const trimItems = [
+      item({ lineId: 't1', productId: 'trigger-product', quantity: '1', unitPriceNet: '10.00', unitPriceGross: '10.00' }),
+      item({ lineId: 'r1', productId: 'reward-product', quantity: '0.3', unitPriceNet: '10.10', unitPriceGross: '10.10' }),
+      item({ lineId: 'r2', productId: 'reward-product', quantity: '0.6', unitPriceNet: '10.10', unitPriceGross: '10.10' }),
+      item({ lineId: 'r3', productId: 'reward-product', quantity: '0.1', unitPriceNet: '10.10', unitPriceGross: '10.10' }),
+    ]
+    const trimEffects = resolveEffects([lineBxgy()], context({ items: trimItems }), 'promo-1') as LineDiscountEffect[]
+    expect(trimEffects).toHaveLength(3)
+    expect(trimEffects[2]).toMatchObject({ targetLineId: 'r3', appliedQuantity: 0.1, amountNet: '-0.51' })
+
+    const triggerItems = [item({ lineId: 't1', productId: 'trigger-product', quantity: '5' })]
+    for (const badCap of [Number.NaN, -Infinity, Infinity, 0, -2, 0.5, 1e308]) {
+      expect(resolveEffects([lineBxgy({ value: '100', maxApplications: badCap })], context({ items: triggerItems }), 'promo-1')).toEqual([])
+    }
+    const [cappedEffect] = resolveEffects(
+      [lineBxgy({ value: '100', maxApplications: 1.5 })],
+      context({ items: triggerItems }),
+      'promo-1',
+    ) as AddFreeItemEffect[]
+    expect(cappedEffect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+
+    const nines300 = `${'9'.repeat(300)}.5`
+    expect(() =>
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1, maxApplications: 1 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: nines300 })] }),
+        'promo-1',
+      ),
+    ).not.toThrow()
+    expect(
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1e308 })],
+        context({ items: triggerItems }),
+        'promo-1',
+      ),
+    ).toEqual([])
+
+    const nines51Below1 = `0.${'9'.repeat(51)}`
+    const nines51Below2 = `1.${'9'.repeat(51)}`
+    expect(
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: nines51Below1 })] }),
+        'promo-1',
+      ),
+    ).toEqual([])
+    const [below2Effect] = resolveEffects(
+      [lineBxgy({ value: '100', triggerQuantity: 1 })],
+      context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: nines51Below2 })] }),
+      'promo-1',
+    ) as AddFreeItemEffect[]
+    expect(below2Effect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+
+    const diff299Dividend = `${'9'.repeat(300)}.${'9'.repeat(51)}`
+    expect(() =>
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1, maxApplications: 1 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: diff299Dividend })] }),
+        'promo-1',
+      ),
+    ).not.toThrow()
+
+    expect(
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1, rewardQuantity: 1e200 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: '1e200' })] }),
+        'promo-1',
+      ),
+    ).toEqual([])
+  })
+})
+
 describe('tiered_discount', () => {
   it('picks the highest qualifying tier under applies_to: order', () => {
     const b = benefit('tiered_discount', 'order', {

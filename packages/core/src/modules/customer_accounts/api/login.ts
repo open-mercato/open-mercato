@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
@@ -9,6 +14,7 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { loginSchema, mfaRequiredResponseSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
+import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -25,12 +31,24 @@ import {
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
+import {
+  captureCustomerPasswordSessionProof,
+  isCustomerSessionRejectedError,
+} from '@open-mercato/core/modules/customer_accounts/lib/sessionEligibility'
 import { consultCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGateConsult'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
+
+const TIMING_EQUALIZATION_CUSTOMER_USER_ID = '00000000-0000-0000-0000-000000000000'
+
+async function equalizeFailedAttemptWrite(customerUserService: CustomerUserService): Promise<void> {
+  const sentinelUser = new CustomerUser()
+  sentinelUser.id = TIMING_EQUALIZATION_CUSTOMER_USER_ID
+  await customerUserService.incrementFailedAttempts(sentinelUser)
+}
 
 function reportLoginEventError(error: unknown): void {
   getTelemetryRuntime()?.reportError(error, { module: 'customer_accounts', code: 'customer_accounts.login_event_failed' })
@@ -62,8 +80,9 @@ async function handlePortalLoginRequest(req: Request) {
   }
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -100,31 +119,38 @@ async function handlePortalLoginRequest(req: Request) {
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
 
   const user = await customerUserService.findByEmail(email, tenantId)
+  const tenantActive = await isCustomerTenantActive(container.resolve('em') as EntityManager, tenantId)
 
-  // Equalize response timing and error responses across every failed-login branch so an
-  // attacker cannot enumerate which emails have an account in this tenant. Unknown,
-  // password-less, inactive, locked, wrong-password, and unverified accounts all run a
-  // password-hash verification (`equalizeTiming` on branches without a usable hash, with the
-  // configured OM_PASSWORD_HASH algorithm) and return the same generic 401 — lockout/deactivation guidance is
-  // conveyed out-of-band (e.g. email), never in the synchronous response.
-  if (!user || !user.passwordHash || !(await isCustomerTenantActive(container.resolve('em') as EntityManager, tenantId))) {
+  // Equalize response timing, DB queries/writes, and error responses across every
+  // failed-login branch so an attacker cannot enumerate which emails have an account in
+  // this tenant. Unknown, password-less, inactive-tenant, inactive, locked, wrong-password,
+  // and unverified accounts all execute the tenant lookup, a password-hash verification
+  // (`equalizeTiming` on branches without a usable hash, with the configured OM_PASSWORD_HASH
+  // algorithm), and a failed-attempt write (against a nil-UUID sentinel when no real user
+  // counter should be incremented), and return the same generic 401 — lockout/deactivation
+  // guidance is conveyed out-of-band (e.g. email), never in the synchronous response.
+  if (!user || !user.passwordHash || !tenantActive) {
     await getPasswordHasher().equalizeTiming(password)
+    await equalizeFailedAttemptWrite(customerUserService)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (!user.isActive) {
     await getPasswordHasher().equalizeTiming(password)
+    await equalizeFailedAttemptWrite(customerUserService)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (customerUserService.checkLockout(user)) {
     await getPasswordHasher().equalizeTiming(password)
+    await equalizeFailedAttemptWrite(customerUserService)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
+  const sessionProof = captureCustomerPasswordSessionProof(user)
   const passwordValid = await customerUserService.verifyPassword(user, password)
   if (!passwordValid) {
     await customerUserService.incrementFailedAttempts(user)
@@ -133,6 +159,7 @@ async function handlePortalLoginRequest(req: Request) {
   }
 
   if (!user.emailVerifiedAt) {
+    await equalizeFailedAttemptWrite(customerUserService)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', {
       email,
       reason: 'email_not_verified',
@@ -150,15 +177,16 @@ async function handlePortalLoginRequest(req: Request) {
         void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
         return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
       }
-      await customerUserService.updateLastLoginAt(user)
-      // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
-      // fails the login. Guarded because apps may override `customerUserService` with a class that predates it.
-      if (typeof customerUserService.rehashPasswordIfNeeded === 'function') {
-        await customerUserService.rehashPasswordIfNeeded(user, password)
-      }
-
-      if (compoundKey) {
-        await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
+      const completePasswordLoginBookkeeping = async () => {
+        await customerUserService.updateLastLoginAt(user)
+        // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
+        // fails the login. Guarded because apps may override `customerUserService` with a class that predates it.
+        if (typeof customerUserService.rehashPasswordIfNeeded === 'function') {
+          await customerUserService.rehashPasswordIfNeeded(user, password)
+        }
+        if (compoundKey) {
+          await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
+        }
       }
 
       const gateResponse = await consultCustomerSecondFactorGate({
@@ -168,17 +196,34 @@ async function handlePortalLoginRequest(req: Request) {
         flow: 'password',
         request: req,
       })
-      if (gateResponse) return gateResponse
+      if (gateResponse) {
+        if (gateResponse.ok) {
+          await completePasswordLoginBookkeeping()
+        }
+        return gateResponse
+      }
 
-      return await issueCustomerSessionResponse({
-        request: req,
-        user,
-        tenantId,
-        container: tenantContainer,
-        fallbackEmail: email,
-        onEventError: reportLoginEventError,
-        sessionUnavailableRetry: 'same-request',
-      })
+      try {
+        return await issueCustomerSessionResponse({
+          request: req,
+          user,
+          tenantId,
+          container: tenantContainer,
+          fallbackEmail: email,
+          onEventError: reportLoginEventError,
+          sessionUnavailableRetry: 'same-request',
+          sessionProof,
+          onSessionCreated: completePasswordLoginBookkeeping,
+        })
+      } catch (error) {
+        if (!isCustomerSessionRejectedError(error)) throw error
+        await emitCustomerAccountsEvent('customer_accounts.login.failed', {
+          email,
+          reason: 'invalid_credentials',
+          tenantId,
+        }, organizationEventScope(user)).catch(reportLoginEventError)
+        return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
+      }
     } finally {
       await tenantContainer.dispose()
     }
@@ -213,6 +258,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Login successful, or second factor required (enterprise security module enabled and user enrolled/enforced)', schema: z.union([loginSuccessSchema, mfaRequiredResponseSchema]) },
   ],
   errors: [
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 400, description: 'Validation failed', schema: errorSchema },
     { status: 401, description: 'Invalid credentials', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },

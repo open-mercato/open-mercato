@@ -1,11 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { CommunicationChannel } from './data/entities'
 import { isAutomaticSyncAvailable, pollTickScheduleId, stableScheduleUuid } from './lib/automatic-sync'
 import { COMMUNICATION_CHANNELS_QUEUES } from './lib/queue'
 import { registerCommunicationChannelsRetentionSchedule } from './lib/retention'
+import { ensureCommunicationChannelsSystemUser } from './lib/system-user'
 import { isTestChannelSeedingEnabled, TEST_SEED_PROVIDER_KEY } from './lib/test-seed'
 
 const logger = createLogger('communication_channels')
@@ -173,7 +175,43 @@ export const setup: ModuleSetupConfig = {
     ],
   },
 
-  async seedDefaults({ container, organizationId, tenantId }) {
+  async onTenantCreated({ em, tenantId }) {
+    try {
+      await ensureCommunicationChannelsSystemUser(em, tenantId)
+    } catch (error) {
+      logger.warn('Failed to provision communication_channels system user during tenant creation', {
+        err: error,
+        tenantId,
+      })
+      reportTelemetryError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.system_user_provision_failed',
+        attributes: { tenantId },
+      })
+    }
+  },
+
+  async seedDefaults({ em, container, organizationId, tenantId }) {
+    try {
+      const hasEmRegistration = typeof (container as { hasRegistration?: (name: string) => boolean }).hasRegistration === 'function'
+        ? (container as { hasRegistration: (name: string) => boolean }).hasRegistration('em')
+        : true
+      const resolvedEm = em ?? (hasEmRegistration ? (container.resolve('em') as EntityManager | undefined) : undefined)
+      if (resolvedEm) {
+        await ensureCommunicationChannelsSystemUser(resolvedEm, tenantId)
+      }
+    } catch (error) {
+      logger.warn('Failed to provision communication_channels system user during seedDefaults', {
+        err: error,
+        tenantId,
+      })
+      reportTelemetryError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.system_user_provision_failed',
+        attributes: { tenantId },
+      })
+    }
+
     if (isTestChannelSeedingEnabled() && process.env.SYSTEM_EMAIL_PROVIDER === TEST_SEED_PROVIDER_KEY) {
       const em = (container.resolve('em') as EntityManager).fork()
       const existing = await findOneWithDecryption(

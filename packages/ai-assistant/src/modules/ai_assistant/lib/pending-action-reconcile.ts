@@ -293,6 +293,7 @@ export async function executePendingActionReconcile(
     ctx.container.resolve('em') as import('@mikro-orm/postgresql').EntityManager,
   )
   const scope = {
+    canApproveAny: true,
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     userId: ctx.userId,

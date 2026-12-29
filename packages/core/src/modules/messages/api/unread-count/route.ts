@@ -37,6 +37,7 @@ export async function GET(req: Request) {
     .selectFrom('messages as m')
     .where('m.tenant_id', '=', scope.tenantId)
     .where('m.deleted_at', 'is', null)
+    .where('m.is_draft', '=', false)
     .where((eb) => orgId
       ? eb('m.organization_id', '=', orgId)
       : eb('m.organization_id', 'is', null))
@@ -49,7 +50,6 @@ export async function GET(req: Request) {
   const messages = channelInboxPredicate
     ? recipients.select('m.id').unionAll(
         scopedMessages
-          .where('m.is_draft', '=', false)
           .where((eb) => channelInboxWideningClause(eb, scope.userId, channelInboxPredicate, 'unread'))
           .select('m.id'),
       ).as('unread_messages')

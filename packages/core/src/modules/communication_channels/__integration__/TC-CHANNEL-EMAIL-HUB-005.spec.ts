@@ -21,6 +21,7 @@ import {
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['communication_channels', 'customers', 'messages'],
@@ -130,6 +131,8 @@ async function readExternalMessage(messageId: string, scope: { tenantId: string;
 }
 
 test.describe('TC-CHANNEL-EMAIL-HUB-005: a shared conversation reply uses the selected mailbox', () => {
+  useRaisedExternalEmailBudget()
+
   test.beforeAll(async () => {
     if (!process.env.OM_TEST_APP_ROOT?.trim()) await drainIntegrationQueue('events')
   })

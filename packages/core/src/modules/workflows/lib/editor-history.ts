@@ -43,6 +43,7 @@ export const EDITOR_HISTORY_LIMIT = 100
  * somebody else's triggers attached.
  */
 export interface WorkflowEditorPanelState {
+  activities?: unknown[]
   triggers: unknown
   contextSchema: unknown
   io: unknown

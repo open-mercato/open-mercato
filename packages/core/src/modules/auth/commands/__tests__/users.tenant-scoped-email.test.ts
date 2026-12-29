@@ -78,6 +78,8 @@ function buildContext() {
         case 'rbacService': return {
           invalidateUserCache: jest.fn(async () => {}),
           loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: [], organizations: null })),
+          loadAclWithEntityManager: jest.fn(async () => ({ isSuperAdmin: true, features: ['*'], organizations: null })),
+          userHasAllFeaturesWithEntityManager: jest.fn(async () => true),
         }
         case 'cache': return { deleteByTags: jest.fn(async () => {}) }
         case 'notificationService': return { create: jest.fn(async () => ({})) }
@@ -149,6 +151,24 @@ describe('auth.users.create — email uniqueness is scoped to the org tenant (#2
 
     expect(findDuplicateCheckWhere()).toMatchObject({ tenantId })
   })
+
+  it.each([
+    `system+communication_channels@${tenantId}.local`,
+    `employee@${tenantId}.local`,
+    'system+anything@custom.local',
+    'principal+wf+org@agent.internal',
+  ])('refuses reserved internal email %s on user create (#13873)', async (reservedEmail) => {
+    const { dataEngine, ctx } = buildContext()
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: orgId, tenant: { id: tenantId } })
+
+    await expect(handler.execute({
+      email: reservedEmail,
+      password: 'StrongSecret123!',
+      organizationId: orgId,
+    }, ctx)).rejects.toMatchObject({ status: 400 })
+
+    expect(dataEngine.createOrmEntity).not.toHaveBeenCalled()
+  })
 })
 
 describe('auth.users.update — email uniqueness is scoped to the user tenant (#2934)', () => {
@@ -183,5 +203,102 @@ describe('auth.users.update — email uniqueness is scoped to the user tenant (#
     const where = findDuplicateCheckWhere()
     expect(where).toBeDefined()
     expect(where).toMatchObject({ tenantId, id: { $ne: targetUserId } })
+  })
+
+  it.each([
+    `system+communication_channels@${tenantId}.local`,
+    `employee@${tenantId}.local`,
+    'system@foo.local',
+    'agent+task@agent.internal',
+  ])('refuses reserved internal email %s on user update (#13873)', async (reservedEmail) => {
+    const { ctx } = buildContext()
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: unknown }) => {
+      if (entity === User && where.id === targetUserId) {
+        return { id: targetUserId, tenantId, organizationId: orgId, deletedAt: null, email: 'current@example.com', kind: 'human' }
+      }
+      return null
+    })
+
+    await expect(handler.execute({
+      id: targetUserId,
+      email: reservedEmail,
+    }, ctx)).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('refuses restoring a reserved internal email on auth.users.update undo (#13873)', async () => {
+    const { ctx } = buildContext()
+    const undo = handler.undo
+    expect(undo).toBeDefined()
+
+    await expect(undo!({
+      input: { id: targetUserId, email: 'normal@example.com' },
+      ctx,
+      logEntry: {
+        commandPayload: {
+          undo: {
+            before: {
+              id: targetUserId,
+              email: `system+communication_channels@${tenantId}.local`,
+              organizationId: orgId,
+              tenantId,
+              name: 'Squatter',
+              isConfirmed: true,
+              timezone: null,
+              roles: [],
+              acls: [],
+            },
+          },
+        },
+      },
+    } as any)).rejects.toMatchObject({ status: 400 })
+  })
+})
+
+describe('auth.users.delete undo — reserved email protection (#13873)', () => {
+  const deleteHandler = commandRegistry.get<Record<string, unknown>, User>('auth.users.delete') as CommandHandler<Record<string, unknown>, User>
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('refuses resurrecting a deleted human user with a reserved internal email on undo', async () => {
+    const { ctx, em, dataEngine } = buildContext()
+    em.transactional = jest.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(em))
+    ctx.auth = { ...ctx.auth, isSuperAdmin: true } as any
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) return null
+      return { id: orgId, tenant: { id: tenantId }, deletedAt: null }
+    })
+
+    const undo = deleteHandler.undo
+    expect(undo).toBeDefined()
+
+    await expect(undo!({
+      input: { query: { id: targetUserId } },
+      ctx,
+      logEntry: {
+        id: 'log-1',
+        tenantId,
+        organizationId: orgId,
+        actorUserId: ctx.auth?.sub,
+        commandPayload: {
+          undo: {
+            before: {
+              id: targetUserId,
+              email: `system+communication_channels@${tenantId}.local`,
+              organizationId: orgId,
+              tenantId,
+              name: 'Squatter',
+              isConfirmed: true,
+              timezone: null,
+              roles: [],
+              acls: [],
+            },
+          },
+        },
+      },
+    } as any)).rejects.toMatchObject({ status: 400 })
+
+    expect(dataEngine.createOrmEntity).not.toHaveBeenCalled()
   })
 })

@@ -1,3 +1,4 @@
+import type { CommandRecoveryPurposeKeys } from '../commands/safe-recovery-ledger'
 import { assertEncryptionKeyPolicy } from './keyPolicy'
 import crypto from 'node:crypto'
 import { writeKmsWarning } from './kms-warning-presentation'
@@ -73,6 +74,8 @@ export type TenantDek = {
 }
 
 export interface KmsService {
+  readonly commandRecoveryPurposeKeys?: CommandRecoveryPurposeKeys
+
   /**
    * The legacy key lookup. Do not call directly: decrypt with {@link resolveReadDeks}, write with
    * {@link resolveWriteDek}, or use `TenantDataEncryptionService.getReadDeks()`/`getWriteDek()`.

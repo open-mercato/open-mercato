@@ -21,6 +21,7 @@ import {
   seedTandemPrivacyFixtures,
   type TandemFixtureBundle,
 } from './tandemPrivacyFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 export const integrationMeta = {
   dependsOnModules: [
@@ -119,6 +120,7 @@ function assertRecordContainsNoPii(
 }
 
 test.describe.serial('TC-PRIVACY-013: tandem all-module GDPR export, erasure, legal-retention, and live readback closure', () => {
+  useRaisedExternalEmailBudget()
   let superToken = ''
   let fixtureRequest: APIRequestContext | undefined
   const attachmentCleanup: Array<() => Promise<unknown>> = []

@@ -16,6 +16,8 @@ import {
   CustomerPipeline,
   CustomerPipelineStage,
 } from '../../../data/entities'
+import { dealValueModeSchema } from '../../../data/validators'
+import { dealValueEnvelope } from '../../../commands/dealValue'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
@@ -28,6 +30,7 @@ import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/rou
 import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
+import { canReadDealAmount } from '../../../lib/dealLineAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
 import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
@@ -345,7 +348,7 @@ function buildDealDetailCacheKey(params: {
   relatedAccess: string
 }): string {
   return [
-    'customers:deal:detail:v2',
+    'customers:deal:detail:v4',
     `tenant=${params.tenantId ?? 'null'}`,
     `org=${params.organizationId ?? 'null'}`,
     `deal=${params.dealId}`,
@@ -798,8 +801,11 @@ export async function GET(request: Request, context: { params?: Record<string, u
       pipelineStageId: effectivePipelineStageId,
       valueAmount: deal.valueAmount ?? null,
       valueCurrency: deal.valueCurrency ?? null,
+      valueMode: deal.valueMode,
+      calculatedValue: await canReadDealAmount(recordAccess) ? dealValueEnvelope(deal).calculatedValue : null,
       probability: deal.probability ?? null,
       expectedCloseAt: deal.expectedCloseAt ? deal.expectedCloseAt.toISOString() : null,
+      closedAt: deal.closedAt?.toISOString() ?? null,
       ownerUserId: deal.ownerUserId ?? null,
       createdByUserId: deal.createdByUserId ?? null,
       createdByName,
@@ -895,8 +901,11 @@ const dealDetailResponseSchema = z.object({
     pipelineStageId: z.string().uuid().nullable().optional(),
     valueAmount: z.string().nullable().optional(),
     valueCurrency: z.string().nullable().optional(),
+    valueMode: dealValueModeSchema,
+    calculatedValue: z.object({ amount: z.string(), currencyCode: z.string() }).nullable(),
     probability: z.number().nullable().optional(),
     expectedCloseAt: z.string().nullable().optional(),
+    closedAt: z.string().datetime({ offset: true }).nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),
     createdByUserId: z
       .string()

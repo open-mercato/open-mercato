@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   CustomerUser,
@@ -89,7 +90,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
 
@@ -119,6 +120,10 @@ describe('CustomerUserService.softDelete', () => {
     expect(user.sessionsRevokedAt).toBeInstanceOf(Date)
     expect(user.failedLoginAttempts).toBe(0)
     expect(user.lockedUntil).toBeNull()
+    expect(user.deletionCleanupPendingAt).toBeInstanceOf(Date)
+    expect(user.deletionCleanupNextAttemptAt).toBeInstanceOf(Date)
+    expect(user.deletionCleanupDeletedBy).toBeNull()
+    expect(user.deletionCleanupAttempts).toBe(0)
 
     expect(tx.flush).toHaveBeenCalledTimes(1)
     expect(em.nativeUpdate).not.toHaveBeenCalled()
@@ -143,7 +148,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
     expect(user.email).toBe(`erased+${USER_ID}@erased.invalid`)
@@ -162,7 +167,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
     )
     expect(tx.nativeDelete).not.toHaveBeenCalled()
@@ -180,6 +185,53 @@ describe('CustomerUserService.softDelete', () => {
 
     expect(user.deletedAt).toBe(originalDeletedAt)
     expect(user.anonymizedAt).toBeInstanceOf(Date)
+    expect(user.deletionCleanupPendingAt).toBeInstanceOf(Date)
+    expect(tx.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('records deletedBy atomically when staff soft-deletes a user and leaves cleanup intent unset on direct anonymize', async () => {
+    const actorId = '77777777-7777-4777-8777-777777777777'
+    const staffDeletedUser = makeUser()
+    const { em, tx } = makeEm()
+    findOneWithDecryptionMock.mockResolvedValueOnce(staffDeletedUser as never)
+    const service = new CustomerUserService(em as unknown as EntityManager)
+
+    await service.softDelete(USER_ID, { tenantId: TENANT_ID, organizationId: ORG_ID }, { deletedBy: actorId })
+
+    expect(staffDeletedUser.deletionCleanupPendingAt).toBeInstanceOf(Date)
+    expect(staffDeletedUser.deletionCleanupDeletedBy).toBe(actorId)
+    expect(staffDeletedUser.deletionCleanupNextAttemptAt).toBeInstanceOf(Date)
+    expect(staffDeletedUser.deletionCleanupAttempts).toBe(0)
+
+    const privacyUser = makeUser()
+    findOneWithDecryptionMock.mockResolvedValueOnce(privacyUser as never)
+    await service.anonymize(USER_ID, { tenantId: TENANT_ID, organizationId: ORG_ID })
+
+    expect(privacyUser.deletionCleanupPendingAt).toBeUndefined()
+    expect(tx.flush).toHaveBeenCalledTimes(2)
+  })
+
+  it('reuses a caller-supplied ownerTx without opening a nested fork or transaction', async () => {
+    const user = makeUser()
+    const { em, tx } = makeEm()
+    findOneWithDecryptionMock.mockResolvedValueOnce(user as never)
+    const service = new CustomerUserService(em as unknown as EntityManager)
+
+    await service.softDelete(
+      USER_ID,
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      { ownerTx: tx as unknown as EntityManager },
+    )
+
+    expect(em.fork).not.toHaveBeenCalled()
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+      tx,
+      CustomerUser,
+      { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
     expect(tx.flush).toHaveBeenCalledTimes(1)
   })
 })

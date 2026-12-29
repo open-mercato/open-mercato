@@ -73,6 +73,8 @@ export {
   type AiAgentRunDispatchUsage,
   type AiAgentRunDispatchVia,
   type AiAgentDispatchDeniedCode,
+  type AiAgentDispatchAttachmentHttpStatus,
+  type AiAgentDispatchDeniedOptions,
 } from './modules/ai_assistant/lib/agent-run-dispatcher'
 
 // Additive AI tool builder
@@ -142,6 +144,35 @@ export {
   type ExternalRuntimeToolDescriptor,
   type ExternalRuntimeToolFilter,
 } from './modules/ai_assistant/lib/external-runtime-tools'
+
+// Per-tool MCP mutation policies & external-runtime resolver
+export {
+  resolveToolMutationMode,
+  resolveClampedDeploymentMutationMode,
+  isMutationModeWithinCeiling,
+  mutationModeRank,
+  type McpMutationMode,
+  type McpMutationModeSource,
+  type McpMaxMutationModeSource,
+  type McpToolMutationModeSource,
+  type McpToolPolicyOverridesMap,
+  type McpEffectivePolicyContext,
+  type ResolvedToolMutationMode,
+} from './modules/ai_assistant/lib/mcp-exposure'
+
+export {
+  loadTenantMcpPolicySet,
+  loadToolPolicyLive,
+  loadEffectiveMcpPolicyContext,
+  resolveLiveToolMutationMode,
+  resolveExternalRuntimeToolMutationMode,
+  invalidateMcpToolPolicyCache,
+  isToolStaticallyDestructive,
+  type LoadTenantMcpPolicySetResult,
+  type LoadToolPolicyLiveResult,
+  type LiveToolMutationModeResolution,
+  type ExternalRuntimeToolMutationModeResult,
+} from './modules/ai_assistant/lib/mcp-tool-policies'
 
 // MCP server (stdio)
 export { createMcpServer, runMcpServer } from './modules/ai_assistant/lib/mcp-server'
@@ -257,6 +288,7 @@ export {
   runAiAgentText,
   runAiAgentObject,
   composeSystemPrompt,
+  resolveAgentTargetModelMetadata,
   type RunAiAgentTextInput,
   type RunAiAgentObjectInput,
   type RunAiAgentObjectOutputOverride,
@@ -264,6 +296,9 @@ export {
   type RunAiAgentObjectGenerateResult,
   type RunAiAgentObjectStreamResult,
   type AgentRequestPageContext,
+  type AiPreResolvedAttachmentPart,
+  type ResolveAgentTargetModelMetadataInput,
+  type ResolvedAgentTargetModelMetadata,
 } from './modules/ai_assistant/lib/agent-runtime'
 
 export {
@@ -345,6 +380,7 @@ export {
   AiModelFactoryError,
   type AiModelFactory,
   type AiModelFactoryInput,
+  type AiRuntimeModelOverride,
   type AiModelResolution,
   type AiModelFactoryErrorCode,
   type AiModelInstance,
@@ -360,40 +396,6 @@ export {
   type ResolveAttachmentPartsInput,
   type AttachmentSigner,
 } from './modules/ai_assistant/lib/attachment-parts'
-
-// OpenCode client
-export {
-  OpenCodeClient,
-  createOpenCodeClient,
-  type OpenCodeClientConfig,
-  type OpenCodeSession,
-  type OpenCodeMessage,
-  type OpenCodeHealth,
-  type OpenCodeMcpStatus,
-} from './modules/ai_assistant/lib/opencode-client'
-
-// OpenCode route handlers
-export {
-  handleOpenCodeMessage,
-  handleOpenCodeHealth,
-  handleOpenCodeMessageStreaming,
-  handleOpenCodeAnswer,
-  getPendingQuestions,
-  getOwnedPendingQuestions,
-  OpenCodeSessionOwnershipError,
-  extractTextFromResponse,
-  extractAllPartsFromResponse,
-  extractMetadataFromResponse,
-  type OpenCodeTestRequest,
-  type OpenCodeTestResponse,
-  type OpenCodeHealthResponse,
-  type OpenCodeResponsePart,
-  type OpenCodeResponseMetadata,
-  type OpenCodeStreamEvent,
-  type OpenCodeQuestion,
-  type OpenCodeAuthContext,
-  type OpenCodeAnswerOwnershipOptions,
-} from './modules/ai_assistant/lib/opencode-handlers'
 
 // Module metadata
 export { metadata, features } from './modules/ai_assistant'

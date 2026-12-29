@@ -49,7 +49,7 @@ describe('nodeFormTransforms — invokeAgent', () => {
 
     expect(values.agentConfig).toEqual({
       agentId: '',
-      inputs: [{ key: 'dealId', value: '{{deal.id}}' }],
+      inputs: [],
       resultMode: 'autoApprove',
       autoApproveThreshold: '0.8',
       outputs: [],

@@ -127,6 +127,7 @@ function seed(
     agentId: AGENT_ID,
     workflowInstanceId: null,
     stepId: null,
+    source: 'runtime',
     disposition: 'pending',
     dispositionByUserId: null,
     dispositionRule: null,
@@ -152,6 +153,9 @@ function setup(overrides: Record<string, unknown> = {}) {
   }
   const commandBus = new CommandBus()
   const container = {
+    hasRegistration(name: string) {
+      return name === 'em' || name === 'commandBus' || name === 'actionLogService'
+    },
     resolve(name: string) {
       if (name === 'em') return em
       if (name === 'commandBus') return commandBus

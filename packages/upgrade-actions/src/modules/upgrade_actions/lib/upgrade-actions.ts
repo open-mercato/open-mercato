@@ -1,5 +1,4 @@
-import { legacyUpgradeActions } from '@open-mercato/shared/modules/upgrade-actions-compatibility'
-import { compareVersions } from '@open-mercato/core/modules/configs/lib/upgrade-actions'
+import * as semver from 'semver'
 import type { UpgradeActionDefinition } from '@open-mercato/shared/modules/upgrade-actions'
 import { createUpgradeActionCatalog } from './upgrade-action-catalog'
 
@@ -9,7 +8,25 @@ export type {
   UpgradeActionScope,
 } from '@open-mercato/shared/modules/upgrade-actions'
 
-export const upgradeActions = legacyUpgradeActions
+/**
+ * Compare two semantic version strings.
+ * Uses the semver library for robust version comparison.
+ * Returns negative if a < b, positive if a > b, 0 if equal.
+ * Throws an error if either version string is invalid.
+ */
+export function compareVersions(a: string, b: string): number {
+  const cleanA = semver.valid(semver.coerce(a))
+  const cleanB = semver.valid(semver.coerce(b))
+  if (!cleanA) {
+    throw new Error(`Invalid version string: "${a}". Expected a valid semver format (e.g., "1.2.3").`)
+  }
+  if (!cleanB) {
+    throw new Error(`Invalid version string: "${b}". Expected a valid semver format (e.g., "1.2.3").`)
+  }
+  return semver.compare(cleanA, cleanB)
+}
+
+export const upgradeActions: UpgradeActionDefinition[] = []
 
 const catalog = createUpgradeActionCatalog(upgradeActions)
 
@@ -30,5 +47,3 @@ export function findUpgradeAction(actionId: string, maxVersion: string): Upgrade
   if (!matches.length) return undefined
   return matches[matches.length - 1]
 }
-
-export { compareVersions }

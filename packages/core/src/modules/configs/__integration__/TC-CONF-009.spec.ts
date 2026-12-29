@@ -22,7 +22,9 @@ test.describe('TC-CONF-009: Modules settings', () => {
     expect((await inventory).status()).toBe(200)
     await expect(page.getByRole('heading', { name: 'Modules', exact: true })).toBeVisible()
     await expect(page.getByRole('columnheader', { name: 'Required by' })).toBeVisible()
-    await expect(page.getByRole('row').filter({ has: page.getByText('configs', { exact: true }) })).toBeVisible()
+    await expect(
+      page.getByRole('row').filter({ has: page.locator('code').filter({ hasText: /^configs$/ }) }),
+    ).toBeVisible()
   })
 
   test('filters inactive integrations, expands their details, and copies the doctor command', async ({ page }) => {

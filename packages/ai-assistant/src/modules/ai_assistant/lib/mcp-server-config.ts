@@ -1,3 +1,4 @@
+import { assertStaticallySafeOutboundUrl } from '@open-mercato/shared/lib/url-safety'
 import { randomUUID } from 'node:crypto'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 
@@ -268,48 +269,6 @@ function generateId(): string {
 const ALLOWED_MCP_URL_PROTOCOLS = new Set(['http:', 'https:'])
 const BLOCKED_MCP_HOSTNAMES = new Set(['localhost', '0.0.0.0', '::', '::1'])
 
-function parseIpv4Octets(hostname: string): number[] | null {
-  const parts = hostname.split('.')
-  if (parts.length !== 4) return null
-  const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : NaN))
-  if (octets.some((value) => !Number.isInteger(value) || value < 0 || value > 255)) {
-    return null
-  }
-  return octets
-}
-
-function isPrivateOrLocalIpv4(octets: number[]): boolean {
-  const [first, second] = octets
-  if (first === 0) return true // "this" network / 0.0.0.0
-  if (first === 127) return true // loopback 127.0.0.0/8
-  if (first === 10) return true // RFC1918 10.0.0.0/8
-  if (first === 172 && second >= 16 && second <= 31) return true // RFC1918 172.16.0.0/12
-  if (first === 192 && second === 168) return true // RFC1918 192.168.0.0/16
-  if (first === 169 && second === 254) return true // link-local 169.254.0.0/16
-  return false
-}
-
-function isPrivateOrLocalIpv6(hostname: string): boolean {
-  const host = hostname.toLowerCase()
-  if (host === '::1' || host === '::') return true // loopback / unspecified
-  if (host.startsWith('fe80')) return true // link-local fe80::/10
-  if (host.startsWith('fc') || host.startsWith('fd')) return true // unique-local fc00::/7
-  const ipv4MappedDotted = host.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/)
-  if (ipv4MappedDotted) {
-    const octets = parseIpv4Octets(ipv4MappedDotted[1]!)
-    if (octets && isPrivateOrLocalIpv4(octets)) return true
-  }
-  // Node normalizes ::ffff:127.0.0.1 to its hex form (::ffff:7f00:1).
-  const ipv4MappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
-  if (ipv4MappedHex) {
-    const high = parseInt(ipv4MappedHex[1]!, 16)
-    const low = parseInt(ipv4MappedHex[2]!, 16)
-    const octets = [(high >> 8) & 0xff, high & 0xff, (low >> 8) & 0xff, low & 0xff]
-    if (isPrivateOrLocalIpv4(octets)) return true
-  }
-  return false
-}
-
 /**
  * Validate that an external MCP server URL is safe to connect to.
  *
@@ -342,15 +301,11 @@ export function validateMcpServerUrl(
     return { valid: false, error: 'URL host is not allowed' }
   }
 
-  const ipv4 = parseIpv4Octets(hostname)
-  if (ipv4) {
-    if (isPrivateOrLocalIpv4(ipv4)) {
-      return { valid: false, error: 'URL host resolves to a private or loopback address' }
-    }
-  } else if (hostname.includes(':') && isPrivateOrLocalIpv6(hostname)) {
-    return { valid: false, error: 'URL host resolves to a private or loopback address' }
+  try {
+    assertStaticallySafeOutboundUrl(rawUrl)
+  } catch {
+    return { valid: false, error: 'URL contains credentials or resolves to a private or loopback address' }
   }
-
   return { valid: true }
 }
 

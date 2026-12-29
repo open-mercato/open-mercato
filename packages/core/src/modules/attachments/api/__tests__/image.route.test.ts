@@ -102,7 +102,13 @@ function matchesWhere(where: Record<string, unknown>, record: Record<string, unk
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (key: string) => key === 'em' ? mockEm : key === 'rbacService' ? mockRbacService : null,
+    resolve: (key: string) => key === 'rateLimiterService'
+      ? { consume: async () => ({ allowed: true }) }
+      : key === 'em'
+        ? mockEm
+        : key === 'rbacService'
+          ? mockRbacService
+          : null,
   })),
 }))
 

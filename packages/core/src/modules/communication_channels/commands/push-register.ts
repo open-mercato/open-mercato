@@ -310,6 +310,12 @@ export async function pushRegister(params: {
         }
       }
       const patch = { ...attemptRegistration.channelStatePatch }
+      const hasGmailCursor = channel.providerKey === 'gmail' && (
+        current.channelState?.historyId != null ||
+        current.channelState?.pendingMessagesHistoryIdSnapshot != null ||
+        current.channelState?.pendingMessagesPageToken != null
+      )
+      if (hasGmailCursor) delete patch.historyId
       if (
         params.options?.preserveSyncCursor === true ||
         !sameSyncState(startingCursor, current.channelState, extraPushStateKeys)

@@ -59,7 +59,7 @@ export default async function handleConversationShared(
     bodyVariables: {},
     sourceEntityType: 'ai_assistant:ai_chat_conversation',
     sourceEntityId: payload.conversationId,
-    linkHref: `/backend?openAiConversation=${payload.conversationId}`,
+    linkHref: `/backend?openAiConversation=${encodeURIComponent(payload.conversationId)}`,
   })
 
   // Persist a human-readable fallback alongside the i18n keys so consumers

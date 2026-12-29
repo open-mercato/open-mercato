@@ -1,8 +1,10 @@
+import { asValue } from 'awilix'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { CartServiceImpl } from './lib/cartService'
 import { createCartPrivacyHandler } from './lib/privacy'
+import { defaultCartQuoteConversionApprovalPolicy } from './lib/approvalLifecycle'
 
 export function register(container: AppContainer): void {
   container.register({
@@ -10,6 +12,7 @@ export function register(container: AppContainer): void {
     cartPrivacyHandler: asScopedService((scope) =>
       createCartPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),
+    cartQuoteConversionApprovalPolicy: asValue(defaultCartQuoteConversionApprovalPolicy),
   })
 }
 

@@ -12,6 +12,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerDeal, CustomerPipeline } from '../../../../data/entities'
+import { getQuarterWindow } from '../../../../lib/dealsMetrics'
 import { DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -27,7 +28,7 @@ import { E } from '#generated/entities.ids.generated'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { decimalToString, decimalToNumber, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
-const DEAL_STATS_CACHE_NAMESPACE = 'customers:deal-stats:v1'
+const DEAL_STATS_CACHE_NAMESPACE = 'customers:deal-stats:v2'
 const DEAL_STATS_CACHE_TTL_MS = 60_000
 const DEAL_STATS_COLLECTIONS = ['customers.deal', 'customers.pipeline', 'dictionaries.entry']
 
@@ -59,10 +60,6 @@ function startOfIsoWeek(date: Date): Date {
   return value
 }
 
-function startOfQuarter(date: Date): Date {
-  return new Date(date.getFullYear(), Math.floor(date.getMonth() / 3) * 3, 1)
-}
-
 function calculateSalesCycleDays(createdAt: Date, closedAt: Date): number {
   const diffMs = closedAt.getTime() - createdAt.getTime()
   if (diffMs <= 0) return 0
@@ -73,13 +70,13 @@ function compareScopeIds(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
-async function canQueryDealValueAmount(recordAccess: RecordReadGuard): Promise<boolean> {
+async function canQueryDealFields(recordAccess: RecordReadGuard, fields: string[]): Promise<boolean> {
   const fieldHook = recordAccess.access.fieldHook
   if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
   if (!recordAccess.subject) return false
   try {
     await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
-      filter: ['value_amount'],
+      filter: fields,
       sort: [],
       group: [],
       aggregate: [],
@@ -161,6 +158,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     pipeline_id: deal.pipelineId ?? null,
     loss_reason_id: deal.lossReasonId ?? null,
     closure_outcome: deal.closureOutcome ?? null,
+    closed_at: deal.closedAt?.toISOString() ?? null,
   }
   const projectedReadFields: Record<string, unknown> = recordAccess.isActive
     ? await recordAccess.projectRecord(E.customers.customer_deal, rawReadFields)
@@ -180,14 +178,14 @@ export async function GET(request: Request, context: { params?: Record<string, u
   }
 
   const canReadClosureOutcome = isFieldReadable('closure_outcome')
-  if (!canReadClosureOutcome) {
+  if (!canReadClosureOutcome || !isFieldReadable('closed_at') || !await canQueryDealFields(recordAccess, ['closed_at'])) {
     return NextResponse.json(
       { error: translate('api.errors.forbidden', 'Forbidden') },
       { status: 403 },
     )
   }
 
-  if (!deal.closureOutcome) {
+  if (deal.closureOutcome !== 'won' && deal.closureOutcome !== 'lost') {
     return badRequest(translate('customers.errors.deal_not_closed', 'Deal is not closed'), 'DEAL_NOT_CLOSED')
   }
 
@@ -197,7 +195,9 @@ export async function GET(request: Request, context: { params?: Record<string, u
     : false
   const now = new Date()
   const weekStart = startOfIsoWeek(now)
-  const quarterStart = startOfQuarter(now)
+  const weekEnd = new Date(weekStart)
+  weekEnd.setDate(weekEnd.getDate() + 7)
+  const { start: quarterStart, end: quarterEnd } = getQuarterWindow(now)
   const cache = !recordAccess.isActive && isCrudCacheEnabled() && deal.tenantId ? resolveCrudCache(container) : null
   const cacheKey = cache
     ? `${DEAL_STATS_CACHE_NAMESPACE}:${createHash('sha256').update(JSON.stringify({
@@ -229,7 +229,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  const canReadValueAmount = isFieldReadable('value_amount') && (await canQueryDealValueAmount(recordAccess))
+  const canReadValueAmount = isFieldReadable('value_amount') && (await canQueryDealFields(recordAccess, ['value_amount']))
   const canReadValueCurrency = isFieldReadable('value_currency')
   const canReadPipelineId = isFieldReadable('pipeline_id')
   const canReadLossReasonId = isFieldReadable('loss_reason_id')
@@ -241,17 +241,24 @@ export async function GET(request: Request, context: { params?: Record<string, u
     tenantId: deal.tenantId,
     closureOutcome: deal.closureOutcome,
     deletedAt: null,
-    updatedAt: { $gte: weekStart },
+    closedAt: { $gte: weekStart, $lt: weekEnd },
   })
 
   let dealRankInQuarter: number | null = null
-  if (canReadValueAmount && deal.closureOutcome === 'won' && deal.valueAmount !== null) {
+  const currencyCode = deal.valueCurrency?.trim().toUpperCase()
+  if (
+    canReadValueAmount && canReadValueCurrency && deal.closureOutcome === 'won' && deal.valueAmount != null
+    && currencyCode && /^[A-Z]{3}$/.test(currencyCode)
+    && deal.closedAt && deal.closedAt >= quarterStart && deal.closedAt < quarterEnd
+    && await canQueryDealFields(recordAccess, ['value_currency'])
+  ) {
     const higherValueDeals = await countReadableDeals(em, recordAccess, dealAccessScope, {
       organizationId: deal.organizationId,
       tenantId: deal.tenantId,
       closureOutcome: 'won',
       deletedAt: null,
-      updatedAt: { $gte: quarterStart },
+      closedAt: { $gte: quarterStart, $lt: quarterEnd },
+      valueCurrency: { $ilike: currencyCode },
       valueAmount: { $gt: deal.valueAmount },
     })
     dealRankInQuarter = higherValueDeals + 1
@@ -297,10 +304,11 @@ export async function GET(request: Request, context: { params?: Record<string, u
     dealValueExact: dealValue ? decimalToString(dealValue) : null,
     dealCurrency: canReadValueCurrency ? (deal.valueCurrency ?? null) : null,
     closureOutcome: deal.closureOutcome,
-    closedAt: deal.updatedAt.toISOString(),
+    closedAt: (deal.closedAt ?? deal.updatedAt).toISOString(),
+    actualClosedAt: deal.closedAt?.toISOString() ?? null,
     pipelineName: canReadPipelineId ? (pipeline?.name ?? null) : null,
     dealsClosedThisPeriod,
-    salesCycleDays: calculateSalesCycleDays(deal.createdAt, deal.updatedAt),
+    salesCycleDays: deal.closedAt ? calculateSalesCycleDays(deal.createdAt, deal.closedAt) : null,
     dealRankInQuarter,
     lossReason: canReadLossReasonId ? lossReasonLabel : null,
   }
@@ -327,7 +335,9 @@ const dealStatsResponseSchema = z.object({
   dealValueExact: z.string().nullable(),
   dealCurrency: z.string().nullable(),
   closureOutcome: z.enum(['won', 'lost']),
-  closedAt: z.string(),
+  /** @deprecated Use actualClosedAt. Unknown dates fall back to the last edit here. earliest-removal=0.14.0 */
+  closedAt: z.string().describe('Deprecated compatibility value. Use actualClosedAt for reporting.'),
+  actualClosedAt: z.string().datetime().nullable(),
   pipelineName: z.string().nullable(),
   dealsClosedThisPeriod: z.number().int(),
   salesCycleDays: z.number().int().nullable(),

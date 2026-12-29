@@ -184,6 +184,84 @@ it('validates ownership before interceptors and preserves the existing lifecycle
   }], { transaction: true })
 })
 
+it.each([
+  ['null auth', null],
+  ['null subject', { sub: null as unknown as string, tenantId: scope.tenantId, orgId: scope.organizationId }],
+  ['empty subject', { sub: '', tenantId: scope.tenantId, orgId: scope.organizationId }],
+  ['whitespace subject', { sub: '   ', tenantId: scope.tenantId, orgId: scope.organizationId }],
+  ['non-string subject', { sub: 123 as unknown as string, tenantId: scope.tenantId, orgId: scope.organizationId }],
+])('runs only ungated interceptors in a transaction without a principal (%s)', async (_label, auth) => {
+  const { bus, em, context, contextFor, chronology } = fixture()
+  const getGrantedFeatures = jest.fn(async () => ['example.manage'])
+  const getGrantedFeaturesWithEntityManager = jest.fn(async () => ['example.manage'])
+  context.container.register({
+    rbacService: asValue({ getGrantedFeatures, getGrantedFeaturesWithEntityManager }),
+  })
+  const beforeExecute = jest.fn(async () => ({ ok: true }))
+  const gatedBeforeExecute = jest.fn(async () => ({ ok: true }))
+  const execute = jest.fn(async (input: Input, ctx: CommandRuntimeContext) => {
+    await ctx.beforeTransactionalWrite?.(em, input)
+    return input
+  })
+  registerCommand({ id: commandId, execute })
+  registerCommandInterceptors([{ moduleId: 'example', interceptors: [
+    { id: 'example.before', targetCommand: commandId, beforeExecute },
+    {
+      id: 'example.gated-before',
+      targetCommand: commandId,
+      features: ['example.manage'],
+      beforeExecute: gatedBeforeExecute,
+    },
+  ] }])
+
+  await withAtomicFlush(em, [async () => {
+    await bus.execute(commandId, {
+      input: { id: 'record' },
+      ctx: {
+        ...contextFor(),
+        auth,
+      },
+    })
+  }], { transaction: true })
+
+  expect(getGrantedFeaturesWithEntityManager).not.toHaveBeenCalled()
+  expect(getGrantedFeatures).not.toHaveBeenCalled()
+  expect(gatedBeforeExecute).not.toHaveBeenCalled()
+  expect(beforeExecute).toHaveBeenCalledTimes(1)
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(chronology.at(-1)).toBe('commit')
+})
+
+it('propagates a transactional grant lookup failure for a principal', async () => {
+  const { bus, em, context, contextFor, chronology } = fixture()
+  const lookupError = new Error('[internal] Grant lookup failed')
+  const getGrantedFeaturesWithEntityManager = jest.fn().mockRejectedValue(lookupError)
+  context.container.register({
+    rbacService: asValue({ getGrantedFeaturesWithEntityManager }),
+  })
+  const beforeExecute = jest.fn()
+  const execute = jest.fn()
+  registerCommand({ id: commandId, execute })
+  registerCommandInterceptors([{ moduleId: 'example', interceptors: [{
+    id: 'example.before', targetCommand: commandId, beforeExecute,
+  }] }])
+
+  await expect(withAtomicFlush(em, [async () => {
+    await bus.execute(commandId, {
+      input: { id: 'record' },
+      ctx: {
+        ...contextFor(),
+        auth: { sub: 'user', tenantId: scope.tenantId, orgId: scope.organizationId },
+      },
+    })
+  }], { transaction: true })).rejects.toBe(lookupError)
+
+  expect(getGrantedFeaturesWithEntityManager).toHaveBeenCalledWith(em, 'user', scope)
+  expect(beforeExecute).not.toHaveBeenCalled()
+  expect(execute).not.toHaveBeenCalled()
+  expect(chronology.at(-1)).toBe('rollback')
+})
+
 it('keeps logs and custom fields on the outer EM and publishes committed effects once', async () => {
   const setup = fixture()
   registerAmbientCommand(setup)

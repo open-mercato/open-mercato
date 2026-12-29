@@ -107,6 +107,7 @@ export const dataExit: DataExitModuleDeclaration = {
           'totals_computed_at',
           'requires_approval',
           'approval_id',
+          'awaiting_approval_since',
           'note',
           'merged_into_cart_id',
           'last_activity_at',

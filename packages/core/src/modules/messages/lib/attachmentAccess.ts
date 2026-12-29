@@ -11,6 +11,7 @@ import { hasUploadProvenance } from '@open-mercato/core/modules/attachments/lib/
 import { Message, MessageRecipient } from '../data/entities'
 import { resolveMessageReadAccess } from './routeHelpers'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from './constants'
+import { resolveTechnicalSenderMessageIds } from './technicalSender'
 
 const LIBRARY_ATTACHMENT_ENTITY_ID = 'attachments:library'
 
@@ -142,10 +143,19 @@ export async function assertMessageAttachmentSources(
     )
     const recipientsByMessage = new Map(recipients.map((recipient) => [recipient.messageId, recipient]))
     const scope = { tenantId, organizationId, userId: auth.sub }
+    const technicalSenderIds = await resolveTechnicalSenderMessageIds(
+      access.container,
+      em as PostgreSqlEntityManager,
+      scope,
+      messages.filter((message) => message.senderUserId === auth.sub),
+    )
     const checkedThreadAccess = new Map<string, boolean>()
     for (const message of messages) {
       const recipient = recipientsByMessage.get(message.id) ?? null
-      if (message.senderUserId === auth.sub || recipient) continue
+      const isAuthor = message.senderUserId === auth.sub && !technicalSenderIds.has(message.id)
+      if (isAuthor) continue
+      if (message.isDraft) return denyMessageAttachmentAccess()
+      if (recipient) continue
       const threadKey = JSON.stringify([
         message.threadId ?? message.id,
         message.visibility ?? null,

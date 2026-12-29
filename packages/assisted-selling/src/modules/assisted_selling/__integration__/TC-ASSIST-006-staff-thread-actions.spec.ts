@@ -332,7 +332,17 @@ test('TC-ASSIST-006: staff thread detail, join, leave, assign and messages', asy
       expect((await call(request, 'POST', actionPath(threadId, 'messages'), wildcard!.token, { data: { body: 'Hi', bodyFormat: 'markdown' } })).status).toBe(400);
       const tooLong = await call(request, 'POST', actionPath(threadId, 'messages'), wildcard!.token, { data: { body: 'x'.repeat(2001) } });
       expect(tooLong.status).toBe(400);
-      expect(JSON.stringify(tooLong.body.issues)).toContain('too_big');
+      expect(tooLong.body.error).toEqual(expect.stringContaining('2000'));
+      expect(tooLong.body.issues).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'too_big', maximum: 2000, path: ['body'] })]),
+      );
+
+      const tooLongOpen = await openThread(request, wildcard!.token, { cartId: buyerBasket.cartId, message: 'x'.repeat(2001) });
+      expect(tooLongOpen.status).toBe(400);
+      expect(tooLongOpen.body.error).toEqual(expect.stringContaining('2000'));
+      expect(tooLongOpen.body.issues).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'too_big', maximum: 2000, path: ['message'] })]),
+      );
 
       const plaintext = `QA assist6 staff note ${stamp}`;
       const posted = await call(request, 'POST', actionPath(threadId, 'messages'), wildcard!.token, { data: { body: `  ${plaintext}  ` } });

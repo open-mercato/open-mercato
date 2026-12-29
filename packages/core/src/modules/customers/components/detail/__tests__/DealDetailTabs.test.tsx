@@ -113,6 +113,8 @@ describe('DealDetailTabs', () => {
   })
 
   it('keeps every built-in tab inline when the row fits', () => {
+    const rowWidth = jest.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200)
+    const tabWidth = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 100 } as DOMRect)
     render(
       <DealDetailTabs activeTab="activities" onTabChange={() => {}}>
         <div>content</div>
@@ -122,11 +124,14 @@ describe('DealDetailTabs', () => {
       'Activities',
       'People',
       'Companies',
+      'customers.deals.detail.tabs.lines',
       'Notes',
       'Files',
       'ChangelogNEW',
     ])
     expect(screen.queryByRole('button', { name: /^More/ })).toBeNull()
+    rowWidth.mockRestore()
+    tabWidth.mockRestore()
   })
 
   it('folds overflowing tabs into a More menu and lifts the active one inline (#7487)', () => {

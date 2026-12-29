@@ -1,6 +1,7 @@
 import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { tryNormalizeHostname } from '@open-mercato/core/modules/customer_accounts/lib/hostname'
 import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 import { DOMAIN_LIMIT_MESSAGE, DOMAIN_UNAVAILABLE_MESSAGE, MAX_DOMAINS_PER_ORG } from '../lib/domainMappingLifecycle'
@@ -19,6 +20,8 @@ async function resolveDomainMappingService(): Promise<DomainMappingService | nul
 }
 
 const DOMAIN_MAPPING_ENTITY = 'customer_accounts.domain_mapping'
+const HOSTNAME_UNIQUE_GUARD_ID = 'customer_accounts.domain_mapping.hostname-unique'
+const ORG_LIMIT_GUARD_ID = 'customer_accounts.domain_mapping.org-limit'
 
 function readHostnameField(payload: Record<string, unknown> | null | undefined): string | null {
   if (!payload || typeof payload !== 'object') return null
@@ -59,7 +62,7 @@ const hostnameFormatGuard: MutationGuard = {
 }
 
 const hostnameUniqueGuard: MutationGuard = {
-  id: 'customer_accounts.domain_mapping.hostname-unique',
+  id: HOSTNAME_UNIQUE_GUARD_ID,
   targetEntity: DOMAIN_MAPPING_ENTITY,
   operations: ['create'],
   priority: 20,
@@ -81,10 +84,20 @@ const hostnameUniqueGuard: MutationGuard = {
     // let any caller probe deployment-wide hostname registration.
     const sameOrg = existing.organizationId === readOrgIdField(input.mutationPayload)
     if (existing.tenantId !== input.tenantId || !sameOrg) {
+      const { translate } = await resolveTranslations()
+      const message = translate(
+        'customer_accounts.domainMapping.alreadyClaimed',
+        DOMAIN_UNAVAILABLE_MESSAGE,
+      )
       return {
         ok: false,
         status: 409,
-        message: DOMAIN_UNAVAILABLE_MESSAGE,
+        message,
+        body: {
+          ok: false,
+          error: message,
+          guardId: HOSTNAME_UNIQUE_GUARD_ID,
+        },
       }
     }
     return { ok: true }
@@ -92,7 +105,7 @@ const hostnameUniqueGuard: MutationGuard = {
 }
 
 const orgLimitGuard: MutationGuard = {
-  id: 'customer_accounts.domain_mapping.org-limit',
+  id: ORG_LIMIT_GUARD_ID,
   targetEntity: DOMAIN_MAPPING_ENTITY,
   operations: ['create'],
   priority: 30,
@@ -108,10 +121,21 @@ const orgLimitGuard: MutationGuard = {
 
     const existing = await service.findByOrganization(orgId, { tenantId: input.tenantId })
     if (existing.length >= MAX_DOMAINS_PER_ORG) {
+      const { translate } = await resolveTranslations()
+      const message = translate(
+        'customer_accounts.domainMapping.registrationLimit',
+        DOMAIN_LIMIT_MESSAGE,
+        { limit: MAX_DOMAINS_PER_ORG },
+      )
       return {
         ok: false,
         status: 409,
-        message: DOMAIN_LIMIT_MESSAGE,
+        message,
+        body: {
+          ok: false,
+          error: message,
+          guardId: ORG_LIMIT_GUARD_ID,
+        },
       }
     }
     return { ok: true }

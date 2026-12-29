@@ -39,6 +39,19 @@ export function sudoConfigMutationCriteria(
 
   const criteria = { id, deletedAt: null }
   if (authority.kind === 'platform') return criteria
+  if (authority.allowedOrganizationIds !== null) {
+    return {
+      ...criteria,
+      tenantId: authority.tenantId,
+      isDeveloperDefault: false,
+      $or: [
+        { organizationId: null },
+        ...(authority.allowedOrganizationIds.length > 0
+          ? [{ organizationId: { $in: [...authority.allowedOrganizationIds] } }]
+          : []),
+      ],
+    }
+  }
   return {
     ...criteria,
     tenantId: authority.tenantId,

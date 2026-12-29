@@ -18,7 +18,7 @@ export const setup: ModuleSetupConfig = {
     ],
   },
 
-  async seedDefaults({ tenantId, organizationId, container }) {
+  async applyIntegrationPresets({ tenantId, organizationId, container }) {
     if (!isElevenLabsEnterpriseEnabled()) return
     try {
       const result = await applyElevenLabsEnvPreset({

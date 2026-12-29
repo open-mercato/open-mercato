@@ -12,6 +12,7 @@ export const MOVED_CORE_MODULE_PACKAGES = [
   'customer-groups',
   'availability',
   'assisted-selling',
+  'inbox-ops',
   'ledger',
 ] as const
 

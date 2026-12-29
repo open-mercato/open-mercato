@@ -5,10 +5,8 @@ import type { DataSyncAdapter } from './adapter'
 const logger = createLogger('data_sync').child({ component: 'default-batch-size' })
 
 /**
- * The page size a run gets when neither the caller nor the adapter names one.
- *
- * Also the value the deprecated `runSyncSchema` still defaults to, and the one
- * the dashboard's Batch size field falls back to.
+ * The page size a run gets when neither the caller nor the adapter names one,
+ * and the value the dashboard's Batch size field falls back to.
  */
 export const DATA_SYNC_DEFAULT_BATCH_SIZE = 100
 

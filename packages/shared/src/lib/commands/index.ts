@@ -46,3 +46,9 @@ export {
   type CommandOperationRecord,
   type CommandOperationStore,
 } from './operation-recovery'
+
+export { SafeCommandPreconditionError, safeIdentityV1Schema, safeOutcomeV1Schema, type SafeIdentityV1, type SafeOutcomeV1, type SafeRecoveryReason } from './safe-recovery-contract'
+export { createSafeRecoveryContracts } from './safe-recovery-contracts'
+export type { SafeRecoveryContract, SafeRecoveryContracts, SafeRecoveryInvocation } from './safe-recovery'
+
+export { bindSafeRecoveryHook } from './safe-recovery-intent'

@@ -67,6 +67,8 @@ describe('point area rules', () => {
 
   it('flags over-limit point areas for the geometry panel', () => {
     expect(pointAreaExceedsLimit('point', '5')).toBe(true)
+    expect(pointAreaExceedsLimit('point', '4,0001')).toBe(true)
+    expect(pointAreaExceedsLimit('point', '0,3')).toBe(false)
     expect(pointAreaExceedsLimit('point', String(POINT_MAX_AREA_HA))).toBe(false)
     expect(pointAreaExceedsLimit('point', '')).toBe(false)
     expect(pointAreaExceedsLimit('polygon', '5')).toBe(false)
@@ -75,9 +77,18 @@ describe('point area rules', () => {
 
 describe('parsePlotAreaInput / isPolygonGeometry', () => {
   it('parses numeric text and passes through blanks', () => {
+    expect(parsePlotAreaInput('0,3', translate)).toBe(0.3)
+    expect(parsePlotAreaInput('1,5', translate)).toBe(1.5)
+    expect(parsePlotAreaInput('0,0001', translate)).toBe(0.0001)
+    expect(parsePlotAreaInput('0.3000', translate)).toBe(0.3)
     expect(parsePlotAreaInput('2.5', translate)).toBe(2.5)
     expect(parsePlotAreaInput('', translate)).toBeNull()
     expect(parsePlotAreaInput(undefined, translate)).toBeNull()
+  })
+
+  it.each(['0,,3', '0,00001', '0.30001', '0x3'])('rejects malformed or imprecise input %s', (value) => {
+    const error = captureError(() => parsePlotAreaInput(value, translate))
+    expect(error.fieldErrors?.areaHa).toBe('eudr.plots.form.areaHaInvalid')
   })
 
   it('detects polygon geometry text', () => {

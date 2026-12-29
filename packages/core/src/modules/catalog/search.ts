@@ -127,7 +127,7 @@ function buildProductPresenter(
     productTypeLabel,
     statusText,
   ) ?? snippet(readRecordText(record, 'description'))
-  return { title, subtitle, icon: 'package', badge: label }
+  return { title, subtitle, icon: 'package' }
 }
 
 function buildServicePresenter(
@@ -148,7 +148,7 @@ function buildServicePresenter(
     priceAmount && priceCurrency ? `${priceAmount} ${priceCurrency}` : null,
     statusText,
   ) ?? snippet(readRecordText(record, 'description'))
-  return { title, subtitle, icon: 'briefcase-business', badge: label }
+  return { title, subtitle, icon: 'briefcase-business' }
 }
 
 function buildVariantPresenter(
@@ -171,7 +171,7 @@ function buildVariantPresenter(
     defaultLabel,
     statusText,
   )
-  return { title, subtitle, icon: 'box', badge: label }
+  return { title, subtitle, icon: 'box' }
 }
 
 function buildCategoryPresenter(
@@ -190,7 +190,7 @@ function buildCategoryPresenter(
     readRecordText(record, 'slug'),
     statusText,
   ) ?? snippet(readRecordText(record, 'description'))
-  return { title, subtitle, icon: 'folder-tree', badge: label }
+  return { title, subtitle, icon: 'folder-tree' }
 }
 
 function buildOfferPresenter(
@@ -208,7 +208,7 @@ function buildOfferPresenter(
   const isActive = record.is_active ?? record.isActive
   const statusText = isActive === false ? translate('catalog.search.status.inactive', 'Inactive') : null
   const subtitle = formatSubtitle(statusText) ?? snippet(readRecordText(record, 'description'))
-  return { title: titleWithChannel, subtitle, icon: 'store', badge: label }
+  return { title: titleWithChannel, subtitle, icon: 'store' }
 }
 
 function buildTagPresenter(
@@ -222,7 +222,7 @@ function buildTagPresenter(
     readRecordText(record, 'id'),
   ) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'slug'))
-  return { title, subtitle, icon: 'tag', badge: label }
+  return { title, subtitle, icon: 'tag' }
 }
 
 function buildPriceKindPresenter(
@@ -248,7 +248,7 @@ function buildPriceKindPresenter(
     displayModeLabel,
     promotionLabel,
   )
-  return { title, subtitle, icon: 'dollar-sign', badge: label }
+  return { title, subtitle, icon: 'dollar-sign' }
 }
 
 function buildUnitConversionPresenter(
@@ -262,7 +262,7 @@ function buildUnitConversionPresenter(
   const isActive = record.is_active ?? record.isActive
   const statusText = isActive === false ? translate('catalog.search.status.inactive', 'Inactive') : null
   const subtitle = formatSubtitle(unitCode, statusText)
-  return { title, subtitle, icon: 'ruler', badge: label }
+  return { title, subtitle, icon: 'ruler' }
 }
 
 function buildOptionSchemaPresenter(
@@ -281,7 +281,7 @@ function buildOptionSchemaPresenter(
     readRecordText(record, 'code'),
     statusText,
   ) ?? snippet(readRecordText(record, 'description'))
-  return { title, subtitle, icon: 'settings', badge: label }
+  return { title, subtitle, icon: 'settings' }
 }
 
 export const searchConfig: SearchModuleConfig = {

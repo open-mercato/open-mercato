@@ -7,7 +7,6 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const { enrichers } = require('../enrichers') as typeof import('../enrichers')
 
 const PAYLOAD_ENRICHER_ID = 'communication_channels.message-channel'
@@ -18,7 +17,7 @@ function getPayloadEnricher(): ResponseEnricher {
   return enricher
 }
 
-function makeContext(messageId: string): EnricherContext {
+function makeContext(messageId: string, senderUserId = 'author-1'): EnricherContext {
   const joinBuilder: any = {
     onRef: jest.fn(() => joinBuilder),
     on: jest.fn(() => joinBuilder),
@@ -32,7 +31,7 @@ function makeContext(messageId: string): EnricherContext {
     select: jest.fn(() => participantQuery),
     distinct: jest.fn(() => participantQuery),
     where: jest.fn(() => participantQuery),
-    execute: jest.fn(async () => [{ id: messageId }]),
+    execute: jest.fn(async () => [{ id: messageId, sender_user_id: senderUserId }]),
   }
   return {
     organizationId: 'org-1',
@@ -43,9 +42,9 @@ function makeContext(messageId: string): EnricherContext {
   }
 }
 
-async function enrichOne(record: Record<string, unknown>): Promise<Record<string, unknown>> {
+async function enrichOne(record: Record<string, unknown>, senderUserId?: string): Promise<Record<string, unknown>> {
   const enricher = getPayloadEnricher()
-  const [out] = await enricher.enrichMany!([record], makeContext(String(record.id)))
+  const [out] = await enricher.enrichMany!([record], makeContext(String(record.id), senderUserId))
   return out as Record<string, unknown>
 }
 
@@ -153,5 +152,105 @@ describe('communication_channels message-channel-payload enricher', () => {
     const payload = out._channelPayload as { sanitizedHtml?: unknown }
 
     expect(payload.sanitizedHtml).toBeNull()
+  })
+
+  describe.each(['pending', 'failed'])('BCC in %s mailbox link metadata', (deliveryStatus) => {
+    const legacyLink = () => ({
+      messageId: 'msg-bcc',
+      deliveryStatus,
+      channelContentType: 'text/plain',
+      channelPayload: { text: 'Hi' },
+      channelMetadata: {
+        to: ['a@example.com'], cc: ['c@example.com'], bcc: ['hidden@example.com'], subject: 'Quote',
+        rejected: ['hidden@example.com'],
+        lastErrorMetadata: { accepted: [], rejected: ['hidden@example.com'], rejectedTransient: ['hidden@example.com'] },
+      },
+    })
+
+    it('hides BCC from a recipient who is not the author', async () => {
+      findWithDecryptionMock.mockResolvedValue([legacyLink()])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'author-1')
+      const payload = out._channelPayload as { channelMetadata: Record<string, unknown> }
+
+      expect(payload.channelMetadata).toEqual({ to: ['a@example.com'], cc: ['c@example.com'], subject: 'Quote' })
+      expect(JSON.stringify(out)).not.toContain('hidden@example.com')
+    })
+
+    it('keeps BCC for the author', async () => {
+      findWithDecryptionMock.mockResolvedValue([legacyLink()])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'user-1')
+      const payload = out._channelPayload as { channelMetadata: Record<string, unknown> }
+
+      expect(payload.channelMetadata.bcc).toEqual(['hidden@example.com'])
+    })
+
+    it('redacts case-variant BCC keys and nested headers.Bcc for non-authors', async () => {
+      findWithDecryptionMock.mockResolvedValue([{
+        ...legacyLink(),
+        channelMetadata: {
+          to: ['a@example.com'],
+          Bcc: ['upper@example.com'],
+          headers: { Subject: 'Quote', Bcc: 'header-bcc@example.com', 'X-Trace': 'ok' },
+        },
+      }])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'author-1')
+      const payload = out._channelPayload as { channelMetadata: Record<string, unknown> }
+
+      expect(payload.channelMetadata).toEqual({
+        to: ['a@example.com'],
+        headers: { Subject: 'Quote', 'X-Trace': 'ok' },
+      })
+      expect(JSON.stringify(out)).not.toContain('upper@example.com')
+      expect(JSON.stringify(out)).not.toContain('header-bcc@example.com')
+    })
+
+    it('redacts array-formatted BCC headers and nested bcc fields for non-authors', async () => {
+      findWithDecryptionMock.mockResolvedValue([{
+        ...legacyLink(),
+        channelMetadata: {
+          to: ['a@example.com'],
+          envelope: { to: ['a@example.com'], bcc: ['nested-bcc@example.com'] },
+          headers: [
+            { name: 'Subject', value: 'Quote' },
+            { name: 'Bcc', value: 'array-bcc@example.com' },
+            ['BCC', 'tuple-bcc@example.com'],
+          ],
+        },
+      }])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'author-1')
+      const payload = out._channelPayload as { channelMetadata: Record<string, unknown> }
+
+      expect(payload.channelMetadata).toEqual({
+        to: ['a@example.com'],
+        envelope: { to: ['a@example.com'] },
+        headers: [{ name: 'Subject', value: 'Quote' }],
+      })
+      expect(JSON.stringify(out)).not.toContain('nested-bcc@example.com')
+      expect(JSON.stringify(out)).not.toContain('array-bcc@example.com')
+      expect(JSON.stringify(out)).not.toContain('tuple-bcc@example.com')
+    })
+
+    it('redacts BCC on inbound links even when sender_user_id matches the viewer (technical sender)', async () => {
+      findWithDecryptionMock.mockResolvedValue([{
+        ...legacyLink(),
+        direction: 'inbound',
+        channelPayload: { text: 'Hi', bcc: [{ address: 'payload-bcc@example.com' }] },
+      }])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'user-1')
+      const payload = out._channelPayload as {
+        channelMetadata: Record<string, unknown>
+        channelPayload: Record<string, unknown>
+      }
+
+      expect(payload.channelMetadata).toEqual({ to: ['a@example.com'], cc: ['c@example.com'], subject: 'Quote' })
+      expect(payload.channelPayload).toEqual({ text: 'Hi' })
+      expect(JSON.stringify(out)).not.toContain('hidden@example.com')
+      expect(JSON.stringify(out)).not.toContain('payload-bcc@example.com')
+    })
   })
 })

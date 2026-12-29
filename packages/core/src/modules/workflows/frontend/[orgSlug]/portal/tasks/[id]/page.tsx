@@ -18,6 +18,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Badge } from '@open-mercato/ui/primitives/badge'
@@ -25,7 +26,8 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { PortalPageHeader } from '@open-mercato/ui/portal/components/PortalPageHeader'
 import { PortalCard } from '@open-mercato/ui/portal/components/PortalCard'
 import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
-import { PortalTaskForm, type PortalTaskFormValue } from '../../../../../components/portal/PortalTaskForm'
+import { PortalTaskForm, type PortalTaskFieldErrors, type PortalTaskFormValue } from '../../../../../components/portal/PortalTaskForm'
+import { normalizeTaskFormSchema, readRequiredFormFields } from '../../../../../lib/task-form-schema'
 import { flattenTaskText } from '../../../../../lib/task-resolution'
 import { readTaskCompletion, resolvePortalTaskCompletionHref } from '../../../../../lib/task-completion'
 
@@ -53,6 +55,18 @@ type PortalTaskDetailResponse = {
 
 const OPEN_STATUSES = ['PENDING', 'IN_PROGRESS']
 
+type CompletionResponse = {
+  ok: boolean
+  code?: string
+  guardId?: string
+  invalidFields?: unknown
+}
+
+function isMissing(values: Record<string, PortalTaskFormValue>, name: string): boolean {
+  // Match validateFormData: a supplied empty string, false or zero counts as present.
+  return !Object.hasOwn(values, name) || values[name] == null
+}
+
 type Props = { params: { orgSlug: string; id: string } }
 
 export default function PortalTaskDetailPage({ params }: Props) {
@@ -64,25 +78,33 @@ export default function PortalTaskDetailPage({ params }: Props) {
   const [values, setValues] = React.useState<Record<string, PortalTaskFormValue>>({})
   const [comments, setComments] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
-  const [failure, setFailure] = React.useState<'load' | 'submit' | null>(null)
+  const pendingSubmit = React.useRef(false)
+  const [fieldErrors, setFieldErrors] = React.useState<PortalTaskFieldErrors | null>(null)
+  const [failure, setFailure] = React.useState<'load' | 'submit' | 'invalidForm' | 'decision' | 'blocked' | null>(null)
 
   const listHref = `/${params.orgSlug}/portal/tasks`
 
   // Depends on the id alone. The failure copy is translated at render rather
   // than stored, so a `t` that changes identity cannot re-run this effect.
   const load = React.useCallback(async () => {
-    const { ok, status, result } = await apiCall<PortalTaskDetailResponse>(
-      `/api/workflows/portal/tasks/${encodeURIComponent(params.id)}`,
-    )
-    if (status === 404) {
-      setNotFound(true)
-      return
-    }
-    if (!ok || !result?.ok) {
+    try {
+      const { ok, status, result } = await apiCall<PortalTaskDetailResponse>(
+        `/api/workflows/portal/tasks/${encodeURIComponent(params.id)}`,
+      )
+      if (status === 404) {
+        setNotFound(true)
+        return
+      }
+      if (!ok || !result?.ok) {
+        setFailure('load')
+        return
+      }
+      setNotFound(false)
+      setFailure((current) => current === 'load' ? null : current)
+      setDetail(result)
+    } catch {
       setFailure('load')
-      return
     }
-    setDetail(result)
   }, [params.id])
 
   React.useEffect(() => {
@@ -103,29 +125,73 @@ export default function PortalTaskDetailPage({ params }: Props) {
     [detail?.decisions],
   )
 
+  function updateValues(next: Record<string, PortalTaskFormValue>) {
+    setValues(next)
+    if (failure === 'invalidForm') setFailure(null)
+    if (!fieldErrors) return
+    const remaining = fieldErrors.names.filter(name =>
+      fieldErrors.kind === 'required' ? isMissing(next, name) : Object.is(values[name], next[name]),
+    )
+    if (remaining.length !== fieldErrors.names.length) {
+      setFieldErrors(remaining.length ? { ...fieldErrors, names: remaining, focus: false } : null)
+    }
+  }
+
   const handleSubmit = React.useCallback(
     async (decisionId?: string) => {
-      if (!task) return
-      setSubmitting(true)
+      if (!task || pendingSubmit.current) return
       setFailure(null)
-      const { ok, result } = await apiCall<{ ok: boolean; error?: string }>(
-        `/api/workflows/portal/tasks/${encodeURIComponent(task.id)}/complete`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            formData: values,
-            ...(comments ? { comments } : {}),
-            ...(decisionId ? { decisionId } : {}),
-          }),
-        },
-      )
-      setSubmitting(false)
-      if (!ok || !result?.ok) {
-        setFailure('submit')
+      const schema = normalizeTaskFormSchema(task.formSchema)
+      const names = Object.keys(schema?.properties ?? {})
+      const required = new Set(readRequiredFormFields(schema))
+      const missing = names.filter(name => required.has(name) && isMissing(values, name))
+      if (missing.length) {
+        setFieldErrors({ kind: 'required', names: missing, focus: true })
         return
       }
-      router.push(`/${params.orgSlug}/portal/tasks`)
+
+      pendingSubmit.current = true
+      setSubmitting(true)
+      setFieldErrors(null)
+      try {
+        const { ok, status, result } = await apiCall<CompletionResponse>(
+          `/api/workflows/portal/tasks/${encodeURIComponent(task.id)}/complete`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              formData: values,
+              ...(comments ? { comments } : {}),
+              ...(decisionId ? { decisionId } : {}),
+            }),
+          },
+        )
+
+        if (!ok || !result?.ok) {
+          // Only the task's own schema supplies field labels. Never display raw
+          // response messages, unrecognized field names or submitted values.
+          if (status === 404 || (status === 409 && !result?.guardId)) {
+            setNotFound(true)
+          } else if (status === 409) {
+            setFailure('blocked')
+          } else if (status === 400 || status === 422) {
+            const rejected = result?.invalidFields
+            const invalid = Array.isArray(rejected) ? names.filter(name => rejected.includes(name)) : []
+            if (invalid.length) setFieldErrors({ kind: 'invalid', names: invalid, focus: true })
+            else setFailure(result?.code === 'UNKNOWN_DECISION' ? 'decision' : 'invalidForm')
+          } else {
+            setFailure('submit')
+          }
+          return
+        }
+        router.push(`/${params.orgSlug}/portal/tasks`)
+      } catch (error) {
+        reportTelemetryError(error, { module: 'workflows', code: 'workflows.portal_task_submit_failed' })
+        setFailure('submit')
+      } finally {
+        pendingSubmit.current = false
+        setSubmitting(false)
+      }
     },
     [task, values, comments, router, params.orgSlug],
   )
@@ -148,6 +214,15 @@ export default function PortalTaskDetailPage({ params }: Props) {
             {t('workflows.portal.tasks.detail.back', 'Back to tasks')}
           </Link>
         </PortalCard>
+      </div>
+    )
+  }
+
+  if (failure === 'load') {
+    return (
+      <div role="alert" className="py-6 text-status-error-text">
+        {t('workflows.portal.tasks.loadError', 'Could not load your tasks.')}
+        <Link href={listHref} className="block underline">{t('workflows.portal.tasks.detail.back', 'Back to tasks')}</Link>
       </div>
     )
   }
@@ -214,8 +289,9 @@ export default function PortalTaskDetailPage({ params }: Props) {
             values={values}
             comments={comments}
             submitting={submitting}
-            onFieldChange={(name, value) => setValues((current) => ({ ...current, [name]: value }))}
-            onValuesChange={setValues}
+            fieldErrors={fieldErrors}
+            onFieldChange={(name, value) => updateValues({ ...values, [name]: value })}
+            onValuesChange={updateValues}
             onCommentsChange={setComments}
             onSubmit={handleSubmit}
           />
@@ -244,9 +320,13 @@ export default function PortalTaskDetailPage({ params }: Props) {
 
         {failure ? (
           <p role="alert" className="mt-4 text-sm text-status-error-text">
-            {failure === 'submit'
-              ? t('workflows.portal.tasks.submitError', 'Could not submit this task.')
-              : t('workflows.portal.tasks.loadError', 'Could not load your tasks.')}
+            {failure === 'invalidForm'
+              ? t('workflows.portal.tasks.form.review', 'Check your answers and try again.')
+              : failure === 'decision'
+              ? t('workflows.portal.tasks.form.decisionUnavailable', 'This choice is no longer available. Reload the task and choose again.')
+              : failure === 'blocked'
+              ? t('workflows.portal.tasks.detail.completionGuard', 'This task cannot be completed yet because a precondition is not met.')
+              : t('workflows.portal.tasks.submitError', 'Could not submit this task.')}
           </p>
         ) : null}
       </PortalCard>

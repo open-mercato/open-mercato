@@ -560,18 +560,6 @@ describe('AppShell', () => {
     })
   })
 
-  it('passes legacy upgrade banner suppression to the layout injection slot', () => {
-    renderWithProviders(
-      <AppShell groups={groups} canManageUpgradeActions={false}><div>Child content</div></AppShell>,
-      { dict },
-    )
-
-    expect(mockInjectionSpot).toHaveBeenCalledWith(expect.objectContaining({
-      spotId: 'backend:layout:top',
-      context: expect.objectContaining({ canManageUpgradeActions: false }),
-    }))
-  })
-
   it('resets breadcrumb to server-provided values when pathname changes', async () => {
     mockPathname = '/backend/users'
 

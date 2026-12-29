@@ -26,6 +26,7 @@ const cartServiceOptionalReads: Array<OptionalKeys<CartService>> = [
   'resolveBasketByToken',
   'getProposalCartLines',
   'getProposalCartPricedLines',
+  'getCheckoutPricingInput',
 ]
 
 declare const releaseFourCart: CartSummary
@@ -64,10 +65,17 @@ async function salesSnapshotConsumer(service: CartService): Promise<number> {
   return snapshot.appliedCodes.length
 }
 
+async function checkoutPricingInputConsumer(service: CartService): Promise<number> {
+  if (typeof service.getCheckoutPricingInput !== 'function') return 0
+  const input = await service.getCheckoutPricingInput({ cartId: 'cart', tenantId: 'tenant', organizationId: 'organization' })
+  return input?.promotion.codes.length ?? 0
+}
+
 void replacementLock
 void releaseFiveConsumer
 void releaseFourReplacement
 void checkoutViewConsumer
 void checkoutTokenConsumer
 void salesSnapshotConsumer
+void checkoutPricingInputConsumer
 void cartServiceOptionalReads

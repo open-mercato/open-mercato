@@ -6,6 +6,7 @@ import { isChannelSeedingAvailable } from '@open-mercato/core/helpers/integratio
 import { customerTestPassword, uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { expectId, getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import {
   SEEDING_SKIP_REASON,
   SUMMARIZE_FEATURE,
@@ -55,6 +56,7 @@ const OPERATOR_FEATURES = [
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-007: email thread summary in the selected organization', () => {
+  useRaisedExternalEmailBudget()
   bootstrapSummaryRuntimeBeforeAll()
 
   test('a multi-org actor summarizes an email of the selected organization only', async ({ request }) => {

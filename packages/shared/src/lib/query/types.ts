@@ -14,7 +14,19 @@ import type { ResolvedCustomFieldDefinitions } from '../crud/custom-field-defini
  * NULL column never does); an empty value list excludes nothing. Unsupported on `cf:*` keys, where
  * it compiles to `false`.
  */
-export type FilterOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'nin' | 'like' | 'ilike' | 'not_ilike' | 'exists' | 'overlap' | 'noverlap'
+export type FilterOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'nin' | 'like' | 'ilike' | 'not_ilike' | 'exists' | 'overlap' | 'noverlap' | 'accent_search'
+
+export type AccentSearchPredicate = {
+  columns: readonly string[]
+  term: string
+}
+
+export type SearchRelevanceOrder = {
+  columns: readonly string[]
+  term: string
+  /** Optional base column used for deterministic tie-breaking before `id ASC` (defaults to `columns[0]`). */
+  tiebreakColumn?: string
+}
 
 export enum SortDir {
   Asc = 'asc',
@@ -65,7 +77,9 @@ export type WhereValue<T = any> = T | WhereOps<T>
 //   id: string; title: string; created_at: Date; 'cf:severity': number
 // }>
 export type Where<Fields extends Record<string, any> = Record<string, any>> =
-  Partial<{ [K in keyof Fields]: WhereValue<Fields[K]> }> & Record<string, WhereValue>
+  Partial<{ [K in keyof Fields]: WhereValue<Fields[K]> }>
+  & { $accentSearch?: AccentSearchPredicate }
+  & Record<string, WhereValue>
 
 export type QueryCustomFieldJoin = {
   fromField: string
@@ -128,6 +142,12 @@ export type QueryOptions = {
    * fall back to `id ASC`.
    */
   preferredIdOrder?: string[]
+  /**
+   * Optional SQL-pushed search relevance ordering (exact > prefix > contains across
+   * `columns`, followed by `tiebreakColumn` and `id ASC`) used for pre-slice ranking
+   * when no explicit sort is requested, without materializing all matching IDs.
+   */
+  preferredSearchOrder?: SearchRelevanceOrder
   page?: Page
   organizationId?: string // enforce multi-tenant scope
   tenantId?: string // enforce tenant scope
@@ -251,6 +271,37 @@ export function readPreferredIdOrder(filters: unknown): string[] | undefined {
   if (!filters || typeof filters !== 'object') return undefined
   const value = (filters as Record<PropertyKey, unknown>)[PREFERRED_ID_ORDER_SYMBOL]
   return Array.isArray(value) && value.length > 0 ? (value as string[]) : undefined
+}
+
+export const PREFERRED_SEARCH_ORDER_SYMBOL = Symbol.for('open-mercato.query.preferredSearchOrder')
+
+export function attachPreferredSearchOrder<T extends Record<string, unknown>>(
+  filters: T,
+  order: SearchRelevanceOrder,
+): T {
+  if (order.columns.length > 0 && order.term.trim().length > 0) {
+    Object.defineProperty(filters, PREFERRED_SEARCH_ORDER_SYMBOL, {
+      value: {
+        columns: [...order.columns],
+        term: order.term,
+        ...(order.tiebreakColumn ? { tiebreakColumn: order.tiebreakColumn } : {}),
+      },
+      enumerable: false,
+      configurable: true,
+    })
+  }
+  return filters
+}
+
+export function readPreferredSearchOrder(filters: unknown): SearchRelevanceOrder | undefined {
+  if (!filters || typeof filters !== 'object') return undefined
+  const value = (filters as Record<PropertyKey, unknown>)[PREFERRED_SEARCH_ORDER_SYMBOL]
+  if (!value || typeof value !== 'object') return undefined
+  const candidate = value as Partial<SearchRelevanceOrder>
+  if (!Array.isArray(candidate.columns) || candidate.columns.length === 0 || typeof candidate.term !== 'string') {
+    return undefined
+  }
+  return candidate as SearchRelevanceOrder
 }
 
 export type QueryResult<T = any> = {

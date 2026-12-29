@@ -1,8 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { Message, MessageRecipient } from '../data/entities'
 import { emitMessagesEvent } from '../events'
+import { isTechnicalSenderMessage, resolveTechnicalSenderMessageIds } from '../lib/technicalSender'
 import { assertOrganizationAccess, type MessageScopeInput } from './shared'
 
 const conversationCommandSchema = z.object({
@@ -22,6 +24,7 @@ type ConversationScope = {
 }
 
 async function resolveConversationScope(
+  container: SoftResolver,
   em: EntityManager,
   input: ConversationCommandInput,
 ): Promise<ConversationScope> {
@@ -34,13 +37,17 @@ async function resolveConversationScope(
   if (!anchorMessage) throw new Error('Message not found')
   assertOrganizationAccess(input as MessageScopeInput, anchorMessage)
 
-  const anchorRecipient = await em.findOne(MessageRecipient, {
-    messageId: input.anchorMessageId,
-    recipientUserId: input.userId,
-    deletedAt: null,
-  })
+  const anchorRecipient = anchorMessage.isDraft
+    ? null
+    : await em.findOne(MessageRecipient, {
+        messageId: input.anchorMessageId,
+        recipientUserId: input.userId,
+        deletedAt: null,
+      })
 
-  const canAccessAnchor = anchorMessage.senderUserId === input.userId || Boolean(anchorRecipient)
+  const anchorIsAuthor = anchorMessage.senderUserId === input.userId
+    && !(await isTechnicalSenderMessage(container, em, input, anchorMessage))
+  const canAccessAnchor = anchorIsAuthor || Boolean(anchorRecipient)
   if (!canAccessAnchor) throw new Error('Access denied')
 
   const threadId = anchorMessage.threadId ?? anchorMessage.id
@@ -113,19 +120,27 @@ async function resolveConversationScope(
   }
 
   const scopedMessages = Array.from(messagesById.values())
-  const messageIds = scopedMessages.map((message) => message.id)
-  const recipientRows = messageIds.length > 0
+  const recipientCandidateIds = scopedMessages
+    .filter((message) => !message.isDraft)
+    .map((message) => message.id)
+  const recipientRows = recipientCandidateIds.length > 0
     ? await em.find(MessageRecipient, {
-      messageId: { $in: messageIds },
+      messageId: { $in: recipientCandidateIds },
       recipientUserId: input.userId,
       deletedAt: null,
     })
     : []
 
   const recipientMessageIds = new Set(recipientRows.map((item) => item.messageId))
+  const technicalSenderIds = await resolveTechnicalSenderMessageIds(
+    container,
+    em,
+    input,
+    scopedMessages.filter((item) => item.senderUserId === input.userId),
+  )
   const senderMessageIds = new Set(
     scopedMessages
-      .filter((item) => item.senderUserId === input.userId)
+      .filter((item) => item.senderUserId === input.userId && !technicalSenderIds.has(item.id))
       .map((item) => item.id),
   )
 
@@ -148,7 +163,7 @@ const archiveConversationForActorCommand: CommandHandler<unknown, { ok: true; af
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToArchive = scope.messageIds.filter((messageId) => scope.recipientMessageIds.has(messageId))
 
     if (messageIdsToArchive.length === 0) {
@@ -191,7 +206,7 @@ const markConversationUnreadForActorCommand: CommandHandler<unknown, { ok: true;
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToMarkUnread = scope.messageIds.filter((messageId) => scope.recipientMessageIds.has(messageId))
 
     if (messageIdsToMarkUnread.length === 0) {
@@ -233,7 +248,7 @@ const unarchiveConversationForActorCommand: CommandHandler<unknown, { ok: true; 
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToUnarchive = scope.messageIds.filter((messageId) => scope.recipientMessageIds.has(messageId))
 
     if (messageIdsToUnarchive.length === 0) {
@@ -275,7 +290,7 @@ const markConversationReadForActorCommand: CommandHandler<unknown, { ok: true; a
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToMarkRead = scope.messageIds.filter((messageId) => scope.recipientMessageIds.has(messageId))
 
     if (messageIdsToMarkRead.length === 0) {
@@ -320,7 +335,7 @@ const deleteConversationForActorCommand: CommandHandler<unknown, { ok: true; aff
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToDelete = scope.messageIds.filter(
       (messageId) => scope.recipientMessageIds.has(messageId) || scope.senderMessageIds.has(messageId),
     )
@@ -333,11 +348,13 @@ const deleteConversationForActorCommand: CommandHandler<unknown, { ok: true; aff
     const deletedTargets: DeletedTarget[] = []
     await em.transactional(async (trx) => {
       for (const messageId of messageIdsToDelete) {
-        const recipient = await trx.findOne(MessageRecipient, {
-          messageId,
-          recipientUserId: input.userId,
-          deletedAt: null,
-        })
+        const recipient = scope.recipientMessageIds.has(messageId)
+          ? await trx.findOne(MessageRecipient, {
+              messageId,
+              recipientUserId: input.userId,
+              deletedAt: null,
+            })
+          : null
         if (recipient) {
           recipient.status = 'deleted'
           recipient.deletedAt = deletedNow

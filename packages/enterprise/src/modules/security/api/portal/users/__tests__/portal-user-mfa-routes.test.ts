@@ -91,8 +91,31 @@ function setupHarness(options: HarnessOptions = {}) {
   }
   const rbacService = {
     loadAcl: jest.fn(async () => ({
-      organizations: options.aclOrganizations === undefined ? null : options.aclOrganizations,
+      organizations: null,
     })),
+    resolveFeatureOrganizationAccess: jest.fn(async () => {
+      const organizations = options.aclOrganizations === undefined ? null : options.aclOrganizations
+      if (organizations === null || organizations.includes('__all__')) {
+        return {
+          unrestricted: true,
+          filterOrganizationIds: (candidates: readonly { id: string }[]) => candidates.map((candidate) => candidate.id),
+        }
+      }
+      return {
+        unrestricted: false,
+        filterOrganizationIds: (candidates: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
+          candidates
+            .filter((candidate) => [candidate.id, ...(candidate.ancestorIds ?? [])].some((id) => organizations.includes(id)))
+            .map((candidate) => candidate.id),
+      }
+    }),
+  }
+  const em = {
+    findOne: jest.fn(async (_entity: unknown, where: { id?: string; tenant?: string }) => {
+      if (where.tenant && where.tenant !== TENANT_ID) return null
+      if (!where.id) return null
+      return { id: where.id, ancestorIds: [] }
+    }),
   }
   const commandBus = {
     execute: jest.fn(async () => ({ result: { ok: true } })),
@@ -102,6 +125,7 @@ function setupHarness(options: HarnessOptions = {}) {
     mfaService,
     mfaEnforcementService,
     rbacService,
+    em,
     commandBus,
     mfaAdminService: {},
   }
@@ -177,8 +201,8 @@ describe('admin portal user MFA routes', () => {
     expect(response.status).toBe(404)
   })
 
-  test('status returns 404 for a customer user outside the actor organization scope', async () => {
-    setupHarness({
+  test('status returns 404 for a customer user outside the actor feature-organization scope even if combined ACL is unrestricted', async () => {
+    const harness = setupHarness({
       customerUser: { id: CUSTOMER_ID, tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
       aclOrganizations: [ORG_ID],
     })
@@ -186,6 +210,12 @@ describe('admin portal user MFA routes', () => {
     const response = await statusRequest()
 
     expect(response.status).toBe(404)
+    expect(harness.rbacService.resolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+      'admin-1',
+      ['security.portal_mfa.reset'],
+      { tenantId: TENANT_ID },
+    )
+    expect(harness.rbacService.loadAcl).not.toHaveBeenCalled()
   })
 
   test('status returns 404 when customer accounts are unavailable', async () => {

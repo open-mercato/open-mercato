@@ -42,7 +42,7 @@ describe('ensureCustomRoleAcls registry fallback', () => {
     expect(mockedTryGetModules).toHaveBeenCalled()
     expect(findOne).toHaveBeenCalledWith(
       Role,
-      expect.objectContaining({ name: 'warehouse_operator', tenantId }),
+      expect.objectContaining({ seededKey: 'warehouse_operator', tenantId, deletedAt: null }),
       expect.anything(),
     )
   })
@@ -65,7 +65,7 @@ describe('ensureCustomRoleAcls registry fallback', () => {
     expect(mockedTryGetModules).not.toHaveBeenCalled()
     expect(findOne).toHaveBeenCalledWith(
       Role,
-      expect.objectContaining({ name: 'warehouse_operator' }),
+      expect.objectContaining({ seededKey: 'warehouse_operator', deletedAt: null }),
       expect.anything(),
     )
   })

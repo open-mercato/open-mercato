@@ -3,26 +3,25 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { getCustomerAuthFromRequest, readCookieFromHeader } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import {
+  CUSTOMER_SESSION_COOKIE_NAME,
+  buildClearSessionCookieOptions,
+  getCustomerAuthCookieName,
+  getCustomerSessionCookieName,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
-function decodeSessionToken(value: string): string {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
-}
-
 export async function POST(req: Request) {
   const cookieHeader = req.headers.get('cookie') || ''
-  const sessionToken = readCookieFromHeader(cookieHeader, 'customer_session_token')
+  const sessionRead = readUniqueSessionCookieFromHeader(cookieHeader, CUSTOMER_SESSION_COOKIE_NAME)
+  const decodedToken = sessionRead.status === 'present' ? sessionRead.value : null
 
   try {
     const container = await createRequestContainer()
     const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
-    const decodedToken = sessionToken ? decodeSessionToken(sessionToken) : null
     if (decodedToken) {
       const session = await customerSessionService.findByToken(decodedToken)
       if (session) {
@@ -38,21 +37,10 @@ export async function POST(req: Request) {
   }
 
   const res = NextResponse.json({ ok: true })
+  const clearOptions = buildClearSessionCookieOptions()
 
-  res.cookies.set('customer_auth_token', '', {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 0,
-  })
-  res.cookies.set('customer_session_token', '', {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 0,
-  })
+  res.cookies.set(getCustomerAuthCookieName(), '', clearOptions)
+  res.cookies.set(getCustomerSessionCookieName(), '', clearOptions)
 
   return res
 }

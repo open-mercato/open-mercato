@@ -14,13 +14,23 @@ import {
   contextSchemaSchema,
   sampleEnvelopeSchema,
   workflowMetadataSchema,
+  workflowMetadataWriteSchema,
+  WORKFLOW_EDITOR_EXTENSIONS_MAX_BYTES,
+  WORKFLOW_DRAFT_MAX_BYTES,
   WORKFLOW_EDITOR_SAMPLES_MAX_CHARS,
   workflowDefinitionDataSchema,
   workflowDefinitionDraftDataSchema,
+  workflowDefinitionDraftDataWriteSchema,
+  upsertWorkflowDefinitionDraftInputSchema,
+  upsertWorkflowDefinitionDraftWriteSchema,
   createWorkflowDefinitionSchema,
   createWorkflowDefinitionInputSchema,
+  createWorkflowDefinitionWriteSchema,
   updateWorkflowDefinitionSchema,
   updateWorkflowDefinitionInputSchema,
+  updateWorkflowDefinitionWriteSchema,
+  createEventTriggerInputSchema,
+  startWorkflowInputSchema,
   workflowDefinitionFilterSchema,
   createWorkflowInstanceSchema,
   updateWorkflowInstanceSchema,
@@ -1308,6 +1318,20 @@ describe('Workflows Validators', () => {
       },
     }
 
+    test('external metadata retains editable fields and strips the server-owned origin', () => {
+      const metadata = {
+        category: 'Examples',
+        generatedBy: { module: 'agent_orchestrator', ownerId: 'external' },
+      }
+      const expected = { category: 'Examples' }
+      const input = { workflowId: 'example', workflowName: 'Example', definition: minimalGraph, metadata }
+      expect(workflowMetadataSchema.parse(metadata)).toEqual(expected)
+      expect(workflowMetadataWriteSchema.parse(metadata)).toEqual(expected)
+      expect(createWorkflowDefinitionWriteSchema.parse(input).metadata).toEqual(expected)
+      expect(updateWorkflowDefinitionWriteSchema.parse({ metadata }).metadata).toEqual(expected)
+      expect(upsertWorkflowDefinitionDraftWriteSchema.parse({ definition: minimalGraph, metadata }).metadata).toEqual(expected)
+    })
+
     test('metadata schema retains editor.samples', () => {
       const result = workflowMetadataSchema.parse(metadataWithSamples)
       expect(result.editor).toEqual(metadataWithSamples.editor)
@@ -1388,6 +1412,55 @@ describe('Workflows Validators', () => {
         },
       }
       expect(updateWorkflowDefinitionInputSchema.safeParse(oversized).success).toBe(false)
+    })
+
+    test('strips extra create and start keys without accepting a body-supplied scope', () => {
+      const extra = { tenantId: 'other-tenant', organizationId: 'other-org', customFlag: true }
+      const workflow = {
+        workflowId: 'example',
+        workflowName: 'Example',
+        definition: minimalGraph,
+        effectiveFrom: '2026-03-01T00:00:00Z',
+        effectiveTo: '2026-05-01T00:00:00Z',
+        ...extra,
+      }
+      const created = createWorkflowDefinitionWriteSchema.parse(workflow)
+      expect(created.effectiveFrom).toEqual(new Date(workflow.effectiveFrom))
+      expect(created.effectiveTo).toEqual(new Date(workflow.effectiveTo))
+      const trigger = createEventTriggerInputSchema.parse({
+        ...extra, name: 'Example', workflowDefinitionId: '123e4567-e89b-12d3-a456-426614174000', eventPattern: 'example.created',
+      })
+      const start = startWorkflowInputSchema.parse({ ...extra, workflowId: workflow.workflowId })
+      for (const parsed of [created, createWorkflowDefinitionInputSchema.parse(workflow), trigger, start]) {
+        for (const key of Object.keys(extra)) expect(parsed).not.toHaveProperty(key)
+      }
+    })
+
+    test('legacy metadata remains readable but all writes enforce the extension byte limit', () => {
+      const overhead = JSON.stringify({ layout: '' }).length
+      const withinLimit = { editor: { layout: 'x'.repeat(WORKFLOW_EDITOR_EXTENSIONS_MAX_BYTES - overhead) } }
+      expect(workflowMetadataWriteSchema.safeParse(withinLimit).success).toBe(true)
+      const metadata = { editor: { layout: 'é'.repeat(33_000) } }
+      const input = { workflowId: 'example', workflowName: 'Example', definition: minimalGraph, metadata }
+      expect(workflowMetadataSchema.parse(metadata)).toEqual(metadata)
+      expect(createWorkflowDefinitionInputSchema.parse(input).metadata).toEqual(metadata)
+      expect(updateWorkflowDefinitionInputSchema.parse({ metadata }).metadata).toEqual(metadata)
+      expect(workflowMetadataWriteSchema.safeParse({ editor: { layout: 'x'.repeat(65_537) } }).success).toBe(false)
+      expect(createWorkflowDefinitionWriteSchema.safeParse(input).success).toBe(false)
+      expect(updateWorkflowDefinitionWriteSchema.safeParse({ metadata }).success).toBe(false)
+      expect(upsertWorkflowDefinitionDraftWriteSchema.safeParse({ definition: minimalGraph, metadata }).success).toBe(false)
+    })
+
+    test('preserves existing large drafts on read and bounds complete JSON including draft extensions on write', () => {
+      const draft = { steps: [], transitions: [], future: '' }
+      const room = WORKFLOW_DRAFT_MAX_BYTES - JSON.stringify(draft).length
+      const atLimit = { ...draft, future: 'x'.repeat(room) }
+      expect(workflowDefinitionDraftDataWriteSchema.safeParse(atLimit).success).toBe(true)
+      const definition = { ...draft, future: 'x'.repeat(room + 1) }
+      expect(workflowDefinitionDraftDataSchema.parse(definition)).toEqual(definition)
+      expect(upsertWorkflowDefinitionDraftInputSchema.parse({ definition }).definition).toEqual(definition)
+      expect(workflowDefinitionDraftDataWriteSchema.safeParse(definition).success).toBe(false)
+      expect(upsertWorkflowDefinitionDraftWriteSchema.safeParse({ definition }).success).toBe(false)
     })
 
     test('accepts samples right at the size boundary', () => {
@@ -1514,7 +1587,6 @@ describe('Workflows Validators', () => {
       errorData: null,
       enteredAt: new Date('2025-01-01T10:00:00Z'),
       exitedAt: null,
-      executionTimeMs: null,
       retryCount: 0,
       tenantId: '123e4567-e89b-12d3-a456-426614174000',
       organizationId: '123e4567-e89b-12d3-a456-426614174001',
@@ -1541,6 +1613,11 @@ describe('Workflows Validators', () => {
 
       const result = createStepInstanceSchema.parse(minimal)
       expect(result.retryCount).toBe(0)
+    })
+
+    test('should still accept deprecated executionTimeMs during the 0.12.0 bridge window', () => {
+      expect(createStepInstanceSchema.parse({ ...validStepInstance, executionTimeMs: 250 }).executionTimeMs).toBe(250)
+      expect(createStepInstanceSchema.parse({ ...validStepInstance, executionTimeMs: null }).executionTimeMs).toBeNull()
     })
   })
 

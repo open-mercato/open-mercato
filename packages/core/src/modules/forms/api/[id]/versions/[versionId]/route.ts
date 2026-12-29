@@ -194,6 +194,7 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: formVersionPatchRequestSchema },
       responses: [{ status: 200, description: 'Draft updated', schema: okSchema }],
       errors: [
+        { status: 400, description: 'Invalid payload or unsupported schema keyword', schema: errorSchema },
         { status: 404, description: 'Version not found', schema: errorSchema },
         { status: 409, description: 'Version is frozen', schema: errorSchema },
         { status: 422, description: 'Schema validation failed', schema: errorSchema },

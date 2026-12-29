@@ -371,7 +371,7 @@ describe('CrudForm initialValues', () => {
   })
 
   it('hides destructive and submit actions when rendered in read-only mode', () => {
-    const { queryByRole, getByText } = renderWithProviders(
+    const { container, queryByRole, getByText } = renderWithProviders(
       <CrudForm
         title="Form"
         fields={fields}
@@ -384,9 +384,316 @@ describe('CrudForm initialValues', () => {
       />
     )
 
-    expect(getByText('Locked overlay')).toBeInTheDocument()
+    const overlay = getByText('Locked overlay')
+    expect(overlay).toBeInTheDocument()
+    expect(overlay.closest('.absolute')).not.toBeNull()
+    const input = getInput(container)
+    expect(input.closest('.opacity-70')).not.toBeNull()
+    expect(input.closest('.select-none')).not.toBeNull()
     expect(queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
     expect(queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+  })
+
+  it('preserves default overlay empty card when readOnlyDisplay is omitted or explicit overlay', () => {
+    for (const mode of [undefined, 'overlay'] as const) {
+      const { container, unmount } = renderWithProviders(
+        <CrudForm
+          title="Form"
+          fields={fields}
+          initialValues={{ name: 'Alice' }}
+          readOnly
+          readOnlyDisplay={mode}
+          onSubmit={() => {}}
+        />,
+      )
+      const input = getInput(container)
+      expect(input.closest('.opacity-70')).not.toBeNull()
+      expect(container.querySelector('.absolute.inset-0')).not.toBeNull()
+      unmount()
+    }
+  })
+
+  it('keeps automatic record-access read-only in fields mode with its notice', () => {
+    const onSubmit = jest.fn()
+    const { container, getByRole, getByText } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        initialValues={{
+          name: 'Alice',
+          _access: { canEdit: false, canDelete: false },
+        } as Record<string, unknown>}
+        onSubmit={onSubmit}
+      />,
+      {
+        dict: {
+          'ui.recordAccess.form.readOnlyNotice': 'You can view this record but you are not allowed to edit it.',
+        },
+      },
+    )
+
+    expect(getByText('You can view this record but you are not allowed to edit it.')).toBeInTheDocument()
+    const name = getByRole('textbox', { name: 'Name' })
+    expect(name).toBeDisabled()
+    expect(container.querySelector('.absolute.inset-0')).toBeNull()
+    expect(container.querySelector('[data-crud-readable-value]')).toBeNull()
+    fireEvent.submit(container.querySelector('form')!)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not alter editable mode when readOnly is false even with readOnlyDisplay="readable"', async () => {
+    const onSubmit = jest.fn()
+    const { container, getAllByRole } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        initialValues={{ name: 'Alice' }}
+        readOnly={false}
+        readOnlyDisplay="readable"
+        deleteVisible
+        onSubmit={onSubmit}
+        onDelete={() => {}}
+      />,
+      {
+        dict: {
+          'ui.forms.actions.save': 'Save',
+          'ui.forms.actions.delete': 'Delete',
+        },
+      },
+    )
+
+    const input = getInput(container)
+    expect(input).not.toBeDisabled()
+    expect(container.querySelector('[data-crud-readable-value]')).toBeNull()
+    expect(getAllByRole('button', { name: 'Save' }).length).toBeGreaterThan(0)
+    expect(getAllByRole('button', { name: 'Delete' }).length).toBeGreaterThan(0)
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Bob' } })
+    })
+    expect(input).toHaveValue('Bob')
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ name: 'Bob' }), undefined))
+  })
+
+  it.each([
+    { layout: 'ungrouped', grouped: false, embedded: false },
+    { layout: 'grouped', grouped: true, embedded: false },
+    { layout: 'embedded', grouped: false, embedded: true },
+  ])('renders readable view-only text/textarea values across $layout layout with notice above and inert custom surfaces', ({ grouped, embedded }) => {
+    const onSubmit = jest.fn()
+    const onDelete = jest.fn()
+    const customClick = jest.fn()
+    const groupActionClick = jest.fn()
+    const multilineValue = 'Line 1 — Zażółć gęślą jaźń 🚀\n<script>alert(1)</script>\n' + 'X'.repeat(80)
+
+    const richFields: CrudField[] = [
+      { id: 'code', label: 'Code', type: 'text', description: 'Unique code' },
+      { id: 'description', label: 'Description', type: 'textarea' },
+      { id: 'emptyNote', label: 'Empty note', type: 'textarea' },
+      { id: 'opaqueText', label: 'Opaque', type: 'text' },
+      { id: 'priority', label: 'Priority', type: 'number' },
+      { id: 'active', label: 'Active', type: 'checkbox' },
+      { id: 'hiddenSecret', label: 'Hidden secret', type: 'text' },
+      { id: 'groupOnlyHidden', label: 'Group hidden', type: 'text' },
+      {
+        id: 'parentId',
+        label: 'Parent',
+        type: 'custom',
+        component: ({ setValue, disabled }) => (
+          <button type="button" disabled={disabled} onClick={() => { customClick(); setValue('mutated') }}>
+            Pick parent
+          </button>
+        ),
+      },
+    ]
+
+    const { container, getByRole, getByText, queryByRole, queryByText } = renderWithProviders(
+      <CrudForm
+        title="Customer group"
+        fields={richFields}
+        groups={grouped ? [
+          {
+            id: 'details',
+            title: 'Details',
+            fields: ['code', 'description', 'emptyNote', 'opaqueText', 'priority', 'active', 'parentId'],
+            component: ({ setValue }) => (
+              <button type="button" onClick={() => { groupActionClick(); setValue('code', 'hijacked') }}>
+                Group action
+              </button>
+            ),
+          },
+          { id: 'secretGroup', title: 'Secret group', fields: ['groupOnlyHidden'] },
+        ] : undefined}
+        hiddenGroupIds={grouped ? ['secretGroup'] : undefined}
+        initialValues={{
+          code: 'wholesale-eu',
+          description: multilineValue,
+          emptyNote: null,
+          opaqueText: { secret: 'must-not-serialize' },
+          priority: 42,
+          active: true,
+          hiddenSecret: 'TOP_SECRET_VALUE',
+          groupOnlyHidden: 'HIDDEN_GROUP_VALUE',
+          _access: {
+            canEdit: false,
+            fields: { hiddenSecret: 'hidden' },
+          },
+        } as Record<string, unknown>}
+        embedded={embedded}
+        readOnly
+        readOnlyDisplay="readable"
+        readOnlyOverlay={<div>View only banner</div>}
+        deleteVisible
+        onSubmit={onSubmit}
+        onDelete={onDelete}
+      />,
+      {
+        dict: {
+          'ui.forms.actions.save': 'Save',
+          'ui.forms.actions.delete': 'Delete',
+          'ui.forms.readOnly.emptyValue': '—',
+          'ui.recordAccess.form.readOnlyNotice': 'You can view this record but you are not allowed to edit it.',
+        },
+      },
+    )
+
+    // Notice rendered above body in normal flow, no overlay/blur/dimming
+    const notice = getByText('View only banner')
+    expect(notice.closest('.absolute')).toBeNull()
+    expect(container.querySelector('.opacity-70')).toBeNull()
+    expect(container.querySelector('.select-none')).toBeNull()
+    expect(container.querySelector('.pointer-events-none')).toBeNull()
+
+    // Record-access notice preserved alongside caller notice
+    expect(getByText('You can view this record but you are not allowed to edit it.')).toBeInTheDocument()
+
+    // Text and textarea render as labelled, selectable non-input display blocks
+    const codeGroup = getByRole('group', { name: 'Code' })
+    expect(codeGroup).toHaveTextContent('wholesale-eu')
+    expect(codeGroup).toHaveClass('select-text', 'break-words', 'wrap-anywhere')
+    expect(codeGroup.closest('[inert]')).toBeNull()
+    expect(notice.compareDocumentPosition(codeGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(container.querySelector('[data-crud-field-id="code"] input')).toBeNull()
+
+    const descGroup = getByRole('group', { name: 'Description' })
+    expect(descGroup.textContent).toBe(multilineValue)
+    expect(descGroup).toHaveClass('whitespace-pre-wrap', 'select-text', 'break-words', 'wrap-anywhere')
+    expect(descGroup.querySelector('script')).toBeNull()
+    expect(descGroup.closest('[inert]')).toBeNull()
+    expect(container.querySelector('[data-crud-field-id="description"] textarea')).toBeNull()
+
+    // Empty / null and opaque object values render localized placeholder without leaking JSON
+    expect(getByRole('group', { name: 'Empty note' })).toHaveTextContent('—')
+    const opaqueGroup = getByRole('group', { name: 'Opaque' })
+    expect(opaqueGroup).toHaveTextContent('—')
+    expect(opaqueGroup.textContent).not.toContain('must-not-serialize')
+
+    // Hidden fields / groups are never rendered
+    expect(queryByText('TOP_SECRET_VALUE')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-crud-field-id="hiddenSecret"]')).toBeNull()
+    if (grouped) {
+      expect(queryByText('HIDDEN_GROUP_VALUE')).not.toBeInTheDocument()
+      expect(container.querySelector('[data-crud-field-id="groupOnlyHidden"]')).toBeNull()
+    }
+
+    // Non-text controls stay disabled
+    expect(container.querySelector('[data-crud-field-id="priority"] input')).toBeDisabled()
+    expect(container.querySelector('[data-crud-field-id="active"] [role="checkbox"]')).toBeDisabled()
+
+    // Custom field and custom group component sit inside isolated inert boundaries
+    const customBtn = getByRole('button', { name: 'Pick parent' })
+    expect(customBtn).toBeDisabled()
+    expect(customBtn.closest('[inert]')).not.toBeNull()
+    expect(customBtn.closest('[inert]')!.contains(descGroup)).toBe(false)
+
+    if (grouped) {
+      const groupBtn = getByRole('button', { name: 'Group action' })
+      expect(groupBtn.closest('[inert]')).not.toBeNull()
+      expect(groupBtn.closest('[inert]')!.contains(descGroup)).toBe(false)
+    }
+
+    // Save/Delete hidden; native/keyboard submit blocked
+    expect(queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    expect(queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+
+    const form = container.querySelector('form')!
+    fireEvent.submit(form)
+    fireEvent.keyDown(form, { key: 'Enter' })
+    fireEvent.keyDown(form, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(form, { key: 'Enter', metaKey: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onDelete).not.toHaveBeenCalled()
+  })
+
+  it('omits empty notice card in readable mode when readOnlyOverlay is absent', () => {
+    const { container, getByRole } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        initialValues={{ name: 'Readable value' }}
+        readOnly
+        readOnlyDisplay="readable"
+        onSubmit={() => {}}
+      />,
+    )
+
+    expect(getByRole('group', { name: 'Name' })).toHaveTextContent('Readable value')
+    expect(container.querySelector('.absolute.inset-0')).toBeNull()
+    expect(container.querySelector('[data-crud-readonly-display="readable"]')?.children).toHaveLength(1)
+  })
+
+  it('blocks stale setValue and setFormValue callbacks after flipping to readable readOnly', () => {
+    let capturedSetValue: ((v: unknown) => void) | undefined
+    let capturedSetFormValue: ((id: string, v: unknown) => void) | undefined
+
+    const testFields: CrudField[] = [
+      { id: 'name', label: 'Name', type: 'text' },
+      {
+        id: 'custom',
+        label: 'Custom',
+        type: 'custom',
+        component: ({ setValue, setFormValue }) => {
+          capturedSetValue ??= setValue
+          capturedSetFormValue ??= setFormValue
+          return <span>Custom widget</span>
+        },
+      },
+    ]
+
+    const { getByRole, rerender } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={testFields}
+        initialValues={{ name: 'Original' }}
+        readOnly={false}
+        readOnlyDisplay="readable"
+        onSubmit={() => {}}
+      />,
+    )
+
+    expect(capturedSetValue).toBeDefined()
+    expect(capturedSetFormValue).toBeDefined()
+
+    rerender(
+      <CrudForm
+        title="Form"
+        fields={testFields}
+        initialValues={{ name: 'Original' }}
+        readOnly
+        readOnlyDisplay="readable"
+        onSubmit={() => {}}
+      />,
+    )
+
+    act(() => {
+      capturedSetValue?.('mutated-custom')
+      capturedSetFormValue?.('name', 'Mutated Name')
+    })
+
+    expect(getByRole('group', { name: 'Name' })).toHaveTextContent('Original')
   })
 
   it('shows disabled fields without an overlay in fields-only read-only mode', () => {

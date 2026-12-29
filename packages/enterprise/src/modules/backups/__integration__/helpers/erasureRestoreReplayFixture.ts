@@ -8,8 +8,9 @@ import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer, type AwilixContainer } from 'awilix'
 import { Client } from 'pg'
-import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { ActionLog, CommandRecoveryNamespace, CommandRecoveryOperation } from '@open-mercato/core/modules/audit_logs/data/entities'
 import auditLogsPrivacy from '@open-mercato/core/modules/audit_logs/privacy'
+import { createCommandRecoveryPrivacyHandler } from '@open-mercato/core/modules/audit_logs/lib/commandRecoveryPrivacy'
 import { createAuditLogsPrivacyHandler } from '@open-mercato/core/modules/audit_logs/lib/privacy'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import {
@@ -58,6 +59,8 @@ import {
   CustomerDealPersonLink,
   CustomerDealStageTransition,
   CustomerEmailConversationShare,
+  CustomerEmailThreadSummary,
+  CustomerEmailThreadSummaryEpoch,
   CustomerEntity,
   CustomerEntityRole,
   CustomerInteraction,
@@ -71,6 +74,7 @@ import {
   CustomerTodoLink,
 } from '@open-mercato/core/modules/customers/data/entities'
 import customersPrivacy from '@open-mercato/core/modules/customers/privacy'
+import { createCustomersEmailThreadSummaryPrivacyHandler } from '@open-mercato/core/modules/customers/lib/emailThreadSummaryPrivacy'
 import { createCustomersPrivacyHandler } from '@open-mercato/core/modules/customers/lib/privacy'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import directoryPrivacy from '@open-mercato/core/modules/directory/privacy'
@@ -152,6 +156,8 @@ const REPLAY_FIXTURE_ENTITIES = [
   CustomerEntityRole,
   CustomerTodoLink,
   CustomerEmailConversationShare,
+  CustomerEmailThreadSummary,
+  CustomerEmailThreadSummaryEpoch,
   CustomerUser,
   CustomerRole,
   CustomerRoleAcl,
@@ -162,6 +168,8 @@ const REPLAY_FIXTURE_ENTITIES = [
   CustomerUserPasswordReset,
   CustomerUserInvitation,
   ActionLog,
+  CommandRecoveryNamespace,
+  CommandRecoveryOperation,
   CustomEntity,
   CustomEntityStorage,
   CustomFieldDef,
@@ -215,6 +223,8 @@ const REPLAY_FIXTURE_ENTITY_IDS = {
     customer_entity_role: 'customers:customer_entity_role',
     customer_todo_link: 'customers:customer_todo_link',
     customer_email_conversation_share: 'customers:customer_email_conversation_share',
+    customer_email_thread_summary: 'customers:customer_email_thread_summary',
+    customer_email_thread_summary_epoch: 'customers:customer_email_thread_summary_epoch',
   },
   customer_accounts: {
     customer_user: 'customer_accounts:customer_user',
@@ -227,7 +237,11 @@ const REPLAY_FIXTURE_ENTITY_IDS = {
     customer_user_password_reset: 'customer_accounts:customer_user_password_reset',
     customer_user_invitation: 'customer_accounts:customer_user_invitation',
   },
-  audit_logs: { action_log: 'audit_logs:action_log' },
+  audit_logs: {
+    action_log: 'audit_logs:action_log',
+    command_recovery_namespace: 'audit_logs:command_recovery_namespace',
+    command_recovery_operation: 'audit_logs:command_recovery_operation',
+  },
   entities: {
     custom_entity: 'entities:custom_entity',
     custom_entity_storage: 'entities:custom_entity_storage',
@@ -527,10 +541,14 @@ function createReplayContainer(em: EntityManager): AwilixContainer {
     customerSessionService: asValue(customerSessionService),
     authPrivacyHandler: asValue(createAuthPrivacyHandler(em)),
     customersPrivacyHandler: asValue(createCustomersPrivacyHandler(em)),
+    customersEmailThreadSummaryPrivacyHandler: asValue(
+      createCustomersEmailThreadSummaryPrivacyHandler(em, () => null),
+    ),
     customerAccountsPrivacyHandler: asValue(
       createCustomerAccountsPrivacyHandler(em, { customerUserService, customerSessionService }),
     ),
     auditLogsPrivacyHandler: asValue(createAuditLogsPrivacyHandler(actionLogService)),
+    commandRecoveryPrivacyHandler: asValue(createCommandRecoveryPrivacyHandler(em)),
     entitiesPrivacyService: asValue(entitiesPrivacyService),
     entitiesPrivacyHandler: asValue(createEntitiesPrivacyHandler(em, entitiesPrivacyService)),
     entitiesCustomRecordsPrivacyHandler: asValue(createEntitiesCustomRecordsPrivacyHandler(em)),

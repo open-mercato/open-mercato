@@ -31,6 +31,13 @@ describe('buildDealDuplicatePayload', () => {
     })
   })
 
+  it('retains the original decimal input through duplication', () => {
+    const valueAmount = '25.123456789012345678'
+    const copy = buildDealDuplicatePayload({ valueAmount, valueCurrency: 'EUR' }, 'Exact')
+    expect(copy.valueAmount).toBe(valueAmount)
+    expect(dealCreateSchema.shape.valueAmount.safeParse(copy.valueAmount).success).toBe(true)
+  })
+
   it('always opens the copy and omits empty source fields', () => {
     const payload = buildDealDuplicatePayload(
       {
