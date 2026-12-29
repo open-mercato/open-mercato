@@ -124,7 +124,10 @@ describe('Native attachment rerun / eval / correction wiring (Step 15)', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({}),
     })
-    const res = await rerunPost(req, { params: Promise.resolve({ id: RUN_ID }) })
+    const res = await rerunPost(req, {
+      params: Promise.resolve({ id: RUN_ID }),
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: ['admin'] },
+    })
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ runId: NEW_RUN_ID })
 
@@ -192,7 +195,10 @@ describe('Native attachment rerun / eval / correction wiring (Step 15)', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({}),
     })
-    const res = await rerunPost(req, { params: Promise.resolve({ id: RUN_ID }) })
+    const res = await rerunPost(req, {
+      params: Promise.resolve({ id: RUN_ID }),
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: ['admin'] },
+    })
     expect(res.status).toBe(404)
     const json = await res.json()
     expect(json.code).toBe('agent_attachment_not_found')
