@@ -2,9 +2,6 @@ import { raw, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql
 import type { AwilixContainer } from 'awilix'
 import { NextResponse } from 'next/server'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   AiAgentRun,
   AiAgentRunStep,
@@ -13,7 +10,6 @@ import {
   AiChatConversationParticipant,
 } from '../data/entities'
 import type { AiAgentRunListQuery } from '../data/validators'
-import { hasRequiredFeatures } from './auth'
 
 export const AI_AGENT_RUNS_VIEW_FEATURE = 'ai_assistant.runs.view'
 
@@ -33,36 +29,6 @@ export type AiAgentRunCallerResolution =
   | { kind: 'forbidden' }
   | { kind: 'missing-tenant' }
   | { kind: 'ok'; ctx: AiAgentRunAccessContext; container: AwilixContainer }
-
-/**
- * Authenticates the caller and checks `ai_assistant.runs.view`; `runs.view_all`
- * widens the scope to every run of the caller's tenant and organization.
- * Tenant and organization always come from the session, never the request.
- */
-export async function resolveAgentRunCaller(req: Request): Promise<AiAgentRunCallerResolution> {
-  const auth = await getAuthFromRequest(req)
-  if (!auth) return { kind: 'unauthorized' }
-  const container = await createRequestContainer()
-  const rbacService = container.resolve<RbacService>('rbacService')
-  const acl = await rbacService.loadAcl(auth.sub, {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-  })
-  if (!hasRequiredFeatures([AI_AGENT_RUNS_VIEW_FEATURE], acl.features, acl.isSuperAdmin)) {
-    return { kind: 'forbidden' }
-  }
-  if (!auth.tenantId) return { kind: 'missing-tenant' }
-  return {
-    kind: 'ok',
-    container,
-    ctx: {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
-      userId: auth.sub,
-      canViewAll: hasRequiredFeatures([AI_AGENT_RUNS_VIEW_ALL_FEATURE], acl.features, acl.isSuperAdmin),
-    },
-  }
-}
 
 export function agentRunJsonError(
   status: number,

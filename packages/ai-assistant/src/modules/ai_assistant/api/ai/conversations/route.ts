@@ -1,8 +1,7 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   aiChatConversationCreateSchema,
@@ -103,9 +102,9 @@ async function loadCallerContext(req: NextRequest): Promise<
       canManageConversations: boolean
     }
 > {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) return { kind: 'unauthorized' }
-  const container = await createRequestContainer()
+  const container = await getAiRequestContainer(req)
   const rbacService = container.resolve<RbacService>('rbacService')
   const acl = await rbacService.loadAcl(auth.sub, {
     tenantId: auth.tenantId,
@@ -156,7 +155,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const repo = createConversationStorage(container)
     const result = await repo.list(
       {
@@ -211,7 +210,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const repo = createConversationStorage(container)
     const ctx = {
       tenantId: callerCtx.tenantId,

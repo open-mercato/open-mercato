@@ -1,3 +1,8 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
 import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 import { z } from 'zod'
 import type { AiAgentDefinition } from '../../../../lib/ai-agent-definition'
@@ -17,6 +22,10 @@ const createOrGetConversationMock = jest.fn()
 const appendConversationMessageMock = jest.fn()
 
 jest.mock('../../../../lib/report-ai-assistant-error')
+jest.mock('../../../../lib/chat-attachment-access', () => ({
+  validateChatUploads: async (_container: unknown, _auth: unknown, ids?: string[]) =>
+    ids?.length ? ['image/jpeg'] : [],
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -26,6 +35,12 @@ const resolveToolPrincipalIdsMock = jest.fn()
 
 jest.mock('../../../../lib/api-key-principal', () => ({
   resolveToolPrincipalIds: (...args: unknown[]) => resolveToolPrincipalIdsMock(...args),
+}))
+
+const resolveAiToolScopeMock = jest.fn()
+
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  resolveAiToolScope: (...args: unknown[]) => resolveAiToolScopeMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -373,7 +388,7 @@ describe('POST /api/ai/chat', () => {
     expect(callArg.trace).toEqual({ channel: 'chat', correlationId: 'corr-42' })
   })
 
-  it('uses the playground channel and a generated correlation id for playground turns', async () => {
+  it('keeps the chat channel and a generated correlation id for client-supplied playground metadata', async () => {
     seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
 
     await POST(
@@ -390,7 +405,7 @@ describe('POST /api/ai/chat', () => {
       runId?: string
       trace?: { channel?: string; correlationId?: string }
     }
-    expect(callArg.trace?.channel).toBe('playground')
+    expect(callArg.trace?.channel).toBe('chat')
     expect(callArg.trace?.correlationId).toMatch(/^[0-9a-f-]{36}$/)
     expect(callArg.trace?.correlationId).not.toBe(callArg.runId)
   })
@@ -400,6 +415,7 @@ describe('POST /api/ai/chat', () => {
       makeAgent({
         id: 'customers.assistant',
         moduleId: 'customers',
+        acceptedMediaTypes: ['image'],
       }),
     ])
     runAiAgentTextMock.mockResolvedValueOnce(
@@ -421,7 +437,7 @@ describe('POST /api/ai/chat', () => {
         agent: 'customers.assistant',
         body: {
           conversationId: 'conv-persist-1',
-          attachmentIds: ['att-image-1'],
+          attachmentIds: ['8e38729a-1e07-4d9e-88ad-93d93fea3904'],
           messages: [
             {
               id: 'msg-user-1',
@@ -429,7 +445,7 @@ describe('POST /api/ai/chat', () => {
               content: 'Hello assistant',
               files: [
                 {
-                  id: 'att-image-1',
+                  id: '8e38729a-1e07-4d9e-88ad-93d93fea3904',
                   name: 'IMG_5328.JPEG',
                   type: 'image/jpeg',
                 },
@@ -460,10 +476,10 @@ describe('POST /api/ai/chat', () => {
         clientMessageId: 'msg-user-1',
         role: 'user',
         content: 'Hello assistant',
-        attachmentIds: ['att-image-1'],
+        attachmentIds: ['8e38729a-1e07-4d9e-88ad-93d93fea3904'],
         files: [
           {
-            id: 'att-image-1',
+            id: '8e38729a-1e07-4d9e-88ad-93d93fea3904',
             name: 'IMG_5328.JPEG',
             mimeType: 'image/jpeg',
           },
@@ -1079,6 +1095,128 @@ describe('POST /api/ai/chat', () => {
       const response = await POST(buildRequestWithLoopBudget('tight') as any)
 
       expect(response.status).toBe(200)
+    })
+  })
+
+  describe('organization allowlist resolution for org-less callers (#13997)', () => {
+    const attachmentIds = ['8e38729a-1e07-4d9e-88ad-93d93fea3904']
+
+    it('passes resolved allowedOrganizationIds to runAiAgentText for an org-less API key', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          acceptedMediaTypes: ['image'],
+          requiredFeatures: ['catalog.products.view'],
+        }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-org-b',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-org-b',
+      })
+      loadAclMock.mockResolvedValueOnce({
+        features: ['ai_assistant.view', 'catalog.products.view'],
+        isSuperAdmin: false,
+      })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-org-b' })
+      resolveAiToolScopeMock.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: ['org-b'],
+        denyAll: false,
+        where: { tenantId: 'tenant-1', organizationId: { $in: ['org-b'] } },
+      })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'catalog.assistant',
+          body: {
+            messages: [{ role: 'user', content: 'Inspect attachment' }],
+            attachmentIds,
+          },
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      expect(resolveAiToolScopeMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          organizationId: null,
+          userId: 'api_key:key-org-b',
+          principalApiKeyId: 'key-org-b',
+          tool: { requiredFeatures: ['ai_assistant.view', 'catalog.products.view'] },
+        }),
+      )
+      const callArg = runAiAgentTextMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toEqual(['org-b'])
+    })
+
+    it('passes allowedOrganizationIds: [] when resolveAiToolScope denies an org-less API key', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'catalog.assistant', moduleId: 'catalog', acceptedMediaTypes: ['image'] }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-empty',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-empty',
+      })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-empty' })
+      resolveAiToolScopeMock.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: [],
+        denyAll: true,
+        where: { tenantId: 'tenant-1', organizationId: { $in: [] } },
+      })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'catalog.assistant',
+          body: { messages: [{ role: 'user', content: 'hi' }], attachmentIds },
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      const callArg = runAiAgentTextMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toEqual([])
+    })
+
+    it('does not restrict allowedOrganizationIds for a superadmin with orgId: null', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'catalog.assistant', moduleId: 'catalog', acceptedMediaTypes: ['image'] }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-super',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-super',
+      })
+      loadAclMock.mockResolvedValueOnce({ features: ['*'], isSuperAdmin: true })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-super' })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'catalog.assistant',
+          body: { messages: [{ role: 'user', content: 'hi' }], attachmentIds },
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      expect(resolveAiToolScopeMock).not.toHaveBeenCalled()
+      const callArg = runAiAgentTextMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toBeUndefined()
     })
   })
 })

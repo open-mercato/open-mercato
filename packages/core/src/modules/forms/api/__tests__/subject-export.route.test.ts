@@ -10,7 +10,12 @@ const mockExportSubject = jest.fn(async () => ({ document: {}, submissionIds: []
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: () => ({ exportSubject: mockExportSubject }),
+    resolve: (name: string) => {
+      if (name === 'formsExportService') return { exportSubject: mockExportSubject }
+      if (name === 'formsAccessAuditLogger') return { log: jest.fn() }
+      if (name === 'em') return {}
+      throw new Error(`Unexpected dependency: ${name}`)
+    },
   })),
 }))
 

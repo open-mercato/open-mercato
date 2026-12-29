@@ -615,7 +615,16 @@ describe('SchedulerService', () => {
   })
 
   describe('findByModule', () => {
-    it('should find schedules by module', async () => {
+    it('filters module schedules by the requested tenant and organization', async () => {
+      mockEm.find.mockResolvedValue([])
+      const scope = { tenantId: 'tenant-a', organizationId: 'org-a' }
+      await service.findByModule('test-module', 25, scope)
+      expect(mockEm.find).toHaveBeenCalledWith(ScheduledJob, {
+        ...scope, sourceModule: 'test-module', deletedAt: null,
+      }, { limit: 25 })
+    })
+
+    it('only finds system schedules when module lookup has no tenant context', async () => {
       const schedules = [
         { id: '1', sourceModule: 'test-module' },
         { id: '2', sourceModule: 'test-module' },
@@ -629,6 +638,8 @@ describe('SchedulerService', () => {
       expect(mockEm.find).toHaveBeenCalledWith(ScheduledJob, {
         sourceModule: 'test-module',
         deletedAt: null,
+        tenantId: null,
+        organizationId: null,
       }, { limit: 100 })
     })
 

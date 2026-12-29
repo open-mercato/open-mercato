@@ -10,6 +10,7 @@ import {
   readExternalSubjectArg,
   resolveExternalRuntimeTimeoutMs,
 } from './external-runtime-exposure'
+import { isToolStaticallyDestructive } from './mcp-tool-policies'
 
 const logger = createLogger('ai_assistant').child({ component: 'external-runtime-tools' })
 
@@ -23,6 +24,7 @@ export type ExternalRuntimeToolDescriptor = {
   timeoutMs: number
   subjectArg: string | null
   inputJsonSchema: Record<string, unknown>
+  mcp?: AiToolDefinition['mcp']
 }
 
 export type ExternalRuntimeToolFilter = {
@@ -38,7 +40,7 @@ export function buildExternalRuntimeInputJsonSchema(
   tool: McpToolDefinition,
   subjectArg: string | null,
 ): Record<string, unknown> {
-  const jsonSchema = z.toJSONSchema(tool.inputSchema, { unrepresentable: 'any' }) as Record<string, unknown>
+  const jsonSchema = z.toJSONSchema(tool.inputSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
   if (subjectArg === null) return jsonSchema
   const properties = isRecord(jsonSchema.properties) ? { ...jsonSchema.properties } : null
   if (properties) {
@@ -61,11 +63,15 @@ export function toExternalRuntimeToolDescriptor(tool: McpToolDefinition): Extern
     displayName: aiTool.displayName ?? tool.name,
     description: externalDescription ? externalDescription : tool.description,
     isMutation,
-    mutationAllowed: isMutation && aiTool.external?.allowMutation === true,
+    mutationAllowed:
+      isMutation &&
+      aiTool.external?.allowMutation === true &&
+      !isToolStaticallyDestructive(aiTool),
     requiredFeatures: [...(tool.requiredFeatures ?? [])],
     timeoutMs: resolveExternalRuntimeTimeoutMs(tool),
     subjectArg,
     inputJsonSchema: buildExternalRuntimeInputJsonSchema(tool, subjectArg),
+    ...(aiTool.mcp ? { mcp: aiTool.mcp } : {}),
   }
 }
 

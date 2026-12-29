@@ -11,7 +11,9 @@ type DealStatsPayload = {
   dealValue: number | null
   dealCurrency: string | null
   closureOutcome: 'won' | 'lost'
+  /** @deprecated Use actualClosedAt when present. earliest-removal=0.14.0 */
   closedAt: string
+  actualClosedAt?: string | null
   pipelineName: string | null
   dealsClosedThisPeriod: number
   salesCycleDays: number | null

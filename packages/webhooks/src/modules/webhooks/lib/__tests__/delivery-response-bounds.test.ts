@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { WebhookDeliveryEntity } from '../../data/entities'
 import { processWebhookDeliveryJob } from '../delivery'
 
 jest.mock('../../events', () => ({
@@ -119,7 +120,10 @@ async function runWithin<T>(promise: Promise<T>, limitMs: number): Promise<T | '
 }
 
 async function runJob(delivery: DeliveryRecord, timeoutMs: number) {
-  findOneWithDecryptionMock.mockResolvedValueOnce(buildWebhook(timeoutMs) as never)
+  const webhook = buildWebhook(timeoutMs)
+  findOneWithDecryptionMock.mockImplementation(async (_em, entity) =>
+    (entity === WebhookDeliveryEntity ? delivery : webhook) as never,
+  )
   return processWebhookDeliveryJob(buildEm(delivery), {
     deliveryId: delivery.id,
     tenantId: 't',

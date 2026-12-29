@@ -4,8 +4,13 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   STORAGE_PROVIDER_SERVICE_DI_KEY,
+  sanitizeStorageFileName,
   type StorageProviderService,
 } from '@open-mercato/shared/lib/storage/storage-service'
+import {
+  hasDangerousExecutableExtension,
+  isActiveContentAttachment,
+} from '../../../../../lib/security'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   createReservedPartitionDeniedResponse,
@@ -54,6 +59,26 @@ export async function POST(req: Request, ctx: RouteContext) {
     return createReservedPartitionDeniedResponse(t)
   }
 
+  let safeFileName: string | undefined
+  if (parsed.data.fileName !== undefined) {
+    safeFileName = sanitizeStorageFileName(parsed.data.fileName)
+    if (hasDangerousExecutableExtension(parsed.data.fileName) || hasDangerousExecutableExtension(safeFileName)) {
+      return NextResponse.json(
+        { error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed.') },
+        { status: 400 },
+      )
+    }
+    if (
+      isActiveContentAttachment(Buffer.alloc(0), parsed.data.fileName, null) ||
+      isActiveContentAttachment(Buffer.alloc(0), safeFileName, null)
+    ) {
+      return NextResponse.json(
+        { error: t('attachments.errors.activeContentBlocked', 'Active content uploads are not allowed.') },
+        { status: 400 },
+      )
+    }
+  }
+
   try {
     const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
     const client = await storage.forProvider(provider, {
@@ -62,7 +87,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     })
     const result = client.getPublicUrl({
       key: parsed.data.key,
-      fileName: parsed.data.fileName,
+      fileName: safeFileName,
       expiresInSeconds: parsed.data.expiresInSeconds,
       mode: parsed.data.mode,
     })

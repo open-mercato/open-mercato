@@ -50,7 +50,13 @@ import { CycleCountWizardDialog } from './CycleCountWizardDialog'
 import { ReceiveInventoryDialog } from './ReceiveInventoryDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
 import { fetchOptionalCatalogVariant } from './catalogVariantLookup'
-import { loadAllInventoryBalances } from './inventoryBalancesLoader'
+import { loadAllInventoryBalances, loadDetailBalances } from './inventoryBalancesLoader'
+import {
+  isDetailBalanceReservable,
+  UNAVAILABLE_BALANCE_STATUS,
+  useDetailWarehouses,
+  useDetailLots,
+} from './inventoryDetailAvailability'
 
 const variantIdSchema = z.string().uuid()
 
@@ -122,15 +128,8 @@ type InventoryMutationPreset = {
   lotId?: string
 }
 
-type WarehouseOption = {
-  id: string
-  name?: string | null
-  code?: string | null
-}
-
 type DistributionFilter = 'all' | 'sellable' | 'picking' | 'nearExpiry'
 
-const NON_SELLABLE_LOCATION_TYPES = new Set(['staging', 'dock'])
 const PICKING_LOCATION_TYPES = new Set(['staging', 'bin', 'slot'])
 const NEAR_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000
 const USAGE_WINDOW_DAYS = 14
@@ -189,6 +188,7 @@ export function resolveBalanceStatus(
   lot: InventoryLotRow | undefined,
   reorderPoint: number,
   nowMs: number,
+  activeWarehouseIds?: ReadonlySet<string>,
 ): { variant: StatusBadgeVariant; labelKey: string; labelFallback: string } {
   if (
     toNumber(row.quantity_on_hand) === 0 &&
@@ -208,6 +208,7 @@ export function resolveBalanceStatus(
       labelFallback: 'Expired',
     }
   }
+  if (!isDetailBalanceReservable(row, lot, nowMs, activeWarehouseIds)) return UNAVAILABLE_BALANCE_STATUS
   if (isNearExpiry(lot?.expires_at, nowMs)) {
     return {
       variant: 'warning',
@@ -232,6 +233,7 @@ export function resolveBalanceStatus(
       labelFallback: 'Reserved',
     }
   }
+  if (available <= 0) return UNAVAILABLE_BALANCE_STATUS
   return {
     variant: 'success',
     labelKey: 'wms.backend.sku.distribution.status.available',
@@ -244,6 +246,7 @@ function matchesDistributionFilter(
   lot: InventoryLotRow | undefined,
   filter: DistributionFilter,
   nowMs: number,
+  activeWarehouseIds: ReadonlySet<string>,
 ): boolean {
   const locationType = (row.location_type ?? '').trim().toLowerCase()
   const locationCode = (row.location_code ?? '').trim().toLowerCase()
@@ -251,7 +254,7 @@ function matchesDistributionFilter(
     case 'all':
       return true
     case 'sellable':
-      return !NON_SELLABLE_LOCATION_TYPES.has(locationType)
+      return (row.quantity_available ?? 0) > 0 && isDetailBalanceReservable(row, lot, nowMs, activeWarehouseIds)
     case 'picking':
       return (
         PICKING_LOCATION_TYPES.has(locationType) ||
@@ -484,72 +487,34 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     },
   })
 
-  const warehousesQuery = useQuery({
-    queryKey: ['wms-sku-detail', 'warehouses'],
-    queryFn: async () => {
-      const params = new URLSearchParams({ page: '1', pageSize: '100', sortField: 'name', sortDir: 'asc' })
-      const call = await apiCall<PagedResponse<WarehouseOption>>(`/api/wms/warehouses?${params.toString()}`)
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('wms.backend.sku.errors.warehouses', 'Failed to load warehouses.'))
-      }
-      return call.result?.items ?? []
-    },
-  })
+  const { warehousesQuery, activeWarehouseIds } = useDetailWarehouses('wms-sku-detail')
 
   const fetchBalances = React.useCallback(
-    async (hideEmpty: boolean) => {
-      const params = new URLSearchParams({
-        catalogVariantId: catalogVariantId!,
-        page: '1',
-        pageSize: '100',
-        sortField: 'updatedAt',
-        sortDir: 'desc',
-      })
-      if (warehouseId !== 'all') params.set('warehouseId', warehouseId)
-      if (hideEmpty) params.set('hideEmpty', 'true')
-      const call = await apiCall<PagedResponse<InventoryBalanceRow>>(
-        `/api/wms/inventory/balances?${params.toString()}`,
-      )
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('wms.backend.sku.errors.balances', 'Failed to load stock distribution.'))
-      }
-      return call.result ?? { items: [], total: 0, totalPages: 1 }
-    },
-    [catalogVariantId, t, warehouseId],
+    (hideEmpty: boolean, signal: AbortSignal) => loadDetailBalances<InventoryBalanceRow>({
+      catalogVariantId: catalogVariantId!,
+      ...(warehouseId !== 'all' ? { warehouseId } : {}),
+      ...(hideEmpty ? { hideEmpty: 'true' } : {}),
+    }, signal),
+    [catalogVariantId, warehouseId],
   )
 
   const stockedBalancesQuery = useQuery({
     queryKey: ['wms-sku-detail', 'balances', catalogVariantId, warehouseId, false],
     enabled: Boolean(catalogVariantId),
-    queryFn: () => fetchBalances(true),
+    queryFn: ({ signal }) => fetchBalances(true, signal),
   })
 
-  const balancesQuery = useQuery({
+  const balancesQuery = useQuery<Awaited<ReturnType<typeof fetchBalances>>>({
     queryKey: ['wms-sku-detail', 'balances', catalogVariantId, warehouseId, showEmptyBalances],
     enabled: Boolean(catalogVariantId),
     placeholderData: (previousData, previousQuery) =>
       previousQuery?.queryKey[2] === catalogVariantId && previousQuery?.queryKey[3] === warehouseId
         ? previousData
         : undefined,
-    queryFn: () => fetchBalances(!showEmptyBalances),
+    queryFn: ({ signal }) => fetchBalances(!showEmptyBalances, signal),
   })
 
-  const lotsQuery = useQuery({
-    queryKey: ['wms-sku-detail', 'lots', catalogVariantId],
-    enabled: Boolean(catalogVariantId),
-    queryFn: async () => {
-      const params = new URLSearchParams({
-        catalogVariantId: catalogVariantId!,
-        page: '1',
-        pageSize: '100',
-      })
-      const call = await apiCall<PagedResponse<InventoryLotRow>>(`/api/wms/lots?${params.toString()}`)
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('wms.backend.sku.errors.lots', 'Failed to load lots.'))
-      }
-      return call.result?.items ?? []
-    },
-  })
+  const lotsQuery = useDetailLots('wms-sku-detail', balancesQuery.data?.items ?? stockedBalancesQuery.data?.items)
 
   const movementsQuery = useQuery({
     queryKey: ['wms-sku-detail', 'movements', catalogVariantId, warehouseId],
@@ -591,6 +556,8 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
   const variantName = (variantQuery.data?.name ?? '').trim()
   const pageTitle = (variantQuery.data?.sku ?? '').trim() || skuLabel
 
+  const nowMs = Math.max(balancesQuery.dataUpdatedAt, warehousesQuery.dataUpdatedAt, lotsQuery.dataUpdatedAt)
+
   const totals = React.useMemo(() => {
     const items = stockedBalancesQuery.data?.items ?? []
     let onHand = 0
@@ -599,10 +566,13 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     for (const row of items) {
       onHand += toNumber(row.quantity_on_hand)
       reserved += toNumber(row.quantity_reserved)
-      available += row.quantity_available ?? 0
+      const lot = row.lot_id ? lotById.get(row.lot_id) : undefined
+      if (isDetailBalanceReservable(row, lot, nowMs, activeWarehouseIds)) {
+        available += row.quantity_available ?? 0
+      }
     }
     return { onHand, reserved, available }
-  }, [stockedBalancesQuery.data?.items])
+  }, [activeWarehouseIds, lotById, nowMs, stockedBalancesQuery.data?.items])
 
   const daysOfSupply = React.useMemo(() => {
     const movements = movementsQuery.data ?? []
@@ -622,14 +592,12 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     return Math.round(totals.available / daily)
   }, [movementsQuery.data, totals.available])
 
-  const nowMs = React.useMemo(() => Date.now(), [])
-
   const filteredBalances = React.useMemo(() => {
     const items = balancesQuery.data?.items ?? []
     return items.filter((row) =>
-      matchesDistributionFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, distributionFilter, nowMs),
+      matchesDistributionFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, distributionFilter, nowMs, activeWarehouseIds),
     )
-  }, [balancesQuery.data?.items, distributionFilter, lotById, nowMs])
+  }, [activeWarehouseIds, balancesQuery.data?.items, distributionFilter, lotById, nowMs])
 
   const distributionTotal = filteredBalances.length
   const distributionTotalPages = Math.max(1, Math.ceil(distributionTotal / distributionPageSize))
@@ -742,7 +710,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
       return
     }
     const exportedBalances = loaded.items.filter((row) =>
-      matchesDistributionFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, distributionFilter, nowMs),
+      matchesDistributionFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, distributionFilter, nowMs, activeWarehouseIds),
     )
     const headers = [
       t('wms.backend.sku.distribution.columns.warehouse', 'Warehouse'),
@@ -754,7 +722,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     ]
     const rows = exportedBalances.map((row) => {
       const lot = row.lot_id ? lotById.get(row.lot_id) : undefined
-      const status = resolveBalanceStatus(row, lot, reorderPoint, nowMs)
+      const status = resolveBalanceStatus(row, lot, reorderPoint, nowMs, activeWarehouseIds)
       return [
         formatWarehouseLabel(row),
         formatLocationLabel(row.location_code, row.location_id),
@@ -766,7 +734,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     })
     const safeSku = pageTitle.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'sku'
     downloadInventoryCsv(`${safeSku}-distribution.csv`, [headers, ...rows])
-  }, [catalogVariantId, distributionFilter, locale, lotById, nowMs, pageTitle, reorderPoint, showEmptyBalances, t, warehouseId])
+  }, [activeWarehouseIds, catalogVariantId, distributionFilter, locale, lotById, nowMs, pageTitle, reorderPoint, showEmptyBalances, t, warehouseId])
 
   const inventoryHref = '/backend/wms/inventory'
 
@@ -858,7 +826,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
         header: t('wms.backend.sku.distribution.columns.status', 'Status'),
         cell: ({ row }) => {
           const lot = row.original.lot_id ? lotById.get(row.original.lot_id) : undefined
-          const status = resolveBalanceStatus(row.original, lot, reorderPoint, nowMs)
+          const status = resolveBalanceStatus(row.original, lot, reorderPoint, nowMs, activeWarehouseIds)
           return (
             <StatusBadge variant={status.variant} dot>
               {t(status.labelKey, status.labelFallback)}
@@ -870,6 +838,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     [
       locale,
       lotById,
+      activeWarehouseIds,
       nowMs,
       pageSelectionState.checked,
       pageSelectionState.indeterminate,
@@ -939,6 +908,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
   ]
 
   const isLoading =
+    warehousesQuery.isLoading ||
     variantQuery.isLoading ||
     profileQuery.isLoading ||
     stockedBalancesQuery.isLoading ||
@@ -947,6 +917,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     movementsQuery.isLoading
 
   const hasError =
+    warehousesQuery.isError ||
     variantQuery.isError ||
     profileQuery.isError ||
     stockedBalancesQuery.isError ||
@@ -1027,7 +998,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
                 caption={t('wms.backend.sku.kpis.onHand.caption', 'Total physical quantity')}
                 value={String(totals.onHand)}
                 badgeLabel={
-                  reorderPoint > 0 && totals.onHand <= reorderPoint
+                  reorderPoint > 0 && totals.available <= reorderPoint
                     ? t('wms.backend.sku.kpis.onHand.badgeLow', 'Below reorder')
                     : null
                 }

@@ -1,3 +1,5 @@
+import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
+import { recordEventCausation } from '@open-mercato/shared/lib/events/causation'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -123,7 +125,11 @@ describe('queued persistent delivery round trip (no CLI module registry)', () =>
       expect(await processNext()).toMatchObject({ processed: 1 })
       expect(report).toHaveBeenCalledWith(
         new Error('[internal] Isolated event subscriber failed'),
-        { module: 'events', code: 'events.subscriber_failed' },
+        {
+          module: 'events',
+          code: 'events.subscriber_failed',
+          attributes: { event: 'user.created', subscriberId: 'flaky' },
+        },
       )
       expect(await processNext()).toMatchObject({ processed: 1 })
       expect(success).toHaveBeenCalledTimes(1)
@@ -133,6 +139,29 @@ describe('queued persistent delivery round trip (no CLI module registry)', () =>
       unregister()
       await queue.close()
     }
+  })
+
+  it('carries causation to a queued subscriber without affecting a second request in the same organization', async () => {
+    const bus = createEventBus({ resolve: ((name: string) => name) as never })
+    const seen: unknown[] = []
+    bus.registerModuleSubscribers([{
+      id: 'events:causation',
+      event: '*',
+      persistent: true,
+      handler: (_payload, context) => { seen.push(context.causation) },
+    }])
+    const scope = { tenantId: 't1', organizationId: 'o1' }
+    const source = { ...scope, depth: 1, chain: ['example'] }
+    const emit = () => bus.emit('customers.deal.won', { id: 'deal-9' }, { ...scope, persistent: true })
+    await runInOwnedRequestScope(async () => {
+      recordEventCausation(source)
+      await emit()
+    })
+    await runInOwnedRequestScope(emit)
+    const jobs = readQueuedJobs()
+    expect(jobs).toHaveLength(2)
+    for (const job of jobs) await handle(job as never, workerContext(bus) as never)
+    expect(seen).toEqual([source, undefined])
   })
 
   it('delivers a wildcard persistent subscriber that inline delivery deliberately skipped', async () => {

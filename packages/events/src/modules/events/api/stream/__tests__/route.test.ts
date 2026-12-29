@@ -1,3 +1,5 @@
+import type { AuthPrincipalService } from '@open-mercato/shared/lib/auth/principal-service'
+
 type MockAuth = {
   tenantId: string | null
   sub: string
@@ -37,12 +39,15 @@ function buildResolvedContext(auth: MockAuth | null = {
   sub: 'u1',
   orgId: 'o1',
   roles: ['admin'],
-}) {
+}, resolveActiveUserRoleIds?: AuthPrincipalService['resolveActiveUserRoleIds']) {
   return {
     ctx: {
       auth,
       container: {
+        hasRegistration: (name: string) => name === 'organizationScopeService'
+          || (name === 'authPrincipalService' && !!resolveActiveUserRoleIds),
         resolve(name: string) {
+          if (name === 'authPrincipalService' && resolveActiveUserRoleIds) return { resolveActiveUserRoleIds }
           if (name !== 'organizationScopeService') throw new Error(`Unexpected service: ${name}`)
           return { resolveForRequest: mockResolveOrganizationScopeForRequest }
         },
@@ -82,8 +87,15 @@ jest.mock('../../../../../bus', () => ({
   CROSS_PROCESS_EVENT_INSTANCE_ID: 'web-instance',
 }))
 
+import { AsyncLocalStorage } from 'node:async_hooks'
+import {
+  registerDatabaseRuntimeAdapter,
+  runWithDatabaseExecutionContext,
+  type DatabaseExecutionContext,
+} from '@open-mercato/shared/lib/db/runtime'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
-import { GET } from '@open-mercato/events/modules/events/api/stream/route'
+import { GET, metadata, openApi } from '@open-mercato/events/modules/events/api/stream/route'
 
 createModuleEvents({
   moduleId: 'stream_privacy_test',
@@ -1181,5 +1193,406 @@ describe('SSE event stream — abort listener hygiene', () => {
     expect(closeSpy).toHaveBeenCalledTimes(1)
     expect(removeSpy.mock.calls.filter((call) => call[0] === 'abort' && call[1] === attachedListener)).toHaveLength(1)
     expect(jest.getTimerCount()).toBe(0)
+  })
+
+  it('EVT-03: detaches periodic revalidation from an expired DB execution context and disposes containers', async () => {
+    jest.useFakeTimers()
+    process.env.OM_EVENTS_SSE_AUTH_REVALIDATION_INTERVAL_MS = '1000'
+    process.env.OM_EVENTS_SSE_CONNECTION_MAX_AGE_MS = '10000'
+
+    const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+    const frames = new AsyncLocalStorage<{ context: DatabaseExecutionContext; active: boolean } | undefined>()
+    const observedContextsDuringResolve: Array<DatabaseExecutionContext | undefined> = []
+    const observedContextsDuringScope: Array<DatabaseExecutionContext | undefined> = []
+
+    const assertActiveFrame = () => {
+      const frame = frames.getStore()
+      if (frame && !frame.active) {
+        throw new Error('[internal] Tenant boundary invocation has completed')
+      }
+      return frame?.context
+    }
+
+    delete (globalThis as Record<symbol, unknown>)[runtimeKey]
+    registerDatabaseRuntimeAdapter({
+      id: 'sse-rls-test',
+      version: '1',
+      configurationKey: 'sse-rls',
+      configurePool: () => ({ ready: async () => undefined, dispose: () => undefined }),
+      currentContext: () => assertActiveFrame(),
+      run: <R,>(context: DatabaseExecutionContext, cb: () => R): R => {
+        const frame = { context, active: true }
+        const res = frames.run(frame, cb)
+        if (res && typeof (res as unknown as Promise<unknown>).finally === 'function') {
+          return (res as unknown as Promise<unknown>).finally(() => { frame.active = false }) as unknown as R
+        }
+        frame.active = false
+        return res
+      },
+      runFresh: <R,>(context: DatabaseExecutionContext, cb: () => R): R => {
+        const frame = { context, active: true }
+        const res = frames.run(frame, cb)
+        if (res && typeof (res as unknown as Promise<unknown>).finally === 'function') {
+          return (res as unknown as Promise<unknown>).finally(() => { frame.active = false }) as unknown as R
+        }
+        frame.active = false
+        return res
+      },
+      runDetached: <R,>(cb: () => R): R => frames.run(undefined, cb),
+    })
+
+    const disposeInitial = jest.fn(async () => undefined)
+    const disposeFresh = jest.fn(async () => undefined)
+    mockResolveRequestContext
+      .mockImplementationOnce(async () => {
+        observedContextsDuringResolve.push(assertActiveFrame())
+        const built = buildResolvedContext()
+        return { ctx: { ...built.ctx, container: { ...built.ctx.container, dispose: disposeInitial } } }
+      })
+      .mockImplementationOnce(async () => {
+        observedContextsDuringResolve.push(assertActiveFrame())
+        const built = buildResolvedContext()
+        return { ctx: { ...built.ctx, container: { ...built.ctx.container, dispose: disposeFresh } } }
+      })
+
+    mockResolveOrganizationScopeForRequest.mockImplementation(async ({ auth }) => {
+      observedContextsDuringScope.push(assertActiveFrame())
+      const selectedId = auth?.orgId ?? null
+      return {
+        selectedId,
+        filterIds: selectedId ? [selectedId] : null,
+        allowedIds: selectedId ? [selectedId] : null,
+        tenantId: auth?.tenantId ?? null,
+      }
+    })
+
+    const { req } = makeTrackedRequest()
+    try {
+      const response = await runWithDatabaseExecutionContext(
+        { kind: 'tenant', tenantId: 't1', source: 'api', operation: 'GET /api/events/stream' },
+        () => GET(req),
+      )
+      expect(response.status).toBe(200)
+      expect(disposeInitial).toHaveBeenCalledTimes(1)
+
+      const reader = response.body!.getReader()
+      await reader.read()
+
+      // Original GET frame is now expired (active = false). Advancing to revalidation must succeed!
+      await jest.advanceTimersByTimeAsync(1000)
+
+      expect(disposeFresh).toHaveBeenCalledTimes(1)
+      // Revalidation ran resolveRequestContext detached (undefined) and scope resolution in a fresh tenant frame.
+      expect(observedContextsDuringResolve[1]).toBeUndefined()
+      expect(observedContextsDuringScope[1]).toMatchObject({
+        kind: 'tenant',
+        tenantId: 't1',
+        operation: 'GET /api/events/stream#revalidate',
+      })
+
+      // Stream must remain open and deliver events after successful revalidation.
+      await mockGlobalEventTap?.(
+        'stream_privacy_test.browser',
+        { tenantId: 't1', organizationId: 'o1', marker: 'alive-after-rls-revalidation' },
+      )
+      const delivered = await reader.read()
+      expect(new TextDecoder().decode(delivered.value)).toContain('alive-after-rls-revalidation')
+
+      await reader.cancel()
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[runtimeKey]
+    }
+  })
+
+  it('EVT-05: delivers all org-scoped events for superadmin on "All organizations" with auth.orgId=null', async () => {
+    mockResolveRequestContext.mockResolvedValue(buildResolvedContext({
+      tenantId: 't1',
+      sub: 'super-1',
+      orgId: null,
+      roles: ['superadmin'],
+      isSuperAdmin: true,
+    }))
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: 't1',
+    })
+    const { req } = makeTrackedRequest({
+      headers: { cookie: 'auth_token=staff-token; om_selected_org=__all__' },
+    })
+    const res = await GET(req)
+    expect(res.status).toBe(200)
+    const reader = res.body!.getReader()
+    await reader.read()
+
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: 'o2', marker: 'superadmin-org-2' },
+      { tenantId: 't1', organizationId: 'o2' },
+    )
+
+    const { value } = await reader.read()
+    expect(new TextDecoder().decode(value)).toContain('superadmin-org-2')
+    await reader.cancel()
+  })
+
+  it('EVT-05: delivers events across all authorized filterIds (parent + child / multi-org) and rejects unauthorized orgs', async () => {
+    mockResolveRequestContext.mockResolvedValue(buildResolvedContext({
+      tenantId: 't1',
+      sub: 'u1',
+      orgId: 'o1',
+      roles: ['staff'],
+      isSuperAdmin: false,
+    }))
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: 'o1',
+      filterIds: ['o1', 'o1-child'],
+      allowedIds: ['o1', 'o1-child'],
+      tenantId: 't1',
+    })
+    const { req } = makeTrackedRequest()
+    const res = await GET(req)
+    expect(res.status).toBe(200)
+    const reader = res.body!.getReader()
+    await reader.read()
+
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: 'o2', marker: 'unauthorized-org' },
+      { tenantId: 't1', organizationId: 'o2' },
+    )
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: 'o1-child', marker: 'child-org-ok' },
+      { tenantId: 't1', organizationId: 'o1-child' },
+    )
+
+    const { value } = await reader.read()
+    const frame = new TextDecoder().decode(value)
+    expect(frame).toContain('child-org-ok')
+    expect(frame).not.toContain('unauthorized-org')
+    await reader.cancel()
+  })
+
+  it('EVT-05: does not return false 401 when user home org is outside allowedIds', async () => {
+    mockResolveRequestContext.mockResolvedValue(buildResolvedContext({
+      tenantId: 't1',
+      sub: 'u-restricted',
+      orgId: 'o1',
+      roles: ['staff'],
+      isSuperAdmin: false,
+    }))
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: null,
+      filterIds: ['o2'],
+      allowedIds: ['o2'],
+      tenantId: 't1',
+    })
+    const { req } = makeTrackedRequest()
+    const res = await GET(req)
+    expect(res.status).toBe(200)
+    const reader = res.body!.getReader()
+    await reader.read()
+
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: 'o1', marker: 'home-org-forbidden' },
+      { tenantId: 't1', organizationId: 'o1' },
+    )
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: 'o2', marker: 'allowed-org-delivered' },
+      { tenantId: 't1', organizationId: 'o2' },
+    )
+
+    const { value } = await reader.read()
+    const frame = new TextDecoder().decode(value)
+    expect(frame).toContain('allowed-org-delivered')
+    expect(frame).not.toContain('home-org-forbidden')
+    await reader.cancel()
+  })
+
+  const organizationId = '120e8400-e29b-41d4-a716-446655440000'
+  const childId = '230e8400-e29b-41d4-a716-446655440000'
+  const realRoleUuid = '550e8400-e29b-41d4-a716-446655440000'
+  const spoofedRoleUuid = '660e8400-e29b-41d4-a716-446655440000'
+
+  it.each([
+    { name: 'all organizations', selectedId: null, filterIds: null },
+    { name: 'no authorized organizations', selectedId: null, filterIds: [] },
+    { name: 'multiple organizations', selectedId: null, filterIds: [organizationId, childId] },
+    { name: 'a parent with descendants', selectedId: organizationId, filterIds: [organizationId, childId] },
+    { name: 'an invalid organization ID', selectedId: null, filterIds: ['invalid'] },
+  ])('EVT-05: keeps the staff stream open without guessing role grants for $name', async ({ selectedId, filterIds }) => {
+    const resolveActiveUserRoleIds = jest.fn(async () => [realRoleUuid])
+    mockResolveRequestContext.mockResolvedValue(buildResolvedContext({
+      tenantId: 't1', sub: 'u1', orgId: organizationId, roles: ['staff', realRoleUuid], isSuperAdmin: filterIds === null,
+    }, resolveActiveUserRoleIds))
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      tenantId: 't1', selectedId, filterIds, allowedIds: filterIds,
+    })
+    const { req } = makeTrackedRequest({ headers: { authorization: 'Bearer staff-token' } })
+    const response = await GET(req)
+    expect(response.status).toBe(200)
+    const reader = response.body!.getReader()
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain(': connected')
+      expect(resolveActiveUserRoleIds).not.toHaveBeenCalled()
+      await mockGlobalEventTap?.('stream_privacy_test.browser', {
+        tenantId: 't1', organizationId: childId, recipientRoleId: realRoleUuid, marker: 'unproven-uuid',
+      })
+      await mockGlobalEventTap?.('stream_privacy_test.browser', {
+        tenantId: 't1', recipientUserId: 'u1', marker: 'user-notification',
+      })
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('user-notification')
+      await mockGlobalEventTap?.('stream_privacy_test.browser', {
+        tenantId: 't1', recipientRoleId: 'staff', marker: 'legacy-role',
+      })
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('legacy-role')
+    } finally {
+      await reader.cancel()
+    }
+  })
+
+  it('EVT-05: rejects a failed canonical role lookup for a concrete scope', async () => {
+    const resolveActiveUserRoleIds = jest.fn().mockRejectedValue(new Error('role lookup failed'))
+    mockResolveRequestContext.mockResolvedValue(buildResolvedContext({
+      tenantId: 't1', sub: 'u1', orgId: organizationId, roles: ['staff'],
+    }, resolveActiveUserRoleIds))
+    const { req } = makeTrackedRequest()
+    expect((await GET(req)).status).toBe(401)
+    expect(resolveActiveUserRoleIds).toHaveBeenCalledWith('u1', { tenantId: 't1', organizationId })
+  })
+
+  it.each([organizationId, null])('EVT-05: matches only canonical role UUIDs in a single organization (selection %s)', async (selectedId) => {
+    const resolveActiveUserRoleIds = jest.fn(async () => [realRoleUuid])
+    mockResolveRequestContext.mockResolvedValue(buildResolvedContext({
+      tenantId: 't1', sub: 'u1', orgId: childId, roles: ['admin', spoofedRoleUuid],
+    }, resolveActiveUserRoleIds))
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      tenantId: 't1', selectedId, filterIds: [organizationId], allowedIds: [organizationId],
+    })
+    const { req } = makeTrackedRequest()
+    const res = await GET(req)
+    expect(res.status).toBe(200)
+    expect(resolveActiveUserRoleIds).toHaveBeenCalledWith('u1', { tenantId: 't1', organizationId })
+    const reader = res.body!.getReader()
+    await reader.read()
+
+    // Spoofed UUID role name must NOT match.
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId, recipientRoleId: spoofedRoleUuid, marker: 'spoofed-must-not-arrive' },
+    )
+    // Real Role UUID (even uppercase) MUST match.
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId, recipientRoleId: realRoleUuid.toUpperCase(), marker: 'real-uuid-ok' },
+    )
+
+    const { value } = await reader.read()
+    const frame = new TextDecoder().decode(value)
+    expect(frame).toContain('real-uuid-ok')
+    expect(frame).not.toContain('spoofed-must-not-arrive')
+
+    // Legacy non-UUID role name still matches for backward compatibility.
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId, recipientRoleId: 'admin', marker: 'legacy-role-name-ok' },
+    )
+    const second = await reader.read()
+    expect(new TextDecoder().decode(second.value)).toContain('legacy-role-name-ok')
+    await reader.cancel()
+  })
+
+  it('EVT-01 & EVT-17: defends against databaseTenantInferred scope widening and trims fallback payload tenantId', async () => {
+    const { req } = makeTrackedRequest()
+    const res = await GET(req)
+    expect(res.status).toBe(200)
+    const reader = res.body!.getReader()
+    await reader.read()
+
+    // Defense-in-depth: databaseTenantInferred options without orgId must still honor payload.organizationId.
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: 'o2', marker: 'inferred-other-org-blocked' },
+      { tenantId: 't1', databaseTenantInferred: true } as EmitOptions,
+    )
+    // Defense-in-depth: databaseTenantInferred with neither org nor recipientUser fails closed.
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', marker: 'inferred-no-org-blocked' },
+      { tenantId: 't1', databaseTenantInferred: true } as EmitOptions,
+    )
+    // EVT-17: whitespace-padded fallback payload tenantId trims cleanly.
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: ' t1 ', organizationId: ' o1 ', marker: 'trimmed-payload-tenant-ok' },
+    )
+
+    const { value } = await reader.read()
+    const frame = new TextDecoder().decode(value)
+    expect(frame).toContain('trimmed-payload-tenant-ok')
+    expect(frame).not.toContain('blocked')
+    await reader.cancel()
+  })
+
+  it('EVT-07 & EVT-14: enforces per-user connection caps, exposes rateLimit metadata and OpenApiRouteDoc methods.GET', async () => {
+    expect(metadata.GET.rateLimit).toEqual(expect.objectContaining({ points: expect.any(Number), duration: expect.any(Number) }))
+    expect(openApi.methods.GET).toBeDefined()
+    expect(openApi.methods.GET?.responses?.[0]).toMatchObject({ status: 200, mediaType: 'text/event-stream' })
+    expect(openApi.methods.GET?.errors?.map((e) => e.status)).toEqual(expect.arrayContaining([401, 429, 503]))
+
+    const prevPerUser = process.env.OM_EVENTS_SSE_MAX_CONNECTIONS_PER_USER
+    process.env.OM_EVENTS_SSE_MAX_CONNECTIONS_PER_USER = '2'
+    const c1 = makeTrackedRequest()
+    const c2 = makeTrackedRequest()
+    const c3 = makeTrackedRequest()
+    try {
+      const r1 = await GET(c1.req)
+      const r2 = await GET(c2.req)
+      const r3 = await GET(c3.req)
+      expect(r1.status).toBe(200)
+      expect(r2.status).toBe(200)
+      expect(r3.status).toBe(429)
+
+      // Closing one connection frees a slot.
+      await r1.body!.cancel()
+      const c4 = makeTrackedRequest()
+      const r4 = await GET(c4.req)
+      expect(r4.status).toBe(200)
+      await r2.body!.cancel()
+      await r4.body!.cancel()
+    } finally {
+      if (prevPerUser === undefined) delete process.env.OM_EVENTS_SSE_MAX_CONNECTIONS_PER_USER
+      else process.env.OM_EVENTS_SSE_MAX_CONNECTIONS_PER_USER = prevPerUser
+    }
+  })
+
+  it('EVT-12: reports telemetry error when periodic revalidation throws unexpectedly', async () => {
+    jest.useFakeTimers()
+    process.env.OM_EVENTS_SSE_AUTH_REVALIDATION_INTERVAL_MS = '1000'
+    process.env.OM_EVENTS_SSE_CONNECTION_MAX_AGE_MS = '10000'
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    const { req } = makeTrackedRequest()
+    try {
+      const response = await GET(req)
+      const reader = response.body!.getReader()
+      await reader.read()
+
+      const err = new Error('transient DB pool outage')
+      mockResolveRequestContext.mockRejectedValueOnce(err)
+      await jest.advanceTimersByTimeAsync(1000)
+
+      await expect(reader.read()).resolves.toEqual({ value: undefined, done: true })
+      expect(report).toHaveBeenCalledWith(err, {
+        module: 'events',
+        code: 'events.stream_auth_revalidation_failed',
+      })
+    } finally {
+      unregister()
+    }
   })
 })

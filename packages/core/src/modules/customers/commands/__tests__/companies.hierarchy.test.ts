@@ -54,8 +54,8 @@ function snapshot(parentCompanyId?: string | null) {
   }
 }
 
-function sourceLog(saved: ReturnType<typeof snapshot>) {
-  return { id: 'source-log', resourceId: companyId, ...scope, commandPayload: { undo: { before: saved, after: saved } } }
+function sourceLog(saved: ReturnType<typeof snapshot>, after = saved) {
+  return { id: 'source-log', resourceId: companyId, ...scope, commandPayload: { undo: { before: saved, after } } }
 }
 
 class CompanyStore {
@@ -281,9 +281,9 @@ describe('company parent removal and replay', () => {
 
   it('rolls back the parent and company version if update undo fails after restoring the parent', async () => {
     const { store, ctx } = fixture(new CompanyStore().seed(parentB))
-    store.nativeDelete.mockRejectedValueOnce(new Error('Deal link cleanup failed'))
-    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA)) }))
-      .rejects.toThrow('Deal link cleanup failed')
+    store.flush.mockRejectedValueOnce(new Error('Parent flush failed'))
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA), snapshot(parentB)) }))
+      .rejects.toThrow('Parent flush failed')
     expect(store.profile?.parentCompanyId).toBe(parentB)
     expect(store.entity?.updatedAt).toEqual(new Date('2026-01-01'))
   })
@@ -316,15 +316,42 @@ describe('company parent removal and replay', () => {
 
   it('keeps the current parent when a legacy update snapshot has no parent', async () => {
     const { store, ctx } = fixture(new CompanyStore().seed(parentB))
-    await update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot()) })
+    const after = snapshot()
+    after.profile.legalName = 'Current legal name'
+    await update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(), after) })
     expect(store.locks).toBe(0)
     expect(store.profile).toMatchObject({ parentCompanyId: parentB, legalName: 'Saved legal name' })
   })
 
   it('rejects an update undo whose previous parent no longer exists without changing the company', async () => {
     const { store, ctx } = fixture(new CompanyStore().seed(parentB))
-    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(missingParent)) })).rejects.toMatchObject(restoreConflict)
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(missingParent), snapshot(parentB)) })).rejects.toMatchObject(restoreConflict)
     expect(store.profile).toMatchObject({ parentCompanyId: parentB, legalName: 'Current legal name' })
+  })
+
+  it('leaves a later parent change alone when the original edit kept the parent', async () => {
+    const { store, ctx } = fixture(new CompanyStore().seed(parentB))
+    await update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA)) })
+    expect(store.profile?.parentCompanyId).toBe(parentB)
+  })
+
+  it.each(['displayName', 'legalName', 'custom'])('refuses undo after another actor changes %s', async (field) => {
+    const { store, ctx } = fixture(new CompanyStore().seed(parentB))
+    const after = snapshot(parentB)
+    if (field === 'displayName') after.entity.displayName = 'Intermediate name'
+    if (field === 'legalName') after.profile.legalName = 'Intermediate legal name'
+    if (field === 'custom') after.custom = { region: 'Previous region' }
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentB), after) }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(store.entity?.displayName).toBe('Current name')
+    expect(store.profile?.legalName).toBe('Current legal name')
+  })
+
+  it('refuses to undo a parent change after another transfer', async () => {
+    const { store, ctx } = fixture(new CompanyStore().seed(null))
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA), snapshot(parentB)) }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(store.profile?.parentCompanyId).toBeNull()
   })
 
   it('restores the parent when undoing a delete', async () => {
