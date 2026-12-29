@@ -44,10 +44,16 @@ import { WorkflowDefinition, type WorkflowInstance } from '../../../../data/enti
 import { testWorkflowStepInputSchema } from '../../../../data/validators'
 import { getActivityType } from '../../../../lib/activity-registry'
 import {
+  CallApiRefusalError,
+  executeCallApiWithActiveMockContext,
   interpolateVariables,
   WorkflowInterpolationError,
   type ActivityContext,
 } from '../../../../lib/activity-executor'
+import {
+  isWorkflowApiMockError,
+  withWorkflowApiMockContext,
+} from '../../../../lib/api-mock-context'
 import {
   resolveDefinitionInterpolationMode,
   type WorkflowInterpolationMode,
@@ -218,6 +224,73 @@ export async function POST(
         })
       }
       throw error
+    }
+
+    if (
+      input.activityType === 'CALL_API' &&
+      input.apiMocks &&
+      input.apiMocks.length > 0
+    ) {
+      const mockContext: ActivityContext = {
+        workflowInstance: syntheticWorkflowInstance,
+        workflowContext: input.context,
+        ...(input.stepId ? { stepContext: { stepId: input.stepId } } : {}),
+        interpolationMode: definitionRef.interpolation,
+      }
+      try {
+        const output = await withWorkflowApiMockContext(
+          { mode: 'mock', mocks: input.apiMocks, onMiss: 'error' },
+          () =>
+            executeCallApiWithActiveMockContext(input.config, mockContext, {
+              activityId: input.activityId,
+              isDryRun: true,
+            }),
+        )
+        return NextResponse.json({
+          simulated: true,
+          activityType: input.activityType,
+          output: { ...output, simulated: true, mocked: true },
+          interpolatedConfig,
+        })
+      } catch (error) {
+        if (isWorkflowApiMockError(error)) {
+          return NextResponse.json({
+            mockFailed: true,
+            code: error.code,
+            message: error.message,
+            activityType: input.activityType,
+            interpolatedConfig,
+          })
+        }
+        if (error instanceof CallApiRefusalError) {
+          return NextResponse.json({
+            mockFailed: true,
+            code: 'invalid_endpoint',
+            message: error.message,
+            activityType: input.activityType,
+            interpolatedConfig,
+          })
+        }
+        if (error instanceof Error && error.message.startsWith('CALL_API request failed with status ')) {
+          return NextResponse.json({
+            mockFailed: true,
+            code: 'workflow_api_mock_error',
+            message: error.message,
+            activityType: input.activityType,
+            interpolatedConfig,
+          })
+        }
+        if (error instanceof Error && error.message === 'CALL_API requires "endpoint" field') {
+          return NextResponse.json({
+            mockFailed: true,
+            code: 'invalid_endpoint',
+            message: error.message,
+            activityType: input.activityType,
+            interpolatedConfig,
+          })
+        }
+        throw error
+      }
     }
 
     if (entry.mock === 'refuse' || entry.mock === undefined) {
