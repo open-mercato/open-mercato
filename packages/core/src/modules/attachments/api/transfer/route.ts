@@ -1,12 +1,5 @@
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { EntityManager } from '@mikro-orm/postgresql'
-import { LockMode } from '@mikro-orm/core'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { Attachment } from '../../data/entities'
-import { createAttachmentAccessContext } from '../../lib/access-runner'
-import { assertAttachmentOwnerAccess } from '../../lib/access-query'
-import { withAttachmentAccessErrors, throwAttachmentAccessError } from '../../lib/access-errors'
-import { prepareAttachmentMutation } from '../../lib/access-mutation'
+import { withAttachmentAccessErrors } from '../../lib/access-errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -14,7 +7,16 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+<<<<<<< HEAD
 import { mergeAttachmentMetadata, readAttachmentMetadata } from '../../lib/metadata'
+=======
+import { ATTACHMENT_TRANSFER_MAX_IDS } from '../../lib/transferLimits'
+import { buildAttachmentCommandContext, executeAttachmentCommand } from '../../lib/audit'
+import {
+  TRANSFER_ATTACHMENTS_COMMAND_ID,
+  transferAttachmentsCommand,
+} from '../../commands/attachments'
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 import {
   attachmentsTag,
   transferAttachmentsRequestSchema,
@@ -49,57 +51,27 @@ async function transferAttachments(req: Request) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
-  const scopedAuth = { ...auth, orgId: organizationId }
-  const em = container.resolve<EntityManager>('em')
-  const guard = await prepareAttachmentMutation({ container, req, auth, organizationId, operation: 'update', payload: parsed.data })
-  const effective = transferSchema.safeParse(guard.modifiedPayload ?? parsed.data)
-  if (!effective.success) return throwAttachmentAccessError(403)
-  const { attachmentIds, entityId, fromRecordId } = effective.data
-  const filters: Record<string, unknown> = {
-    id: { $in: [...new Set(attachmentIds)].sort((left, right) => left < right ? -1 : left > right ? 1 : 0) }, entityId,
-    tenantId: auth.tenantId, organizationId,
-    ...(fromRecordId ? { recordId: fromRecordId } : {}),
-  }
-  const accessContext = createAttachmentAccessContext(container)
-  const outcome = await em.transactional(async (tx) => {
-    const records = await findWithDecryption(tx, Attachment, filters, {
-      orderBy: { id: 'asc' }, lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
-    }, { tenantId: auth.tenantId, organizationId })
-    if (records.length !== new Set(attachmentIds).size) return throwAttachmentAccessError(404)
-    const changes = []
-    for (const record of records) {
-      const recordPayload = { ...effective.data, attachmentIds: [record.id] }
-      const recordGuard = await prepareAttachmentMutation({
-        container, req, auth, organizationId, recordId: record.id, operation: 'update', payload: recordPayload,
-      })
-      const recordEffective = transferSchema.safeParse(recordGuard.modifiedPayload ?? recordPayload)
-      if (!recordEffective.success
-        || recordEffective.data.attachmentIds.length !== 1
-        || recordEffective.data.attachmentIds[0] !== record.id
-        || recordEffective.data.entityId !== record.entityId
-        || (recordEffective.data.fromRecordId && recordEffective.data.fromRecordId !== record.recordId)) {
-        return throwAttachmentAccessError(403)
-      }
-      const destinationId = recordEffective.data.toRecordId
-      const metadata = readAttachmentMetadata(record.storageMetadata)
-      const assignments = metadata.assignments?.map((assignment) => (
-        assignment.type === entityId && assignment.id === (fromRecordId ?? record.recordId)
-          ? { ...assignment, id: destinationId } : assignment
-      )) ?? []
-      const storageMetadata = mergeAttachmentMetadata(record.storageMetadata, { assignments })
-      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: record, action: 'reassign', persistProtection: true })
-      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: { ...record, recordId: destinationId, storageMetadata }, action: 'reassign' })
-      changes.push({ record, storageMetadata, destinationId, guard: recordGuard })
-    }
-    for (const { record, storageMetadata, destinationId } of changes) {
-      record.recordId = destinationId
-      record.storageMetadata = storageMetadata
-    }
-    await tx.flush()
-    return { updated: records.length, guards: changes.map((change) => change.guard) }
+
+  const outcome = await executeAttachmentCommand({
+    commandId: TRANSFER_ATTACHMENTS_COMMAND_ID,
+    handler: transferAttachmentsCommand,
+    input: {
+      tenantId: auth.tenantId,
+      organizationId,
+      entityId: parsed.data.entityId,
+      attachmentIds: parsed.data.attachmentIds,
+      ...(parsed.data.fromRecordId !== undefined ? { fromRecordId: parsed.data.fromRecordId } : {}),
+      toRecordId: parsed.data.toRecordId,
+    },
+    ctx: buildAttachmentCommandContext({
+      container,
+      auth,
+      organizationId,
+      request: req,
+    }),
+    flushDataEngineOnDirectFallback: false,
   })
-  await guard.runAfterSuccess()
-  for (const recordGuard of outcome.guards) await recordGuard.runAfterSuccess()
+
   return NextResponse.json({ ok: true, updated: outcome.updated })
 }
 
