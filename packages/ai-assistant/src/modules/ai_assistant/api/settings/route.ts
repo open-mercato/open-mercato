@@ -92,10 +92,11 @@ export const openApi: OpenApiRouteDoc = {
       errors: [{ status: 429, description: 'MCP key verification capacity is exhausted; retry after the Retry-After interval.' }],
     },
     PUT: {
-      summary: 'Upsert per-tenant AI runtime override',
+      summary: 'Upsert org/tenant-scoped AI runtime override',
       description:
-        'Creates or updates the per-tenant AI runtime override (provider, model, baseURL). ' +
-        'Optionally scoped to a specific agent via `agentId`. ' +
+        'Creates or updates an org/tenant-scoped AI runtime override (provider, model, baseURL). ' +
+        'Pass `agentId` for a per-agent override (takes precedence over agent defaults); ' +
+        'omit `agentId` to set the default for the current organization or tenant scope (applies to agents without an explicit default provider/model). ' +
         'Gated by `ai_assistant.settings.manage`. ' +
         'baseURL must match AI_RUNTIME_BASEURL_ALLOWLIST for the effective provider.',
       requestBody: {
@@ -113,10 +114,10 @@ export const openApi: OpenApiRouteDoc = {
       ],
     },
     DELETE: {
-      summary: 'Clear per-tenant AI runtime override',
+      summary: 'Clear org/tenant-scoped AI runtime override',
       description:
-        'Soft-deletes the active per-tenant runtime override. ' +
-        'Pass `agentId` to clear only the agent-specific row; omit to clear the tenant-wide default. ' +
+        'Soft-deletes the active org/tenant-scoped runtime override. ' +
+        'Pass `agentId` to clear only the agent-specific row; omit to clear the org/tenant default. ' +
         'Gated by `ai_assistant.settings.manage`. Idempotent — returns 200 with `cleared: false` when no active row existed.',
       requestBody: {
         contentType: 'application/json',
@@ -262,15 +263,32 @@ export async function GET(req: NextRequest) {
       if (tenantId) {
         const em = container.resolve<EntityManager>('em')
         const repo = new AiAgentRuntimeOverrideRepository(em)
-        const overrideRow = await repo.getDefault({ tenantId, organizationId, agentId: null })
+        const [overrideRow, exactDefaultRow] = organizationId !== null && typeof repo.getExact === 'function'
+          ? await Promise.all([
+              repo.getDefault({ tenantId, organizationId, agentId: null }),
+              repo.getExact({ tenantId, organizationId, agentId: null }),
+            ])
+          : [await repo.getDefault({ tenantId, organizationId, agentId: null }), null]
         const tenantWideInputModeration = overrideRow?.inputModeration ?? null
-        if (overrideRow) {
+        const effectiveDefaultOverride = overrideRow
+          ? {
+              providerId: overrideRow.providerId ?? null,
+              modelId: overrideRow.modelId ?? null,
+              baseURL: overrideRow.baseUrl ?? null,
+            }
+          : undefined
+        // Only expose `tenantOverride` (and its optimistic-lock `updatedAt`) from
+        // the exact current scope row; inherited tenant-wide fallback fields merged
+        // by `getDefault` must never appear as the org's own editable override or
+        // send a foreign `updatedAt` into org-scoped PUT/DELETE mutations.
+        const ownDefaultRow = organizationId !== null ? exactDefaultRow : overrideRow
+        if (ownDefaultRow) {
           tenantOverride = {
-            providerId: overrideRow.providerId ?? null,
-            modelId: overrideRow.modelId ?? null,
-            baseURL: overrideRow.baseUrl ?? null,
-            agentId: overrideRow.agentId ?? null,
-            updatedAt: overrideRow.updatedAt.toISOString(),
+            providerId: ownDefaultRow.providerId ?? null,
+            modelId: ownDefaultRow.modelId ?? null,
+            baseURL: ownDefaultRow.baseUrl ?? null,
+            agentId: ownDefaultRow.agentId ?? null,
+            updatedAt: ownDefaultRow.updatedAt.toISOString(),
           }
         }
 
@@ -283,7 +301,7 @@ export async function GET(req: NextRequest) {
         const factory = createModelFactory(container)
         const defaultResolution = factory.resolveModel({
           tenantAllowlist: tenantAllowlistSnapshot,
-          tenantOverride: tenantOverride ?? undefined,
+          tenantOverride: effectiveDefaultOverride,
         })
         resolvedDefault = {
           providerId: defaultResolution.providerId,
@@ -299,20 +317,21 @@ export async function GET(req: NextRequest) {
         const agentResolutionPromises = agents.map(async (agent) => {
           const agentOverrideRow = overrides.get(agent.id)
           const allowRuntimeOverride = resolveAllowRuntimeOverride(agent)
-          const agentTenantOverride = agentOverrideRow
+          const agentOverride = agentOverrideRow
             ? {
-                providerId: agentOverrideRow.providerId ?? tenantOverride?.providerId ?? null,
-                modelId: agentOverrideRow.modelId ?? tenantOverride?.modelId ?? null,
-                baseURL: agentOverrideRow.baseUrl ?? tenantOverride?.baseURL ?? null,
+                providerId: agentOverrideRow.providerId ?? null,
+                modelId: agentOverrideRow.modelId ?? null,
+                baseURL: agentOverrideRow.baseUrl ?? null,
               }
-            : tenantOverride ?? undefined
+            : undefined
           const agentResolution = factory.resolveModel({
             moduleId: agent.moduleId,
             agentDefaultModel: agent.defaultModel,
             agentDefaultProvider: agent.defaultProvider,
             agentDefaultBaseUrl: agent.defaultBaseUrl,
             allowRuntimeOverride,
-            tenantOverride: agentTenantOverride,
+            agentOverride,
+            tenantOverride: effectiveDefaultOverride,
             tenantAllowlist: tenantAllowlistSnapshot,
           })
           const agentEnvAllowlist = readAgentRuntimeOverrideAllowlist(
@@ -703,12 +722,14 @@ export async function PUT(req: NextRequest) {
       const tenantAllowlist = await new AiTenantModelAllowlistRepository(em).getSnapshot(scope)
       if (agentId) await loadAgentRegistry()
       const agent = agentId ? getAgent(agentId) : undefined
-      validateModelSelection = (tenantOverride) => {
+      validateModelSelection = (overrideSelection) => {
         const selection = {
           moduleId: agent?.moduleId,
           agentDefaultModel: agent?.defaultModel,
           agentDefaultProvider: agent?.defaultProvider,
-          tenantOverride,
+          ...(agentId
+            ? { agentOverride: overrideSelection }
+            : { tenantOverride: overrideSelection }),
           tenantAllowlist,
         }
         if (verifySelectedModel && putEffectiveAllowlist) {

@@ -1325,7 +1325,7 @@ interface ResolvedAgentModel {
 
 function toAgentRunModelSource(source: string | undefined): AgentRunModelSource {
   if (source === 'request_override' || source === 'caller_override') return 'request'
-  if (source === 'tenant_override') return 'runtime-override'
+  if (source === 'agent_override' || source === 'tenant_override') return 'runtime-override'
   if (source === 'agent_default') return 'agent'
   return 'default'
 }
@@ -1379,7 +1379,7 @@ function resolveAgentModel(
   providerOverride: string | undefined,
   container: AwilixContainer | undefined,
   baseUrlOverride?: string,
-  tenantOverride?: { providerId?: string | null; modelId?: string | null; baseURL?: string | null } | null,
+  runtimeOverride?: HydratedRuntimeOverride | null,
   requestOverride?: { providerId?: string | null; modelId?: string | null; baseURL?: string | null } | null,
   tenantAllowlist?: TenantAllowlistSnapshot | null,
   endUserIdentifier?: string,
@@ -1395,7 +1395,8 @@ function resolveAgentModel(
     baseUrlOverride,
     allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
     rejectDisallowedSavedBaseURL: true,
-    tenantOverride: tenantOverride ?? undefined,
+    agentOverride: runtimeOverride?.agentOverride ?? undefined,
+    tenantOverride: runtimeOverride?.tenantOverride ?? undefined,
     requestOverride: requestOverride ?? undefined,
     tenantAllowlist: tenantAllowlist ?? null,
     endUserIdentifier,
@@ -1797,6 +1798,7 @@ async function resolveMutationPolicyOverride(
 }
 
 type PersistedRuntimeOverrideRow = {
+  agentId?: string | null
   providerId?: string | null
   modelId?: string | null
   baseUrl?: string | null
@@ -1809,11 +1811,25 @@ type PersistedRuntimeOverrideRow = {
   loopActiveToolsJson?: unknown
 }
 
-type HydratedRuntimeOverride = {
+type HydratedModelAxisOverride = {
   providerId?: string | null
   modelId?: string | null
   baseURL?: string | null
+}
+
+type HydratedRuntimeOverride = {
+  agentOverride?: HydratedModelAxisOverride | null
+  tenantOverride?: HydratedModelAxisOverride | null
   loop?: Partial<AiAgentLoopConfig> | null
+}
+
+function toModelAxisOverride(row: PersistedRuntimeOverrideRow | null | undefined): HydratedModelAxisOverride | null {
+  if (!row) return null
+  const providerId = row.providerId ?? null
+  const modelId = row.modelId ?? null
+  const baseURL = row.baseUrl ?? null
+  if (providerId === null && modelId === null && baseURL === null) return null
+  return { providerId, modelId, baseURL }
 }
 
 function sanitizePersistedStopWhen(raw: unknown): AiAgentLoopConfig['stopWhen'] | undefined {
@@ -1876,10 +1892,16 @@ function extractLoopOverrideFromRows(
 }
 
 /**
- * Looks up the per-tenant AI runtime override (provider / model / baseURL and
- * all 7 persisted loop columns) for the given agent, merging per-agent and
- * tenant-wide rows axis-by-axis so a loop-only agent row never shadows the
- * tenant-wide model override (`AI-10`).
+ * Looks up the per-agent (`agentId !== null`) and org/tenant default
+ * (`agentId: null`) AI runtime override rows (provider / model / baseURL and
+ * all 7 persisted loop columns) for the given agent.
+ *
+ * Model/provider/baseURL axes are returned separately as `agentOverride` and
+ * `tenantOverride` so `model-factory.ts` can place per-agent overrides above
+ * `agentDefaultModel` and org/tenant defaults below it (Option A — "most
+ * specific wins"). Loop columns continue to merge per-agent over org/tenant
+ * default axis-by-axis so a loop-only agent row never shadows the org/tenant
+ * default model override (`AI-10`).
  */
 async function resolveRuntimeModelOverride(
   agentId: string | null,
@@ -1898,30 +1920,34 @@ async function resolveRuntimeModelOverride(
   try {
     const repo = new AiAgentRuntimeOverrideRepository(em)
     const hasGetExact = typeof (repo as { getExact?: unknown }).getExact === 'function'
-    const [agentRow, tenantRow] =
-      agentId === null
-        ? [null, await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null })]
-        : hasGetExact
-          ? await Promise.all([
-              repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId }),
-              repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
-            ])
-          : [
-              await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId }),
-              null,
-            ]
+    let agentRow: PersistedRuntimeOverrideRow | null = null
+    let tenantRow: PersistedRuntimeOverrideRow | null = null
+    if (agentId === null) {
+      tenantRow = (await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null })) as PersistedRuntimeOverrideRow | null
+    } else if (hasGetExact) {
+      const [exactRow, defaultRow] = await Promise.all([
+        repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId }),
+        repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
+      ])
+      agentRow = exactRow as PersistedRuntimeOverrideRow | null
+      tenantRow = defaultRow as PersistedRuntimeOverrideRow | null
+    } else {
+      const fallbackRow = (await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId })) as PersistedRuntimeOverrideRow | null
+      if (fallbackRow) {
+        if (fallbackRow.agentId === null) {
+          tenantRow = fallbackRow
+        } else {
+          agentRow = fallbackRow
+        }
+      }
+    }
     if (!agentRow && !tenantRow) return null
-    const providerId = agentRow?.providerId ?? tenantRow?.providerId ?? null
-    const modelId = agentRow?.modelId ?? tenantRow?.modelId ?? null
-    const baseURL = agentRow?.baseUrl ?? tenantRow?.baseUrl ?? null
-    const loop = extractLoopOverrideFromRows(
-      agentRow as PersistedRuntimeOverrideRow | null,
-      tenantRow as PersistedRuntimeOverrideRow | null,
-    )
+    const agentOverride = toModelAxisOverride(agentRow)
+    const tenantOverride = toModelAxisOverride(tenantRow)
+    const loop = extractLoopOverrideFromRows(agentRow, tenantRow)
     return {
-      providerId,
-      modelId,
-      baseURL,
+      agentOverride,
+      tenantOverride,
       ...(loop ? { loop } : {}),
     }
   } catch (error) {
@@ -1933,14 +1959,14 @@ async function resolveRuntimeModelOverride(
 
 /**
  * Precedence for per-call `agentDefinition` runs (e.g. UI-defined agents):
- * - (a) both `defaultProvider` and `defaultModel` unset -> inherit tenant-wide
- *   `providerId`, `modelId`, and `baseURL`.
- * - (b) `defaultProvider` set with `defaultModel` unset -> omit tenant-wide
- *   `providerId` and `modelId` (inheriting tenant-wide `baseURL` only when
- *   `defaultProvider` matches the tenant-wide row's `providerId`) so
+ * - (a) both `defaultProvider` and `defaultModel` unset -> inherit org/tenant
+ *   default `providerId`, `modelId`, and `baseURL`.
+ * - (b) `defaultProvider` set with `defaultModel` unset -> omit org/tenant
+ *   default `providerId` and `modelId` (inheriting `baseURL` only when
+ *   `defaultProvider` matches the org/tenant default row's `providerId`) so
  *   `model-factory` uses that provider's own default model.
  * - (c) both set -> agent definition's `(defaultProvider, defaultModel)` pair
- *   wins over tenant-wide defaults (inheriting tenant-wide `baseURL` only when
+ *   wins over org/tenant defaults (inheriting `baseURL` only when
  *   `defaultProvider` matches).
  */
 function resolvePerCallTenantRuntimeOverride(
@@ -1948,19 +1974,30 @@ function resolvePerCallTenantRuntimeOverride(
   tenantWideOverride: HydratedRuntimeOverride | null,
 ): HydratedRuntimeOverride | null {
   if (!tenantWideOverride) return null
+  const tenantDefault = tenantWideOverride.tenantOverride ?? null
+  if (!tenantDefault) {
+    return tenantWideOverride.loop ? { agentOverride: null, tenantOverride: null, loop: tenantWideOverride.loop } : null
+  }
   const defProvider = agentDefinition.defaultProvider?.trim() || null
   const defModel = agentDefinition.defaultModel?.trim() || null
   if (!defProvider && !defModel) {
-    return tenantWideOverride
+    return {
+      agentOverride: null,
+      tenantOverride: tenantDefault,
+      ...(tenantWideOverride.loop ? { loop: tenantWideOverride.loop } : {}),
+    }
   }
   const providerMatches =
     Boolean(defProvider) &&
-    Boolean(tenantWideOverride.providerId) &&
-    tenantWideOverride.providerId!.trim().toLowerCase() === defProvider!.toLowerCase()
+    Boolean(tenantDefault.providerId) &&
+    tenantDefault.providerId!.trim().toLowerCase() === defProvider!.toLowerCase()
   return {
-    providerId: null,
-    modelId: null,
-    baseURL: providerMatches ? tenantWideOverride.baseURL ?? null : null,
+    agentOverride: null,
+    tenantOverride: {
+      providerId: null,
+      modelId: null,
+      baseURL: providerMatches ? tenantDefault.baseURL ?? null : null,
+    },
     ...(tenantWideOverride.loop ? { loop: tenantWideOverride.loop } : {}),
   }
 }

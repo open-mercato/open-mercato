@@ -6,45 +6,53 @@
  * single DI-friendly port. Every AI-runtime caller (chat, object, inbox-ops
  * extraction, future agents) resolves the `LanguageModelV1` it hands to the
  * Vercel AI SDK through `createModelFactory(container).resolveModel(...)` so
- * all of them share one resolution order:
+ * all of them share one "most specific wins" resolution order (Option A):
  *
- *   1. `callerOverride` (non-empty string) — highest precedence, e.g. the
- *      `modelOverride` field on `runAiAgentText`/`runAiAgentObject`.
+ *   1. `requestOverride` (HTTP query params / per-call override) — gated by
+ *      `allowRuntimeOverride !== false`.
+ *   2. `callerOverride` / `providerOverride` / `baseUrlOverride` — programmatic
+ *      overrides (e.g. `runAiAgentText({ modelOverride })`).
  *      Accepts a slash-qualified `<provider>/<model>` shorthand (Phase 1).
- *   2. Env variable `OM_AI_<MODULE>_MODEL` (uppercased `moduleId`) when
- *      `moduleId` is provided. Example:
- *      `OM_AI_INBOX_OPS_MODEL=claude-haiku-4-5`,
- *      `OM_AI_CATALOG_MODEL=gpt-4o-mini`. The legacy
- *      `<MODULE>_AI_MODEL` form (e.g. `INBOX_OPS_AI_MODEL`) is read as a
- *      backward-compatibility fallback when the canonical name is unset.
- *      Accepts a slash-qualified shorthand (Phase 1).
- *   3. `agentDefaultModel` — typically `AiAgentDefinition.defaultModel`.
+ *   3. `agentOverride` — per-agent DB override (`AiAgentRuntimeOverride` with
+ *      `agentId !== null`), gated by `allowRuntimeOverride !== false`.
+ *   4. `agentDefaultModel` / `agentDefaultProvider` / `agentDefaultBaseUrl` —
+ *      explicitly pinned on the agent definition (including UI-defined agents).
  *      Accepts a slash-qualified `<provider>/<model>` shorthand (Phase 1).
- *   4. Global env `OM_AI_MODEL`. Accepts either a plain model id
- *      (`gpt-5-mini`) or a slash-qualified id (`openai/gpt-5-mini`).
+ *   5. `tenantOverride` — org/tenant DB default (`AiAgentRuntimeOverride` with
+ *      `agentId: null`), gated by `allowRuntimeOverride !== false`.
+ *   6. Env variable `OM_AI_<MODULE>_MODEL` / `OM_AI_<MODULE>_PROVIDER` /
+ *      `<MODULE>_AI_BASE_URL` (uppercased `moduleId`) when `moduleId` is
+ *      provided. Example: `OM_AI_INBOX_OPS_MODEL=claude-haiku-4-5`,
+ *      `OM_AI_CATALOG_MODEL=gpt-4o-mini`. The legacy `<MODULE>_AI_MODEL` /
+ *      `<MODULE>_AI_PROVIDER` forms are read as backward-compatibility
+ *      fallbacks when the canonical names are unset.
+ *   7. Global env `OM_AI_MODEL` / `OM_AI_PROVIDER`. Accepts either a plain
+ *      model id (`gpt-5-mini`) or a slash-qualified id (`openai/gpt-5-mini`).
  *      Slash qualifiers consume the provider axis at the same step. When the
  *      selected model source carries a provider hint, the provider/model pair
  *      is atomic: an unconfigured hinted provider fails instead of sending
  *      the model id to a different configured provider.
- *   5. The configured provider's own default model id
+ *   8. The configured provider's own default model id
  *      (`provider.defaultModel`).
  *
- * Every model-axis source is parsed through {@link parseSlashShorthand}.
- * Resolution walks the chain top-down and takes the first non-null hint as
- * the registry-walk seed. If the winning model source also supplies the
- * winning provider hint — either through `<provider>/<model>` or through the
- * same-source provider field/env var — that pair is resolved exactly and
- * never mixed with a fallback provider.
+ * Every model-axis source is parsed through {@link parseTierModel} /
+ * {@link parseSlashShorthand}. Resolution walks the chain top-down and takes
+ * the first non-null hint as the registry-walk seed. If the winning model
+ * source also supplies the winning provider hint — either through
+ * `<provider>/<model>` or through the same-source provider field/env var —
+ * that pair is resolved exactly and never mixed with a fallback provider.
+ * When a higher tier pins a configured provider without a model, lower tiers
+ * whose model is explicitly scoped to a different provider are skipped so
+ * provider-specific model ids are never sent to the wrong provider.
  *
  *   Provider-axis seed order (highest priority first):
- *   1. Slash-prefix from `callerOverride` (Phase 1).
- *   2. `providerOverride` — request-time provider override (Phase 1).
- *   3. Slash-prefix from `OM_AI_<MODULE>_MODEL` (legacy `<MODULE>_AI_MODEL`) (Phase 1).
- *   4. `OM_AI_<MODULE>_PROVIDER` env (legacy `<MODULE>_AI_PROVIDER`) (Phase 1).
- *   5. Slash-prefix from `agentDefaultModel` (Phase 1).
- *   6. `agentDefaultProvider` — `AiAgentDefinition.defaultProvider` (Phase 1).
- *   7. Slash-prefix from `OM_AI_MODEL` (Phase 0).
- *   8. `OM_AI_PROVIDER` (Phase 0).
+ *   1. Slash-prefix from `requestOverride.modelId` / `requestOverride.providerId` (gated by `allowRuntimeOverride`).
+ *   2. Slash-prefix from `callerOverride` / `providerOverride`.
+ *   3. Slash-prefix from `agentOverride.modelId` / `agentOverride.providerId` (gated by `allowRuntimeOverride`).
+ *   4. Slash-prefix from `agentDefaultModel` / `agentDefaultProvider`.
+ *   5. Slash-prefix from `tenantOverride.modelId` / `tenantOverride.providerId` (gated by `allowRuntimeOverride`).
+ *   6. Slash-prefix from `OM_AI_<MODULE>_MODEL` / `OM_AI_<MODULE>_PROVIDER` (legacy `<MODULE>_AI_*`).
+ *   7. Slash-prefix from `OM_AI_MODEL` / `OM_AI_PROVIDER`.
  *
  * The `OM_AI_*` env knobs are canonical across the runtime.
  *
@@ -76,6 +84,7 @@ import {
   isModelAllowedForProviderInEffective,
   isProviderAllowedInEffective,
   providerIdAliases,
+  readAllowedProviders,
   type EffectiveAllowlist,
   type TenantAllowlistSnapshot,
 } from './model-allowlist'
@@ -91,6 +100,16 @@ const logger = createLogger('ai_assistant')
  * `LanguageModelV1` / `LanguageModel` union exactly as they already do.
  */
 export type AiModelInstance = unknown
+
+/**
+ * Shape shared by runtime override tiers (`requestOverride`, `agentOverride`,
+ * and `tenantOverride`). All axes are optional and nullable.
+ */
+export interface AiRuntimeModelOverride {
+  providerId?: string | null
+  modelId?: string | null
+  baseURL?: string | null
+}
 
 /**
  * Input accepted by {@link AiModelFactory.resolveModel}. All fields are
@@ -109,9 +128,11 @@ export interface AiModelFactoryInput {
    */
   moduleId?: string
   /**
-   * Agent-level default, typically `AiAgentDefinition.defaultModel`. Used
-   * when neither `callerOverride` nor the module env override is present.
-   * Accepts a slash-qualified `<provider>/<model>` shorthand (Phase 1).
+   * Agent-level default, typically `AiAgentDefinition.defaultModel`. Sits at
+   * step 4 — below `requestOverride`, `callerOverride`, and per-agent DB
+   * `agentOverride`, and above org/tenant DB `tenantOverride`, module env,
+   * global env, and provider default. Accepts a slash-qualified
+   * `<provider>/<model>` shorthand (Phase 1).
    */
   agentDefaultModel?: string
   /**
@@ -119,8 +140,8 @@ export interface AiModelFactoryInput {
    * Named provider id. When paired with an agent default model, the pair is
    * resolved exactly and fails if the provider is unconfigured. When used as
    * a provider preference without an agent default model, it can fall through
-   * to the next configured provider. Sits between `OM_AI_<MODULE>_PROVIDER`
-   * and the global `OM_AI_PROVIDER` in the provider-axis seed list above.
+   * to the next configured provider. Sits at step 4 (below per-agent DB
+   * `agentOverride` and above org/tenant DB `tenantOverride`).
    *
    * Phase 1 of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`.
    */
@@ -143,8 +164,9 @@ export interface AiModelFactoryInput {
   providerOverride?: string
   /**
    * Agent-level default base URL, typically `AiAgentDefinition.defaultBaseUrl`.
-   * Sits between the `<MODULE>_AI_BASE_URL` env var and the preset's own
-   * `baseURLEnvKeys` in the resolution chain.
+   * Sits at step 4 — below per-agent DB `agentOverride.baseURL` and above
+   * org/tenant DB `tenantOverride.baseURL`, `<MODULE>_AI_BASE_URL`, and the
+   * preset's own `baseURLEnvKeys`.
    *
    * Phase 2 of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`.
    */
@@ -160,10 +182,20 @@ export interface AiModelFactoryInput {
   /** Reject a selected stored endpoint before dispatch if it is no longer permitted. */
   rejectDisallowedSavedBaseURL?: boolean
   /**
-   * Per-tenant default loaded from `ai_agent_runtime_overrides` by the agent
-   * runtime (best-effort, fail-open). Sits at step 3 of the resolution chain
-   * between the caller/request override (step 1–2) and the module-env axis
-   * (step 4).
+   * Per-agent DB override loaded from `ai_agent_runtime_overrides` (`agentId !== null`)
+   * by the agent runtime or settings/picker routes. Sits at step 3 of the
+   * resolution chain — below `requestOverride` (step 1) and `callerOverride`
+   * (step 2), and above `agentDefaultModel` / `agentDefaultProvider` (step 4).
+   *
+   * Honored ONLY when `allowRuntimeOverride !== false` on the agent definition
+   * (checked via `resolveAllowRuntimeOverride`).
+   */
+  agentOverride?: AiRuntimeModelOverride
+  /**
+   * Org/tenant default loaded from `ai_agent_runtime_overrides` (`agentId: null`).
+   * Sits at step 5 of the resolution chain — below `agentDefaultModel` /
+   * `agentDefaultProvider` (step 4) and above `module_env` (step 6),
+   * `global_env` (step 7), and `provider_default` (step 8).
    *
    * Honored ONLY when `allowRuntimeOverride !== false` on the agent definition
    * (checked via `resolveAllowRuntimeOverride`). The agent runtime is
@@ -171,11 +203,7 @@ export interface AiModelFactoryInput {
    *
    * Phase 4a of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`.
    */
-  tenantOverride?: {
-    providerId?: string | null
-    modelId?: string | null
-    baseURL?: string | null
-  }
+  tenantOverride?: AiRuntimeModelOverride
   /**
    * Per-request override forwarded from the HTTP dispatcher query params
    * (`?provider=`, `?model=`, `?baseUrl=`). Sits at step 1 of the resolution
@@ -187,16 +215,13 @@ export interface AiModelFactoryInput {
    *
    * Phase 4a of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`.
    */
-  requestOverride?: {
-    providerId?: string | null
-    modelId?: string | null
-    baseURL?: string | null
-  }
+  requestOverride?: AiRuntimeModelOverride
   /**
-   * When false, steps 1 (requestOverride) and 3 (tenantOverride) of the
-   * resolution chain are skipped. Agents that pin a specific model for
-   * correctness reasons set `AiAgentDefinition.allowRuntimeOverride = false`.
-   * Default behavior (omitted) is permissive (= true).
+   * When false, steps 1 (`requestOverride`), 3 (`agentOverride`), and 5
+   * (`tenantOverride`) of the resolution chain are skipped. Agents that pin a
+   * specific model for correctness reasons set
+   * `AiAgentDefinition.allowRuntimeOverride = false`. Default behavior
+   * (omitted) is permissive (= true).
    *
    * Canonical field (renamed from `allowRuntimeModelOverride` in Phase 4 of
    * spec `2026-04-28-ai-agents-agentic-loop-controls`). The deprecated alias
@@ -261,9 +286,10 @@ export interface AiModelResolution {
   source:
     | 'request_override'
     | 'caller_override'
+    | 'agent_override'
+    | 'agent_default'
     | 'tenant_override'
     | 'module_env'
-    | 'agent_default'
     | 'env_default'
     | 'provider_default'
     | 'allowlist_fallback'
@@ -586,7 +612,8 @@ export function resolveAllowRuntimeOverride(input: {
 function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFactoryRegistry, env: EnvLookup) {
   const hasModule = typeof input.moduleId === 'string' && input.moduleId.length > 0
   // When allowRuntimeOverride (or its deprecated alias allowRuntimeModelOverride)
-  // is explicitly false, skip steps 1 (requestOverride) and 3 (tenantOverride).
+  // is explicitly false, skip steps 1 (requestOverride), 3 (agentOverride),
+  // and 5 (tenantOverride).
   const runtimeOverridesAllowed = resolveAllowRuntimeOverride(input)
 
   // --- Step 1: requestOverride (HTTP query params) — gated by flag ---
@@ -599,8 +626,21 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
 
   // --- Step 2: callerOverride (programmatic) ---
   const callerRaw = normalizeOverride(input.callerOverride)
+  const providerOverrideRaw = normalizeOverride(input.providerOverride)
 
-  // --- Step 3: tenantOverride (DB row) — gated by flag ---
+  // --- Step 3: agentOverride (per-agent DB row, agentId !== null) — gated by flag ---
+  const agentOverrideModelRaw = runtimeOverridesAllowed
+    ? normalizeOverride(input.agentOverride?.modelId ?? undefined)
+    : null
+  const agentOverrideProviderRaw = runtimeOverridesAllowed
+    ? normalizeOverride(input.agentOverride?.providerId ?? undefined)
+    : null
+
+  // --- Step 4: agentDefaultModel / agentDefaultProvider (agent definition) ---
+  const agentModelRaw = normalizeOverride(input.agentDefaultModel)
+  const agentDefaultProviderRaw = normalizeOverride(input.agentDefaultProvider)
+
+  // --- Step 5: tenantOverride (org/tenant DB default, agentId: null) — gated by flag ---
   const tenantModelRaw = runtimeOverridesAllowed
     ? normalizeOverride(input.tenantOverride?.modelId ?? undefined)
     : null
@@ -608,88 +648,102 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
     ? normalizeOverride(input.tenantOverride?.providerId ?? undefined)
     : null
 
-  // --- Steps 4+: env / agent / global ---
+  // --- Steps 6-7: module_env / global_env ---
   const moduleModelRaw = hasModule
     ? readModuleModelEnvOverride(env, input.moduleId!)
     : null
-  const agentModelRaw = normalizeOverride(input.agentDefaultModel)
-  const globalModelRaw = readGlobalModelFromEnv(env)
-
-  const providerOverrideRaw = normalizeOverride(input.providerOverride)
   const moduleProviderRaw = hasModule
     ? readModuleProviderEnvOverride(env, input.moduleId!)
     : null
-  const agentDefaultProviderRaw = normalizeOverride(input.agentDefaultProvider)
+  const globalModelRaw = readGlobalModelFromEnv(env)
   const globalProviderRaw = readGlobalProviderFromEnv(env, registry)
 
   const requestProviderHint = normalizeProviderHint(requestProviderRaw, registry)
   const providerOverrideHint = normalizeProviderHint(providerOverrideRaw, registry)
+  const agentOverrideProviderHint = normalizeProviderHint(agentOverrideProviderRaw, registry)
+  const agentDefaultProviderHint = normalizeProviderHint(agentDefaultProviderRaw, registry)
   const tenantProviderHint = normalizeProviderHint(tenantProviderRaw, registry)
   const moduleProviderHint = normalizeProviderHint(moduleProviderRaw, registry)
-  const agentDefaultProviderHint = normalizeProviderHint(agentDefaultProviderRaw, registry)
 
   // Parse each model-axis source with its same-tier provider hint so a
   // configured vendor-prefix gateway (OpenRouter, Requesty, LiteLLM) keeps
   // its `vendor/model` id intact instead of pinning the native `vendor`.
   const requestModelParsed = requestModelRaw ? parseTierModel(requestModelRaw, requestProviderHint, registry, env) : null
   const callerParsed = callerRaw ? parseTierModel(callerRaw, providerOverrideHint, registry, env) : null
+  const agentOverrideModelParsed = agentOverrideModelRaw
+    ? parseTierModel(agentOverrideModelRaw, agentOverrideProviderHint, registry, env)
+    : null
+  const agentModelParsed = agentModelRaw ? parseTierModel(agentModelRaw, agentDefaultProviderHint, registry, env) : null
   const tenantModelParsed = tenantModelRaw ? parseTierModel(tenantModelRaw, tenantProviderHint, registry, env) : null
   const moduleModelParsed = moduleModelRaw ? parseTierModel(moduleModelRaw, moduleProviderHint, registry, env) : null
-  const agentModelParsed = agentModelRaw ? parseTierModel(agentModelRaw, agentDefaultProviderHint, registry, env) : null
   const globalModelParsed = globalModelRaw ? parseTierModel(globalModelRaw, globalProviderRaw, registry, env) : null
 
-  // Walk the provider-axis seed list: slash hint beats plain provider at
-  // the same step. We keep only the first (highest-priority) non-null hint.
+  // Walk the provider-axis seed list in "most specific wins" (Option A) order:
+  // slash hint beats plain provider at the same step. Keep the first non-null hint.
   const providerHintCandidates: Array<string | null> = [
     requestModelParsed?.providerHint ?? null,
     requestProviderHint,
     callerParsed?.providerHint ?? null,
     providerOverrideHint,
+    agentOverrideModelParsed?.providerHint ?? null,
+    agentOverrideProviderHint,
+    agentModelParsed?.providerHint ?? null,
+    agentDefaultProviderHint,
     tenantModelParsed?.providerHint ?? null,
     tenantProviderHint,
     moduleModelParsed?.providerHint ?? null,
     moduleProviderHint,
-    agentModelParsed?.providerHint ?? null,
-    agentDefaultProviderHint,
     globalModelParsed?.providerHint ?? null,
     globalProviderRaw,
   ]
   const orderHint = providerHintCandidates.find((hint) => hint !== null) ?? null
   const order = orderHint ? [orderHint] : undefined
+  let cachedOrderHintProvider: LlmProvider | null | undefined
+  const isOrderHintConfigured = (): boolean => {
+    if (orderHint === null) return false
+    if (cachedOrderHintProvider === undefined) {
+      cachedOrderHintProvider = resolveRequiredProvider(orderHint, registry, env)
+    }
+    return cachedOrderHintProvider !== null
+  }
 
-  const pairPlainProviderIfWinning = (providerHint: string | null): string | null =>
-    providerHint && providerHint === orderHint ? providerHint : null
+  const tiers: Array<{
+    source: Exclude<AiModelResolution['source'], 'provider_default' | 'allowlist_fallback'>
+    model: { providerHint: string | null; modelId: string } | null
+    providerHint: string | null
+  }> = [
+    { source: 'request_override', model: requestModelParsed, providerHint: requestProviderHint },
+    { source: 'caller_override', model: callerParsed, providerHint: providerOverrideHint },
+    { source: 'agent_override', model: agentOverrideModelParsed, providerHint: agentOverrideProviderHint },
+    { source: 'agent_default', model: agentModelParsed, providerHint: agentDefaultProviderHint },
+    { source: 'tenant_override', model: tenantModelParsed, providerHint: tenantProviderHint },
+    { source: 'module_env', model: moduleModelParsed, providerHint: moduleProviderHint },
+    { source: 'env_default', model: globalModelParsed, providerHint: globalProviderRaw },
+  ]
 
-  let modelId: string
-  let source: AiModelResolution['source']
+  let modelId = ''
+  let source: AiModelResolution['source'] = 'provider_default'
   let pairedProviderHint: string | null = null
-  if (requestModelParsed) {
-    modelId = requestModelParsed.modelId
-    source = 'request_override'
-    pairedProviderHint = requestModelParsed.providerHint ?? pairPlainProviderIfWinning(requestProviderHint)
-  } else if (callerParsed) {
-    modelId = callerParsed.modelId
-    source = 'caller_override'
-    pairedProviderHint = callerParsed.providerHint ?? pairPlainProviderIfWinning(providerOverrideHint)
-  } else if (tenantModelParsed) {
-    modelId = tenantModelParsed.modelId
-    source = 'tenant_override'
-    pairedProviderHint = tenantModelParsed.providerHint ?? pairPlainProviderIfWinning(tenantProviderHint)
-  } else if (moduleModelParsed) {
-    modelId = moduleModelParsed.modelId
-    source = 'module_env'
-    pairedProviderHint = moduleModelParsed.providerHint ?? pairPlainProviderIfWinning(moduleProviderHint)
-  } else if (agentModelParsed) {
-    modelId = agentModelParsed.modelId
-    source = 'agent_default'
-    pairedProviderHint = agentModelParsed.providerHint ?? pairPlainProviderIfWinning(agentDefaultProviderHint)
-  } else if (globalModelParsed) {
-    modelId = globalModelParsed.modelId
-    source = 'env_default'
-    pairedProviderHint = globalModelParsed.providerHint ?? pairPlainProviderIfWinning(globalProviderRaw)
-  } else {
-    modelId = ''
-    source = 'provider_default'
+
+  for (const tier of tiers) {
+    if (!tier.model) continue
+    const tierProviderHint = tier.model.providerHint ?? tier.providerHint
+    if (
+      tierProviderHint !== null
+      && orderHint !== null
+      && tierProviderHint !== orderHint
+      && isOrderHintConfigured()
+    ) {
+      // A higher tier explicitly selected a different configured provider;
+      // skip this lower tier's provider-scoped model rather than sending it
+      // to the wrong provider.
+      continue
+    }
+    modelId = tier.model.modelId
+    source = tier.source
+    pairedProviderHint = tier.model.providerHint
+      ?? (tier.providerHint && (tier.providerHint === orderHint || !isOrderHintConfigured()) ? tier.providerHint : null)
+    break
   }
 
   // --- Provider-axis: walk from highest to lowest priority for the seed.
@@ -697,8 +751,12 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
   // source at the same priority step. We walk top-down and take the first
   // non-null hint.
   const provider = pairedProviderHint
-    ? resolveRequiredProvider(pairedProviderHint, registry, env)
-    : registry.resolveFirstConfigured({ env, order })
+    ? (pairedProviderHint === orderHint && cachedOrderHintProvider !== undefined
+        ? cachedOrderHintProvider
+        : resolveRequiredProvider(pairedProviderHint, registry, env))
+    : (cachedOrderHintProvider !== undefined && cachedOrderHintProvider !== null
+        ? cachedOrderHintProvider
+        : registry.resolveFirstConfigured({ env, order }))
   if (!provider) {
     if (pairedProviderHint) {
       throw new AiModelFactoryError(
@@ -725,22 +783,27 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
   // the runtime down. The fallback is logged so the operator can see
   // what happened.
   const registryProviderIds = registry.list?.()?.map((p) => p.id) ?? []
+  const envAllowedProviderIds = readAllowedProviders(env) ?? []
   const tenantProviderIds = input.tenantAllowlist
-    ? Object.keys(input.tenantAllowlist.allowedModelsByProvider ?? {})
+    ? [
+        ...(input.tenantAllowlist.allowedProviders ?? []),
+        ...Object.keys(input.tenantAllowlist.allowedModelsByProvider ?? {}),
+      ]
     : []
   const knownProviderIds = Array.from(
-    new Set([provider.id, ...registryProviderIds, ...tenantProviderIds]),
+    new Set([provider.id, ...registryProviderIds, ...envAllowedProviderIds, ...tenantProviderIds]),
   )
   const effectiveAllowlist = intersectAllowlists(
     env,
     knownProviderIds,
     input.tenantAllowlist ?? null,
   )
+  const effectiveAgentDefaultProvider = agentModelParsed?.providerHint ?? agentDefaultProviderHint
   const allowlistResult = enforceAllowlist({
     env,
     registry,
     resolved: { provider, modelId },
-    agentDefaultProvider: agentDefaultProviderRaw,
+    agentDefaultProvider: effectiveAgentDefaultProvider,
     agentDefaultModel: agentModelParsed?.modelId ?? agentModelRaw,
     effective: effectiveAllowlist,
   })
@@ -778,13 +841,14 @@ function resolveModelBaseURL(
   env: EnvLookup,
 ): Pick<AiModelResolution, 'baseURL' | 'baseURLBlocked'> {
   const runtimeOverridesAllowed = resolveAllowRuntimeOverride(input)
-  // --- BaseURL-axis resolution (highest to lowest priority) ---
+  // --- BaseURL-axis resolution (Option A — "most specific wins") ---
   // 1. requestOverride.baseURL (HTTP dispatcher) — gated by allowRuntimeOverride
   // 2. baseUrlOverride (programmatic caller)
-  // 3. tenantOverride.baseURL (DB row) — gated by allowRuntimeOverride
-  // 4. <MODULE>_AI_BASE_URL env
-  // 5. agentDefaultBaseUrl
-  // Steps 6-7 (preset env + preset default) are handled inside the adapter's
+  // 3. agentOverride.baseURL (per-agent DB row) — gated by allowRuntimeOverride
+  // 4. agentDefaultBaseUrl (agent definition)
+  // 5. tenantOverride.baseURL (org/tenant DB default) — gated by allowRuntimeOverride
+  // 6. <MODULE>_AI_BASE_URL env
+  // Steps 7-8 (preset env + preset default) are handled inside the adapter's
   // createModel when no explicit baseURL is passed.
   const requestBaseUrl = runtimeOverridesAllowed
     ? normalizeOverride(input.requestOverride?.baseURL ?? undefined)
@@ -795,6 +859,33 @@ function resolveModelBaseURL(
   }
   const callerBaseUrl = normalizeOverride(input.baseUrlOverride)
   if (callerBaseUrl) return { baseURL: callerBaseUrl }
+
+  const moduleBaseUrl = input.moduleId
+    ? normalizeOverride(env[moduleBaseUrlEnvVarName(input.moduleId)])
+    : null
+  const agentDefaultBaseUrl = normalizeOverride(input.agentDefaultBaseUrl)
+
+  const agentOverrideBaseUrl = runtimeOverridesAllowed
+    ? normalizeOverride(input.agentOverride?.baseURL ?? undefined)
+    : null
+  if (agentOverrideBaseUrl) {
+    const storedBaseUrl = resolveAllowlistedBaseurl(agentOverrideBaseUrl, readBaseurlAllowlist(env), finalProvider.id, knownProviderIds)
+    if (storedBaseUrl) return { baseURL: storedBaseUrl }
+    if (input.rejectDisallowedSavedBaseURL) throw new StoredAiBaseUrlNotAllowlistedError()
+    logger.warn('Stored per-agent AI runtime baseURL is not allowed by AI_RUNTIME_BASEURL_ALLOWLIST; ignoring it', {
+      providerId: finalProvider.id,
+      moduleId: input.moduleId,
+    })
+    const fallbackBaseURL = agentDefaultBaseUrl ?? moduleBaseUrl ?? undefined
+    return {
+      ...(fallbackBaseURL !== undefined ? { baseURL: fallbackBaseURL } : {}),
+      baseURLBlocked: true as const,
+    }
+  }
+
+  if (agentDefaultBaseUrl) {
+    return { baseURL: agentDefaultBaseUrl }
+  }
 
   const tenantBaseUrl = runtimeOverridesAllowed
     ? normalizeOverride(input.tenantOverride?.baseURL ?? undefined)
@@ -808,9 +899,7 @@ function resolveModelBaseURL(
       moduleId: input.moduleId,
     })
   }
-  const fallbackBaseURL = (input.moduleId ? normalizeOverride(env[moduleBaseUrlEnvVarName(input.moduleId)]) : null)
-    ?? normalizeOverride(input.agentDefaultBaseUrl)
-    ?? undefined
+  const fallbackBaseURL = moduleBaseUrl ?? undefined
   return {
     ...(fallbackBaseURL !== undefined ? { baseURL: fallbackBaseURL } : {}),
     ...(tenantBaseUrl ? { baseURLBlocked: true as const } : {}),
@@ -952,9 +1041,11 @@ function enforceAllowlist(input: EnforceAllowlistInput): EnforceAllowlistResult 
         `Provider "${provider.id}" is not permitted by the effective AI allowlist and no allowed configured replacement provider is available.`,
       )
     }
+    const agentModelMatchesReplacement = !agentDefaultProvider
+      || agentDefaultProvider.toLowerCase() === replacement.id.toLowerCase()
     const replacementModel = pickAllowedModel({
       provider: replacement,
-      preferred: agentDefaultModel,
+      preferred: agentModelMatchesReplacement ? agentDefaultModel : null,
       effective,
     })
     if (replacementModel === null) {
@@ -973,9 +1064,11 @@ function enforceAllowlist(input: EnforceAllowlistInput): EnforceAllowlistResult 
   }
 
   if (!isModelAllowedForProviderInEffective(effective, provider.id, modelId)) {
+    const agentModelMatchesProvider = !agentDefaultProvider
+      || agentDefaultProvider.toLowerCase() === provider.id.toLowerCase()
     const replacementModel = pickAllowedModel({
       provider,
-      preferred: agentDefaultModel,
+      preferred: agentModelMatchesProvider ? agentDefaultModel : null,
       effective,
     })
     if (replacementModel === null) {

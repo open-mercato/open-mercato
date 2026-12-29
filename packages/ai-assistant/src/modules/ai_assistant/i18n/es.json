@@ -841,7 +841,7 @@
   "ai_assistant.settings.connecting": "Conectando",
   "ai_assistant.settings.connectionsTitle": "Conexiones de proveedores",
   "ai_assistant.settings.currentOverride": "Sobrescritura actual:",
-  "ai_assistant.settings.defaultOverrideDescription": "Establezca un proveedor y modelo predeterminados para todos los agentes. Los agentes con un modelo declarado en su código seguirán usando ese modelo.",
+  "ai_assistant.settings.defaultOverrideDescription": "Establezca un proveedor y modelo predeterminados para este ámbito (organización actual o tenant). Los agentes con una sobrescritura por agente o un proveedor/modelo predeterminado explícito tendrán prioridad.",
   "ai_assistant.settings.defaultOverrideTitle": "Sobrescritura de proveedor y modelo predeterminados",
   "ai_assistant.settings.developerToolsTitle": "Herramientas para desarrolladores",
   "ai_assistant.settings.disconnected": "Desconectado",

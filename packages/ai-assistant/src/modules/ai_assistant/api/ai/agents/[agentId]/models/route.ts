@@ -140,6 +140,11 @@ export async function GET(
     // and admin-edited tenant constraints (Phase 1780-6).
     let tenantAllowlistSnapshot: TenantAllowlistSnapshot | null = null
     let agentRuntimeOverrideAllowlist: TenantAllowlistSnapshot | null = null
+    let agentRuntimeOverride: {
+      providerId: string | null
+      modelId: string | null
+      baseURL: string | null
+    } | null = null
     let tenantRuntimeOverride: {
       providerId: string | null
       modelId: string | null
@@ -158,7 +163,7 @@ export async function GET(
         const runtimeOverrideDefaultRow = await runtimeOverrideRepo.getDefault({
           tenantId: auth.tenantId,
           organizationId: auth.orgId ?? null,
-          agentId,
+          agentId: null,
         })
         tenantRuntimeOverride = runtimeOverrideDefaultRow
           ? {
@@ -172,6 +177,13 @@ export async function GET(
           organizationId: auth.orgId ?? null,
           agentId,
         })
+        agentRuntimeOverride = runtimeOverrideRow
+          ? {
+              providerId: runtimeOverrideRow.providerId ?? null,
+              modelId: runtimeOverrideRow.modelId ?? null,
+              baseURL: runtimeOverrideRow.baseUrl ?? null,
+            }
+          : null
         const tenantAgentAllowlist = runtimeOverrideRow
           ? {
               allowedProviders: runtimeOverrideRow.allowedOverrideProviders ?? null,
@@ -203,6 +215,7 @@ export async function GET(
         agentDefaultProvider: agent.defaultProvider,
         agentDefaultBaseUrl: agent.defaultBaseUrl,
         allowRuntimeOverride,
+        agentOverride: agentRuntimeOverride ?? undefined,
         tenantOverride: tenantRuntimeOverride ?? undefined,
         tenantAllowlist: tenantAllowlistSnapshot,
       })
