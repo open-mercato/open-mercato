@@ -4,7 +4,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import { createConnectedChannelRow, MailboxAlreadyConnectedError } from '../lib/connect-channel'
+import {
+  createConnectedChannelRow,
+  MailboxAlreadyConnectedError,
+} from '../lib/connect-channel'
+import { ChannelRevocationInProgressError } from '../lib/credential-revocation-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { persistChannelCredentials, type ChannelCredentialsService } from '../lib/channel-credentials'
 import { emitCommunicationChannelsEvent } from '../events'
@@ -37,6 +41,7 @@ export type ConnectCredentialChannelResult =
   | { status: 'validation_failed'; errors: Record<string, string>; errorCodes?: Record<string, string> }
   | { status: 'no_adapter'; reason: string }
   | { status: 'duplicate_mailbox'; externalIdentifier: string; existingProviderKey: string }
+  | { status: 'revocation_in_progress'; reason: string }
   | { status: 'wrong_scope_for_route'; providerKey: string }
 
 export const COMMUNICATION_CHANNELS_CONNECT_CREDENTIAL_CHANNEL_COMMAND_ID =
@@ -269,6 +274,12 @@ const connectCredentialChannelCommand: CommandHandler<
           status: 'duplicate_mailbox',
           externalIdentifier: err.externalIdentifier,
           existingProviderKey: err.existingProviderKey,
+        }
+      }
+      if (err instanceof ChannelRevocationInProgressError) {
+        return {
+          status: 'revocation_in_progress',
+          reason: err.message,
         }
       }
       throw err

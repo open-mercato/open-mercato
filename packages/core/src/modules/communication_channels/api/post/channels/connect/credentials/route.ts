@@ -150,6 +150,15 @@ export async function POST(req: Request): Promise<Response> {
       { status: 409 },
     )
   }
+  if (result.status === 'revocation_in_progress') {
+    return NextResponse.json(
+      {
+        error: result.reason,
+        code: 'channel_revocation_in_progress',
+      },
+      { status: 409 },
+    )
+  }
   await guard.afterSuccess()
   return NextResponse.json(
     {

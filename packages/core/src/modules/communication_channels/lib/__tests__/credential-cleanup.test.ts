@@ -5,6 +5,7 @@ jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
 }))
 
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ChannelAdapter } from '../adapter'
@@ -12,7 +13,7 @@ import {
   CHANNEL_CREDENTIAL_UNDO_WINDOW_ENV_VAR,
   ChannelRevocationInProgressError,
   cleanupDisconnectedChannelCredentials,
-  CREDENTIAL_RECONNECT_LEASE_KEY,
+  CREDENTIAL_RECONNECT_LEASES_KEY,
   CREDENTIAL_REVOCATION_LEASE_KEY,
   DEFAULT_CHANNEL_CREDENTIAL_UNDO_WINDOW_MINUTES,
   purgeOrphanedChannelCredentials,
@@ -232,6 +233,68 @@ describe('channel credential cleanup', () => {
       expect(deps.execute).not.toHaveBeenCalled()
     })
 
+    it('skips a stale disconnect job after disconnect -> reconnect/undo -> disconnect -> delete (generation delta > 1)', async () => {
+      const deps = makeDeps({
+        channel: {
+          id: CHANNEL_ID,
+          status: 'disconnected',
+          isActive: false,
+          deletedAt: new Date('2026-12-27T11:59:00.000Z'),
+          credentialsRef: null,
+          lifecycleGeneration: '9', // 6 (disc1) -> 7 (reconnect/undo) -> 8 (disc2) -> 9 (delete)
+          externalIdentifier: 'alice@example.com',
+          providerKey: 'gmail',
+        },
+      })
+      const result = await cleanupDisconnectedChannelCredentials(deps, makePayload({ lifecycleGeneration: '6' }))
+      expect(result).toEqual({ status: 'skipped', reason: 'lifecycle_changed' })
+      expect(deps.adapters.gmail.revokeCredentials).not.toHaveBeenCalled()
+      expect(deps.execute).not.toHaveBeenCalled()
+    })
+
+    it('throws ChannelRevocationInProgressError (CrudHttpError 409) instead of bypassing or overwriting an active revocation lease', async () => {
+      const future = new Date(Date.now() + 20_000).toISOString()
+      const deps = makeDeps({
+        channel: {
+          id: CHANNEL_ID,
+          status: 'disconnected',
+          deletedAt: null,
+          credentialsRef: null,
+          lifecycleGeneration: '6',
+          externalIdentifier: 'alice@example.com',
+          providerKey: 'gmail',
+        },
+        leaseRows: [
+          {
+            id: CHANNEL_ID,
+            provider_key: 'gmail',
+            external_identifier: 'alice@example.com',
+            channel_state: {
+              [CREDENTIAL_REVOCATION_LEASE_KEY]: {
+                leaseId: 'existing-worker-lease',
+                providerKey: 'gmail',
+                providerFamilyKeys: ['gmail'],
+                externalIdentifier: 'alice@example.com',
+                startedAt: new Date().toISOString(),
+                expiresAt: future,
+              },
+            },
+          },
+        ],
+      })
+
+      const err = await cleanupDisconnectedChannelCredentials(
+        { ...deps, reconnectWaitMs: 15, pollIntervalMs: 5 },
+        makePayload(),
+      ).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(ChannelRevocationInProgressError)
+      expect(isCrudHttpError(err)).toBe(true)
+      expect((err as ChannelRevocationInProgressError).status).toBe(409)
+      expect(deps.adapters.gmail.revokeCredentials).not.toHaveBeenCalled()
+      // Must NOT overwrite or clear the active worker's revocation lease.
+      expect(deps.execute.mock.calls.some(([sql]) => String(sql).includes('update communication_channels'))).toBe(false)
+    })
+
     it('revokes token outside lock and hard-deletes credentials atomically under the owner advisory lock', async () => {
       const deps = makeDeps({
         channel: {
@@ -410,13 +473,15 @@ describe('channel credential cleanup', () => {
             provider_key: 'gmail',
             external_identifier: 'alice@example.com',
             channel_state: {
-              [CREDENTIAL_RECONNECT_LEASE_KEY]: {
-                leaseId: 'reconnect-lease-1',
-                providerKey: 'gmail',
-                providerFamilyKeys: ['gmail'],
-                externalIdentifier: null,
-                startedAt: new Date().toISOString(),
-                expiresAt: future,
+              [CREDENTIAL_RECONNECT_LEASES_KEY]: {
+                'reconnect-lease-1': {
+                  leaseId: 'reconnect-lease-1',
+                  providerKey: 'gmail',
+                  providerFamilyKeys: ['gmail'],
+                  externalIdentifier: null,
+                  startedAt: new Date().toISOString(),
+                  expiresAt: future,
+                },
               },
             },
           },
@@ -566,6 +631,9 @@ describe('channel credential cleanup', () => {
       const cutoff = new Date('2026-12-27T11:55:00.000Z') // 5m ago, narrower than 15m undo window
       const execute = jest.fn(async (sql: string) => {
         if (sql.includes('from integration_credentials ic')) {
+          if (sql.includes('where ic.id = ?')) {
+            return [{ id: CRED_ID }]
+          }
           return [
             {
               id: CRED_ID,
@@ -623,6 +691,9 @@ describe('channel credential cleanup', () => {
       let clockMs = 1_000
       const execute = jest.fn(async (sql: string) => {
         if (sql.includes('from integration_credentials ic')) {
+          if (sql.includes('where ic.id = ?')) {
+            return [{ id: CRED_ID }]
+          }
           return [
             {
               id: CRED_ID,

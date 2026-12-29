@@ -20,10 +20,12 @@ export function isPushStateKey(
   return false
 }
 
+import { isCredentialCleanupLeaseKey } from './credential-revocation-fence'
+
 /**
  * Replace the channel sync-cursor state with the adapter's freshly decoded cursor
  * while carrying forward the hub-owned push keys (plus any adapter-declared
- * `pushStateKeys`) the cursor does not manage.
+ * `pushStateKeys`) and active credential-revocation fence keys the cursor does not manage.
  */
 export function preservePushState(
   previous: unknown,
@@ -38,6 +40,11 @@ export function preservePushState(
   const keys = extraPushStateKeys ? [...PUSH_STATE_KEYS, ...extraPushStateKeys] : PUSH_STATE_KEYS
   for (const key of keys) {
     if (!(key in merged) && key in prev) merged[key] = prev[key]
+  }
+  for (const key of Object.keys(prev)) {
+    if (isCredentialCleanupLeaseKey(key) && !(key in merged)) {
+      merged[key] = prev[key]
+    }
   }
   return merged
 }

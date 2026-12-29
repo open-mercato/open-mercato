@@ -680,5 +680,115 @@ describeWithPostgres('communication_channels credential cleanup on real PostgreS
     expect(ch3AfterUndo.status).toBe('requires_reauth')
     expect(ch3AfterUndo.credentialsRef).toBeNull()
     expect(await countCredentialRow(cred3Id)).toBe(0)
+
+    // --- Race 4: Overlapping OAuth callbacks & active peer disconnected mid-OAuth ---
+    // User has an ACTIVE Gmail channel; starts two concurrent Google Calendar OAuth callbacks.
+    // Callback B fails early (must NOT strip Callback A's lease). Meanwhile Gmail is disconnected
+    // and cleaned up while Callback A is still in flight -> cleanup MUST wait for Callback A
+    // and skip provider revocation once Google Calendar commits.
+    const { channelId: ch4Id, credId: cred4Id } = await seedMailboxWithCreds({
+      tenantId,
+      organizationId,
+      userId,
+      email: 'race-multi-oauth@example.com',
+      token: 'race-old-4',
+      credentialsService,
+    })
+
+    const revokeSpy4 = jest.fn(async () => undefined)
+    const gmailAdapter4 = {
+      providerKey: 'gmail',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      revokeCredentials: revokeSpy4,
+    } as unknown as ChannelAdapter
+    const gcalAdapter4 = {
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+      capabilities: { realtimePush: false },
+      oauthClientFallbackProviderKeys: ['gmail'],
+    } as unknown as ChannelAdapter
+    const adapterMap4: Record<string, ChannelAdapter> = {
+      gmail: gmailAdapter4,
+      google_calendar: gcalAdapter4,
+    }
+    const getAdapter4 = (key: string) => adapterMap4[key]
+
+    let signalCbAEntered!: () => void
+    const cbAEntered = new Promise<void>((resolve) => {
+      signalCbAEntered = resolve
+    })
+    let releaseCbA!: () => void
+    const cbAGate = new Promise<void>((resolve) => {
+      releaseCbA = resolve
+    })
+
+    const cbAPromise = withOAuthReconnectFence(
+      em().fork(),
+      { tenantId, userId, providerKey: 'google_calendar', getAdapter: getAdapter4 },
+      async () => {
+        signalCbAEntered()
+        await cbAGate
+        return createConnectedChannelRow({
+          em: em().fork(),
+          adapter: gcalAdapter4,
+          providerKey: 'google_calendar',
+          displayName: 'race-multi-oauth@example.com',
+          externalIdentifier: 'race-multi-oauth@example.com',
+          credentialsRefId: null,
+          persistCredentials: async (target) =>
+            credentialsService.saveInstance(
+              'channel_google_calendar',
+              target.channelId,
+              { accessToken: 'at-gcal-4', refreshToken: 'rt-gcal-4', email: 'race-multi-oauth@example.com' },
+              { tenantId, organizationId: target.organizationId ?? tenantId, userId },
+            ),
+          userId,
+          scope: { tenantId, organizationId },
+        })
+      },
+    )
+    await cbAEntered
+
+    // Overlapping Callback B enters and fails fast — must only remove its own leaseId.
+    await expect(
+      withOAuthReconnectFence(
+        em().fork(),
+        { tenantId, userId, providerKey: 'google_calendar', getAdapter: getAdapter4 },
+        async () => {
+          throw new Error('exchange_failed')
+        },
+      ),
+    ).rejects.toThrow('exchange_failed')
+
+    // Now disconnect the originally active Gmail channel while Callback A is STILL in flight!
+    await disconnectChannelCommand.execute(
+      { channelId: ch4Id, userId, scope: { tenantId, organizationId } },
+      ctx,
+    )
+    const ch4Disc = await em().fork().findOneOrFail(CommunicationChannel, { id: ch4Id })
+
+    const cleanup4Promise = cleanupDisconnectedChannelCredentials(
+      { em: em().fork(), credentialsService, getAdapter: getAdapter4 },
+      {
+        channelId: ch4Id,
+        credentialsRef: cred4Id,
+        providerKey: 'gmail',
+        tenantId,
+        organizationId,
+        userId,
+        lifecycleGeneration: String(ch4Disc.lifecycleGeneration),
+      },
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    releaseCbA()
+
+    const [peer4, cleanup4Res] = await Promise.all([cbAPromise, cleanup4Promise])
+    expect(peer4.status).toBe('connected')
+    expect(cleanup4Res).toEqual({ status: 'deleted', revocation: 'skipped_shared_active' })
+    expect(revokeSpy4).not.toHaveBeenCalled()
+    expect(await countCredentialRow(cred4Id)).toBe(0)
+    expect(await countCredentialRow(peer4.credentialsRef!)).toBe(1)
   })
 })

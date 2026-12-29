@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -9,6 +10,8 @@ import { getChannelAdapter } from './adapter-registry-singleton'
 const logger = createLogger('communication_channels').child({ component: 'credential-revocation-fence' })
 
 export const CREDENTIAL_REVOCATION_LEASE_KEY = 'credentialRevocationLease'
+export const CREDENTIAL_RECONNECT_LEASES_KEY = 'credentialReconnectLeases'
+/** Legacy single-slot key kept readable/preserved for rolling upgrades. */
 export const CREDENTIAL_RECONNECT_LEASE_KEY = 'credentialReconnectLease'
 
 export const DEFAULT_CREDENTIAL_REVOCATION_LEASE_TTL_MS = 20_000
@@ -16,9 +19,7 @@ export const DEFAULT_CREDENTIAL_RECONNECT_LEASE_TTL_MS = 30_000
 export const DEFAULT_REVOCATION_FENCE_WAIT_MS = 12_000
 export const DEFAULT_REVOCATION_FENCE_POLL_MS = 50
 
-export type ChannelFenceLeaseKey =
-  | typeof CREDENTIAL_REVOCATION_LEASE_KEY
-  | typeof CREDENTIAL_RECONNECT_LEASE_KEY
+export type ChannelFenceLeaseKind = 'revocation' | 'reconnect'
 
 export interface CredentialFenceLease {
   leaseId: string
@@ -31,22 +32,27 @@ export interface CredentialFenceLease {
 }
 
 /**
- * Thrown when a connect, reconnect, or undo/restore waits out its bounded
- * deadline while a provider-side credential revocation for the same owner,
- * OAuth provider family, and account is still durably marked in progress.
+ * Thrown when a connect, reconnect, undo/restore, or duplicate cleanup job waits
+ * out its bounded deadline while a provider-side credential revocation for the
+ * same owner, OAuth provider family, and account is still durably marked in progress.
+ *
+ * Extends `CrudHttpError` (409) so undo and CRUD routes surface HTTP 409 cleanly.
  */
-export class ChannelRevocationInProgressError extends Error {
-  readonly status = 409
+export class ChannelRevocationInProgressError extends CrudHttpError {
   readonly code = 'channel_revocation_in_progress'
 
   constructor(message = 'Channel credential revocation is in progress; retry shortly') {
-    super(message)
+    super(409, { error: message, code: 'channel_revocation_in_progress' })
     this.name = 'ChannelRevocationInProgressError'
   }
 }
 
 export function isCredentialCleanupLeaseKey(key: string): boolean {
-  return key === CREDENTIAL_REVOCATION_LEASE_KEY || key === CREDENTIAL_RECONNECT_LEASE_KEY
+  return (
+    key === CREDENTIAL_REVOCATION_LEASE_KEY
+    || key === CREDENTIAL_RECONNECT_LEASES_KEY
+    || key === CREDENTIAL_RECONNECT_LEASE_KEY
+  )
 }
 
 /**
@@ -139,6 +145,29 @@ function parseActiveFenceLease(raw: unknown, nowMs: number): CredentialFenceLeas
   }
 }
 
+function extractActiveLeasesFromState(
+  state: Record<string, unknown>,
+  leaseKind: ChannelFenceLeaseKind,
+  nowMs: number,
+): CredentialFenceLease[] {
+  const results: CredentialFenceLease[] = []
+  if (leaseKind === 'revocation') {
+    const single = parseActiveFenceLease(state[CREDENTIAL_REVOCATION_LEASE_KEY], nowMs)
+    if (single) results.push(single)
+    return results
+  }
+  const mapRaw = state[CREDENTIAL_RECONNECT_LEASES_KEY]
+  if (mapRaw && typeof mapRaw === 'object' && !Array.isArray(mapRaw)) {
+    for (const entry of Object.values(mapRaw as Record<string, unknown>)) {
+      const parsed = parseActiveFenceLease(entry, nowMs)
+      if (parsed) results.push(parsed)
+    }
+  }
+  const legacySingle = parseActiveFenceLease(state[CREDENTIAL_RECONNECT_LEASE_KEY], nowMs)
+  if (legacySingle) results.push(legacySingle)
+  return results
+}
+
 function leaseMatchesTarget(
   lease: CredentialFenceLease,
   target: {
@@ -175,9 +204,9 @@ interface OwnerChannelLeaseRow {
 }
 
 /**
- * Inspects all channels owned by `(tenantId, userId)` — including soft-deleted
- * rows, since delete-channel cleanup sets its lease on soft-deleted rows — and
- * returns the first unexpired conflicting lease for `leaseKey`, or `null`.
+ * Inspects all channels owned by `(tenantId, userId)` — including active,
+ * disconnected, and soft-deleted rows — and returns the first unexpired
+ * conflicting lease for `leaseKind`, or `null`.
  */
 export async function findConflictingFenceLease(
   txEm: EntityManager,
@@ -186,7 +215,7 @@ export async function findConflictingFenceLease(
     userId: string
     providerKey?: string | null
     externalIdentifier?: string | null
-    leaseKey: ChannelFenceLeaseKey
+    leaseKind: ChannelFenceLeaseKind
     nowMs: number
     excludeLeaseId?: string
     getAdapter?: (providerKey: string) => ChannelAdapter | undefined
@@ -199,25 +228,27 @@ export async function findConflictingFenceLease(
      from communication_channels
      where tenant_id = ?
        and user_id = ?
-       and channel_state is not null`,
+       and channel_state is not null
+     order by id asc`,
     [input.tenantId, input.userId],
   )
   if (!Array.isArray(rows)) return null
   for (const row of rows) {
     const state = parseChannelStateObject(row.channel_state)
     if (!state) continue
-    const lease = parseActiveFenceLease(state[input.leaseKey], input.nowMs)
-    if (!lease) continue
-    if (input.excludeLeaseId && lease.leaseId === input.excludeLeaseId) continue
-    if (leaseMatchesTarget(lease, {
-      providerKey: input.providerKey,
-      externalIdentifier: input.externalIdentifier,
-      getAdapter: resolveAdapter,
-    })) {
-      return {
-        channelId: row.id,
-        lease,
-        expiresAtMs: Date.parse(lease.expiresAt),
+    const activeLeases = extractActiveLeasesFromState(state, input.leaseKind, input.nowMs)
+    for (const lease of activeLeases) {
+      if (input.excludeLeaseId && lease.leaseId === input.excludeLeaseId) continue
+      if (leaseMatchesTarget(lease, {
+        providerKey: input.providerKey,
+        externalIdentifier: input.externalIdentifier,
+        getAdapter: resolveAdapter,
+      })) {
+        return {
+          channelId: row.id,
+          lease,
+          expiresAtMs: Date.parse(lease.expiresAt),
+        }
       }
     }
   }
@@ -245,45 +276,185 @@ export function buildFenceLease(input: {
   }
 }
 
-export async function writeChannelFenceLease(
+const SAFE_STATE_JSONB_EXPR =
+  `case when channel_state is not null and jsonb_typeof(channel_state::jsonb) = 'object' then channel_state::jsonb else '{}'::jsonb end`
+
+export async function writeChannelRevocationLease(
   txEm: EntityManager,
   input: {
     channelId: string
     tenantId: string
-    leaseKey: ChannelFenceLeaseKey
     lease: CredentialFenceLease
   },
 ): Promise<void> {
   if (typeof txEm.execute !== 'function') return
   await txEm.execute(
     `update communication_channels
-     set channel_state = (coalesce(channel_state::jsonb, '{}'::jsonb) || ?::jsonb)::json
+     set channel_state = ((${SAFE_STATE_JSONB_EXPR}) || ?::jsonb)::json
      where id = ? and tenant_id = ?`,
-    [JSON.stringify({ [input.leaseKey]: input.lease }), input.channelId, input.tenantId],
+    [JSON.stringify({ [CREDENTIAL_REVOCATION_LEASE_KEY]: input.lease }), input.channelId, input.tenantId],
     'run',
   )
 }
 
-export async function clearChannelFenceLease(
+export async function clearChannelRevocationLease(
   txEm: EntityManager,
   input: {
     channelId: string
     tenantId: string
-    leaseKey: ChannelFenceLeaseKey
     leaseId: string
   },
 ): Promise<void> {
   if (typeof txEm.execute !== 'function') return
   await txEm.execute(
     `update communication_channels
-     set channel_state = (coalesce(channel_state::jsonb, '{}'::jsonb) - ?)::json
+     set channel_state = ((${SAFE_STATE_JSONB_EXPR}) - ?)::json
      where id = ?
        and tenant_id = ?
        and channel_state is not null
+       and jsonb_typeof(channel_state::jsonb) = 'object'
        and channel_state::jsonb -> ? ->> 'leaseId' = ?`,
-    [input.leaseKey, input.channelId, input.tenantId, input.leaseKey, input.leaseId],
+    [
+      CREDENTIAL_REVOCATION_LEASE_KEY,
+      input.channelId,
+      input.tenantId,
+      CREDENTIAL_REVOCATION_LEASE_KEY,
+      input.leaseId,
+    ],
     'run',
   )
+}
+
+/**
+ * Adds a reconnect lease entry into the `credentialReconnectLeases` map on
+ * `channel_state` (merging into any existing live entries so concurrent OAuth
+ * callbacks never overwrite each other's fence) while pruning expired entries.
+ * Caller MUST hold `channelConnectionLockKey`.
+ */
+export async function addChannelReconnectLease(
+  txEm: EntityManager,
+  input: {
+    channelId: string
+    tenantId: string
+    lease: CredentialFenceLease
+    nowMs: number
+  },
+): Promise<void> {
+  if (typeof txEm.execute !== 'function') return
+  const rows = await txEm.execute<Array<{ channel_state: unknown }>>(
+    `select channel_state from communication_channels where id = ? and tenant_id = ?`,
+    [input.channelId, input.tenantId],
+  )
+  const state = Array.isArray(rows) ? parseChannelStateObject(rows[0]?.channel_state) : null
+  const existingMap: Record<string, CredentialFenceLease> = {}
+  const rawMap = state?.[CREDENTIAL_RECONNECT_LEASES_KEY]
+  if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
+    for (const [id, value] of Object.entries(rawMap as Record<string, unknown>)) {
+      const parsed = parseActiveFenceLease(value, input.nowMs)
+      if (parsed) existingMap[id] = parsed
+    }
+  }
+  existingMap[input.lease.leaseId] = input.lease
+  await txEm.execute(
+    `update communication_channels
+     set channel_state = ((${SAFE_STATE_JSONB_EXPR}) || ?::jsonb)::json
+     where id = ? and tenant_id = ?`,
+    [JSON.stringify({ [CREDENTIAL_RECONNECT_LEASES_KEY]: existingMap }), input.channelId, input.tenantId],
+    'run',
+  )
+}
+
+/**
+ * Removes only `leaseId` from `channel_state.credentialReconnectLeases` (and drops
+ * the map key when empty) so concurrent OAuth callbacks keep their own fences.
+ * Caller MUST hold `channelConnectionLockKey`.
+ */
+export async function removeChannelReconnectLease(
+  txEm: EntityManager,
+  input: {
+    channelId: string
+    tenantId: string
+    leaseId: string
+    nowMs: number
+  },
+): Promise<void> {
+  if (typeof txEm.execute !== 'function') return
+  const rows = await txEm.execute<Array<{ channel_state: unknown }>>(
+    `select channel_state from communication_channels where id = ? and tenant_id = ?`,
+    [input.channelId, input.tenantId],
+  )
+  const state = Array.isArray(rows) ? parseChannelStateObject(rows[0]?.channel_state) : null
+  const rawMap = state?.[CREDENTIAL_RECONNECT_LEASES_KEY]
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return
+  const remaining: Record<string, CredentialFenceLease> = {}
+  let changed = false
+  for (const [id, value] of Object.entries(rawMap as Record<string, unknown>)) {
+    if (id === input.leaseId) {
+      changed = true
+      continue
+    }
+    const parsed = parseActiveFenceLease(value, input.nowMs)
+    if (parsed) {
+      remaining[id] = parsed
+    } else {
+      changed = true
+    }
+  }
+  if (!changed) return
+  if (Object.keys(remaining).length === 0) {
+    await txEm.execute(
+      `update communication_channels
+       set channel_state = ((${SAFE_STATE_JSONB_EXPR}) - ?)::json
+       where id = ? and tenant_id = ?`,
+      [CREDENTIAL_RECONNECT_LEASES_KEY, input.channelId, input.tenantId],
+      'run',
+    )
+    return
+  }
+  await txEm.execute(
+    `update communication_channels
+     set channel_state = ((${SAFE_STATE_JSONB_EXPR}) || ?::jsonb)::json
+     where id = ? and tenant_id = ?`,
+    [JSON.stringify({ [CREDENTIAL_RECONNECT_LEASES_KEY]: remaining }), input.channelId, input.tenantId],
+    'run',
+  )
+}
+
+/**
+ * Finds the best existing channel row owned by `(tenantId, userId)` in the same
+ * OAuth provider family (including soft-deleted/disconnected rows) to anchor a
+ * revocation lease when a legacy/orphaned credential row has no direct `channel_id`.
+ */
+export async function findAnchorChannelIdForOwnerFamily(
+  txEm: EntityManager,
+  input: {
+    tenantId: string
+    userId: string
+    providerKey: string
+    getAdapter?: (providerKey: string) => ChannelAdapter | undefined
+  },
+): Promise<string | null> {
+  if (typeof txEm.execute !== 'function') return null
+  const resolveAdapter = input.getAdapter ?? getChannelAdapter
+  const targetAdapter = resolveAdapter(input.providerKey)
+  const rows = await txEm.execute<Array<{ id: string; provider_key: string }>>(
+    `select id, provider_key
+     from communication_channels
+     where tenant_id = ?
+       and user_id = ?
+     order by updated_at desc, id asc`,
+    [input.tenantId, input.userId],
+  )
+  if (!Array.isArray(rows)) return null
+  const match = rows.find((row) =>
+    sharesProviderOAuthFamily(
+      input.providerKey,
+      targetAdapter,
+      row.provider_key,
+      resolveAdapter(row.provider_key),
+    ),
+  )
+  return match?.id ?? null
 }
 
 function sleep(ms: number): Promise<void> {
@@ -320,31 +491,37 @@ export async function withChannelConnectionLockFenced<T>(
   }
 
   const clock = scope.clock ?? (() => Date.now())
+  const usesWallClock = scope.clock === undefined
   const waitDeadlineMs = scope.waitDeadlineMs ?? DEFAULT_REVOCATION_FENCE_WAIT_MS
   const pollIntervalMs = Math.max(1, scope.pollIntervalMs ?? DEFAULT_REVOCATION_FENCE_POLL_MS)
   const deadlineAt = clock() + Math.max(0, waitDeadlineMs)
 
   for (;;) {
-    const attempt = await withAdvisoryXactLock(
-      em,
-      lockKey,
-      async (txEm): Promise<{ blocked: true; expiresAtMs: number } | { blocked: false; value: T }> => {
-        const conflict = await findConflictingFenceLease(txEm, {
-          tenantId: scope.tenantId,
-          userId: scope.userId!,
-          providerKey: scope.providerKey,
-          externalIdentifier: scope.externalIdentifier,
-          leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
-          nowMs: clock(),
-          getAdapter: scope.getAdapter,
-        })
-        if (conflict) {
-          return { blocked: true, expiresAtMs: conflict.expiresAtMs }
-        }
-        const value = await fn(txEm)
-        return { blocked: false, value }
-      },
-    )
+    const remainingBeforeLock = deadlineAt - clock()
+    const lockOptions = usesWallClock && scope.waitDeadlineMs !== undefined
+      ? { waitDeadlineMs: Math.max(1, remainingBeforeLock) }
+      : undefined
+
+    const runLocked = async (txEm: EntityManager): Promise<{ blocked: true; expiresAtMs: number } | { blocked: false; value: T }> => {
+      const conflict = await findConflictingFenceLease(txEm, {
+        tenantId: scope.tenantId,
+        userId: scope.userId!,
+        providerKey: scope.providerKey,
+        externalIdentifier: scope.externalIdentifier,
+        leaseKind: 'revocation',
+        nowMs: clock(),
+        getAdapter: scope.getAdapter,
+      })
+      if (conflict) {
+        return { blocked: true, expiresAtMs: conflict.expiresAtMs }
+      }
+      const value = await fn(txEm)
+      return { blocked: false, value }
+    }
+
+    const attempt = lockOptions
+      ? await withAdvisoryXactLock(em, lockKey, runLocked, lockOptions)
+      : await withAdvisoryXactLock(em, lockKey, runLocked)
     if (!attempt.blocked) return attempt.value
 
     const remainingMs = deadlineAt - clock()
@@ -358,13 +535,17 @@ export async function withChannelConnectionLockFenced<T>(
 
 /**
  * Wraps an OAuth callback's token-exchange + channel-activation sequence with a
- * durable `credentialReconnectLease` so:
+ * durable multi-holder `credentialReconnectLeases` entry so:
  *  1. If a provider revocation for the same owner + OAuth family is already in
  *     flight, the callback waits for it to finish BEFORE calling `exchangeOAuthCode`
  *     (preventing the in-flight revocation from killing the newly minted grant).
  *  2. While `exchangeOAuthCode` and `createConnectedChannelRow` are running, any
- *     concurrent cleanup worker observes the durable reconnect lease and waits
- *     until the new active channel is committed — then skips provider revocation.
+ *     concurrent cleanup worker observes this callback's reconnect lease entry
+ *     (attached to all same-OAuth-family channels of this owner, including active
+ *     channels that could be disconnected mid-OAuth) and waits until the new
+ *     active channel is committed — then skips provider revocation.
+ *  3. Multiple concurrent OAuth callbacks each hold their own `leaseId` entry in
+ *     the map and remove only their own entry on completion/failure.
  *
  * The network call (`fn`) runs strictly OUTSIDE any database transaction or
  * advisory lock.
@@ -410,7 +591,7 @@ export async function withOAuthReconnectFence<T>(
          from communication_channels
          where tenant_id = ?
            and user_id = ?
-           and (deleted_at is not null or status = 'disconnected')`,
+         order by id asc`,
         [scope.tenantId, scope.userId],
       )
       if (!Array.isArray(candidateRows) || candidateRows.length === 0) {
@@ -430,19 +611,20 @@ export async function withOAuthReconnectFence<T>(
       if (matchingIds.length === 0) {
         return null
       }
+      const nowMs = clock()
       const lease = buildFenceLease({
         providerKey: scope.providerKey,
         externalIdentifier: scope.externalIdentifier ?? null,
         ttlMs: leaseTtlMs,
-        nowMs: clock(),
+        nowMs,
         getAdapter: resolveAdapter,
       })
       for (const channelId of matchingIds) {
-        await writeChannelFenceLease(txEm, {
+        await addChannelReconnectLease(txEm, {
           channelId,
           tenantId: scope.tenantId,
-          leaseKey: CREDENTIAL_RECONNECT_LEASE_KEY,
           lease,
+          nowMs,
         })
       }
       return { leaseId: lease.leaseId, channelIds: matchingIds }
@@ -458,12 +640,13 @@ export async function withOAuthReconnectFence<T>(
           em,
           channelConnectionLockKey(scope.tenantId, scope.userId),
           async (txEm) => {
+            const nowMs = clock()
             for (const channelId of acquired.channelIds) {
-              await clearChannelFenceLease(txEm, {
+              await removeChannelReconnectLease(txEm, {
                 channelId,
                 tenantId: scope.tenantId,
-                leaseKey: CREDENTIAL_RECONNECT_LEASE_KEY,
                 leaseId: acquired.leaseId,
+                nowMs,
               })
             }
           },

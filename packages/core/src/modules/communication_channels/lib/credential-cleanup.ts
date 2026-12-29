@@ -12,16 +12,18 @@ import {
   buildFenceLease,
   channelConnectionLockKey,
   ChannelRevocationInProgressError,
-  clearChannelFenceLease,
+  clearChannelRevocationLease,
   CREDENTIAL_RECONNECT_LEASE_KEY,
+  CREDENTIAL_RECONNECT_LEASES_KEY,
   CREDENTIAL_REVOCATION_LEASE_KEY,
   DEFAULT_CREDENTIAL_REVOCATION_LEASE_TTL_MS,
   DEFAULT_REVOCATION_FENCE_POLL_MS,
   DEFAULT_REVOCATION_FENCE_WAIT_MS,
+  findAnchorChannelIdForOwnerFamily,
   findConflictingFenceLease,
   sameAccountForRevocation,
   sharesProviderOAuthFamily,
-  writeChannelFenceLease,
+  writeChannelRevocationLease,
   type CredentialFenceLease,
 } from './credential-revocation-fence'
 import { resolveOAuthClientCredentials } from './oauth-client-config'
@@ -30,6 +32,7 @@ import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from './
 export {
   ChannelRevocationInProgressError,
   CREDENTIAL_RECONNECT_LEASE_KEY,
+  CREDENTIAL_RECONNECT_LEASES_KEY,
   CREDENTIAL_REVOCATION_LEASE_KEY,
 }
 
@@ -413,10 +416,19 @@ function evaluateChannelCleanupGuard(
     && String(channel.lifecycleGeneration ?? '0') !== String(payload.lifecycleGeneration)
   ) {
     // Deleting an already-disconnected channel (`disconnect -> delete`) bumps
-    // `lifecycleGeneration` without restoring credentials or opening a new
-    // credential undo window, so the original disconnect cleanup must proceed.
+    // `lifecycleGeneration` by exactly +1 without restoring credentials or opening
+    // a new credential undo window, so the original disconnect cleanup must proceed.
+    // Any intervening undo/reconnect + second disconnect + delete advances the
+    // generation by at least +3 and MUST be skipped by this stale job.
+    const currentGen = String(channel.lifecycleGeneration ?? '0')
+    const payloadGen = String(payload.lifecycleGeneration)
     const deletedWhileAlreadyDisconnected =
-      channel.status === 'disconnected' && channel.deletedAt !== null && channel.credentialsRef === null
+      channel.status === 'disconnected'
+      && channel.deletedAt !== null
+      && channel.credentialsRef === null
+      && NON_NEGATIVE_INTEGER_RE.test(currentGen)
+      && NON_NEGATIVE_INTEGER_RE.test(payloadGen)
+      && BigInt(currentGen) === BigInt(payloadGen) + 1n
     if (!deletedWhileAlreadyDisconnected) {
       return 'lifecycle_changed'
     }
@@ -459,7 +471,8 @@ async function hardDeleteCredentialRowIfUnreferenced(
 type CleanupPhase1Outcome =
   | { kind: 'skipped'; reason: ChannelCleanupGuardReason }
   | { kind: 'done'; deleted: boolean; revocation: CredentialRevocationOutcome }
-  | { kind: 'wait_reconnect'; expiresAtMs: number }
+  | { kind: 'wait_fence'; expiresAtMs: number }
+  | { kind: 'revocation_busy' }
   | {
       kind: 'revoke'
       adapter: ChannelAdapter
@@ -581,25 +594,29 @@ export async function cleanupDisconnectedChannelCredentials(
           userId: payload.userId,
           providerKey: payload.providerKey,
           externalIdentifier,
-          leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
+          leaseKind: 'revocation',
           nowMs: clock(),
           getAdapter: resolveAdapter,
         })
-        if (activeRevocation && !forceSkipRevocationOnReconnect) {
-          return { kind: 'wait_reconnect', expiresAtMs: activeRevocation.expiresAtMs }
+        if (activeRevocation) {
+          // Never bypass or overwrite another active holder's revocation lease.
+          if (!forceSkipRevocationOnReconnect) {
+            return { kind: 'wait_fence', expiresAtMs: activeRevocation.expiresAtMs }
+          }
+          return { kind: 'revocation_busy' }
         }
         const activeReconnect = await findConflictingFenceLease(txEm, {
           tenantId: payload.tenantId,
           userId: payload.userId,
           providerKey: payload.providerKey,
           externalIdentifier,
-          leaseKey: CREDENTIAL_RECONNECT_LEASE_KEY,
+          leaseKind: 'reconnect',
           nowMs: clock(),
           getAdapter: resolveAdapter,
         })
         if (activeReconnect) {
           if (!forceSkipRevocationOnReconnect) {
-            return { kind: 'wait_reconnect', expiresAtMs: activeReconnect.expiresAtMs }
+            return { kind: 'wait_fence', expiresAtMs: activeReconnect.expiresAtMs }
           }
           // Conservative fail-safe: never revoke a grant while an OAuth reconnect
           // is still actively exchanging tokens past our wait budget.
@@ -642,11 +659,16 @@ export async function cleanupDisconnectedChannelCredentials(
         nowMs: clock(),
         getAdapter: resolveAdapter,
       })
-      if (currentChannel) {
-        await writeChannelFenceLease(txEm, {
-          channelId: currentChannel.id,
+      const leaseChannelId = currentChannel?.id ?? await findAnchorChannelIdForOwnerFamily(txEm, {
+        tenantId: payload.tenantId,
+        userId: payload.userId,
+        providerKey: payload.providerKey,
+        getAdapter: resolveAdapter,
+      })
+      if (leaseChannelId) {
+        await writeChannelRevocationLease(txEm, {
+          channelId: leaseChannelId,
           tenantId: payload.tenantId,
-          leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
           lease,
         })
       }
@@ -654,12 +676,12 @@ export async function cleanupDisconnectedChannelCredentials(
         kind: 'revoke',
         adapter: adapter!,
         lease,
-        leaseChannelId: currentChannel?.id ?? null,
+        leaseChannelId,
         externalIdentifier,
       }
     })
 
-    if (phase1.kind === 'wait_reconnect') {
+    if (phase1.kind === 'wait_fence') {
       const remainingMs = reconnectDeadlineAt - clock()
       if (remainingMs > 0) {
         const leaseRemainingMs = Math.max(1, phase1.expiresAtMs - clock())
@@ -670,6 +692,9 @@ export async function cleanupDisconnectedChannelCredentials(
     break
   }
 
+  if (phase1.kind === 'revocation_busy') {
+    throw new ChannelRevocationInProgressError()
+  }
   if (phase1.kind === 'skipped') {
     return { status: 'skipped', reason: phase1.reason }
   }
@@ -704,10 +729,9 @@ export async function cleanupDisconnectedChannelCredentials(
       lockKey,
       async (txEm): Promise<{ skipped?: ChannelCleanupGuardReason; deleted?: boolean }> => {
         if (phase1.leaseChannelId) {
-          await clearChannelFenceLease(txEm, {
+          await clearChannelRevocationLease(txEm, {
             channelId: phase1.leaseChannelId,
             tenantId: payload.tenantId,
-            leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
             leaseId: phase1.lease.leaseId,
           })
         }
@@ -771,6 +795,75 @@ interface OrphanedCredentialCandidateRow {
   credential_key: string | null
   channel_id: string | null
   channel_external_identifier: string | null
+}
+
+async function isOrphanedCredentialStillEligibleForPurge(
+  txEm: EntityManager,
+  row: OrphanedCredentialCandidateRow,
+  effectiveCutoff: Date,
+): Promise<boolean> {
+  if (typeof txEm.execute !== 'function') return true
+  const rows = await txEm.execute<Array<{ id: string }>>(
+    `select ic.id
+     from integration_credentials ic
+     left join communication_channels cc
+       on cc.id = ic.credential_key
+      and cc.tenant_id = ic.tenant_id
+     where ic.id = ?
+       and ic.tenant_id = ?
+       and ic.organization_id = ?
+       and ic.user_id = ?
+       and ic.deleted_at is null
+       and not exists (
+         select 1 from communication_channels live
+         where live.tenant_id = ic.tenant_id
+           and live.credentials_ref = ic.id
+           and live.deleted_at is null
+           and live.status <> 'disconnected'
+       )
+       and (
+         (
+           ic.credential_key is not null
+           and (
+             (cc.id is null and ic.updated_at < ?)
+             or (cc.deleted_at is not null and cc.deleted_at < ?)
+             or (cc.deleted_at is null and cc.status = 'disconnected' and cc.updated_at < ?)
+           )
+         )
+         or (
+           ic.credential_key is null
+           and ic.updated_at < ?
+           and not exists (
+             select 1 from communication_channels live_legacy
+             where live_legacy.tenant_id = ic.tenant_id
+               and live_legacy.user_id = ic.user_id
+               and live_legacy.provider_key = substr(ic.integration_id, 9)
+               and live_legacy.deleted_at is null
+               and live_legacy.status <> 'disconnected'
+           )
+           and not exists (
+             select 1 from communication_channels recent_legacy
+             where recent_legacy.tenant_id = ic.tenant_id
+               and recent_legacy.user_id = ic.user_id
+               and recent_legacy.provider_key = substr(ic.integration_id, 9)
+               and coalesce(recent_legacy.deleted_at, recent_legacy.updated_at) >= ?
+           )
+         )
+       )
+     limit 1`,
+    [
+      row.id,
+      row.tenant_id,
+      row.organization_id,
+      row.user_id,
+      effectiveCutoff,
+      effectiveCutoff,
+      effectiveCutoff,
+      effectiveCutoff,
+      effectiveCutoff,
+    ],
+  )
+  return Array.isArray(rows) && rows.length > 0
 }
 
 async function clearStaleChannelCredentialRef(
@@ -941,20 +1034,13 @@ export async function purgeOrphanedChannelCredentials(options: {
     type OrphanPhase1 =
       | { kind: 'done'; deleted: boolean }
       | { kind: 'deferred' }
-      | { kind: 'revoke'; adapter: ChannelAdapter; lease: CredentialFenceLease }
+      | { kind: 'revoke'; adapter: ChannelAdapter; lease: CredentialFenceLease; leaseChannelId: string | null }
 
-    // Phase 1: locked peer + reconnect-lease check and durable revocation lease acquisition.
+    // Phase 1: locked undo-window eligibility, peer & lease check, and durable revocation lease acquisition.
     const orphanPhase1 = await withAdvisoryXactLock(em, lockKey, async (txEm): Promise<OrphanPhase1> => {
-      if (typeof txEm.count === 'function') {
-        const refCount = await txEm.count(CommunicationChannel, {
-          tenantId: row.tenant_id,
-          credentialsRef: row.id,
-          deletedAt: null,
-          status: { $ne: 'disconnected' },
-        })
-        if (refCount > 0) {
-          return { kind: 'done', deleted: false }
-        }
+      const stillEligible = await isOrphanedCredentialStillEligibleForPurge(txEm, row, effectiveCutoff)
+      if (!stillEligible) {
+        return { kind: 'done', deleted: false }
       }
 
       const activeRevocation = await findConflictingFenceLease(txEm, {
@@ -962,7 +1048,7 @@ export async function purgeOrphanedChannelCredentials(options: {
         userId: row.user_id,
         providerKey,
         externalIdentifier: row.channel_external_identifier,
-        leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
+        leaseKind: 'revocation',
         nowMs: clock(),
         getAdapter: resolveAdapter,
       })
@@ -976,7 +1062,7 @@ export async function purgeOrphanedChannelCredentials(options: {
         userId: row.user_id,
         providerKey,
         externalIdentifier: row.channel_external_identifier,
-        leaseKey: CREDENTIAL_RECONNECT_LEASE_KEY,
+        leaseKind: 'reconnect',
         nowMs: clock(),
         getAdapter: resolveAdapter,
       })
@@ -1026,15 +1112,20 @@ export async function purgeOrphanedChannelCredentials(options: {
         nowMs: clock(),
         getAdapter: resolveAdapter,
       })
-      if (row.channel_id) {
-        await writeChannelFenceLease(txEm, {
-          channelId: row.channel_id,
+      const leaseChannelId = row.channel_id ?? await findAnchorChannelIdForOwnerFamily(txEm, {
+        tenantId: row.tenant_id,
+        userId: row.user_id,
+        providerKey,
+        getAdapter: resolveAdapter,
+      })
+      if (leaseChannelId) {
+        await writeChannelRevocationLease(txEm, {
+          channelId: leaseChannelId,
           tenantId: row.tenant_id,
-          leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
           lease,
         })
       }
-      return { kind: 'revoke', adapter: adapter!, lease }
+      return { kind: 'revoke', adapter: adapter!, lease, leaseChannelId }
     })
 
     if (orphanPhase1.kind === 'deferred') {
@@ -1060,35 +1151,63 @@ export async function purgeOrphanedChannelCredentials(options: {
       revokeError = err
     }
 
-    // Phase 3: clear durable revocation lease and perform final locked delete.
-    const removed = await withAdvisoryXactLock(
-      em,
-      lockKey,
-      async (txEm) => {
-        if (row.channel_id) {
-          await clearChannelFenceLease(txEm, {
-            channelId: row.channel_id,
+    // Phase 3: clear durable revocation lease and perform final locked delete,
+    // isolating per-candidate DB errors so one failure does not abort the batch.
+    let removed = false
+    try {
+      removed = await withAdvisoryXactLock(
+        em,
+        lockKey,
+        async (txEm) => {
+          if (orphanPhase1.leaseChannelId) {
+            await clearChannelRevocationLease(txEm, {
+              channelId: orphanPhase1.leaseChannelId,
+              tenantId: row.tenant_id,
+              leaseId: orphanPhase1.lease.leaseId,
+            })
+          }
+          if (revokeError) return false
+          const stillEligible = await isOrphanedCredentialStillEligibleForPurge(txEm, row, effectiveCutoff)
+          if (!stillEligible) return false
+          const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
+            id: row.id,
+            integrationId: row.integration_id,
             tenantId: row.tenant_id,
-            leaseKey: CREDENTIAL_REVOCATION_LEASE_KEY,
-            leaseId: orphanPhase1.lease.leaseId,
+            organizationId: row.organization_id,
+            userId: row.user_id,
           })
-        }
-        if (revokeError) return false
-        const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
-          id: row.id,
-          integrationId: row.integration_id,
-          tenantId: row.tenant_id,
-          organizationId: row.organization_id,
-          userId: row.user_id,
+          if (deleted) {
+            // Clear any stale credentials_ref left on legacy soft-deleted or superseded disconnected channels.
+            await clearStaleChannelCredentialRef(txEm, row.tenant_id, row.id)
+          }
+          return deleted
+        },
+      )
+    } catch (phase3Err) {
+      logger.warn('Failed to finalize orphaned credential cleanup; lease will expire via TTL', {
+        credentialId: row.id,
+        providerKey,
+        err: phase3Err,
+      })
+      reportCleanupError(phase3Err, 'communication_channels.revocation_fence_release_failed', {
+        channelId: row.channel_id ?? row.credential_key ?? row.id,
+        providerKey,
+      })
+      if (revokeError) {
+        reportCleanupError(revokeError, 'communication_channels.credentials_revoke_failed', {
+          channelId: row.channel_id ?? row.credential_key ?? row.id,
+          providerKey,
         })
-        if (deleted) {
-          // Clear any stale credentials_ref left on legacy soft-deleted or superseded disconnected channels.
-          await clearStaleChannelCredentialRef(txEm, row.tenant_id, row.id)
-        }
-        return deleted
-      },
-    )
-    if (revokeError) throw revokeError
+      }
+      continue
+    }
+    if (revokeError) {
+      reportCleanupError(revokeError, 'communication_channels.credentials_revoke_failed', {
+        channelId: row.channel_id ?? row.credential_key ?? row.id,
+        providerKey,
+      })
+      continue
+    }
     if (removed) {
       deletedCount += 1
     }
