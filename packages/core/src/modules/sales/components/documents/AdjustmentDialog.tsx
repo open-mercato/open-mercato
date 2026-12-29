@@ -5,6 +5,7 @@
 import * as React from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
+import { Alert } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -33,6 +34,7 @@ import { autoFillOppositeAmount, toExactAmount, type CurrencyPrecision } from '.
 import { useCurrencyDecimalPlaces } from './currencyDecimalPlaces'
 import { compareDecimals, decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -229,9 +231,20 @@ export function AdjustmentDialog({
   const preparedSourceRef = React.useRef<string | null>(null)
   const adjustmentSourceKey = `${kind}:${initialAdjustment?.id ?? 'new'}`
   const [taxRates, setTaxRates] = React.useState<TaxRateOption[]>([])
+  const [taxRatesLoadFailed, setTaxRatesLoadFailed] = React.useState(false)
+  const [isLoadingTaxRates, setIsLoadingTaxRates] = React.useState(false)
   const taxRatesRef = React.useRef<TaxRateOption[]>([])
   const taxRatesLoadedRef = React.useRef(false)
+  const taxRatesRequestIdRef = React.useRef(0)
+  const isMountedRef = React.useRef(true)
   const lastAmountChangedRef = React.useRef<'net' | 'gross' | null>(null)
+
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
   const [initialValues, setInitialValues] = React.useState<AdjustmentFormState>(() => ({
     id: undefined,
     label: '',
@@ -275,8 +288,13 @@ export function AdjustmentDialog({
     [taxRateMap]
   )
 
-  const loadTaxRates = React.useCallback(async (): Promise<TaxRateOption[]> => {
-    if (taxRatesLoadedRef.current && taxRatesRef.current.length) return taxRatesRef.current
+  const loadTaxRates = React.useCallback(async (options?: { force?: boolean }): Promise<TaxRateOption[]> => {
+    if (!options?.force && taxRatesLoadedRef.current && taxRatesRef.current.length) return taxRatesRef.current
+    const requestId = ++taxRatesRequestIdRef.current
+    if (isMountedRef.current) {
+      setIsLoadingTaxRates(true)
+    }
+    const collectedItems: Record<string, unknown>[] = []
     try {
       const collected = await collectPaginatedPages<Record<string, unknown>>(
         async (page) => {
@@ -293,8 +311,10 @@ export function AdjustmentDialog({
           if (!response.ok) {
             throw new Error('Failed to load tax rates')
           }
+          const pageItems = Array.isArray(response.result?.items) ? response.result.items : []
+          collectedItems.push(...pageItems)
           return {
-            items: Array.isArray(response.result?.items) ? response.result.items : [],
+            items: pageItems,
             pageSize: typeof response.result?.pageSize === 'number' ? response.result.pageSize : null,
             totalPages: typeof response.result?.totalPages === 'number' ? response.result.totalPages : null,
             totalIsCapped: response.result?.totalIsCapped === true,
@@ -302,20 +322,42 @@ export function AdjustmentDialog({
         },
         { pageSize: 100, maxPages: 50 },
       )
-      const items = collected.items
-      const parsed = items
+      if (!collected.complete) {
+        throw new Error('Tax rates list is incomplete')
+      }
+      if (!isMountedRef.current || requestId !== taxRatesRequestIdRef.current) {
+        return taxRatesRef.current
+      }
+      const parsed = collected.items
         .map<TaxRateOption | null>((item) => mapTaxRateOption(item))
         .filter((entry): entry is TaxRateOption => Boolean(entry))
       taxRatesRef.current = parsed
       taxRatesLoadedRef.current = true
       setTaxRates(parsed)
+      setTaxRatesLoadFailed(false)
       return parsed
     } catch (err) {
       logger.error('sales.tax-rates.fetch', { err })
-      taxRatesRef.current = []
-      setTaxRates([])
-      taxRatesLoadedRef.current = true
-      return []
+      reportTelemetryError(err, { module: 'sales', code: 'sales.tax_rates_fetch_failed' })
+      if (!isMountedRef.current || requestId !== taxRatesRequestIdRef.current) {
+        return taxRatesRef.current
+      }
+      taxRatesLoadedRef.current = false
+      if (collectedItems.length > 0) {
+        const partialParsed = collectedItems
+          .map<TaxRateOption | null>((item) => mapTaxRateOption(item))
+          .filter((entry): entry is TaxRateOption => Boolean(entry))
+        if (partialParsed.length > 0) {
+          taxRatesRef.current = partialParsed
+          setTaxRates(partialParsed)
+        }
+      }
+      setTaxRatesLoadFailed(true)
+      return taxRatesRef.current
+    } finally {
+      if (isMountedRef.current && requestId === taxRatesRequestIdRef.current) {
+        setIsLoadingTaxRates(false)
+      }
     }
   }, [])
 
@@ -377,6 +419,9 @@ export function AdjustmentDialog({
   React.useEffect(() => {
     if (!open) {
       preparedSourceRef.current = null
+      taxRatesRequestIdRef.current += 1
+      setIsLoadingTaxRates(false)
+      setTaxRatesLoadFailed(false)
       setIsPreparing(true)
       return
     }
@@ -639,47 +684,73 @@ export function AdjustmentDialog({
             }
           }
           return (
-            <div className="flex items-center gap-2">
-              <Select
-                value={rateId || undefined}
-                onValueChange={(value) => handleChange({ target: { value } } as React.ChangeEvent<HTMLSelectElement>)}
-                disabled={!taxRates.length}
-              >
-                <SelectTrigger>
-                  <SelectValue
-                    placeholder={
-                      taxRates.length
-                        ? t('sales.documents.adjustments.taxRate.placeholder', 'No tax class selected')
-                        : t('sales.documents.adjustments.taxRate.empty', 'No tax classes available')
+            <div>
+              <div className="flex items-center gap-2">
+                <Select
+                  value={rateId || undefined}
+                  onValueChange={(value) => handleChange({ target: { value } } as React.ChangeEvent<HTMLSelectElement>)}
+                  disabled={!taxRates.length}
+                >
+                  <SelectTrigger>
+                    <SelectValue
+                      placeholder={
+                        taxRates.length || taxRatesLoadFailed
+                          ? t('sales.documents.adjustments.taxRate.placeholder', 'No tax class selected')
+                          : t('sales.documents.adjustments.taxRate.empty', 'No tax classes available')
+                      }
+                    >
+                      {selectedTaxRate ? formatTaxRateLabel(selectedTaxRate) : undefined}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {taxRates.map((rate) => (
+                      <SelectItem key={rate.id} value={rate.id}>
+                        {formatTaxRateLabel(rate)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => {
+                    if (typeof window !== 'undefined') {
+                      window.open('/backend/config/sales?section=tax-rates', '_blank', 'noopener,noreferrer')
                     }
-                  >
-                    {selectedTaxRate ? formatTaxRateLabel(selectedTaxRate) : undefined}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {taxRates.map((rate) => (
-                    <SelectItem key={rate.id} value={rate.id}>
-                      {formatTaxRateLabel(rate)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={() => {
-                  if (typeof window !== 'undefined') {
-                    window.open('/backend/config/sales?section=tax-rates', '_blank', 'noopener,noreferrer')
+                  }}
+                  title={t('sales.documents.adjustments.taxRate.manage', 'Manage tax classes')}
+                >
+                  <Settings className="h-4 w-4" />
+                  <span className="sr-only">
+                    {t('sales.documents.adjustments.taxRate.manage', 'Manage tax classes')}
+                  </span>
+                </Button>
+              </div>
+              {taxRatesLoadFailed ? (
+                <Alert
+                  status="error"
+                  style="lighter"
+                  size="xs"
+                  className="mt-field-hint"
+                  action={
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="2xs"
+                      className="h-auto px-0 text-xs"
+                      disabled={isLoadingTaxRates}
+                      onClick={() => {
+                        void loadTaxRates({ force: true })
+                      }}
+                    >
+                      {t('sales.documents.adjustments.taxRate.retry', 'Try again')}
+                    </Button>
                   }
-                }}
-                title={t('sales.documents.adjustments.taxRate.manage', 'Manage tax classes')}
-              >
-                <Settings className="h-4 w-4" />
-                <span className="sr-only">
-                  {t('sales.documents.adjustments.taxRate.manage', 'Manage tax classes')}
-                </span>
-              </Button>
+                >
+                  {t('sales.documents.adjustments.taxRate.loadError', 'Could not load tax classes.')}
+                </Alert>
+              ) : null}
             </div>
           )
         },
@@ -707,7 +778,7 @@ export function AdjustmentDialog({
         ),
       },
     ]
-  }, [applyOppositeAmount, currencyCode, currencyPrecision, loadKindOptions, locale, mode, parseUserAmount, t, taxRates.length, taxRateMap])
+  }, [applyOppositeAmount, currencyCode, currencyPrecision, isLoadingTaxRates, loadKindOptions, loadTaxRates, locale, mode, parseUserAmount, t, taxRates, taxRatesLoadFailed, taxRateMap])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     return [
