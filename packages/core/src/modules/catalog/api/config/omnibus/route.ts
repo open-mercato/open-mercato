@@ -2,9 +2,13 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -49,6 +53,58 @@ function evaluatePatch(existing: OmnibusConfig | null, payload: unknown): Omnibu
   return { ...evaluateOmnibusConfig(mergeOmnibusConfig(existing, parsed.data)), patch: parsed.data }
 }
 
+function deriveScopeOrganizationId(scope: OrganizationScope): string | null {
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) return scope.filterIds[0]
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) return scope.allowedIds[0]
+  return null
+}
+
+async function resolveValidatedScope(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  req: Request,
+): Promise<{ tenantId: string; organizationId: string | null; organizationScope: OrganizationScope }> {
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  const hasEmptyAllowedScope = Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0
+  if (hasEmptyAllowedScope) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+  if (organizationScope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    const headers = req.method.toUpperCase() === 'GET'
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+      : undefined
+    throw new CrudHttpError(
+      422,
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      headers ? { headers } : undefined,
+    )
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+  const tenantId = organizationScope.tenantId ?? auth.tenantId
+  if (!tenantId) {
+    throw new CrudHttpError(401, { error: 'Unauthorized' })
+  }
+  return {
+    tenantId,
+    organizationId: deriveScopeOrganizationId(organizationScope),
+    organizationScope,
+  }
+}
+
 export async function GET(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
@@ -56,8 +112,9 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     const container = await createRequestContainer()
+    const { tenantId, organizationId } = await resolveValidatedScope(container, auth, req)
     const rbacService = container.resolve('rbacService') as RbacService
-    const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
+    const scope = { tenantId, organizationId }
     let canRead = false
     for (const feature of OMNIBUS_CONFIG_READ_FEATURES) {
       if (await rbacService.userHasAllFeatures(auth.sub, [feature], scope)) {
@@ -68,10 +125,12 @@ export async function GET(req: Request) {
     if (!canRead) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const service = tryResolve<ModuleConfigService>(container, 'moduleConfigService')
     if (!service) return NextResponse.json({})
-    const config = await readStoredConfig(service, auth.tenantId)
+    const config = await readStoredConfig(service, tenantId)
     return NextResponse.json(config ?? {})
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
+    }
     logger.error('catalog.config.omnibus.GET failed', { err })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
@@ -83,8 +142,15 @@ export async function PATCH(req: Request) {
     if (!auth || !auth.tenantId) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const tenantId = auth.tenantId
-    const organizationId = auth.orgId ?? null
+
+    const container = await createRequestContainer()
+    const { tenantId, organizationId, organizationScope } = await resolveValidatedScope(container, auth, req)
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId,
+      features: ['catalog.settings.manage'],
+    })
 
     let body: unknown
     try {
@@ -93,13 +159,6 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
     }
 
-    const container = await createRequestContainer()
-    await requireTenantWideWriteAccess({
-      container,
-      userId: auth.sub,
-      tenantId,
-      features: ['catalog.settings.manage'],
-    })
     const service = tryResolve<ModuleConfigService>(container, 'moduleConfigService')
     if (!service) {
       const { translate } = await resolveTranslations()
@@ -121,7 +180,7 @@ export async function PATCH(req: Request) {
     const guardResult = await runRouteMutationGuards({
       container,
       req,
-      auth: { userId: auth.sub, tenantId, organizationId },
+      auth: { userId: auth.sub, tenantId, organizationId, organizationScope },
       input: {
         resourceKind: OMNIBUS_CONFIG_RESOURCE_KIND,
         resourceId: OMNIBUS_CONFIG_NAME,
@@ -144,7 +203,9 @@ export async function PATCH(req: Request) {
 
     return NextResponse.json(nextConfig)
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
+    }
     logger.error('catalog.config.omnibus.PATCH failed', { err })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
@@ -174,7 +235,11 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Tenant Omnibus configuration ({} when unset)', schema: omnibusConfigSchema.partial() },
       ],
-      errors: [{ status: 401, description: 'Unauthorized', schema: errorSchema }],
+      errors: [
+        { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
+      ],
     },
     PATCH: {
       summary: 'Update the tenant Omnibus configuration',
@@ -186,7 +251,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid JSON body or invalid config', schema: invalidConfigSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 422, description: 'Backfill required before enabling, or blocked by a mutation guard', schema: backfillRequiredSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Backfill required before enabling, selected organization invalid, or blocked by a mutation guard', schema: backfillRequiredSchema },
         { status: 503, description: 'Omnibus config storage unavailable (configs module disabled)', schema: errorSchema },
       ],
     },

@@ -3,6 +3,7 @@ import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const otherTenantId = '99999999-9999-4999-8999-999999999999'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const otherOrganizationId = '22222222-2222-4222-8222-222222222223'
 const userId = '33333333-3333-4333-8333-333333333333'
 const priceKindId = '55555555-5555-4555-8555-555555555555'
 const otherPriceKindId = '66666666-6666-4666-8666-666666666666'
@@ -12,6 +13,7 @@ const channelDe = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 let authValue: Record<string, unknown> | null = null
 let storedValue: unknown = null
 let guards: MutationGuard[] = []
+const resolveOrganizationScopeMock = jest.fn()
 const getValueMock = jest.fn(async () => storedValue)
 const setValueMock = jest.fn(async (_moduleId: string, _name: string, value: unknown) => {
   storedValue = value
@@ -49,6 +51,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => authValue),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/mutation-guard-store', () => ({
@@ -89,6 +95,12 @@ describe('catalog omnibus config route', () => {
     configsEnabled = true
     grantedFeatures = ['catalog.settings.manage']
     jest.clearAllMocks()
+    resolveOrganizationScopeMock.mockResolvedValue({
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+      tenantId,
+    })
   })
 
   it('declares view/manage features and exports openApi', () => {
@@ -392,6 +404,156 @@ describe('catalog omnibus config route', () => {
       expect(validate).not.toHaveBeenCalled()
       expect(setValueMock).not.toHaveBeenCalled()
       expect(deleteByTagsMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('authorized organization scope enforcement', () => {
+    it('evaluates GET RBAC against the resolved selected organization rather than raw home auth.orgId', async () => {
+      storedValue = { enabled: false, lookbackDays: 45 }
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: otherOrganizationId,
+        filterIds: [otherOrganizationId],
+        allowedIds: [organizationId, otherOrganizationId],
+        tenantId,
+      })
+      userHasAllFeaturesMock.mockImplementationOnce(
+        async (_sub: string, _req: string[], scope: { organizationId?: string | null }) =>
+          scope.organizationId === organizationId,
+      ).mockImplementationOnce(
+        async (_sub: string, _req: string[], scope: { organizationId?: string | null }) =>
+          scope.organizationId === organizationId,
+      )
+
+      const denied = await GET(new Request('http://localhost/api/catalog/config/omnibus', {
+        headers: { cookie: `om_selected_org=${otherOrganizationId}` },
+      }))
+      expect(denied.status).toBe(403)
+      expect(userHasAllFeaturesMock).toHaveBeenCalledWith(userId, ['catalog.settings.view'], {
+        tenantId,
+        organizationId: otherOrganizationId,
+      })
+      expect(getValueMock).not.toHaveBeenCalled()
+
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: otherOrganizationId,
+        filterIds: [otherOrganizationId],
+        allowedIds: [otherOrganizationId],
+        tenantId,
+      })
+      userHasAllFeaturesMock.mockImplementationOnce(
+        async (_sub: string, _req: string[], scope: { organizationId?: string | null }) =>
+          scope.organizationId === otherOrganizationId,
+      )
+
+      const allowed = await GET(new Request('http://localhost/api/catalog/config/omnibus', {
+        headers: { cookie: `om_selected_org=${otherOrganizationId}` },
+      }))
+      expect(allowed.status).toBe(200)
+      expect(getValueMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('derives single allowed organization on GET when selectedId is null (never raw home auth.orgId)', async () => {
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [otherOrganizationId],
+        allowedIds: [otherOrganizationId],
+        tenantId,
+      })
+      userHasAllFeaturesMock.mockImplementationOnce(
+        async (_sub: string, _req: string[], scope: { organizationId?: string | null }) =>
+          scope.organizationId === otherOrganizationId,
+      )
+
+      const response = await GET(getRequest())
+      expect(response.status).toBe(200)
+      expect(userHasAllFeaturesMock).toHaveBeenCalledWith(userId, ['catalog.settings.view'], {
+        tenantId,
+        organizationId: otherOrganizationId,
+      })
+    })
+
+    it('returns 422 and expires om_selected_org on GET when selectionRejected is true', async () => {
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        tenantId,
+        selectionRejected: true,
+      })
+
+      const response = await GET(getRequest())
+      expect(response.status).toBe(422)
+      await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toBe('om_selected_org=; Path=/; Max-Age=0; SameSite=Lax')
+      expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+      expect(getValueMock).not.toHaveBeenCalled()
+    })
+
+    it('returns 422 without expiring om_selected_org on PATCH when selectionRejected is true', async () => {
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        tenantId,
+        selectionRejected: true,
+      })
+
+      const response = await PATCH(patchRequest({ lookbackDays: 45 }))
+      expect(response.status).toBe(422)
+      await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(setValueMock).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 on GET and PATCH when organization scope is explicitly empty', async () => {
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        tenantId,
+      })
+      expect((await GET(getRequest())).status).toBe(403)
+      expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        tenantId,
+        selectionRejected: true,
+      })
+      expect((await PATCH(patchRequest({ lookbackDays: 45 }))).status).toBe(403)
+      expect(setValueMock).not.toHaveBeenCalled()
+    })
+
+    it('passes scope-derived organizationId (never raw auth.orgId) to mutation guards on PATCH', async () => {
+      const validate = jest.fn(async () => ({ ok: true }))
+      guards = [{ id: 'test.scope', targetEntity: 'catalog.settings', operations: ['update'], validate }]
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: otherOrganizationId,
+        filterIds: [otherOrganizationId],
+        allowedIds: [organizationId, otherOrganizationId],
+        tenantId,
+      })
+
+      const response = await PATCH(patchRequest({ lookbackDays: 45 }))
+      expect(response.status).toBe(200)
+      expect(validate).toHaveBeenCalledWith(expect.objectContaining({ organizationId: otherOrganizationId }))
+      expect(getGrantedFeaturesMock).toHaveBeenCalledWith(userId, { tenantId, organizationId: otherOrganizationId })
+
+      validate.mockClear()
+      getGrantedFeaturesMock.mockClear()
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId,
+      })
+
+      const allOrgsResponse = await PATCH(patchRequest({ lookbackDays: 50 }))
+      expect(allOrgsResponse.status).toBe(200)
+      expect(validate).toHaveBeenCalledWith(expect.objectContaining({ organizationId: null }))
+      expect(getGrantedFeaturesMock).toHaveBeenCalledWith(userId, { tenantId, organizationId: null })
     })
   })
 })
