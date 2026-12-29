@@ -1,9 +1,7 @@
 import { redirect } from 'next/navigation'
 
 /**
- * The AI section's root URL (`/backend/config/ai-assistant`) used to render
- * the legacy command palette settings page; that legacy surface now lives at
- * `/backend/config/ai-assistant/legacy`. Make the section root point to the
+ * The AI section's root URL (`/backend/config/ai-assistant`) redirects to the
  * AI Agents list, which is the canonical entrypoint for the framework.
  *
  * `redirect()` throws (its return type is `never`) so the function never

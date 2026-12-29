@@ -62,6 +62,13 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/invitationEmail', ()
   sendCustomerInvitationEmail: (...args: unknown[]) => mockSendCustomerInvitationEmail(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope', () => ({
+  resolveAdminTargetOrganization: jest.fn(async ({ auth }: { auth: { orgId?: string | null } }) => ({
+    ok: true,
+    organizationId: auth.orgId ?? '',
+  })),
+}))
+
 const tenantId = '22222222-2222-4222-8222-222222222222'
 const organizationId = '33333333-3333-4333-8333-333333333333'
 const foreignOrganizationId = '33333333-3333-4333-8333-333333333334'

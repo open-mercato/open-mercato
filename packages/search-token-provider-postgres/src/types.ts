@@ -283,6 +283,11 @@ export interface LogicalRankedSearchInput {
   buildIndexDocPredicate?: (projection: SearchTokenLogicalProjection) => RawBuilder<boolean>
   /** Row access predicate (additive, 2026-12-10), ANDed next to the index-doc predicate before LIMIT/OFFSET. */
   buildAccessPredicate?: (projection: SearchTokenLogicalProjection) => RawBuilder<boolean>
+  /**
+   * Optional allowlist of indexed field names to match against (additive, 2026-12-27).
+   * Omit (`undefined`) to match across all indexed fields; an empty list fails closed (`[]`).
+   */
+  fields?: readonly string[]
 }
 
 export interface RankedTokenCandidate {

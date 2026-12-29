@@ -120,6 +120,7 @@ export function createPostgresSearchTokenProvider(
     withStorageModeRetry: storageMode.withStorageModeRetry,
     lookupEntityTypeId: dictionary.lookupEntityTypeId,
     lookupEntityTypeIds: dictionary.lookupEntityTypeIds,
+    lookupFieldIds: dictionary.lookupFieldIds,
   })
   const write = createPostgresWriteService(host, {
     withStorageModeRetry: storageMode.withStorageModeRetry,

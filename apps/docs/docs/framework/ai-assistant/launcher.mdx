@@ -83,8 +83,7 @@ This is intentional: an operator without `ai_assistant.view` (or a tenant whose 
 | Combo | Used by | Notes |
 |-------|---------|-------|
 | `Cmd/Ctrl+K` | Global search | Reserved — never reuse |
-| `Cmd/Ctrl+J` | OpenCode command palette | Reserved — used by the legacy Code Mode chat |
-| `Cmd/Ctrl+L` | **AI launcher** | New — `preventDefault()`'d against the browser address-bar binding when an Open Mercato page has focus |
+| `Cmd/Ctrl+L` | **AI launcher** | `preventDefault()`'d against the browser address-bar binding when an Open Mercato page has focus |
 
 The launcher ignores the shortcut when focus is inside an `<input>`, `<textarea>`, `<select>`, or any contenteditable region — typing `L` while composing a message never opens the dialog.
 
