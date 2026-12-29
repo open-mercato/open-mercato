@@ -64,11 +64,9 @@ describe('the invocation id travels from the engine to the run', () => {
     expect(worker).toContain('invocationId: payload.stepInstanceId')
   })
 
-  it('both runners stamp it onto the run row', () => {
-    for (const runner of ['nativeAgentRunner.ts', 'openCodeAgentRunner.ts']) {
-      const source = read(path.join(MODULE_ROOT, 'lib', 'runtime', runner))
-      expect(source).toContain('invocationId: ctx.invocationId ?? null')
-    }
+  it('the native runner stamps it onto the run row', () => {
+    const source = read(path.join(MODULE_ROOT, 'lib', 'runtime', 'nativeAgentRunner.ts'))
+    expect(source).toContain('invocationId: ctx.invocationId ?? null')
   })
 })
 

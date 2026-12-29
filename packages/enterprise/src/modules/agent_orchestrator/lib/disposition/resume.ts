@@ -12,6 +12,7 @@ export type ResumeWorkflowForProposalInput = {
   stepId: string | null
   disposition: AgentProposalDisposition
   proposalPayload?: unknown
+  reason?: string | null
   tenantId: string
   organizationId: string
   userId?: string | null
@@ -66,6 +67,7 @@ export async function resumeWorkflowForProposal(
         stepId: input.stepId,
         disposition: input.disposition,
         proposalPayload: input.proposalPayload,
+        ...(input.reason != null ? { reason: input.reason } : {}),
       },
       userId: input.userId ?? undefined,
       tenantId: input.tenantId,

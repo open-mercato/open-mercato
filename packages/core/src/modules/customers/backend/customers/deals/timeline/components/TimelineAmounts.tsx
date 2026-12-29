@@ -101,7 +101,16 @@ export function timelineAmountLines(
   return lines
 }
 
-function AmountLines({ lines, layout = 'inline' }: { lines: AmountLine[]; layout?: TimelineAmountsLayout }): React.ReactElement {
+function AmountLines({
+  lines,
+  layout = 'inline',
+  highContrast = false,
+}: {
+  lines: AmountLine[]
+  layout?: TimelineAmountsLayout
+  highContrast?: boolean
+}): React.ReactElement {
+  const labelColorClass = highContrast ? 'text-foreground' : 'text-muted-foreground'
   return (
     <dl className="flex w-full min-w-0 flex-col text-xs leading-normal">
       {lines.map((line) => (
@@ -110,7 +119,7 @@ function AmountLines({ lines, layout = 'inline' }: { lines: AmountLine[]; layout
           className={layout === 'stacked' ? 'flex min-w-0 flex-col' : 'flex min-w-0 items-baseline justify-between gap-2'}
           data-amount-line={line.key}
         >
-          <dt className={layout === 'stacked' ? 'truncate text-muted-foreground' : 'shrink-0 text-muted-foreground'}>{line.label}</dt>
+          <dt className={layout === 'stacked' ? `truncate ${labelColorClass}` : `shrink-0 ${labelColorClass}`}>{line.label}</dt>
           <dd className="min-w-0 truncate font-medium tabular-nums text-foreground" title={line.fullValue}>
             <span aria-hidden="true">{line.value}</span>
             <span className="sr-only">{line.fullValue}</span>
@@ -127,6 +136,7 @@ export type TimelineAmountsProps = {
   scopeLabel: string
   capped?: boolean
   layout?: TimelineAmountsLayout
+  highContrast?: boolean
 }
 
 export function TimelineAmounts({
@@ -135,15 +145,17 @@ export function TimelineAmounts({
   scopeLabel,
   capped = false,
   layout = 'inline',
+  highContrast = false,
 }: TimelineAmountsProps): React.ReactElement | null {
   const t = useT()
   const locale = useLocale()
+  const currenciesTitleId = React.useId()
   const entries = React.useMemo(() => visibleTimelineAmounts(amounts, showWon), [amounts, showWon])
   if (!entries.length) return null
   const [first, ...rest] = entries
   return (
     <div className="flex w-full min-w-0 flex-col gap-0.5" data-testid="timeline-amounts">
-      <AmountLines lines={timelineAmountLines(t, first, showWon, locale, capped)} layout={layout} />
+      <AmountLines lines={timelineAmountLines(t, first, showWon, locale, capped)} layout={layout} highContrast={highContrast} />
       {rest.length ? (
         <Popover>
           <PopoverTrigger asChild>
@@ -164,8 +176,8 @@ export function TimelineAmounts({
               })}
             </Button>
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-64 p-3">
-            <p className="mb-2 text-sm font-semibold text-foreground">{scopeLabel}</p>
+          <PopoverContent align="start" className="w-64 p-3" aria-labelledby={currenciesTitleId}>
+            <p id={currenciesTitleId} className="mb-2 text-sm font-semibold text-foreground">{scopeLabel}</p>
             <ul className="flex flex-col gap-2">
               {entries.map((entry) => (
                 <li key={entry.currency} className="flex flex-col gap-0.5">

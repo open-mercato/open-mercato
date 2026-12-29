@@ -1,3 +1,4 @@
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message } from '@open-mercato/core/modules/messages/data/entities'
 
 type RegisteredCommand = {
@@ -78,6 +79,13 @@ function createHarness() {
   }
   const emFork = {
     fork: () => emFork,
+    find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+      if (entity === User) {
+        const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+        return ids.map((id) => ({ id, tenantId }))
+      }
+      return []
+    }),
     transactional: jest.fn(async (work: (t: typeof trx) => Promise<void>) => work(trx)),
   }
   const container = {

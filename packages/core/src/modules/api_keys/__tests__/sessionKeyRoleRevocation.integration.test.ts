@@ -201,7 +201,7 @@ it('revokes a regular API key after deletion across independently warmed authent
     await expect(getAuthFromRequest(request)).resolves.toMatchObject({ keyId: record.id })
 
     await expect(deleteApiKey(em, record.id, { rbac })).resolves.toBe(true)
-    expect(invalidateUserCache).toHaveBeenCalledWith(`api_key:${record.id}`)
+    expect(invalidateUserCache).toHaveBeenCalledWith(`api_key:${record.id}`, tenantId)
     expect(deletingWorker.get(secret)).toBeUndefined()
     expect(otherWorker.get(secret)).toMatchObject({ keyId: record.id })
 

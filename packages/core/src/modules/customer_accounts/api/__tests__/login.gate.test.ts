@@ -12,6 +12,7 @@ const mockReportError = jest.fn()
 const mockFindOrganizationInTenant = jest.fn()
 const mockResetFailedAttemptsUnlessLocked = jest.fn()
 const mockUpdateLastLoginAt = jest.fn()
+const mockRehashPasswordIfNeeded = jest.fn()
 const mockResetAuthRateLimit = jest.fn()
 let mockGateMode: 'registered' | 'absent' | 'broken' = 'registered'
 
@@ -35,6 +36,7 @@ const mockCustomerUserService = {
   incrementFailedAttempts: jest.fn(),
   resetFailedAttemptsUnlessLocked: mockResetFailedAttemptsUnlessLocked,
   updateLastLoginAt: mockUpdateLastLoginAt,
+  rehashPasswordIfNeeded: mockRehashPasswordIfNeeded,
 }
 
 const mockContainer = {
@@ -118,6 +120,7 @@ const interceptDecision: CustomerSecondFactorGateDecision = {
 describe('POST /api/customer_accounts/login — second-factor gate', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockUpdateLastLoginAt.mockReset()
     mockGateMode = 'registered'
     mockResetFailedAttemptsUnlessLocked.mockResolvedValue(true)
     mockCreateSession.mockResolvedValue({ rawToken: 'session-token', jwt: 'jwt-token' })
@@ -141,8 +144,9 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
     }))
     expect(mockCreateSession).toHaveBeenCalledTimes(1)
     expect(res.cookies.get('customer_auth_token')?.value).toBe('jwt-token')
-    expect(mockUpdateLastLoginAt.mock.invocationCallOrder[0]).toBeLessThan(mockEvaluate.mock.invocationCallOrder[0])
-    expect(mockResetAuthRateLimit.mock.invocationCallOrder[0]).toBeLessThan(mockEvaluate.mock.invocationCallOrder[0])
+    expect(mockCreateSession.mock.invocationCallOrder[0]).toBeLessThan(mockUpdateLastLoginAt.mock.invocationCallOrder[0])
+    expect(mockCreateSession.mock.invocationCallOrder[0]).toBeLessThan(mockResetAuthRateLimit.mock.invocationCallOrder[0])
+    expect(mockRehashPasswordIfNeeded).toHaveBeenCalledWith(user, 'Secret123!')
   })
 
   it('returns the gate body without minting a session when the gate intercepts', async () => {
@@ -153,6 +157,9 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual(interceptBody)
     expect(mockCreateSession).not.toHaveBeenCalled()
+    expect(mockUpdateLastLoginAt).toHaveBeenCalledWith(user)
+    expect(mockRehashPasswordIfNeeded).toHaveBeenCalledWith(user, 'Secret123!')
+    expect(mockResetAuthRateLimit).toHaveBeenCalledTimes(1)
     expect(mockEmitCustomerAccountsEvent.mock.calls.map(([eventId]) => eventId)).not.toContain('customer_accounts.login.success')
     expect(res.cookies.get('customer_mfa_pending')).toMatchObject({
       value: 'pending-jwt',
@@ -166,6 +173,7 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
 
   it('fails closed with 503 when the gate throws', async () => {
     mockEvaluate.mockRejectedValue(new Error('db down'))
+    mockUpdateLastLoginAt.mockRejectedValueOnce(new Error('db down'))
 
     const res = await POST(makeRequest())
 
@@ -175,6 +183,9 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
       error: 'Sign-in is temporarily unavailable. Please try again later.',
     })
     expect(mockCreateSession).not.toHaveBeenCalled()
+    expect(mockUpdateLastLoginAt).not.toHaveBeenCalled()
+    expect(mockRehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(mockResetAuthRateLimit).not.toHaveBeenCalled()
     expect(res.cookies.get('customer_auth_token')).toBeUndefined()
     expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
       module: 'customer_accounts',
@@ -190,6 +201,9 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
     expect(res.status).toBe(503)
     expect(mockCreateSession).not.toHaveBeenCalled()
     expect(mockEvaluate).not.toHaveBeenCalled()
+    expect(mockUpdateLastLoginAt).not.toHaveBeenCalled()
+    expect(mockRehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(mockResetAuthRateLimit).not.toHaveBeenCalled()
   })
 
   it('behaves exactly as before when no gate is registered', async () => {

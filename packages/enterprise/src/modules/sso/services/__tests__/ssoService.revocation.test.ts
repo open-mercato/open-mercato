@@ -45,7 +45,7 @@ describe('SsoService role revocation on denied login', () => {
 
     await expect(service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback')).rejects.toBe(denial)
 
-    expect(rbacService.invalidateUserCache).toHaveBeenCalledWith('user-1')
+    expect(rbacService.invalidateUserCache).toHaveBeenCalledWith('user-1', 'tenant-1')
   })
 
   it('does not touch the RBAC cache for unrelated callback failures', async () => {

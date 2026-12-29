@@ -418,10 +418,10 @@ function RolesSectionContent({
       : t('customers.roles.groupTitle.person', 'My roles with {{name}}', { name: resolvedEntityName })
 
   return (
-    <div ref={sectionRef} className="space-y-4">
-      <div className="space-y-1">
-        <div className="text-sm font-semibold">{groupTitle}</div>
-        <p className="text-xs text-muted-foreground">
+    <div ref={sectionRef} className="min-w-0 space-y-4">
+      <div className="min-w-0 space-y-1">
+        <div className="min-w-0 wrap-anywhere text-sm font-semibold">{groupTitle}</div>
+        <p className="min-w-0 break-words text-xs text-muted-foreground">
           {entityType === 'company'
             ? t('customers.roles.subtitle.company', 'Who is responsible for this company on your side')
             : t('customers.roles.subtitle.person', 'Who owns the relationship on your side')}

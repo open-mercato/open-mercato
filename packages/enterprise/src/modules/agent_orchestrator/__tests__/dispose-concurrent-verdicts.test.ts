@@ -82,7 +82,7 @@ function createSnapshotEm() {
     workflowInstanceId: null,
     stepId: null,
     userTaskId: null,
-    source: 'agent',
+    source: 'runtime',
     disposition: 'pending',
     dispositionByUserId: null,
     dispositionRule: null,

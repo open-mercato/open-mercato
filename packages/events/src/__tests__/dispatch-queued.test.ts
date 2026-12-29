@@ -1,4 +1,5 @@
 import { createEventBus } from '@open-mercato/events/index'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import type { SubscriberDescriptor } from '@open-mercato/events/types'
 
 /**
@@ -260,5 +261,46 @@ describe('EventBus.dispatchQueued', () => {
     const bus = makeBus([makeSub('other', 'user.deleted', true, [])])
 
     expect(await bus.dispatchQueued('user.created', {})).toEqual([])
+  })
+
+  test('binds normalized cache tenant inside queued subscribers, clears outer tenant for global events, and isolates concurrent calls', async () => {
+    const tenantA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const tenantB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    let releaseFirst: (() => void) | null = null
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const seen: Record<string, Array<string | null>> = {}
+
+    const bus = makeBus([
+      {
+        id: 'cache-tenant-observer',
+        event: 'cache.test',
+        persistent: true,
+        handler: async (payload) => {
+          const key = (payload as { key: string }).key
+          seen[key] = [getCurrentCacheTenant()]
+          if (key === 'first') await gate
+          else await Promise.resolve()
+          seen[key].push(getCurrentCacheTenant())
+        },
+      },
+    ])
+
+    const first = bus.dispatchQueued('cache.test', { key: 'first' }, { tenantId: tenantA.toUpperCase() })
+    const second = bus.dispatchQueued('cache.test', { key: 'second' }, { tenantId: tenantB })
+    await second
+    releaseFirst?.()
+    await first
+
+    await runWithCacheTenant(tenantA, async () => {
+      await bus.dispatchQueued('cache.test', { key: 'global' }, { tenantId: null, allowAllTenants: true })
+      await bus.dispatchQueued('cache.test', { key: 'non-uuid' }, { tenantId: 'not-a-uuid' })
+      expect(getCurrentCacheTenant()).toBe(tenantA)
+    })
+
+    expect(seen.first).toEqual([tenantA, tenantA])
+    expect(seen.second).toEqual([tenantB, tenantB])
+    expect(seen.global).toEqual([null, null])
+    expect(seen['non-uuid']).toEqual([null, null])
+    expect(getCurrentCacheTenant()).toBeNull()
   })
 })

@@ -5,6 +5,10 @@ import {
   issueCustomerSessionResponse,
   type CustomerSessionIssuanceServices,
 } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
+import {
+  CustomerSessionRejectedError,
+  captureCustomerPasswordSessionProof,
+} from '@open-mercato/core/modules/customer_accounts/lib/sessionEligibility'
 
 const mockEmitCustomerAccountsEvent = jest.fn()
 const mockResolveTranslations = jest.fn()
@@ -276,5 +280,45 @@ describe('issueCustomerSessionResponse', () => {
       if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
       else process.env.OM_SESSION_COOKIE_PREFIX = prev
     }
+  })
+
+  it('forwards sessionProof to createSession when provided', async () => {
+    const sessionProof = captureCustomerPasswordSessionProof({
+      passwordHash: '$2a$10$original-hash',
+      sessionsRevokedAt: new Date('2026-01-01T00:00:00.000Z'),
+    })
+
+    const res = await issueCustomerSessionResponse({
+      request: makeRequest(),
+      user,
+      tenantId,
+      services: services(),
+      sessionProof,
+    })
+
+    expect(res.status).toBe(200)
+    expect(mockCreateSession).toHaveBeenCalledWith(user, ['portal.dashboard.view'], null, 'jest-agent', sessionProof)
+  })
+
+  it('propagates CustomerSessionRejectedError without running hooks or emitting login.success', async () => {
+    const error = new CustomerSessionRejectedError()
+    mockCreateSession.mockRejectedValueOnce(error)
+    const onSessionCreated = jest.fn(async () => undefined)
+    const onSessionUnavailable = jest.fn(async () => undefined)
+
+    await expect(issueCustomerSessionResponse({
+      request: makeRequest(),
+      user,
+      tenantId,
+      services: services(),
+      sessionUnavailableRetry: 'same-request',
+      sessionProof: captureCustomerPasswordSessionProof({ passwordHash: 'hash', sessionsRevokedAt: null }),
+      onSessionCreated,
+      onSessionUnavailable,
+    })).rejects.toBe(error)
+
+    expect(onSessionCreated).not.toHaveBeenCalled()
+    expect(onSessionUnavailable).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
   })
 })

@@ -14,11 +14,33 @@ export const metadata: ModuleInfo = {
 export { features } from './acl'
 
 // Public re-exports (single source of the SDK + result contract).
+/**
+ * Static-only agent registry inspection (`defineAgent` + repository file agents).
+ * For tenant- and organization-scoped lookups (including UI-defined agents),
+ * resolve `agentRegistry` (`AgentRegistryService`) from the DI container.
+ */
 export { defineAgent, getAgentEntry, listAgentEntries } from './lib/sdk/defineAgent'
 export type { DefineAgentInput, AgentRegistryEntry, AgentResultKind } from './lib/sdk/defineAgent'
+export { CUSTOM_AGENT_ID_PREFIX } from './lib/sdk/agentDefinitionSource'
+export type { AgentDefinitionSource } from './lib/sdk/agentDefinitionSource'
+export {
+  AGENT_REGISTRY_DI_KEY,
+  createAgentRegistryService,
+  resolveAgentRegistry,
+  scheduleAgentRegistryInvalidation,
+  tryResolveAgentRegistry,
+} from './lib/sdk/agentRegistry'
+export type {
+  AgentRegistryService,
+  AgentRegistryScope,
+  AgentRegistryGetOptions,
+  CachedAgentDefinitionMeta,
+} from './lib/sdk/agentRegistry'
 export { AgentRuntimeService } from './lib/runtime/agentRuntime'
 export {
   AgentNotFoundError,
+  AgentDefinitionStaleError,
+  isAgentDefinitionStaleError,
   AgentInvokeDeniedError,
   AgentPrincipalMissingError,
   AgentOutputInvalidError,

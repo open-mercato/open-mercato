@@ -21,9 +21,13 @@ import {
   type LedgerWorkflowDefinition,
 } from './context-ledger'
 import { ensureWorkflowEndpointCatalog } from './endpoint-catalog'
+import type { AgentOutcomeContract } from './activity-types'
 import {
+  createServerOutputContractResolver,
   ensureWorkflowAgentOutcomeContracts,
+  loadWorkflowAgentOutcomeContracts,
   resolveServerOutputContract,
+  type WorkflowAgentContractScope,
 } from './server-output-contract'
 import { getCodeWorkflow, getAllCodeWorkflows } from './code-registry'
 import { codeWorkflowUuid } from './find-definition'
@@ -50,10 +54,28 @@ export async function warmContextLedgerResolvers(container: {
   await ensureWorkflowAgentOutcomeContracts(container)
 }
 
-export function computeDefinitionContextLedger(definition: WorkflowDefinitionData): ContextLedger {
+/**
+ * Loads the per-request scoped agent OUTCOME contract map (and warms the
+ * endpoint catalog) so {@link computeDefinitionContextLedger} resolves
+ * org-scoped published UI agents without sharing mutable process state.
+ */
+export async function loadContextLedgerContracts(
+  container: { resolve: <T>(name: string) => T },
+  scope?: WorkflowAgentContractScope | null,
+): Promise<ReadonlyMap<string, AgentOutcomeContract>> {
+  await ensureWorkflowEndpointCatalog()
+  return loadWorkflowAgentOutcomeContracts(container, scope)
+}
+
+export function computeDefinitionContextLedger(
+  definition: WorkflowDefinitionData,
+  options?: { agentOutcomeContracts?: ReadonlyMap<string, AgentOutcomeContract> },
+): ContextLedger {
   const ledgerDefinition = definition as unknown as LedgerWorkflowDefinition
   return computeContextLedger(ledgerDefinition, {
-    resolveOutputContract: resolveServerOutputContract,
+    resolveOutputContract: options?.agentOutcomeContracts
+      ? createServerOutputContractResolver(options.agentOutcomeContracts)
+      : resolveServerOutputContract,
     triggerPayloadContracts: buildTriggerPayloadContracts(
       ledgerDefinition.triggers ?? [],
       getDeclaredEvents(),
@@ -74,15 +96,25 @@ export function narrowLedgerToStep(ledger: ContextLedger, stepId: string): Ledge
  * INVISIBLE (returns `null`, indistinguishable from "does not exist"), never
  * merely unauthorized.
  */
-export async function resolveDefinitionDataForLedger(
+export type ResolvedDefinitionForLedger = {
+  definition: WorkflowDefinitionData
+  organizationId: string | null
+}
+
+/**
+ * Same as {@link resolveDefinitionDataForLedger}, also returning the persisted
+ * `WorkflowDefinition.organizationId` when resolved from the database (`null`
+ * for code-defined workflows) so callers can scope per-org agent contracts.
+ */
+export async function resolveDefinitionForLedger(
   em: EntityManager,
   id: string,
   scope: DefinitionLookupScope,
-): Promise<WorkflowDefinitionData | null> {
+): Promise<ResolvedDefinitionForLedger | null> {
   if (id.startsWith('code:')) {
     const codeDef = getCodeWorkflow(id.slice(5))
     if (!codeDef) return null
-    return codeDef.definition as unknown as WorkflowDefinitionData
+    return { definition: codeDef.definition as unknown as WorkflowDefinitionData, organizationId: null }
   }
 
   const definition = (await em.findOne(WorkflowDefinition, {
@@ -92,12 +124,28 @@ export async function resolveDefinitionDataForLedger(
     deletedAt: null,
   })) as WorkflowDefinition | null
 
-  if (definition) return definition.definition
+  if (definition) {
+    return {
+      definition: definition.definition,
+      organizationId: definition.organizationId ?? null,
+    }
+  }
 
   const codeDef = getAllCodeWorkflows().find(
     (workflow) => codeWorkflowUuid(workflow.workflowId) === id,
   )
-  if (codeDef) return codeDef.definition as unknown as WorkflowDefinitionData
+  if (codeDef) {
+    return { definition: codeDef.definition as unknown as WorkflowDefinitionData, organizationId: null }
+  }
 
   return null
+}
+
+export async function resolveDefinitionDataForLedger(
+  em: EntityManager,
+  id: string,
+  scope: DefinitionLookupScope,
+): Promise<WorkflowDefinitionData | null> {
+  const resolved = await resolveDefinitionForLedger(em, id, scope)
+  return resolved ? resolved.definition : null
 }

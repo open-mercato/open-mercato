@@ -13,6 +13,7 @@ import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_a
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import type { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
+import type { CustomerPasswordSessionProof } from '@open-mercato/core/modules/customer_accounts/lib/sessionEligibility'
 
 export const CUSTOMER_AUTH_COOKIE_NAME = 'customer_auth_token'
 export const CUSTOMER_SESSION_COOKIE_NAME = 'customer_session_token'
@@ -44,6 +45,7 @@ export type IssueCustomerSessionResponseInput = {
   onSessionCreated?: (session: IssuedCustomerSession) => Promise<void>
   onSessionUnavailable?: () => Promise<void>
   sessionUnavailableRetry?: SessionIssuanceUnavailableRetry
+  sessionProof?: CustomerPasswordSessionProof
   extraBody?: Record<string, unknown>
 }
 
@@ -95,7 +97,9 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
   const userAgent = request.headers.get('user-agent') || null
   let session: Awaited<ReturnType<CustomerSessionService['createSession']>>
   try {
-    session = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
+    session = input.sessionProof
+      ? await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent, input.sessionProof)
+      : await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
   } catch (error: unknown) {
     if (!input.sessionUnavailableRetry) throw error
     const unavailableResponse = await sessionIssuanceUnavailableResponse(

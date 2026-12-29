@@ -1,3 +1,4 @@
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
 
 type RegisteredCommand = {
@@ -58,7 +59,16 @@ const ccUserId = '55555555-5555-4555-8555-555555555555'
 const bccUserId = '66666666-6666-4666-8666-666666666666'
 const messageId = '77777777-7777-4777-8777-777777777777'
 
+function findTenantUsers(entity: unknown, where?: Record<string, unknown>) {
+  if (entity !== User) return []
+  const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+  return ids.map((id) => ({ id, tenantId }))
+}
+
 function buildContainer(emFork: Record<string, unknown>) {
+  if (!('find' in emFork)) {
+    emFork.find = jest.fn(async (entity: unknown, where?: Record<string, unknown>) => findTenantUsers(entity, where))
+  }
   const eventBus = { emitEvent: jest.fn(async () => {}) }
   const container = {
     resolve: jest.fn((name: string) => {
@@ -177,7 +187,7 @@ describe('messages commands — BCC broadcast and replyAll isolation (#13961)', 
       commit: jest.fn(async () => {}),
       rollback: jest.fn(async () => {}),
       flush: jest.fn(async () => {}),
-      find: jest.fn(async () => []),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => findTenantUsers(entity, where)),
       findOne: jest.fn(async () => null),
       nativeDelete: jest.fn(async () => {}),
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
@@ -234,7 +244,7 @@ describe('messages commands — BCC broadcast and replyAll isolation (#13961)', 
     const newMessageId = '88888888-8888-4888-8888-888888888888'
     const emFork = {
       findOne: jest.fn(async () => ({ messageId, recipientUserId: toUserId, recipientType: 'to', deletedAt: null })),
-      find: jest.fn(async () => []),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => findTenantUsers(entity, where)),
       transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb({
         create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: newMessageId, ...data })),
         persist: jest.fn(() => ({ flush: jest.fn(async () => {}) })),
@@ -329,7 +339,7 @@ describe('messages commands — BCC broadcast and replyAll isolation (#13961)', 
     const createdRecipients: Array<Record<string, unknown>> = []
     const emFork = {
       findOne: jest.fn(async () => ({ messageId, recipientUserId: toUserId, recipientType: 'to', deletedAt: null })),
-      find: jest.fn(async (entity: unknown) => {
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
         if (entity === MessageRecipient) {
           return [
             { messageId, recipientUserId: toUserId, recipientType: 'to', deletedAt: null },
@@ -337,7 +347,7 @@ describe('messages commands — BCC broadcast and replyAll isolation (#13961)', 
             { messageId, recipientUserId: bccUserId, recipientType: 'bcc', deletedAt: null },
           ]
         }
-        return []
+        return findTenantUsers(entity, where)
       }),
       transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb({
         create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
@@ -391,14 +401,14 @@ describe('messages commands — BCC broadcast and replyAll isolation (#13961)', 
     } as Message
     const emFork = {
       findOne: jest.fn(async () => null),
-      find: jest.fn(async (entity: unknown) => {
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
         if (entity === MessageRecipient) {
           return [
             { messageId, recipientUserId: bccUserId, recipientType: 'bcc', deletedAt: null },
             { messageId, recipientUserId: toUserId, recipientType: 'to', deletedAt: null },
           ]
         }
-        return []
+        return findTenantUsers(entity, where)
       }),
       transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb({
         create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({
