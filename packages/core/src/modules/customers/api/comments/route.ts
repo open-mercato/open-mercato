@@ -14,7 +14,7 @@ import {
   defaultOkResponseSchema,
 } from '../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { callerCanViewDealTitles } from '../../lib/relatedRecordAccess'
+import { callerCanViewDealTitles } from '../../lib/detailViewAccess'
 
 const logger = createLogger('customers')
 

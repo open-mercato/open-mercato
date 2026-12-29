@@ -1,6 +1,44 @@
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
+type ContainerLike = {
+  resolve: (name: string) => unknown
+}
+
+type AuthLike = {
+  sub?: string | null
+  userId?: string | null
+  keyId?: string | null
+} | null | undefined
+
+type FeatureScope = {
+  tenantId: string | null
+  organizationId: string | null
+}
+
+function resolveCustomersActorId(auth: AuthLike): string | null {
+  if (typeof auth?.sub === 'string' && auth.sub.trim().length > 0) return auth.sub.trim()
+  if (typeof auth?.userId === 'string' && auth.userId.trim().length > 0) return auth.userId.trim()
+  if (typeof auth?.keyId === 'string' && auth.keyId.trim().length > 0) return auth.keyId.trim()
+  return null
+}
+
+export async function callerCanViewDealTitles(
+  container: ContainerLike,
+  auth: AuthLike,
+  scope: FeatureScope,
+): Promise<boolean> {
+  const actorId = resolveCustomersActorId(auth)
+  if (!actorId) return false
+  try {
+    const rbac = container.resolve('rbacService') as Pick<RbacService, 'userHasAllFeatures'> | undefined
+    if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return false
+    return await rbac.userHasAllFeatures(actorId, [viewFeatures.deals], scope)
+  } catch {
+    return false
+  }
+}
+
 const viewFeatures = {
   activities: 'customers.activities.view',
   deals: 'customers.deals.view',

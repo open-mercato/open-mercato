@@ -20,6 +20,7 @@ const {
   requireDealInScope,
   ensureDictionaryEntry,
   invalidateDictionaryKindCaches,
+  callerCanManageCustomerSettings,
   loadEntityTagIds,
   syncEntityTags,
 } = shared
@@ -533,6 +534,30 @@ describe('customers commands shared utilities', () => {
       await syncEntityTags(em as any, entity, undefined)
       expect(em.find).not.toHaveBeenCalled()
       expect(em.nativeDelete).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('callerCanManageCustomerSettings', () => {
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+
+    it('allows dictionary auto-create for a trusted system actor and otherwise requires settings.manage', async () => {
+      const userHasAllFeatures = jest.fn(async (_actor: string, features: string[]) => features.includes('customers.settings.manage'))
+      const container = { resolve: jest.fn(() => ({ userHasAllFeatures })) }
+
+      await expect(callerCanManageCustomerSettings({ container, auth: null, systemActor: true } as never, scope)).resolves.toBe(true)
+      expect(userHasAllFeatures).not.toHaveBeenCalled()
+
+      await expect(callerCanManageCustomerSettings({
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+      } as never, scope)).resolves.toBe(true)
+      expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['customers.settings.manage'], scope)
+
+      userHasAllFeatures.mockResolvedValueOnce(false)
+      await expect(callerCanManageCustomerSettings({
+        container,
+        auth: { sub: 'user-2', tenantId: 'tenant-1', orgId: 'org-1' },
+      } as never, scope)).resolves.toBe(false)
     })
   })
 })

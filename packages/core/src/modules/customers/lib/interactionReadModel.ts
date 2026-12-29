@@ -6,7 +6,7 @@ import type { EnricherContext } from '@open-mercato/shared/lib/crud/response-enr
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDeal, CustomerEntity, CustomerInteraction } from '../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from './interactionUsers'
-import { callerCanViewDealTitles } from './relatedRecordAccess'
+import { callerCanViewDealTitles } from './detailViewAccess'
 import {
   CUSTOMER_INTERACTION_ENTITY_ID,
   type InteractionRecord,

@@ -4,6 +4,7 @@ import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/cru
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   ensureOrganizationBelongsToTenant as ensureOrganizationBelongsToTenantShared,
   ensureOrganizationScope,
@@ -542,4 +543,23 @@ export async function emitQueryIndexUpsertEvents(
   entries: readonly QueryIndexEventEntry[],
 ): Promise<void> {
   await emitQueryIndexEvents(ctx, entries, 'upsert')
+}
+
+export async function callerCanManageCustomerSettings(
+  ctx: Pick<CommandRuntimeContext, 'container' | 'auth' | 'systemActor'>,
+  scope: { tenantId: string | null; organizationId: string | null },
+): Promise<boolean> {
+  if (!ctx.auth && ctx.systemActor === true) return true
+  const actorId =
+    (typeof ctx.auth?.sub === 'string' && ctx.auth.sub.trim().length > 0 ? ctx.auth.sub.trim() : null)
+    ?? (typeof ctx.auth?.userId === 'string' && ctx.auth.userId.trim().length > 0 ? ctx.auth.userId.trim() : null)
+    ?? (typeof ctx.auth?.keyId === 'string' && ctx.auth.keyId.trim().length > 0 ? ctx.auth.keyId.trim() : null)
+  if (!actorId) return false
+  try {
+    const rbac = ctx.container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
+    if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return false
+    return await rbac.userHasAllFeatures(actorId, ['customers.settings.manage'], scope)
+  } catch {
+    return false
+  }
 }
