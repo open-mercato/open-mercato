@@ -43,14 +43,24 @@ jest.mock('@open-mercato/ui/primitives/select', () => {
         </div>
       </SelectContext.Provider>
     ),
-    SelectTrigger: ({ children }: { children: React.ReactNode }) => {
+    SelectTrigger: React.forwardRef<
+      HTMLButtonElement,
+      { children: React.ReactNode; 'aria-labelledby'?: string }
+    >(function MockSelectTrigger({ children, 'aria-labelledby': ariaLabelledBy }, ref) {
       const ctx = React.useContext(SelectContext)
       return (
-        <button type="button" role="combobox" aria-expanded="false" disabled={ctx.disabled}>
+        <button
+          ref={ref}
+          type="button"
+          role="combobox"
+          aria-expanded="false"
+          aria-labelledby={ariaLabelledBy}
+          disabled={ctx.disabled}
+        >
           {children}
         </button>
       )
-    },
+    }),
     SelectValue: ({
       children,
       placeholder,
@@ -78,6 +88,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
     fields: Array<{
       id: string
       component?: (props: {
+        labelId?: string
         value: unknown
         setValue: (value: unknown) => void
         setFormValue?: (key: string, value: unknown) => void
@@ -98,7 +109,9 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
           value={String(values.label ?? '')}
           onChange={(event) => setFormValue('label', event.target.value)}
         />
+        <span id="tax-rate-label">Tax class</span>
         {taxRateField?.component?.({
+          labelId: 'tax-rate-label',
           value: values.taxRateId,
           setValue: (next) => setFormValue('taxRateId', next),
           setFormValue,
@@ -340,5 +353,85 @@ describe('AdjustmentDialog tax-rate fetch error and retry handling', () => {
       expect.any(Error),
       { module: 'sales', code: 'sales.tax_rates_fetch_failed' },
     )
+  })
+
+  it('disables the retry button while a retry request is in flight and handles rejected promises', async () => {
+    let attempt = 0
+    let resolveRetry: ((value: unknown) => void) | null = null
+    mockTaxRatesHandler = () => {
+      attempt += 1
+      if (attempt === 1) {
+        return Promise.reject(new Error('Network offline'))
+      }
+      return new Promise((resolve) => {
+        resolveRetry = resolve
+      })
+    }
+
+    render(<AdjustmentDialog {...baseProps} />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not load tax classes.')
+    expect(screen.getByRole('combobox', { name: 'Tax class' })).toBeDisabled()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'sales', code: 'sales.tax_rates_fetch_failed' },
+    )
+
+    const retryButton = screen.getByRole('button', { name: 'Try again' })
+    fireEvent.click(retryButton)
+    expect(retryButton).toBeDisabled()
+
+    await act(async () => {
+      resolveRetry?.({
+        ok: true,
+        result: {
+          items: [{ id: 'tax-net', name: 'Standard 20%', code: 'vat-20', rate: 20, isDefault: true }],
+          pageSize: 100,
+          totalPages: 1,
+        },
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+    expect(screen.getByRole('combobox', { name: 'Tax class' })).toBeEnabled()
+    expect(screen.getByTestId('tax-rate-options')).toHaveTextContent('Standard 20%')
+  })
+
+  it('stops paginating and skips error reporting when the dialog closes mid-fetch', async () => {
+    let resolvePage1: ((value: unknown) => void) | null = null
+    const requestedPages: number[] = []
+    mockTaxRatesHandler = (url: string) => {
+      const page = Number(/page=(\d+)/.exec(url)?.[1] ?? '1')
+      requestedPages.push(page)
+      if (page === 1) {
+        return new Promise((resolve) => {
+          resolvePage1 = resolve
+        })
+      }
+      return Promise.resolve({ ok: false, status: 500, result: { items: [] } })
+    }
+
+    const { rerender } = render(<AdjustmentDialog {...baseProps} />)
+    await waitFor(() => {
+      expect(requestedPages).toEqual([1])
+    })
+
+    rerender(<AdjustmentDialog {...baseProps} open={false} />)
+    await act(async () => {
+      resolvePage1?.({
+        ok: true,
+        result: {
+          items: [{ id: 'tax-p1', name: 'Standard 23%', code: 'vat-23', rate: 23, isDefault: true }],
+          pageSize: 100,
+          totalPages: 2,
+        },
+      })
+    })
+
+    expect(requestedPages).toEqual([1])
+    expect(mockReportTelemetryError).not.toHaveBeenCalled()
   })
 })

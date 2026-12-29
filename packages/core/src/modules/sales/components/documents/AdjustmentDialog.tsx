@@ -237,6 +237,9 @@ export function AdjustmentDialog({
   const taxRatesLoadedRef = React.useRef(false)
   const taxRatesRequestIdRef = React.useRef(0)
   const isMountedRef = React.useRef(true)
+  const selectedTaxRateIdRef = React.useRef<string | null>(null)
+  const taxRateTriggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const retryTaxRatesButtonRef = React.useRef<HTMLButtonElement | null>(null)
   const lastAmountChangedRef = React.useRef<'net' | 'gross' | null>(null)
 
   React.useEffect(() => {
@@ -288,9 +291,16 @@ export function AdjustmentDialog({
     [taxRateMap]
   )
 
-  const loadTaxRates = React.useCallback(async (options?: { force?: boolean }): Promise<TaxRateOption[]> => {
+  const loadTaxRates = React.useCallback(async (options?: { force?: boolean; focusTriggerOnSuccess?: boolean }): Promise<TaxRateOption[]> => {
     if (!options?.force && taxRatesLoadedRef.current && taxRatesRef.current.length) return taxRatesRef.current
     const requestId = ++taxRatesRequestIdRef.current
+    const isCurrent = () => isMountedRef.current && requestId === taxRatesRequestIdRef.current
+    const preserveSelected = (nextRates: TaxRateOption[]): TaxRateOption[] => {
+      const selectedId = selectedTaxRateIdRef.current
+      if (!selectedId) return nextRates
+      const existingSelected = taxRatesRef.current.find((rate) => rate.id === selectedId) ?? null
+      return mergeTaxRateOptions(nextRates, existingSelected)
+    }
     if (isMountedRef.current) {
       setIsLoadingTaxRates(true)
     }
@@ -298,6 +308,9 @@ export function AdjustmentDialog({
     try {
       const collected = await collectPaginatedPages<Record<string, unknown>>(
         async (page) => {
+          if (!isCurrent()) {
+            return { items: [] }
+          }
           const response = await apiCall<{
             items?: Array<Record<string, unknown>>
             pageSize?: number
@@ -308,6 +321,9 @@ export function AdjustmentDialog({
             undefined,
             { fallback: { items: [] } },
           )
+          if (!isCurrent()) {
+            return { items: [] }
+          }
           if (!response.ok) {
             throw new Error('Failed to load tax rates')
           }
@@ -322,31 +338,42 @@ export function AdjustmentDialog({
         },
         { pageSize: 100, maxPages: 50 },
       )
+      if (!isCurrent()) {
+        return taxRatesRef.current
+      }
       if (!collected.complete) {
         throw new Error('Tax rates list is incomplete')
       }
-      if (!isMountedRef.current || requestId !== taxRatesRequestIdRef.current) {
-        return taxRatesRef.current
-      }
-      const parsed = collected.items
-        .map<TaxRateOption | null>((item) => mapTaxRateOption(item))
-        .filter((entry): entry is TaxRateOption => Boolean(entry))
+      const parsed = preserveSelected(
+        collected.items
+          .map<TaxRateOption | null>((item) => mapTaxRateOption(item))
+          .filter((entry): entry is TaxRateOption => Boolean(entry)),
+      )
       taxRatesRef.current = parsed
       taxRatesLoadedRef.current = true
       setTaxRates(parsed)
       setTaxRatesLoadFailed(false)
+      if (options?.focusTriggerOnSuccess && parsed.length > 0 && typeof window !== 'undefined') {
+        window.requestAnimationFrame(() => {
+          if (isMountedRef.current) {
+            taxRateTriggerRef.current?.focus()
+          }
+        })
+      }
       return parsed
     } catch (err) {
-      logger.error('sales.tax-rates.fetch', { err })
-      reportTelemetryError(err, { module: 'sales', code: 'sales.tax_rates_fetch_failed' })
-      if (!isMountedRef.current || requestId !== taxRatesRequestIdRef.current) {
+      if (!isCurrent()) {
         return taxRatesRef.current
       }
+      logger.error('sales.tax-rates.fetch', { err })
+      reportTelemetryError(err, { module: 'sales', code: 'sales.tax_rates_fetch_failed' })
       taxRatesLoadedRef.current = false
       if (collectedItems.length > 0) {
-        const partialParsed = collectedItems
-          .map<TaxRateOption | null>((item) => mapTaxRateOption(item))
-          .filter((entry): entry is TaxRateOption => Boolean(entry))
+        const partialParsed = preserveSelected(
+          collectedItems
+            .map<TaxRateOption | null>((item) => mapTaxRateOption(item))
+            .filter((entry): entry is TaxRateOption => Boolean(entry)),
+        )
         if (partialParsed.length > 0) {
           taxRatesRef.current = partialParsed
           setTaxRates(partialParsed)
@@ -355,7 +382,7 @@ export function AdjustmentDialog({
       setTaxRatesLoadFailed(true)
       return taxRatesRef.current
     } finally {
-      if (isMountedRef.current && requestId === taxRatesRequestIdRef.current) {
+      if (isCurrent()) {
         setIsLoadingTaxRates(false)
       }
     }
@@ -380,13 +407,19 @@ export function AdjustmentDialog({
       typeof initialValues.taxRateId === 'string' && initialValues.taxRateId.trim().length
         ? initialValues.taxRateId.trim()
         : null
+    selectedTaxRateIdRef.current = selectedId
     if (!selectedId || taxRates.some((rate) => rate.id === selectedId)) return
+    let cancelled = false
     loadTaxRateById(selectedId)
       .then((selected) => {
+        if (cancelled || !isMountedRef.current) return
         taxRatesRef.current = mergeTaxRateOptions(taxRatesRef.current, selected)
         setTaxRates((current) => mergeTaxRateOptions(current, selected))
       })
       .catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [initialValues.taxRateId, loadTaxRateById, taxRates])
 
   const applyOppositeAmount = React.useCallback(
@@ -643,7 +676,7 @@ export function AdjustmentDialog({
         label: t('sales.documents.adjustments.taxRate', 'Tax class'),
         type: 'custom',
         layout: 'half',
-        component: ({ value, setValue, setFormValue, values }) => {
+        component: ({ labelId, value, setValue, setFormValue, values }) => {
           const resolvedValue =
             typeof value === 'string' && value.trim().length
               ? value
@@ -691,7 +724,7 @@ export function AdjustmentDialog({
                   onValueChange={(value) => handleChange({ target: { value } } as React.ChangeEvent<HTMLSelectElement>)}
                   disabled={!taxRates.length}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger ref={taxRateTriggerRef} aria-labelledby={labelId}>
                     <SelectValue
                       placeholder={
                         taxRates.length || taxRatesLoadFailed
@@ -735,13 +768,17 @@ export function AdjustmentDialog({
                   className="mt-field-hint"
                   action={
                     <Button
+                      ref={retryTaxRatesButtonRef}
                       type="button"
                       variant="link"
                       size="2xs"
-                      className="h-auto px-0 text-xs"
+                      className="h-auto px-0"
                       disabled={isLoadingTaxRates}
                       onClick={() => {
-                        void loadTaxRates({ force: true })
+                        const hadFocus =
+                          typeof document !== 'undefined' &&
+                          document.activeElement === retryTaxRatesButtonRef.current
+                        void loadTaxRates({ force: true, focusTriggerOnSuccess: hadFocus })
                       }}
                     >
                       {t('sales.documents.adjustments.taxRate.retry', 'Try again')}
