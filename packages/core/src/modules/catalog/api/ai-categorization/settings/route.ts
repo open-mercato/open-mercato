@@ -43,6 +43,7 @@ const responseSchema = z.object({
 
 type SettingsContext = {
   container: Awaited<ReturnType<typeof createRequestContainer>>
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
   tenantId: string
   organizationId: string | null
   organizationScope: OrganizationScope
@@ -102,6 +103,7 @@ async function resolveSettingsContext(req: Request): Promise<SettingsContext> {
     'system'
   return {
     container,
+    auth,
     tenantId,
     organizationId: deriveScopeOrganizationId(organizationScope),
     organizationScope,
@@ -153,7 +155,7 @@ async function PUT(req: Request) {
     const context = await resolveSettingsContext(req)
     await requireTenantWideWriteAccess({
       container: context.container,
-      userId: context.actorId,
+      userId: context.auth.sub,
       tenantId: context.tenantId,
       features: ['catalog.settings.manage'],
     })

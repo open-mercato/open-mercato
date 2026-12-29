@@ -14,6 +14,10 @@ let authValue: Record<string, unknown> | null = null
 let storedValue: unknown = null
 let guards: MutationGuard[] = []
 const resolveOrganizationScopeMock = jest.fn()
+const resolveFeatureScopedOrganizationIdsMock = jest.fn()
+const resolveFeatureCheckContextMock = jest.fn()
+let emRegistered = false
+let resolveEffectiveOrganizationMock: jest.Mock | undefined
 const getValueMock = jest.fn(async () => storedValue)
 const setValueMock = jest.fn(async (_moduleId: string, _name: string, value: unknown) => {
   storedValue = value
@@ -30,15 +34,21 @@ const userHasAllFeaturesMock = jest.fn(async (_userId: string, required: string[
 let configsEnabled = true
 
 const container = {
-  hasRegistration: (name: string) => (name === 'moduleConfigService' && configsEnabled) || name === 'cache',
+  hasRegistration: (name: string) =>
+    (name === 'moduleConfigService' && configsEnabled)
+    || name === 'cache'
+    || (name === 'em' && emRegistered)
+    || name === 'rbacService',
   resolve: jest.fn((name: string) => {
     if (name === 'moduleConfigService' && configsEnabled) return { getValue: getValueMock, setValue: setValueMock }
     if (name === 'cache') return cache
+    if (name === 'em' && emRegistered) return { __mockEm: true }
     if (name === 'rbacService') {
       return {
         userHasAllFeatures: userHasAllFeaturesMock,
         getGrantedFeatures: getGrantedFeaturesMock,
         resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+        ...(resolveEffectiveOrganizationMock ? { resolveEffectiveOrganization: resolveEffectiveOrganizationMock } : {}),
       }
     }
     throw new Error(`Unexpected container resolve: ${name}`)
@@ -55,6 +65,8 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeMock(...args),
+  resolveFeatureScopedOrganizationIds: (...args: unknown[]) => resolveFeatureScopedOrganizationIdsMock(...args),
+  resolveFeatureCheckContext: (...args: unknown[]) => resolveFeatureCheckContextMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/mutation-guard-store', () => ({
@@ -94,6 +106,8 @@ describe('catalog omnibus config route', () => {
     guards = []
     configsEnabled = true
     grantedFeatures = ['catalog.settings.manage']
+    emRegistered = false
+    resolveEffectiveOrganizationMock = undefined
     jest.clearAllMocks()
     resolveOrganizationScopeMock.mockResolvedValue({
       selectedId: organizationId,
@@ -101,6 +115,7 @@ describe('catalog omnibus config route', () => {
       allowedIds: [organizationId],
       tenantId,
     })
+    resolveFeatureScopedOrganizationIdsMock.mockResolvedValue(null)
   })
 
   it('declares view/manage features and exports openApi', () => {
@@ -554,6 +569,58 @@ describe('catalog omnibus config route', () => {
       expect(allOrgsResponse.status).toBe(200)
       expect(validate).toHaveBeenCalledWith(expect.objectContaining({ organizationId: null }))
       expect(getGrantedFeaturesMock).toHaveBeenCalledWith(userId, { tenantId, organizationId: null })
+    })
+
+    it('denies GET when organizationId is null and no live in-scope organization authorizes read access (e.g. soft-deleted org grant)', async () => {
+      emRegistered = true
+      storedValue = { enabled: false, lookbackDays: 45 }
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [organizationId, otherOrganizationId],
+        allowedIds: [organizationId, otherOrganizationId],
+        tenantId,
+      })
+      resolveFeatureScopedOrganizationIdsMock.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+
+      const denied = await GET(getRequest())
+      expect(denied.status).toBe(403)
+      expect(resolveFeatureScopedOrganizationIdsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subject: userId,
+          tenantId,
+          organizationIds: [organizationId, otherOrganizationId],
+          requiredFeatures: ['catalog.settings.view'],
+        }),
+      )
+      expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+      expect(getValueMock).not.toHaveBeenCalled()
+
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [organizationId, otherOrganizationId],
+        allowedIds: [organizationId, otherOrganizationId],
+        tenantId,
+      })
+      resolveFeatureScopedOrganizationIdsMock.mockResolvedValueOnce([otherOrganizationId])
+
+      const allowed = await GET(getRequest())
+      expect(allowed.status).toBe(200)
+      expect(getValueMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('honors delegated resolveEffectiveOrganization outsideScope denial on GET', async () => {
+      resolveEffectiveOrganizationMock = jest.fn()
+      resolveFeatureCheckContextMock.mockResolvedValueOnce({
+        organizationId: null,
+        scope: { selectedId: null, filterIds: [organizationId], allowedIds: [organizationId], tenantId },
+        allowedOrganizationIds: [organizationId],
+        outsideScope: true,
+      })
+
+      const response = await GET(getRequest())
+      expect(response.status).toBe(403)
+      expect(resolveFeatureCheckContextMock).toHaveBeenCalled()
+      expect(getValueMock).not.toHaveBeenCalled()
     })
   })
 })

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -8,7 +9,11 @@ import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tena
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveFeatureCheckContext,
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -65,11 +70,27 @@ async function resolveValidatedScope(
   auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
   req: Request,
 ): Promise<{ tenantId: string; organizationId: string | null; organizationScope: OrganizationScope }> {
-  const organizationScope = await resolveOrganizationScopeForRequest({
-    container,
-    auth,
-    request: req,
-  })
+  const rbacService = tryResolve<RbacService>(container, 'rbacService')
+  let organizationScope: OrganizationScope
+  let delegatedOrganizationId: string | null | undefined
+  if (typeof rbacService?.resolveEffectiveOrganization === 'function') {
+    const featureContext = await resolveFeatureCheckContext({
+      container,
+      auth,
+      request: req,
+    })
+    if (featureContext.outsideScope) {
+      throw new CrudHttpError(403, { error: 'Forbidden' })
+    }
+    organizationScope = featureContext.scope
+    delegatedOrganizationId = featureContext.organizationId
+  } else {
+    organizationScope = await resolveOrganizationScopeForRequest({
+      container,
+      auth,
+      request: req,
+    })
+  }
   const hasEmptyAllowedScope = Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0
   if (hasEmptyAllowedScope) {
     throw new CrudHttpError(403, { error: 'Forbidden' })
@@ -100,9 +121,55 @@ async function resolveValidatedScope(
   }
   return {
     tenantId,
-    organizationId: deriveScopeOrganizationId(organizationScope),
+    organizationId: delegatedOrganizationId !== undefined
+      ? delegatedOrganizationId
+      : deriveScopeOrganizationId(organizationScope),
     organizationScope,
   }
+}
+
+async function hasOmnibusReadAccess(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  rbacService: RbacService,
+  subject: string,
+  tenantId: string,
+  organizationId: string | null,
+  organizationScope: OrganizationScope,
+): Promise<boolean> {
+  if (organizationId !== null) {
+    const scope = { tenantId, organizationId }
+    for (const feature of OMNIBUS_CONFIG_READ_FEATURES) {
+      if (await rbacService.userHasAllFeatures(subject, [feature], scope)) {
+        return true
+      }
+    }
+    return false
+  }
+  const em = tryResolve<EntityManager>(container, 'em')
+  if (em && typeof rbacService.resolveFeatureOrganizationAccess === 'function') {
+    const candidateOrgIds = organizationScope.filterIds ?? organizationScope.allowedIds ?? null
+    for (const feature of OMNIBUS_CONFIG_READ_FEATURES) {
+      const approvedOrgIds = await resolveFeatureScopedOrganizationIds({
+        em,
+        rbac: rbacService,
+        subject,
+        tenantId,
+        organizationIds: candidateOrgIds,
+        requiredFeatures: [feature],
+      })
+      if (approvedOrgIds === null || approvedOrgIds.length > 0) {
+        return true
+      }
+    }
+    return false
+  }
+  const scope = { tenantId, organizationId: null }
+  for (const feature of OMNIBUS_CONFIG_READ_FEATURES) {
+    if (await rbacService.userHasAllFeatures(subject, [feature], scope)) {
+      return true
+    }
+  }
+  return false
 }
 
 export async function GET(req: Request) {
@@ -112,16 +179,16 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     const container = await createRequestContainer()
-    const { tenantId, organizationId } = await resolveValidatedScope(container, auth, req)
+    const { tenantId, organizationId, organizationScope } = await resolveValidatedScope(container, auth, req)
     const rbacService = container.resolve('rbacService') as RbacService
-    const scope = { tenantId, organizationId }
-    let canRead = false
-    for (const feature of OMNIBUS_CONFIG_READ_FEATURES) {
-      if (await rbacService.userHasAllFeatures(auth.sub, [feature], scope)) {
-        canRead = true
-        break
-      }
-    }
+    const canRead = await hasOmnibusReadAccess(
+      container,
+      rbacService,
+      auth.sub,
+      tenantId,
+      organizationId,
+      organizationScope,
+    )
     if (!canRead) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const service = tryResolve<ModuleConfigService>(container, 'moduleConfigService')
     if (!service) return NextResponse.json({})
@@ -252,7 +319,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid JSON body or invalid config', schema: invalidConfigSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
-        { status: 422, description: 'Backfill required before enabling, selected organization invalid, or blocked by a mutation guard', schema: backfillRequiredSchema },
+        { status: 422, description: 'Backfill required before enabling, selected organization invalid, or blocked by a mutation guard', schema: z.union([backfillRequiredSchema, errorSchema]) },
         { status: 503, description: 'Omnibus config storage unavailable (configs module disabled)', schema: errorSchema },
       ],
     },

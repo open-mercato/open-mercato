@@ -191,7 +191,7 @@ test.describe('TC-CAT-14881: catalog omnibus, settings, and ai-categorization se
         },
       ])
 
-      // Selecting Org B: GET omnibus succeeds (not falsely denied by home Org A).
+      // Selecting Org B: GET succeeds across all 3 routes (not falsely denied by home Org A).
       const omniOrgBAllowed = await apiRequest(request, 'GET', OMNIBUS_CONFIG_PATH, {
         token: orgBOnlyCatalogToken,
         headers: selectOrg(orgBId),
@@ -199,22 +199,42 @@ test.describe('TC-CAT-14881: catalog omnibus, settings, and ai-categorization se
       expect(omniOrgBAllowed.status(), 'Org-B-only catalog admin selecting Org B must read omnibus config').toBe(200)
       expect(await readJsonSafe<{ lookbackDays?: number }>(omniOrgBAllowed)).toMatchObject({ lookbackDays: 45 })
 
-      // Without om_selected_org cookie: derives single authorized org (Org B) -> 200.
+      expect(
+        (await apiRequest(request, 'GET', CATALOG_SETTINGS_PATH, {
+          token: orgBOnlyCatalogToken,
+          headers: selectOrg(orgBId),
+        })).status(),
+        'Org-B-only catalog admin selecting Org B must read catalog settings',
+      ).toBe(200)
+      expect(
+        (await apiRequest(request, 'GET', AI_CATEGORIZATION_SETTINGS_PATH, {
+          token: orgBOnlyCatalogToken,
+          headers: selectOrg(orgBId),
+        })).status(),
+        'Org-B-only catalog admin selecting Org B must read ai-categorization settings',
+      ).toBe(200)
+
+      // Without om_selected_org cookie: derives single authorized org (Org B) -> 200 across all 3 routes.
       const omniOrgBNoCookie = await apiRequest(request, 'GET', OMNIBUS_CONFIG_PATH, {
         token: orgBOnlyCatalogToken,
       })
       expect(omniOrgBNoCookie.status(), 'Org-B-only catalog admin without cookie should read via single allowed org').toBe(200)
+      expect((await apiRequest(request, 'GET', CATALOG_SETTINGS_PATH, { token: orgBOnlyCatalogToken })).status()).toBe(200)
+      expect((await apiRequest(request, 'GET', AI_CATEGORIZATION_SETTINGS_PATH, { token: orgBOnlyCatalogToken })).status()).toBe(200)
 
-      // Selecting home Org A (outside role scope [Org B]): 422 + expire cookie.
-      const omniHomeRejected = await apiRequest(request, 'GET', OMNIBUS_CONFIG_PATH, {
-        token: orgBOnlyCatalogToken,
-        headers: selectOrg(orgAId),
-      })
-      expect(omniHomeRejected.status()).toBe(422)
-      expect(await readJsonSafe<{ code?: string }>(omniHomeRejected)).toMatchObject({ code: 'organization_selection_invalid' })
-      expect(
-        getSetCookieHeaders(omniHomeRejected).some((cookie) => cookie.includes('om_selected_org=;') && cookie.includes('Max-Age=0')),
-      ).toBe(true)
+      // Selecting home Org A (outside role scope [Org B]): 422 + expire cookie across all 3 routes.
+      for (const path of [OMNIBUS_CONFIG_PATH, CATALOG_SETTINGS_PATH, AI_CATEGORIZATION_SETTINGS_PATH]) {
+        const homeRejected = await apiRequest(request, 'GET', path, {
+          token: orgBOnlyCatalogToken,
+          headers: selectOrg(orgAId),
+        })
+        expect(homeRejected.status(), `GET ${path} with unauthorized home Org A should return 422`).toBe(422)
+        expect(await readJsonSafe<{ code?: string }>(homeRejected)).toMatchObject({ code: 'organization_selection_invalid' })
+        expect(
+          getSetCookieHeaders(homeRejected).some((cookie) => cookie.includes('om_selected_org=;') && cookie.includes('Max-Age=0')),
+          `GET ${path} 422 must expire om_selected_org cookie`,
+        ).toBe(true)
+      }
 
       // Partial-org admin still blocked from tenant-wide writes with 403.
       expect(
@@ -327,6 +347,53 @@ test.describe('TC-CAT-14881: catalog omnibus, settings, and ai-categorization se
           data: { settings: DEFAULT_AI_SETTINGS },
         })).status(),
       ).toBe(200)
+
+      // 5. Soft-deleted organization grant MUST NOT grant GET /api/catalog/config/omnibus under multi-org / __all__ scope.
+      const deletedOrgId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA CAT 14881 DeletedOrg ${stamp}`,
+        tenantId,
+      })
+      extraOrgs.push(deletedOrgId)
+      const deletedOrgGrantToken = await createActor(tenantId, 'deleted-org-grant', orgCId, [
+        { features: ['catalog.settings.view'], organizations: [deletedOrgId] },
+        { features: ['customers.people.view'], organizations: [orgAId, orgBId] },
+      ])
+      await deleteOrganizationIfExists(request, superadminToken, deletedOrgId)
+
+      const deletedOrgAllScope = await apiRequest(request, 'GET', OMNIBUS_CONFIG_PATH, {
+        token: deletedOrgGrantToken,
+        headers: selectAllOrgs,
+      })
+      expect(
+        deletedOrgAllScope.status(),
+        'GET omnibus must deny when catalog.settings.view is only granted on a soft-deleted organization',
+      ).toBe(403)
+
+      // 6. Superadmin operating in the disposable tenant: valid org & __all__ succeed; stale org returns 422 (GET expires cookie, writes do not).
+      for (const headers of [selectOrg(orgAId), selectAllOrgs]) {
+        expect((await apiRequest(request, 'GET', OMNIBUS_CONFIG_PATH, { token: superadminToken, headers })).status()).toBe(200)
+        expect((await apiRequest(request, 'GET', CATALOG_SETTINGS_PATH, { token: superadminToken, headers })).status()).toBe(200)
+        expect((await apiRequest(request, 'GET', AI_CATEGORIZATION_SETTINGS_PATH, { token: superadminToken, headers })).status()).toBe(200)
+      }
+      for (const path of [OMNIBUS_CONFIG_PATH, CATALOG_SETTINGS_PATH, AI_CATEGORIZATION_SETTINGS_PATH]) {
+        const superadminStaleGet = await apiRequest(request, 'GET', path, {
+          token: superadminToken,
+          headers: selectOrg(staleOrgId),
+        })
+        expect(superadminStaleGet.status(), `superadmin GET ${path} with stale org should return 422`).toBe(422)
+        expect(await readJsonSafe<{ code?: string }>(superadminStaleGet)).toMatchObject({ code: 'organization_selection_invalid' })
+        expect(
+          getSetCookieHeaders(superadminStaleGet).some((cookie) => cookie.includes('om_selected_org=;') && cookie.includes('Max-Age=0')),
+        ).toBe(true)
+      }
+      const superadminStalePatch = await apiRequest(request, 'PATCH', OMNIBUS_CONFIG_PATH, {
+        token: superadminToken,
+        headers: selectOrg(staleOrgId),
+        data: { lookbackDays: 75 },
+      })
+      expect(superadminStalePatch.status()).toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(superadminStalePatch)).toMatchObject({ code: 'organization_selection_invalid' })
+      expect(getSetCookieHeaders(superadminStalePatch).some((cookie) => cookie.includes('om_selected_org='))).toBe(false)
     } finally {
       for (const userId of extraUsers) {
         await deleteUserIfExists(request, superadminToken, userId)
