@@ -840,12 +840,19 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                         {t('agent_orchestrator.trace.compareWith')}
                       </Button>
                       <RunCopyMenu run={run} spans={detail.spans} canViewContent={canViewContent} />
-                      <SimpleTooltip side="bottom" content={t('agent_orchestrator.traces.detail.actionRerunTooltip', 'Re-run this agent with the same input')}>
+                      <SimpleTooltip
+                        side="bottom"
+                        content={
+                          run.source === 'draft'
+                            ? t('agent_orchestrator.traces.detail.actionRerunDraftDisabled', 'Draft runs cannot be re-run')
+                            : t('agent_orchestrator.traces.detail.actionRerunTooltip', 'Re-run this agent with the same input')
+                        }
+                      >
                         <Button
                           variant="outline"
                           size="sm"
                           onClick={() => void rerunAgent()}
-                          disabled={rerunning}
+                          disabled={rerunning || run.source === 'draft'}
                         >
                           <RotateCcw className="size-4" />
                           {t('agent_orchestrator.traces.detail.actionRerun')}

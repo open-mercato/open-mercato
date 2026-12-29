@@ -56,7 +56,7 @@ export function OutcomeSchemaEditor({
   const validationErrors = React.useMemo(
     () => {
       if (jsonParseError) return [jsonParseError]
-      if (visualFields && !areVisualFieldNamesValid(visualFields)) {
+      if (visualFields && !areVisualFieldNamesValid(visualFields, { requireNonEmpty: resultKind === 'proposal' })) {
         return [t('agent_orchestrator.errors.validation_failed', 'Validation failed')]
       }
       return validateOutcomeSchemaClient(value, resultKind, allowedActions)
@@ -72,7 +72,7 @@ export function OutcomeSchemaEditor({
 
   const handleVisualChange = (nextFields: VisualFieldRow[]) => {
     setVisualFields(nextFields)
-    const valid = areVisualFieldNamesValid(nextFields)
+    const valid = areVisualFieldNamesValid(nextFields, { requireNonEmpty: resultKind === 'proposal' })
     onVisualValidityChange(valid)
     if (!valid) return
     const objectSchema = visualFieldsToObjectSchema(nextFields)

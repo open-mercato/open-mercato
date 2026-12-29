@@ -559,6 +559,99 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
     }
   })
 
+  it('catalog preserves allowlisted models outside provider.defaultModels', async () => {
+    const listSpy = jest.spyOn(llmProviderRegistry, 'list').mockReturnValue([
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        defaultModel: 'gpt-5-mini',
+        defaultModels: [{ id: 'gpt-5-mini', name: 'GPT-5 Mini' }],
+        isConfigured: () => true,
+      } as never,
+    ])
+    mockGetAllowlistSnapshot.mockResolvedValueOnce({
+      allowedProviders: ['openai'],
+      allowedModelsByProvider: { openai: ['gpt-5-custom'] },
+    })
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (token: string) => {
+        if (token === 'em') return { fork: () => ({}) }
+        if (token === 'rbacService') {
+          return {
+            loadAcl: async () => ({ isSuperAdmin: true, features: ['*'] }),
+          }
+        }
+        return null
+      },
+    })
+    try {
+      const res = await getCatalog(new Request('http://localhost/api/agent_orchestrator/agent-definitions/catalog'), {
+        auth: AUTH,
+      })
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as {
+        providers: Array<{ id: string; defaultModel: string | null; models: Array<{ id: string; label: string }> }>
+      }
+      expect(body.providers).toEqual([
+        {
+          id: 'openai',
+          label: 'OpenAI',
+          defaultModel: 'gpt-5-custom',
+          models: [{ id: 'gpt-5-custom', label: 'gpt-5-custom' }],
+        },
+      ])
+    } finally {
+      listSpy.mockRestore()
+    }
+  })
+
+  it('scopes authoring commands to the selected organization rather than auth.orgId for non-superadmin multi-org actors', async () => {
+    const OTHER_ORG = '44444444-4444-4444-8444-444444444444'
+    const execute = jest.fn(async () => ({
+      result: { item: { id: 'row-other', agentId: 'custom.multi_org', version: 1, lifecycle: 'draft', updatedAt: '2026-12-29T10:00:00.000Z' } },
+      logEntry: null,
+    }))
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (token: string) => (token === 'commandBus' ? { execute } : null),
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: OTHER_ORG,
+      filterIds: [OTHER_ORG],
+      allowedIds: [ORG, OTHER_ORG],
+    })
+    const res = await createAgentDef(
+      new Request('http://localhost/api/agent_orchestrator/agent-definitions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'multi_org',
+          label: 'Multi Org Bot',
+          description: 'desc',
+          agentType: 'researcher',
+          resultKind: 'research',
+          instructions: 'Inspect.',
+          tools: [],
+          skills: [],
+          outcomeSchema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false },
+        }),
+      }),
+      { auth: { ...AUTH, orgId: ORG, isSuperAdmin: false } },
+    )
+    expect(res.status).toBe(201)
+    expect(execute).toHaveBeenCalledWith(
+      'agent_orchestrator.agent_definition.create',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          tenantId: TENANT,
+          organizationId: OTHER_ORG,
+        }),
+        ctx: expect.objectContaining({
+          selectedOrganizationId: OTHER_ORG,
+        }),
+      }),
+    )
+  })
+
   it('GET /agents omits sampleInput for source=ui and GET /agents/:id redacts instructions/sampleInput for non-authors only', async () => {
     const uiEntry = {
       id: 'custom.pricing_check',

@@ -35,9 +35,10 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const t = useT()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
-  const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
+  const { payload: chromePayload, isReady: chromeReady, isLoading: chromeLoading } = useBackendChrome()
   const currentOrgId = chromePayload?.currentOrganization?.id ?? null
   const errorBannerRef = React.useRef<HTMLDivElement | null>(null)
+  const loadedScopeKeyRef = React.useRef<string | null>(null)
 
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState(false)
@@ -69,16 +70,34 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   }, [])
 
   React.useEffect(() => {
-    if (chromeReady && currentOrgId == null) {
+    const scopeKey = `${mode}:${agentId ?? ''}:${scopeVersion}:${reloadKey}:${currentOrgId ?? ''}`
+    if (chromeReady && !chromeLoading && currentOrgId == null) {
+      loadedScopeKeyRef.current = null
+      setDetail(null)
+      setConfirmKind(null)
       setLoadError(false)
       setNotFound(false)
       setOrgScopeRequired(true)
       setLoading(false)
       return
     }
+    if (loadedScopeKeyRef.current === scopeKey) {
+      return
+    }
+    if (chromeLoading) {
+      setDetail(null)
+      setConfirmKind(null)
+      setLoadError(false)
+      setNotFound(false)
+      setOrgScopeRequired(false)
+      setLoading(true)
+      return
+    }
     setOrgScopeRequired(false)
     let cancelled = false
     async function load() {
+      setDetail(null)
+      setConfirmKind(null)
       setLoading(true)
       setLoadError(false)
       setNotFound(false)
@@ -92,27 +111,40 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       ])
       if (cancelled) return
       if (catCall.status === 400 && catCall.result?.code === 'organization_scope_required') {
+        loadedScopeKeyRef.current = null
+        setDetail(null)
+        setConfirmKind(null)
         setOrgScopeRequired(true)
         setLoading(false)
         return
       }
       if (mode === 'edit') {
         if (!defCall || defCall.status === 404) {
+          loadedScopeKeyRef.current = scopeKey
+          setDetail(null)
+          setConfirmKind(null)
           setNotFound(true)
           setLoading(false)
           return
         }
         if (defCall.status === 400 && defCall.result?.code === 'organization_scope_required') {
+          loadedScopeKeyRef.current = null
+          setDetail(null)
+          setConfirmKind(null)
           setOrgScopeRequired(true)
           setLoading(false)
           return
         }
       }
       if (!catCall.ok || !catCall.result || (mode === 'edit' && (!defCall?.ok || !defCall.result))) {
+        loadedScopeKeyRef.current = null
+        setDetail(null)
+        setConfirmKind(null)
         setLoadError(true)
         setLoading(false)
         return
       }
+      loadedScopeKeyRef.current = scopeKey
       setCatalog(catCall.result)
       if (mode === 'edit' && defCall?.result) {
         setDetail(defCall.result)
@@ -126,13 +158,16 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     }
     void load().catch(() => {
       if (cancelled) return
+      loadedScopeKeyRef.current = null
+      setDetail(null)
+      setConfirmKind(null)
       setLoadError(true)
       setLoading(false)
     })
     return () => {
       cancelled = true
     }
-  }, [mode, agentId, scopeVersion, reloadKey, chromeReady, currentOrgId])
+  }, [mode, agentId, scopeVersion, reloadKey, chromeReady, chromeLoading, currentOrgId])
 
   const inheritedTools = React.useMemo(() => {
     const set = new Set<string>()
@@ -178,7 +213,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
 
   const handleSave = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (loading || loadError || notFound || orgScopeRequired) return
+    if (busy || loading || loadError || notFound || orgScopeRequired) return
     setErrorMessage(null)
     setFieldErrors({})
     let outcomeSchema: Record<string, unknown>
@@ -268,7 +303,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   }
 
   const handleConfirmAction = async (opts: { includeDraft: boolean }) => {
-    if (loading || loadError || !confirmKind || !agentId) return
+    if (busy || loading || loadError || notFound || orgScopeRequired || !confirmKind || !agentId) return
     setBusy(true)
     setErrorMessage(null)
     try {

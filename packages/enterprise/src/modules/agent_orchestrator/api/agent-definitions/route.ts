@@ -190,6 +190,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List UI-defined agent definitions in the selected organization',
+      query: agentDefinitionListQuerySchema,
       responses: [
         {
           status: 200,

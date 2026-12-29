@@ -17,11 +17,11 @@ Implement Phases 2 and 3 of the UI-defined agents specification in one PR: comma
   - `agent_orchestrator.agents.author` ACL feature (`acl.ts`, default-OFF for narrow roles in `setup.ts`).
   - Singular `agent_orchestrator.agent_definition.{created,updated,deleted,published,archived}` events (`events.ts`).
   - `lifecycle?: 'published' | 'draft'` in `agentRunRequestSchema` / `parseAgentRunRequest`.
-  - `commands/agentDefinitions.ts` (`create`, `update`, `publish`, `archive`, `delete`) with `atomicReplay: true`, deterministic `LockMode.PESSIMISTIC_WRITE` + `refresh: true` (`ORDER BY id ASC`), optimistic locking, `authorizeReplay`, `extractUndoPayload` + `handler.redo` + `nativeUpdate` exact `updated_at` restoration, anti-escalation checks, post-commit cache invalidation via `deferAfterTransactionCommit`, and forward-only post-commit domain events.
+  - `commands/agentDefinitions.ts` (`create`, `update`, `publish`, `archive`, `delete`) with `atomicWrite: true`, `atomicReplay: true`, deterministic `LockMode.PESSIMISTIC_WRITE` + `refresh: true` (`ORDER BY id ASC`), optimistic locking, `authorizeReplay`, `extractUndoPayload` + `handler.redo` + `nativeUpdate` exact `updated_at` restoration, anti-escalation checks, post-commit cache invalidation via `deferAfterTransactionCommit`, and forward-only post-commit domain events.
   - `agentDefinitionActionLogRedactor` registered in `di.ts` via `registerActionLogRedactor`.
   - `/api/agent_orchestrator/agent-definitions/**` routes (`route.ts`, `[agentId]/route.ts`, `[agentId]/publish/route.ts`, `[agentId]/archive/route.ts`, `catalog/route.ts`) + updated `/agents`, `/agents/:id`, `/agents/:id/run`, `/agent-api/agents/:id/run`, `/runs/:id/rerun` routes.
   - Upgrade note `upgrade-notes/unreleased/2026-12-29-ao-ui-defined-agents.md`.
-  - Unit tests (`commands/agentDefinitions.test.ts`, `agentDefinitionActionLogRedactor.test.ts`, `api/agentDefinitions.security.test.ts`, `api/agentDefinitions.lifecycle.test.ts`) + Playwright API integration test `TC-AGENT-UIDEF-001.spec.ts`.
+  - Unit tests (`commands/__tests__/agentDefinitions.test.ts`, `__tests__/agentDefinitionActionLogRedactor.test.ts`, `__tests__/agentDefinitions.api.test.ts`) + Playwright API integration test `TC-AGENT-UIDEF-001.spec.ts`.
 - **Phase 3 (Authoring UI, Managed Proposal Editor, Cockpit/Playground/Traces & Tests):**
   - `OutcomeSchemaEditor`, `VisualFieldBuilder` (`research` & managed `proposal` envelope modes), `ToolPickerDrawer`, `FactsEditor`, `AgentDefinitionEditorClient`.
   - New server page roots `backend/agents/new/page.tsx` and `backend/agents/[id]/edit/page.tsx` (with `page.meta.ts`, ACL gate, cookie-backed single-org check).

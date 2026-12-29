@@ -183,13 +183,19 @@ export async function GET(req: Request, ctx: AgentDefHandlerContext = {}) {
       const allowlistModels =
         allowlistState.effective.modelsByProvider[provider.id] ??
         allowlistState.effective.modelsByProvider[normalizeProviderId(provider.id)]
-      const baseModels =
-        configuredModels.length > 0
-          ? configuredModels.map((m) => ({ id: m.id, label: m.name || m.id }))
-          : (allowlistModels ?? (provider.defaultModel ? [provider.defaultModel] : [])).map((id) => ({
-              id,
-              label: id,
-            }))
+      const baseModelsById = new Map<string, { id: string; label: string }>()
+      for (const model of configuredModels) {
+        baseModelsById.set(model.id, { id: model.id, label: model.name || model.id })
+      }
+      if (baseModelsById.size === 0 && !allowlistModels && provider.defaultModel) {
+        baseModelsById.set(provider.defaultModel, { id: provider.defaultModel, label: provider.defaultModel })
+      }
+      for (const allowedId of allowlistModels ?? []) {
+        if (!baseModelsById.has(allowedId)) {
+          baseModelsById.set(allowedId, { id: allowedId, label: allowedId })
+        }
+      }
+      const baseModels = Array.from(baseModelsById.values())
       const filteredModels = baseModels.filter((m) =>
         isProviderModelAllowedInEffective(allowlistState.effective, provider.id, m.id),
       )

@@ -444,4 +444,87 @@ describe('useAgentDefinitionEditor', () => {
     })
     expect(getRecordConflictForTest()).toBeNull()
   })
+
+  it('defers initial load until chrome finishes hydrating and does not double-load or wipe edits on delayed org hydration', async () => {
+    setChrome(null, false)
+    const { result, rerender } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    expect(result.current.loading).toBe(true)
+    expect(apiCallMock).not.toHaveBeenCalled()
+
+    setChrome({ id: 'org-1', name: 'Acme Corp' }, true)
+    rerender()
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+
+    act(() => {
+      result.current.updateField('label', 'Edited label')
+    })
+
+    // Background chrome refresh on the same scope must not wipe edits or re-fetch
+    useBackendChromeMock.mockReturnValue({
+      payload: { currentOrganization: { id: 'org-1', name: 'Acme Corp' }, grantedFeatures: ['agent_orchestrator.agents.author'] },
+      isLoading: true,
+      isReady: true,
+      refresh: jest.fn(),
+    })
+    rerender()
+    setChrome({ id: 'org-1', name: 'Acme Corp' }, true)
+    rerender()
+    expect(result.current.form.label).toBe('Edited label')
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+
+    // Organization switch: scopeVersion bumps while chrome still holds org-1, then chrome resolves org-2
+    apiCallMock.mockClear()
+    useOrganizationScopeVersionMock.mockReturnValue(2)
+    useBackendChromeMock.mockReturnValue({
+      payload: { currentOrganization: { id: 'org-1', name: 'Acme Corp' }, grantedFeatures: ['agent_orchestrator.agents.author'] },
+      isLoading: true,
+      isReady: true,
+      refresh: jest.fn(),
+    })
+    rerender()
+    expect(result.current.loading).toBe(true)
+    expect(result.current.detail).toBeNull()
+    expect(apiCallMock).not.toHaveBeenCalled()
+
+    setChrome({ id: 'org-2', name: 'Beta Corp' }, true)
+    rerender()
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores concurrent handleSave submissions while busy and clears detail/confirmKind on orgScopeRequired', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    let resolveSave!: (value: unknown) => void
+    apiCallOrThrowMock.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveSave = resolve
+      }),
+    )
+    const { result, rerender } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    let firstSave!: Promise<void>
+    act(() => {
+      firstSave = result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveSave({ ok: true, result: { item: DETAIL.draft } })
+      await firstSave
+    })
+
+    act(() => {
+      result.current.setConfirmKind('publish')
+    })
+    setChrome(null, true)
+    rerender()
+    expect(result.current.orgScopeRequired).toBe(true)
+    expect(result.current.detail).toBeNull()
+    expect(result.current.confirmKind).toBeNull()
+  })
 })

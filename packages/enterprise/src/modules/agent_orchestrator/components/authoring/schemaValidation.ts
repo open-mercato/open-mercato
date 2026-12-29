@@ -215,7 +215,11 @@ export function outcomeSchemaToVisualFields(
   return objectSchemaToVisualFields(payload)
 }
 
-export function areVisualFieldNamesValid(fields: readonly VisualFieldRow[]): boolean {
+export function areVisualFieldNamesValid(
+  fields: readonly VisualFieldRow[],
+  options?: { requireNonEmpty?: boolean },
+): boolean {
+  if (options?.requireNonEmpty && fields.length === 0) return false
   const names = fields.map((field) => field.name.trim())
   return names.every(Boolean) && new Set(names).size === names.length && fields.every((field) =>
     field.type !== 'object' || areVisualFieldNamesValid(field.children ?? []),

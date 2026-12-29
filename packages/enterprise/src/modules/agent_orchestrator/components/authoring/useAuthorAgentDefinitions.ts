@@ -23,6 +23,7 @@ export function useAuthorAgentDefinitions(scopeVersion: number) {
       setDefinitions([])
       return
     }
+    setDefinitions([])
     let cancelled = false
     async function loadAll() {
       const collected: AgentDefinitionSummaryDto[] = []
@@ -42,7 +43,9 @@ export function useAuthorAgentDefinitions(scopeVersion: number) {
       }
       if (!cancelled) setDefinitions(collected)
     }
-    void loadAll()
+    void loadAll().catch(() => {
+      if (!cancelled) setDefinitions([])
+    })
     return () => {
       cancelled = true
     }

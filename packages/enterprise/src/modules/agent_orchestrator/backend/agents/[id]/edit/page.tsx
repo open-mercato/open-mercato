@@ -21,7 +21,14 @@ export default async function EditAgentDefinitionPage({
   params: Promise<{ id?: string }> | { id?: string }
 }) {
   const resolvedParams = await Promise.resolve(params)
-  const agentId = resolvedParams?.id ? decodeURIComponent(resolvedParams.id) : ''
+  let agentId = ''
+  if (resolvedParams?.id) {
+    try {
+      agentId = decodeURIComponent(resolvedParams.id)
+    } catch {
+      agentId = ''
+    }
+  }
   const { translate } = await resolveTranslations()
 
   if (!agentId || !isReservedCustomAgentId(agentId)) {

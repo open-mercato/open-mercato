@@ -269,6 +269,7 @@ test('TC-AGENT-UIDEF-002: keeps constrained schemas JSON-only and preserves hidd
       token,
       data: { slug, label: 'Lossless schema fixture', agentType: 'researcher', resultKind: 'research', instructions: 'Return the requested schema.', tools: [], skills: [], outcomeSchema, modelSettings },
     })
+    test.skip(created.status() === 404, 'Enterprise agent_orchestrator authoring is disabled in this environment')
     expect(created.status(), await created.text()).toBe(201)
     await login(page, 'admin')
     await page.goto(`/backend/agents/${encodeURIComponent(agentId)}/edit`, { waitUntil: 'domcontentloaded' })
@@ -310,6 +311,7 @@ for (const failingDependency of ['detail', 'catalog'] as const) {
         token,
         data: { slug, label: 'Load failure fixture', agentType: 'researcher', resultKind: 'research', instructions: 'Return a structured summary.', tools: [], skills: [], outcomeSchema, modelSettings },
       })
+      test.skip(created.status() === 404, 'Enterprise agent_orchestrator authoring is disabled in this environment')
       expect(created.status(), await created.text()).toBe(201)
       await login(page, 'admin')
       await page.route(`**${dependencyPath}`, (route) => route.fulfill({ status: 503, json: { error: 'Controlled integration dependency unavailability' } }))

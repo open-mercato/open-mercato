@@ -1,5 +1,6 @@
 import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import type { ActionLogRedactor, ActionLogRedactorContext } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AGENT_DEFINITION_RESOURCE_KIND, AGENTS_AUTHOR_FEATURE } from './agentDefinitionValidation'
 
 const REDACTED_PLACEHOLDER = '[REDACTED]'
@@ -58,6 +59,14 @@ function redactSensitiveKeysDeep(
   }
 }
 
+function reportRedactorFallbackError(error: unknown, code: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'agent_orchestrator', code })
+  } catch {
+    // Telemetry failure must not break fail-closed audit redaction.
+  }
+}
+
 function resolveRbacService(ctx: ActionLogRedactorContext): RbacServiceLike | null {
   try {
     if (
@@ -68,7 +77,8 @@ function resolveRbacService(ctx: ActionLogRedactorContext): RbacServiceLike | nu
     }
     const resolved = ctx.container.resolve<RbacServiceLike>('rbacService')
     return resolved && typeof resolved.userHasAllFeatures === 'function' ? resolved : null
-  } catch {
+  } catch (error) {
+    reportRedactorFallbackError(error, 'agent_orchestrator.action_log_redactor_rbac_resolve_failed')
     return null
   }
 }
@@ -101,7 +111,8 @@ export const agentDefinitionActionLogRedactor: ActionLogRedactor = {
         )
         authorAccessByOrg.set(cacheKey, allowed === true)
         return allowed === true
-      } catch {
+      } catch (error) {
+        reportRedactorFallbackError(error, 'agent_orchestrator.action_log_redactor_rbac_check_failed')
         authorAccessByOrg.set(cacheKey, false)
         return false
       }

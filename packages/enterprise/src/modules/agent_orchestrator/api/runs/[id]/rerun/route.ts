@@ -311,8 +311,8 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 409,
           description:
-            'The run\'s agent declares `principal.required` and has no enabled principal in this organization (`code: "agent_principal_missing"`)',
-          schema: principalMissingErrorSchema,
+            'The run\'s agent declares `principal.required` and has no enabled principal in this organization (`code: "agent_principal_missing"`), or the run is a draft dry-run (`code: "agent_run_draft_cannot_rerun"`)',
+          schema: z.union([principalMissingErrorSchema, errorSchema]),
         },
         {
           status: 422,

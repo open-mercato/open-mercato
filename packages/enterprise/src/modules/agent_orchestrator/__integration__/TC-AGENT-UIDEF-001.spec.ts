@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { randomUUID } from 'node:crypto'
-import { createFreshOrgActor, createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { createFreshOrgActor, createMinimalRoleUser, createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { createOrganizationFixture, createRoleFixture, createUserFixture, deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { redoByLogId, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -661,6 +661,82 @@ test.describe('TC-AGENT-UIDEF-001: scoped authoring and durable replay regressio
       expect(body?.items[0]).toMatchObject({ agentId: firstId, publishedVersion: 3 })
     } finally {
       for (const agentId of agentIds.reverse()) await cleanupAgentDefinition(request, token, agentId)
+    }
+  })
+
+  test('scopes authoring lifecycle to selected organization when non-superadmin selected org differs from home org', async ({ request }) => {
+    const actor = await createMultiOrgAdmin(request, {
+      features: [VIEW_FEATURE, AUTHOR_FEATURE, AGENT_RUN_FEATURE],
+      label: 'uidef-multiorg',
+    })
+    const slug = uniqueSlug('uidef_multiorg')
+    const agentId = `custom.${slug}`
+    const otherOrgHeaders = { cookie: `om_selected_org=${actor.otherOrgId}` }
+    const homeOrgHeaders = { cookie: `om_selected_org=${actor.homeOrgId}` }
+    try {
+      expect(actor.otherOrgId, 'createMultiOrgAdmin must provision a distinct otherOrgId').toBeTruthy()
+      const created = await apiRequest(request, 'POST', BASE_PATH, {
+        token: actor.token,
+        headers: otherOrgHeaders,
+        data: researchDefinition(slug, 'Selected org agent'),
+      })
+      test.skip(created.status() === 404, 'Enterprise agent_orchestrator authoring is disabled in this environment')
+      expect(created.status(), await created.text()).toBe(201)
+      const createdBody = await readJsonSafe<{ item: DefinitionState & { agentId: string } }>(created)
+      expect(createdBody?.item.agentId).toBe(agentId)
+
+      const published = await apiRequest(request, 'POST', `${BASE_PATH}/${encodeURIComponent(agentId)}/publish`, {
+        token: actor.token,
+        headers: { ...otherOrgHeaders, [LOCK_HEADER]: createdBody!.item.updatedAt },
+      })
+      expect(published.status(), await published.text()).toBe(200)
+
+      const otherList = await apiRequest(request, 'GET', `${BASE_PATH}?search=${slug}`, {
+        token: actor.token,
+        headers: otherOrgHeaders,
+      })
+      expect(otherList.status()).toBe(200)
+      expect((await readJsonSafe<{ items: Array<{ agentId: string }> }>(otherList))?.items.map((item) => item.agentId)).toContain(agentId)
+
+      const homeDetail = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
+        token: actor.token,
+        headers: homeOrgHeaders,
+      })
+      expect(homeDetail.status(), 'agent authored in selected otherOrgId must not leak into homeOrgId').toBe(404)
+    } finally {
+      const getRes = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
+        token: actor.token,
+        headers: otherOrgHeaders,
+      })
+      if (getRes.status() === 200) {
+        const detail = await readJsonSafe<{ published?: { updatedAt?: string } | null; draft?: { updatedAt?: string } | null }>(getRes)
+        if (detail?.published?.updatedAt) {
+          await apiRequest(request, 'POST', `${BASE_PATH}/${encodeURIComponent(agentId)}/archive`, {
+            token: actor.token,
+            headers: { ...otherOrgHeaders, [LOCK_HEADER]: detail.published.updatedAt },
+            data: { includeDraft: true },
+          })
+        } else if (detail?.draft?.updatedAt) {
+          await apiRequest(request, 'DELETE', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
+            token: actor.token,
+            headers: { ...otherOrgHeaders, [LOCK_HEADER]: detail.draft.updatedAt },
+          })
+        }
+        const afterArchive = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
+          token: actor.token,
+          headers: otherOrgHeaders,
+        })
+        if (afterArchive.status() === 200) {
+          const archivedBody = await readJsonSafe<{ latestArchived?: { updatedAt?: string } | null }>(afterArchive)
+          if (archivedBody?.latestArchived?.updatedAt) {
+            await apiRequest(request, 'DELETE', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
+              token: actor.token,
+              headers: { ...otherOrgHeaders, [LOCK_HEADER]: archivedBody.latestArchived.updatedAt },
+            })
+          }
+        }
+      }
+      await actor.cleanup()
     }
   })
 })

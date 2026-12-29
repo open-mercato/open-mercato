@@ -7,6 +7,7 @@ import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/te
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveAclFeatureCatalogProviders } from '@open-mercato/shared/lib/auth/featureCatalog'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
 import { AiTenantModelAllowlistRepository } from '@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiTenantModelAllowlistRepository'
 import {
@@ -211,6 +212,14 @@ export function assertOptimisticLockHeaderPresent(
   return normalized
 }
 
+function reportValidationFallbackError(error: unknown, code: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'agent_orchestrator', code })
+  } catch {
+    // Telemetry failure must not abort fail-closed authoring checks.
+  }
+}
+
 export async function loadCallerAcl(params: {
   container: AwilixContainer
   auth: AuthContext | null
@@ -242,7 +251,8 @@ export async function loadCallerAcl(params: {
       isSuperAdmin: acl.isSuperAdmin === true,
       features: Array.isArray(acl.features) ? acl.features : [],
     }
-  } catch {
+  } catch (error) {
+    reportValidationFallbackError(error, 'agent_orchestrator.authoring_load_caller_acl_failed')
     return { isSuperAdmin: false, features: [] }
   }
 }
@@ -276,7 +286,8 @@ export async function callerHasAuthorFeature(params: {
       grantedFeatures: acl.features,
       unrestricted: acl.isSuperAdmin,
     })
-  } catch {
+  } catch (error) {
+    reportValidationFallbackError(error, 'agent_orchestrator.authoring_check_author_feature_failed')
     return false
   }
 }
@@ -366,8 +377,14 @@ export async function loadDeclaredAclFeatures(params: {
   } catch {
     // Module registry may not be hydrated in isolated unit tests; AO features remain present.
   }
+  let providers: ReturnType<typeof resolveAclFeatureCatalogProviders> = []
   try {
-    for (const provider of resolveAclFeatureCatalogProviders(params.container as never)) {
+    providers = resolveAclFeatureCatalogProviders(params.container as never)
+  } catch (error) {
+    reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_resolve_failed')
+  }
+  for (const provider of providers) {
+    try {
       const listed = await provider.listFeatures({
         tenantId: params.tenantId,
         container: params.container as never,
@@ -377,9 +394,9 @@ export async function loadDeclaredAclFeatures(params: {
           declared.add(entry.id.trim())
         }
       }
+    } catch (error) {
+      reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_provider_failed')
     }
-  } catch {
-    // Best-effort for optional providers.
   }
   return declared
 }

@@ -29,11 +29,16 @@ export function VisualFieldBuilder({
   const t = useT()
 
   const addField = () => {
+    const existing = new Set(fields.map((field) => field.name.trim()))
+    let nextIndex = fields.length + 1
+    while (existing.has(`field_${nextIndex}`)) {
+      nextIndex += 1
+    }
     onChange([
       ...fields,
       {
         id: nextVisualFieldId(),
-        name: `field_${fields.length + 1}`,
+        name: `field_${nextIndex}`,
         type: 'string',
         required: true,
         nullable: false,

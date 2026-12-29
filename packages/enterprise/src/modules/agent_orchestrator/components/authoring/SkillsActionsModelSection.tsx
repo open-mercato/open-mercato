@@ -1,12 +1,14 @@
 "use client"
 
 import * as React from 'react'
+import { X } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
+import { Tag } from '@open-mercato/ui/primitives/tag'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { AgentDefinitionFormState, AuthoringCatalogDto } from './types'
@@ -98,6 +100,16 @@ export function SkillsActionsModelSection({
     onAllowedActionsChange(next)
   }
 
+  const missingSkills = React.useMemo(
+    () => form.skills.filter((skillId) => !catalog.skills.some((skill) => skill.id === skillId)),
+    [form.skills, catalog.skills],
+  )
+
+  const missingActions = React.useMemo(
+    () => form.allowedActions.filter((actionId) => !catalog.allowedActions.some((action) => action.id === actionId)),
+    [form.allowedActions, catalog.allowedActions],
+  )
+
   const errText = (field: string) => fieldErrors[field]?.[0] ?? null
 
   return (
@@ -120,6 +132,33 @@ export function SkillsActionsModelSection({
             />
           ) : null}
         </div>
+        {missingSkills.length > 0 ? (
+          <div className="space-y-1.5" data-testid="missing-skills-list">
+            <p className="text-xs text-muted-foreground">
+              {t(
+                'agent_orchestrator.authoring.skills.missingNotice',
+                'Unavailable saved skills (remove before saving):',
+              )}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {missingSkills.map((skillId) => (
+                <Tag key={skillId} variant="warning" className="gap-1 font-mono text-xs">
+                  <span>{skillId}</span>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => toggleSkill(skillId)}
+                    aria-label={t('agent_orchestrator.authoring.skills.removeMissing', 'Remove unavailable skill {skill}', {
+                      skill: skillId,
+                    })}
+                  >
+                    <X className="size-3" />
+                  </button>
+                </Tag>
+              ))}
+            </div>
+          </div>
+        ) : null}
         {catalog.skills.length === 0 ? (
           <EmptyState
             title={t('agent_orchestrator.authoring.skills.emptyTitle', 'No skills available')}
@@ -161,6 +200,35 @@ export function SkillsActionsModelSection({
               max: MAX_ALLOWED_ACTIONS,
             })}
           </h2>
+          {missingActions.length > 0 ? (
+            <div className="space-y-1.5" data-testid="missing-allowed-actions-list">
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  'agent_orchestrator.authoring.allowedActions.missingNotice',
+                  'Unavailable saved actions (remove before saving):',
+                )}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {missingActions.map((actionId) => (
+                  <Tag key={actionId} variant="warning" className="gap-1 font-mono text-xs">
+                    <span>{actionId}</span>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => toggleAllowedAction(actionId)}
+                      aria-label={t(
+                        'agent_orchestrator.authoring.allowedActions.removeMissing',
+                        'Remove unavailable action {action}',
+                        { action: actionId },
+                      )}
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </Tag>
+                ))}
+              </div>
+            </div>
+          ) : null}
           {form.allowedActions.length === 0 ? (
             <Alert>
               <AlertTitle>{t('agent_orchestrator.authoring.allowedActions.unrestrictedTitle', 'Unrestricted action catalogue')}</AlertTitle>

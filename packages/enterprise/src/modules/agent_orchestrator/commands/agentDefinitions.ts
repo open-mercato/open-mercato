@@ -1657,6 +1657,15 @@ export const deleteAgentDefinitionCommand: CommandHandler<
           code: 'agent_definition_undo_conflict',
         })
       }
+    } else if (payload.mode === 'archived') {
+      const afterIds = new Set(payload.afterRows.map((row) => row.id))
+      const activeOthers = rows.filter((row) => !afterIds.has(row.id) && row.deletedAt === null)
+      if (activeOthers.length > 0) {
+        throw new CrudHttpError(409, {
+          error: 'Active versions exist for this agent slug; archived deletion cannot be undone',
+          code: 'agent_definition_undo_conflict',
+        })
+      }
     }
 
     for (const expectedAfter of payload.afterRows) {
@@ -1700,6 +1709,18 @@ export const deleteAgentDefinitionCommand: CommandHandler<
       { includeDeleted: true },
     )
     const rowById = new Map(rows.map((row) => [row.id, row]))
+
+    if (payload.mode === 'archived') {
+      const activeNonArchived = rows.find(
+        (row) => row.deletedAt === null && (row.lifecycle === 'draft' || row.lifecycle === 'published'),
+      )
+      if (activeNonArchived) {
+        throw new CrudHttpError(409, {
+          error: 'Active draft or published versions exist; archived deletion cannot be redone',
+          code: 'agent_definition_redo_conflict',
+        })
+      }
+    }
 
     for (const expectedBefore of payload.beforeRows) {
       const row = rowById.get(expectedBefore.id)

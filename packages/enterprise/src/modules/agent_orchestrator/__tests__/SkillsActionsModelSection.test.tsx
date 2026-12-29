@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../i18n/en.json'
 import { SkillsActionsModelSection } from '../components/authoring/SkillsActionsModelSection'
@@ -189,5 +189,33 @@ describe('SkillsActionsModelSection provider/model defaults', () => {
     expect((screen.getByTestId('model-select') as HTMLButtonElement).disabled).toBe(false)
     expect(screen.getByTestId('model-select').textContent).toContain('gpt-4-legacy')
     expect(screen.queryByTestId('model-provider-unconfigured-notice')).toBeNull()
+  })
+
+  it('surfaces unavailable saved skills and allowedActions as removable warning tags even when catalog lists are empty', () => {
+    const onChange = jest.fn()
+    const onAllowedActionsChange = jest.fn()
+    renderWithProviders(
+      <SkillsActionsModelSection
+        form={{
+          ...initialCreateForm(),
+          resultKind: 'proposal',
+          skills: ['removed.skill'],
+          allowedActions: ['removed.action'],
+        }}
+        catalog={baseCatalog}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={onChange}
+        onAllowedActionsChange={onAllowedActionsChange}
+      />,
+      { dict },
+    )
+
+    expect(screen.getByTestId('missing-skills-list').textContent).toContain('removed.skill')
+    expect(screen.getByTestId('missing-allowed-actions-list').textContent).toContain('removed.action')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove unavailable skill removed.skill' }))
+    expect(onChange).toHaveBeenCalledWith('skills', [])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove unavailable action removed.action' }))
+    expect(onAllowedActionsChange).toHaveBeenCalledWith([])
   })
 })

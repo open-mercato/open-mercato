@@ -41,9 +41,15 @@ export function UiAgentHeaderActions({ agentId, onMutated }: UiAgentHeaderAction
     apiCall<AgentDefinitionDetailDto>(
       `/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}`,
       OPTIONAL_REQUEST_INIT,
-    ).then((res) => {
-      if (!cancelled && res.ok && res.result) setDetail(res.result)
-    })
+    )
+      .then((res) => {
+        if (cancelled) return
+        if (res.ok && res.result) setDetail(res.result)
+        else setDetail(null)
+      })
+      .catch(() => {
+        if (!cancelled) setDetail(null)
+      })
     return () => {
       cancelled = true
     }
@@ -52,7 +58,7 @@ export function UiAgentHeaderActions({ agentId, onMutated }: UiAgentHeaderAction
   if (!canAuthor) return null
 
   const handleConfirm = async (opts: { includeDraft: boolean }) => {
-    if (!confirmKind || !detail) return
+    if (busy || !confirmKind || !detail) return
     setBusy(true)
     try {
       if (confirmKind === 'publish' && detail.draft) {

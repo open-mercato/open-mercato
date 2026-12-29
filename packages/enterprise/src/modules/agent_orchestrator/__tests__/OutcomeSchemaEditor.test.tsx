@@ -2,7 +2,7 @@
 import * as React from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { OutcomeSchemaEditor } from '../components/authoring/OutcomeSchemaEditor'
-import { defaultResearchSchema } from '../components/authoring/types'
+import { buildManagedProposalSchema, defaultResearchSchema } from '../components/authoring/types'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (key: string, fallback?: string) => fallback ?? key,
@@ -74,5 +74,59 @@ describe('OutcomeSchemaEditor', () => {
     expect(screen.queryByRole('textbox', { name: 'Field name' })).toBeNull()
     fireEvent.click(screen.getByTestId('outcome-tab-json'))
     expect(JSON.parse((screen.getByTestId('outcome-json-textarea') as HTMLTextAreaElement).value)).toEqual(schema)
+  })
+
+  it('marks proposal visual schema invalid instead of injecting a fallback note when the last field is removed', () => {
+    const onValidityChange = jest.fn()
+    function ProposalEditor() {
+      const [value, setValue] = React.useState(() =>
+        buildManagedProposalSchema(
+          {
+            type: 'object',
+            properties: { reason: { type: 'string' } },
+            required: ['reason'],
+            additionalProperties: false,
+          },
+          ['customers.notes.create'],
+        ),
+      )
+      const [jsonText, setJsonText] = React.useState(() => JSON.stringify(value, null, 2))
+      return (
+        <OutcomeSchemaEditor
+          value={value}
+          jsonText={jsonText}
+          resultKind="proposal"
+          allowedActions={['customers.notes.create']}
+          onJsonTextChange={setJsonText}
+          onVisualValidityChange={onValidityChange}
+          onChange={(next, raw) => {
+            setValue(next)
+            setJsonText(raw ?? JSON.stringify(next, null, 2))
+          }}
+        />
+      )
+    }
+
+    render(<ProposalEditor />)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove field' }))
+    expect(onValidityChange).toHaveBeenLastCalledWith(false)
+    expect(screen.getByTestId('outcome-schema-errors')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('outcome-tab-json'))
+    const parsed = JSON.parse((screen.getByTestId('outcome-json-textarea') as HTMLTextAreaElement).value)
+    expect(parsed.properties.options.items.properties.actions.items.properties.payload.properties).toEqual({
+      reason: { type: 'string' },
+    })
+  })
+
+  it('generates non-colliding field names after removing an earlier visual field', () => {
+    const onValidityChange = jest.fn()
+    render(<Editor onValidityChange={onValidityChange} />)
+    fireEvent.click(screen.getByTestId('visual-field-add'))
+    const removeButtons = screen.getAllByRole('button', { name: 'Remove field' })
+    fireEvent.click(removeButtons[0])
+    fireEvent.click(screen.getByTestId('visual-field-add'))
+    const names = screen.getAllByRole('textbox', { name: 'Field name' }).map((el) => (el as HTMLInputElement).value)
+    expect(new Set(names).size).toBe(names.length)
+    expect(onValidityChange).toHaveBeenLastCalledWith(true)
   })
 })

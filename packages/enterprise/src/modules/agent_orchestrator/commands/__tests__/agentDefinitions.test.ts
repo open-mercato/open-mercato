@@ -1013,4 +1013,153 @@ describe('commands/agentDefinitions — lifecycle, atomicReplay undo/redo, anti-
     expect(db.rows[0].createdByUserId).toBeNull()
     expect(invalidate).toHaveBeenCalledTimes(1)
   })
+
+  it('guards archived-mode delete undo/redo against slug reuse and active draft/published versions, and covers two-row publish & auto-draft replay', async () => {
+    const db = createFakeDb()
+    const invalidate = jest.fn(async () => undefined)
+    const replayCtx = makeCtx({ em: db.em, invalidate, transactional: true })
+
+    // Create & publish v1
+    const v1 = await createAgentDefinitionCommand.execute(
+      {
+        tenantId: TENANT,
+        organizationId: ORG,
+        slug: 'archive_guard_bot',
+        label: 'Bot v1',
+        description: 'v1',
+        agentType: 'researcher',
+        resultKind: 'research',
+        instructions: 'v1 instructions',
+        tools: [],
+        skills: [],
+        outcomeSchema: RESEARCH_SCHEMA,
+      },
+      makeCtx({ em: db.em, invalidate }),
+    )
+    const pub1 = await publishAgentDefinitionCommand.execute(
+      { tenantId: TENANT, organizationId: ORG, agentId: 'custom.archive_guard_bot' },
+      makeCtx({ em: db.em, invalidate, expectedUpdatedAt: v1.item.updatedAt }),
+    )
+
+    // Auto-create draft v2 via update on published_only, then undo/redo that auto-created draft
+    const autoCtx = makeCtx({ em: db.em, invalidate, expectedUpdatedAt: pub1.item.updatedAt })
+    const autoDraft = await updateAgentDefinitionCommand.execute(
+      {
+        tenantId: TENANT,
+        organizationId: ORG,
+        agentId: 'custom.archive_guard_bot',
+        label: 'Bot v2',
+        description: 'v2',
+        agentType: 'researcher',
+        resultKind: 'research',
+        instructions: 'v2 instructions',
+        tools: [],
+        skills: [],
+        outcomeSchema: RESEARCH_SCHEMA,
+      },
+      autoCtx,
+    )
+    const autoLog = toLogEntry(
+      await updateAgentDefinitionCommand.buildLog!({
+        input: {} as never,
+        result: autoDraft,
+        ctx: autoCtx,
+        snapshots: {},
+      }),
+    )
+    await runAtomicReplay(db.em, () =>
+      updateAgentDefinitionCommand.undo!({ input: {} as never, ctx: replayCtx, logEntry: autoLog }),
+    )
+    expect(db.rows.filter((r) => r.deletedAt === null && r.lifecycle === 'draft')).toHaveLength(0)
+    await runAtomicReplay(db.em, () =>
+      updateAgentDefinitionCommand.redo!({ input: {} as never, ctx: replayCtx, logEntry: autoLog }),
+    )
+    expect(db.rows.filter((r) => r.deletedAt === null && r.lifecycle === 'draft')).toHaveLength(1)
+
+    // Two-row publish (archive v1 before promoting v2) + undo -> redo
+    const pub2Ctx = makeCtx({ em: db.em, invalidate, expectedUpdatedAt: autoDraft.item.updatedAt })
+    const pub2 = await publishAgentDefinitionCommand.execute(
+      { tenantId: TENANT, organizationId: ORG, agentId: 'custom.archive_guard_bot' },
+      pub2Ctx,
+    )
+    expect(pub2.archivedVersion).toBe(1)
+    expect(pub2.item.version).toBe(2)
+    const pub2Log = toLogEntry(
+      await publishAgentDefinitionCommand.buildLog!({
+        input: { tenantId: TENANT, organizationId: ORG, agentId: 'custom.archive_guard_bot' },
+        result: pub2,
+        ctx: pub2Ctx,
+        snapshots: {},
+      }),
+    )
+    await runAtomicReplay(db.em, () =>
+      publishAgentDefinitionCommand.undo!({ input: {} as never, ctx: replayCtx, logEntry: pub2Log }),
+    )
+    expect(db.rows.find((r) => r.version === 1)?.lifecycle).toBe('published')
+    expect(db.rows.find((r) => r.version === 2)?.lifecycle).toBe('draft')
+    await runAtomicReplay(db.em, () =>
+      publishAgentDefinitionCommand.redo!({ input: {} as never, ctx: replayCtx, logEntry: pub2Log }),
+    )
+    expect(db.rows.find((r) => r.version === 1)?.lifecycle).toBe('archived')
+    expect(db.rows.find((r) => r.version === 2)?.lifecycle).toBe('published')
+
+    // Archive v2, then delete archived-only family
+    const v2Row = db.rows.find((r) => r.version === 2)!
+    await archiveAgentDefinitionCommand.execute(
+      { tenantId: TENANT, organizationId: ORG, agentId: 'custom.archive_guard_bot', includeDraft: true },
+      makeCtx({ em: db.em, invalidate, expectedUpdatedAt: (v2Row.updatedAt as Date).toISOString() }),
+    )
+    const delCtx = makeCtx({ em: db.em, invalidate, expectedUpdatedAt: (v2Row.updatedAt as Date).toISOString() })
+    const deleted = await deleteAgentDefinitionCommand.execute(
+      { tenantId: TENANT, organizationId: ORG, agentId: 'custom.archive_guard_bot' },
+      delCtx,
+    )
+    const delLog = toLogEntry(
+      await deleteAgentDefinitionCommand.buildLog!({
+        input: { tenantId: TENANT, organizationId: ORG, agentId: 'custom.archive_guard_bot' },
+        result: deleted,
+        ctx: delCtx,
+        snapshots: {},
+      }),
+    )
+
+    // Reuse slug to create a new active draft -> undo of earlier archived delete must fail 409
+    const reused = await createAgentDefinitionCommand.execute(
+      {
+        tenantId: TENANT,
+        organizationId: ORG,
+        slug: 'archive_guard_bot',
+        label: 'Reused Bot',
+        description: 'reused',
+        agentType: 'researcher',
+        resultKind: 'research',
+        instructions: 'reused',
+        tools: [],
+        skills: [],
+        outcomeSchema: RESEARCH_SCHEMA,
+      },
+      makeCtx({ em: db.em, invalidate }),
+    )
+    await expect(
+      runAtomicReplay(db.em, () =>
+        deleteAgentDefinitionCommand.undo!({ input: {} as never, ctx: replayCtx, logEntry: delLog }),
+      ),
+    ).rejects.toMatchObject({ status: 409, body: { code: 'agent_definition_undo_conflict' } })
+
+    // Clean up reused draft, undo archived delete, then introduce active draft -> redo must fail 409
+    await deleteAgentDefinitionCommand.execute(
+      { tenantId: TENANT, organizationId: ORG, agentId: 'custom.archive_guard_bot' },
+      makeCtx({ em: db.em, invalidate, expectedUpdatedAt: reused.item.updatedAt }),
+    )
+    await runAtomicReplay(db.em, () =>
+      deleteAgentDefinitionCommand.undo!({ input: {} as never, ctx: replayCtx, logEntry: delLog }),
+    )
+    const activeDraftAfterUndo = db.rows.find((r) => r.id === reused.item.id)!
+    activeDraftAfterUndo.deletedAt = null
+    await expect(
+      runAtomicReplay(db.em, () =>
+        deleteAgentDefinitionCommand.redo!({ input: {} as never, ctx: replayCtx, logEntry: delLog }),
+      ),
+    ).rejects.toMatchObject({ status: 409, body: { code: 'agent_definition_redo_conflict' } })
+  })
 })
