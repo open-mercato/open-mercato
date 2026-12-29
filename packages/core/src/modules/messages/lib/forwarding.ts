@@ -203,13 +203,13 @@ export async function buildForwardPreviewFromThreadSlice(
   const allRecipientUserIds = Array.from(new Set(recipients.map((item) => item.recipientUserId)))
   const allUserIds = Array.from(new Set([...allSenderIds, ...allRecipientUserIds]))
   const users = allUserIds.length > 0
-    ? await findWithDecryption(
+    ? (await findWithDecryption(
       em,
       User,
-      { id: { $in: allUserIds } },
+      { id: { $in: allUserIds }, tenantId: scope.tenantId },
       undefined,
       { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    )
+    )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
     : []
 
   const userById = new Map(users.map((user) => [user.id, user]))

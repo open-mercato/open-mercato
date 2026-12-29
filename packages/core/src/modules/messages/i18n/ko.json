@@ -124,6 +124,11 @@
   "messages.errors.invalidComposePayload": "메시지 데이터가 올바르지 않습니다",
   "messages.errors.invalidContext": "메시지 컨텍스트가 없습니다.",
   "messages.errors.invalidListQuery": "요청 매개변수가 올바르지 않습니다",
+<<<<<<< HEAD
+=======
+  "messages.errors.invalidRecipients": "유효하지 않은 수신자가 하나 이상 있습니다.",
+  "messages.errors.invalidResendPayload": "잘못된 재전송 요청",
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
   "messages.errors.loadAttachmentOptionsFailed": "첨부 파일을 불러오지 못했습니다.",
   "messages.errors.loadAttachmentsFailed": "첨부 파일을 불러오지 못했습니다.",
   "messages.errors.loadDetailFailed": "메시지 상세 정보를 불러오지 못했습니다.",
