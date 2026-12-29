@@ -4,7 +4,7 @@ import { EntitySchema } from '@mikro-orm/core'
 import { findOneWithDecryption } from '../find'
 import { registerEntityIds } from '../entityIds'
 import type { StartedTestContainer } from 'testcontainers'
-import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
+import { SCOPE_ROWS_LIMIT, TenantDataEncryptionService } from '../tenantDataEncryptionService'
 import { runInOwnedRequestScope } from '../../di/request-scope'
 import { registerTenantEncryptionSubscriber } from '../subscriber'
 
@@ -122,7 +122,8 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
         expect(fields.get(secondEntity)).toEqual(['second_global'])
         expect(execute).toHaveBeenCalledTimes(1)
         const sql = String(execute.mock.calls[0][0])
-        if (queryKind === 'scope') expect(sql).toMatch(/limit 1001/i)
+        expect(sql.toLowerCase()).not.toContain('is not distinct from')
+        if (queryKind === 'scope') expect(sql).toMatch(new RegExp(`limit ${SCOPE_ROWS_LIMIT + 1}`, 'i'))
         else expect(sql).toMatch(/where entity_id in/i)
         execute.mockClear()
         const scoped = await readFields(organizationId)

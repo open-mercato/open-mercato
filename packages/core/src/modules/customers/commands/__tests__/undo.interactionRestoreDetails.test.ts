@@ -14,6 +14,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import '@open-mercato/core/modules/customers/commands'
+import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
@@ -27,6 +28,7 @@ import {
   CustomerEntity,
   CustomerInteraction,
   CustomerPersonProfile,
+  CustomerTagAssignment,
   CustomerTodoLink,
 } from '../../data/entities'
 
@@ -50,6 +52,9 @@ const DETAIL_KEYS = [
   'channelId',
   'durationMinutes',
   'location',
+  'meetingUrl',
+  'meetingProvider',
+  'meetingDetails',
   'allDay',
   'recurrenceRule',
   'recurrenceEnd',
@@ -158,6 +163,9 @@ const MEETING = baseInteraction(MEETING_ID, {
   priority: 3,
   durationMinutes: 45,
   location: 'Room 4B',
+  meetingUrl: 'https://meet.example.test/session',
+  meetingProvider: 'google_meet',
+  meetingDetails: { conferenceId: 'private-id', entryPoints: [{ type: 'phone', uri: 'tel:+15550100', pin: '0700#' }] },
   allDay: false,
   recurrenceRule: 'FREQ=WEEKLY;COUNT=4',
   recurrenceEnd: new Date('2026-11-24T09:45:00.000Z'),
@@ -236,6 +244,7 @@ function createCtx(em: unknown): CommandRuntimeContext {
       resolve: (token: string) => {
         if (token === 'em') return em
         if (token === 'dataEngine') return dataEngine
+        if (token === 'rbacService') return { userHasAllFeaturesWithEntityManager: async () => true }
         if (token === 'eventBus') return { emitEvent: jest.fn(async () => undefined) }
         throw new Error(`Unexpected dependency: ${token}`)
       },
@@ -277,6 +286,8 @@ describe.each<Kind>(['person', 'company'])('customers %s audit snapshots', (kind
     expect(modelsRead).not.toContain(CustomerTodoLink)
     expect(modelsRead).not.toContain(CustomerInteraction)
     expect(modelsRead).not.toContain(CustomerDealPersonLink)
+    expect(modelsRead).not.toContain(CustomerDealCompanyLink)
+    if (kind === 'company') expect(modelsRead).not.toContain(CustomerPersonProfile)
     const before = expect.objectContaining({ entity: expect.objectContaining({ displayName: 'Record' }) })
     const renamed = expect.objectContaining({ entity: expect.objectContaining({ displayName: 'Renamed' }) })
     expect(log).toMatchObject({
@@ -310,13 +321,14 @@ describe.each<Kind>(['person', 'company'])('customers %s audit snapshots', (kind
   })
 })
 
-it('retains the company deal and member links used by update undo', async () => {
+it.each(['current', 'legacy'])('keeps new deal links and employee transfers when undoing a %s company rename', async (format) => {
   const { em, state } = createFakeEm('company', { existing: true })
-  const deal = { id: 'existing-deal' }
-  const createdAt = new Date('2026-09-01T00:00:00.000Z')
-  const member = { id: 'member-profile', entity: { id: 'member-entity' }, company: null }
+  const member = { id: 'member-profile', entity: { id: 'member-entity' }, company: state.entity }
+  const transfer = { id: 'new-company' }
+  const deal = { id: 'new-deal' }
+  const link = { id: 'new-link', deal, company: state.entity }
   em.find.mockImplementation(async (model: unknown) => {
-    if (model === CustomerDealCompanyLink) return [{ id: 'existing-link', deal, createdAt }]
+    if (model === CustomerDealCompanyLink) return [link]
     if (model === CustomerDeal) return [deal]
     if (model === CustomerPersonProfile) return [member]
     return []
@@ -325,21 +337,81 @@ it('retains the company deal and member links used by update undo', async () => 
   const ctx = createCtx(em)
   const input = { id: ENTITY_ID, displayName: 'Renamed' }
   const { before } = await handler.prepare!(input, ctx)
+  const result = await handler.execute(input, ctx)
+  const after = await handler.captureAfter!(input, result, ctx)
+  const log = await handler.buildLog!({ input, ctx, result, snapshots: { before, after } })
+  expect(before).not.toHaveProperty('deals')
+  expect(before).not.toHaveProperty('members')
+  member.company = transfer
+  const logEntry = format === 'legacy'
+    ? { snapshotBefore: { ...before, deals: [], members: [{ profileId: member.id }] } }
+    : { commandPayload: log?.payload }
+  await handler.undo!({ input, ctx, logEntry: roundTrip(logEntry) } as never)
+  expect(state.entity?.displayName).toBe('Record')
+  expect(em.nativeDelete).not.toHaveBeenCalledWith(CustomerDealCompanyLink, expect.anything())
+  expect(em.create).not.toHaveBeenCalledWith(CustomerDealCompanyLink, expect.anything())
+  expect(member.company).toBe(transfer)
+})
 
-  expect(before).toMatchObject({
-    deals: [{ id: 'existing-link', dealId: deal.id, createdAt }],
-    members: [{ profileId: member.id }],
+it('only reverts changed fields when a rename is followed by unrelated company edits', async () => {
+  const { em, state } = createFakeEm('company', { existing: true })
+  const ctx = createCtx(em)
+  const before = { ...snapshotFor('company', []), custom: { ratings: ['gold'] } }
+  before.entity.nextInteractionAt = new Date('2026-09-10T12:00:00Z')
+  const after = { ...before, entity: { ...before.entity, displayName: 'Renamed' } }
+  const logEntry = roundTrip({ commandPayload: { undo: { before, after } } })
+  const newTime = new Date('2026-09-11T12:00:00Z')
+  Object.assign(state.entity!, { displayName: 'Renamed', ownerUserId: AUTHOR_ID, nextInteractionAt: newTime })
+  state.profile!.legalName = 'Changed company'
+  em.find.mockImplementation(async (model: unknown) => model === CustomerTagAssignment ? [{ tag: 'new-tag' }] : [])
+  await customerCommand('company', 'update').undo!({ input: {}, ctx, logEntry } as never)
+  expect(state.entity).toMatchObject({ displayName: 'Record', ownerUserId: AUTHOR_ID, nextInteractionAt: newTime })
+  expect(state.profile?.legalName).toBe('Changed company')
+  expect(em.nativeDelete).not.toHaveBeenCalledWith(CustomerTagAssignment, expect.anything())
+  expect(ctx.container.resolve<{ setCustomFields: jest.Mock }>('dataEngine').setCustomFields).not.toHaveBeenCalled()
+})
+
+it('rejects undo of a tag change if the tag assignments changed again', async () => {
+  const { em } = createFakeEm('company', { existing: true })
+  const before = snapshotFor('company', [])
+  const after = { ...before, tagIds: ['original-tag'] }
+  const logEntry = roundTrip({ commandPayload: { undo: { before, after } } })
+  em.find.mockImplementation(async (model: unknown) => model === CustomerTagAssignment ? [{ tag: 'new-tag' }] : [])
+  await expect(customerCommand('company', 'update').undo!({ input: {}, ctx: createCtx(em), logEntry } as never))
+    .rejects.toMatchObject({ status: 409 })
+  expect(em.nativeDelete).not.toHaveBeenCalled()
+})
+
+it.each(['delete', 'undo create'])('emits the scoped address IDs after a person %s commits', async (action) => {
+  const { em } = createFakeEm('person', { existing: true })
+  const addresses = [{ id: 'home' }, { id: 'work' }]
+  em.find.mockImplementation(async (model: unknown) => {
+    if (model === CustomerAddress) return addresses
+    if (model === CustomerInteraction) return [NOTE]
+    return []
   })
-  expect(before).not.toHaveProperty('members.0.personEntityId')
-
-  await handler.undo!({ input, ctx, logEntry: { snapshotBefore: before } } as never)
-  expect(em.persist).toHaveBeenCalledWith({ id: 'existing-link', deal, company: state.entity, createdAt })
-  expect(member.company).toBe(state.entity)
+  const ctx = createCtx(em)
+  const mark = ctx.container.resolve<{ markOrmEntityChange: jest.Mock }>('dataEngine').markOrmEntityChange
+  if (action === 'delete') {
+    await customerCommand('person', 'delete').execute({ body: { id: ENTITY_ID } }, ctx)
+  } else {
+    await customerCommand('person', 'create').undo!({ ctx, logEntry: { resourceId: ENTITY_ID } } as never)
+  }
+  expect(em.find).toHaveBeenCalledWith(CustomerAddress, expect.objectContaining({
+    entity: expect.objectContaining({ id: ENTITY_ID }), tenantId: TENANT_ID, organizationId: ORG_ID,
+  }), expect.anything())
+  expect(em.commit.mock.invocationCallOrder[0]).toBeLessThan(mark.mock.invocationCallOrder[0])
+  const [change] = mark.mock.calls[0]
+  expect(change).toMatchObject({ action: 'deleted', events: { module: 'customers', entity: 'person' } })
+  expect(change.events.buildPayload(change)).toMatchObject({
+    id: PROFILE_ID, entityId: ENTITY_ID, tenantId: TENANT_ID, organizationId: ORG_ID,
+    deletedAddressIds: ['home', 'work'],
+  })
 })
 
 type DeleteLog = {
   snapshotBefore: { interactions: Record<string, unknown>[] }
-  payload: { undo: { before: { interactions: Record<string, unknown>[] } } }
+  payload: { undo: { before: { entity: { createdAt?: Date }; interactions: Record<string, unknown>[] } } }
 }
 
 async function captureDeleteLog(kind: Kind, interactions: Record<string, unknown>[]): Promise<DeleteLog> {
@@ -418,6 +490,55 @@ describe.each<Kind>(['person', 'company'])('customers %s delete → undo restore
     }
   })
 
+  it('recreates the parent and interaction timestamps as dates from persisted JSON', async () => {
+    const log = await captureDeleteLog(kind, [MEETING])
+    const { em, state } = createFakeEm(kind)
+    const logEntry = roundTrip({ resourceId: ENTITY_ID, commandPayload: log.payload })
+    await customerCommand(kind, 'delete').undo!({ logEntry, ctx: createCtx(em) } as never)
+    expect(state.entity?.createdAt).toEqual(makeEntity(kind).createdAt)
+    expect(state.createdInteractions[0]).toMatchObject({
+      createdAt: MEETING.createdAt, updatedAt: MEETING.updatedAt, scheduledAt: MEETING.scheduledAt,
+      meetingUrl: MEETING.meetingUrl, meetingProvider: MEETING.meetingProvider, meetingDetails: MEETING.meetingDetails,
+    })
+  })
+
+  it.each([[0, 0], [25, 1], [500, 1], [501, 2]])('reads custom fields for %i interactions in %i batches and restores the correct values', async (size, batches) => {
+    const { em } = createFakeEm(kind, { existing: true })
+    const interactions = Array.from({ length: size }, (_, index) => baseInteraction('note-' + index, {}))
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const entityId = 'customers:customer_interaction'
+    const reads: string[][] = []
+    em.find.mockImplementation(async (model: unknown, where: { entityId?: string; recordId: { $in: string[] } }) => {
+      if (model === CustomerInteraction) return interactions
+      if (model !== CustomFieldValue || where.entityId !== entityId) return []
+      const ids = where.recordId.$in
+      reads.push(ids)
+      return ids.flatMap((recordId) => recordId === 'note-0' || recordId === 'note-500' ? [
+        { ...scope, recordId, fieldKey: 'labels', valueText: recordId },
+        { ...scope, recordId, fieldKey: 'labels', valueText: 'other' },
+        { ...scope, recordId, fieldKey: 'flag', valueBool: false },
+      ] : [])
+    })
+    const handler = customerCommand(kind, 'delete')
+    const ctx = createCtx(em)
+    const { before } = await handler.prepare!({ body: { id: ENTITY_ID } }, ctx)
+    expect(reads).toHaveLength(batches)
+    expect(reads.flat()).toEqual(interactions.map(({ id }) => id))
+    expect(reads.every((ids) => ids.length <= 500)).toBe(true)
+    const restored = createFakeEm(kind)
+    const restoreCtx = createCtx(restored.em)
+    const logEntry = roundTrip({ resourceId: ENTITY_ID, commandPayload: { undo: { before } } })
+    await handler.undo!({ logEntry, ctx: restoreCtx } as never)
+    expect(restored.state.createdInteractions).toHaveLength(size)
+    const setFields = restoreCtx.container.resolve<{ setCustomFields: jest.Mock }>('dataEngine').setCustomFields
+    expect(setFields).toHaveBeenCalledTimes(batches)
+    for (const [recordId] of reads) {
+      expect(setFields).toHaveBeenCalledWith(expect.objectContaining({
+        ...scope, entityId, recordId, values: { labels: [recordId, 'other'], flag: false },
+      }))
+    }
+  })
+
   it('restores a private, source-linked email with its channel linkage and visibility', async () => {
     const log = await captureDeleteLog(kind, [PRIVATE_EMAIL])
     const restored = await undoDelete(kind, log.payload.undo.before.interactions)
@@ -447,6 +568,9 @@ describe.each<Kind>(['person', 'company'])('customers %s delete → undo restore
     expect(meeting).toMatchObject({
       durationMinutes: 45,
       location: 'Room 4B',
+      meetingUrl: MEETING.meetingUrl,
+      meetingProvider: MEETING.meetingProvider,
+      meetingDetails: MEETING.meetingDetails,
       allDay: false,
       recurrenceRule: 'FREQ=WEEKLY;COUNT=4',
       participants: MEETING.participants,

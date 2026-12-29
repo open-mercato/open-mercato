@@ -464,12 +464,15 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       throw new CrudHttpError(404, { error: '[internal] proposal not found' })
     }
 
-    // An eval replay's proposal is a RECORD of what the agent proposed, never work
-    // to execute — an `approved` verdict here would run the payload for real. The
-    // caseload list already hides them, but a list filter is not enforcement: the
-    // id is reachable from the trace inspector, which renders a run's proposals.
-    if (proposal.source === 'eval') {
-      throw new CrudHttpError(422, { error: '[internal] eval-replay proposals cannot be disposed' })
+    // Only production ('runtime') proposals may be disposed. Eval replays and
+    // draft dry-runs are records of what the agent proposed, never work to
+    // execute — an `approved` verdict here would run the payload for real.
+    if (proposal.source !== 'runtime') {
+      const message =
+        proposal.source === 'eval'
+          ? '[internal] eval-replay proposals cannot be disposed'
+          : '[internal] draft proposals cannot be disposed'
+      throw new CrudHttpError(422, { error: message })
     }
 
     // 2b. Named-reviewer authorization (human path only). When this proposal
@@ -717,6 +720,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
         stepId: proposal.stepId ?? null,
         disposition: proposal.disposition,
         proposalPayload: proposal.payload,
+        reason: proposal.dispositionReason ?? null,
         tenantId: proposal.tenantId,
         organizationId: proposal.organizationId,
         userId: actorUserId,

@@ -42,6 +42,7 @@ import { GET } from '../route'
 type QueryBuilderMock = {
   where: jest.Mock
   andWhere: jest.Mock
+  select: jest.Mock
   orderBy: jest.Mock
   limit: jest.Mock
   offset: jest.Mock
@@ -52,6 +53,7 @@ function makeQueryBuilder(): QueryBuilderMock {
   const qb: QueryBuilderMock = {
     where: jest.fn(() => qb),
     andWhere: jest.fn(() => qb),
+    select: jest.fn(),
     orderBy: jest.fn(() => qb),
     limit: jest.fn(() => qb),
     offset: jest.fn(() => qb),
@@ -75,5 +77,9 @@ describe('webhook delivery list ordering', () => {
     expect(qb.orderBy).toHaveBeenCalledWith({ createdAt: 'desc', id: 'desc' })
     expect(qb.limit).toHaveBeenCalledWith(25)
     expect(qb.offset).toHaveBeenCalledWith(25)
+    const selected = qb.select.mock.calls[0][0]
+    expect(selected).not.toContain('payload')
+    expect(selected).not.toContain('responseBody')
+    expect(selected).not.toContain('responseHeaders')
   })
 })

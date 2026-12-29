@@ -108,9 +108,13 @@ function createServiceContext(
       return []
     }
     if (sql.startsWith('UPDATE mfa_challenges SET verified_at')) {
-      const [verifiedAt, methodType, id, userId, principalType] = params as [Date, string | null, string, string, string]
+      const [verifiedAt, methodType, id, userId, principalType, now] = params as [Date, string | null, string, string, string, Date?]
       const challenge = challenges.find((item) =>
-        item.id === id && item.userId === userId && item.principalType === principalType && !item.verifiedAt)
+        item.id === id
+        && item.userId === userId
+        && item.principalType === principalType
+        && !item.verifiedAt
+        && (!now || item.expiresAt.getTime() > now.getTime()))
       if (!challenge) return []
       challenge.verifiedAt = verifiedAt
       if (methodType) challenge.methodType = methodType
@@ -121,7 +125,11 @@ function createServiceContext(
 
   const states: MfaVerificationState[] = []
   const em = {
-    execute: jest.fn(async () => [{ locked: true }]),
+    execute: jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('pg_try_advisory_xact_lock')) return [{ locked: true }]
+      if (sql.includes('pg_advisory_xact_lock')) return []
+      return execute(sql, params)
+    }),
     transactional: jest.fn(async (callback: (em: unknown) => Promise<unknown>) => {
       const result = await callback(em)
       await em.flush()
@@ -148,6 +156,24 @@ function createServiceContext(
     }),
     flush: jest.fn().mockResolvedValue(undefined),
     getConnection: jest.fn(() => ({ execute })),
+    nativeUpdate: jest.fn(async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+      if (entity !== MfaChallenge) return 0
+      let updated = 0
+      const idFilter = where.id as { $ne?: string } | undefined
+      const expiresFilter = where.expiresAt as { $gt?: Date } | undefined
+      for (const item of challenges) {
+        if (where.userId !== undefined && item.userId !== where.userId) continue
+        if (where.principalType !== undefined && item.principalType !== where.principalType) continue
+        if (where.tenantId !== undefined && item.tenantId !== where.tenantId) continue
+        if (where.step !== undefined && item.step !== where.step) continue
+        if (where.verifiedAt === null && item.verifiedAt !== null) continue
+        if (idFilter?.$ne !== undefined && item.id === idFilter.$ne) continue
+        if (expiresFilter?.$gt !== undefined && item.expiresAt.getTime() <= expiresFilter.$gt.getTime()) continue
+        if (data.expiresAt instanceof Date) item.expiresAt = data.expiresAt
+        updated += 1
+      }
+      return updated
+    }),
     find: jest.fn(async (_entity: unknown, query: Record<string, unknown>) => methods.filter((item) =>
       item.userId === query.userId && (item.principalType ?? 'user') === query.principalType)),
     findOne: jest.fn(async (entity: unknown, query: Record<string, unknown>) => {
@@ -956,12 +982,83 @@ describe('MfaVerificationService', () => {
     }
   })
 
-  test('markChallengeVerified is single-use', async () => {
-    const { service } = createServiceContext()
+  test('markChallengeVerified is single-use and rejects expired challenges', async () => {
+    const { service, challenges } = createServiceContext()
     const created = await service.createChallenge('user-1')
 
     await expect(service.markChallengeVerified(created.challengeId, 'user-1', 'totp')).resolves.toBe(true)
     await expect(service.markChallengeVerified(created.challengeId, 'user-1', 'totp')).resolves.toBe(false)
+
+    const expired = await service.createChallenge('user-1')
+    challenges[1].expiresAt = new Date(Date.now() - 1000)
+    await expect(service.markChallengeVerified(expired.challengeId, 'user-1', 'totp')).resolves.toBe(false)
+  })
+
+  test('expirePendingEnrollmentChallenges expires only unverified enroll challenges for the matching principal and tenant', async () => {
+    const { service, challenges, methods } = createServiceContext()
+    const customerPrincipal = { type: 'customer_user' as const, id: 'customer-1' }
+    const otherPrincipal = { type: 'customer_user' as const, id: 'customer-2' }
+    methods.push({
+      id: 'customer-method-1',
+      principalType: 'customer_user',
+      userId: 'customer-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      secret: 'SECRET',
+      providerMetadata: {},
+      deletedAt: null,
+      createdAt: new Date(),
+      lastUsedAt: null,
+    })
+
+    const enrollA = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-1' })
+    const enrollB = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-1' })
+    const enrollOtherTenant = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-2' })
+    const enrollOtherPrincipal = await service.createChallenge(otherPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-1' })
+    const regularChallenge = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.CHALLENGE, tenantId: 'tenant-1' })
+
+    const expiredCount = await service.expirePendingEnrollmentChallenges(customerPrincipal, {
+      tenantId: 'tenant-1',
+      excludeChallengeId: enrollA.challengeId,
+    })
+
+    expect(expiredCount).toBe(1)
+    expect(challenges.find((item) => item.id === enrollA.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(challenges.find((item) => item.id === enrollB.challengeId)?.expiresAt.getTime()).toBeLessThanOrEqual(Date.now())
+    expect(challenges.find((item) => item.id === enrollOtherTenant.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(challenges.find((item) => item.id === enrollOtherPrincipal.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(challenges.find((item) => item.id === regularChallenge.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    await expect(service.markChallengeVerified(enrollB.challengeId, customerPrincipal, 'totp')).resolves.toBe(false)
+  })
+
+  test('runWithEnrollmentConfirmationLock runs work when lock is acquired, supports wait mode, and skips when busy', async () => {
+    const { service, em } = createServiceContext()
+    const principal = { type: 'customer_user' as const, id: 'customer-1' }
+    const work = jest.fn(async () => 'done')
+
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work)).resolves.toEqual({
+      acquired: true,
+      value: 'done',
+    })
+    expect(work).toHaveBeenCalledTimes(1)
+
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work, { mode: 'wait' })).resolves.toEqual({
+      acquired: true,
+      value: 'done',
+    })
+    expect(work).toHaveBeenCalledTimes(2)
+    expect(em.execute).toHaveBeenCalledWith(
+      'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+      ['security:mfa:enrollment:customer_user:customer-1:tenant-1:confirm'],
+    )
+
+    em.execute.mockResolvedValueOnce([{ locked: false }])
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work)).resolves.toEqual({
+      acquired: false,
+    })
+    expect(work).toHaveBeenCalledTimes(2)
   })
 
   describe('customer_user principal', () => {

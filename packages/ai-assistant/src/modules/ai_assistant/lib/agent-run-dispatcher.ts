@@ -45,7 +45,7 @@ export interface AiAgentRunDispatcher {
 
 /**
  * `agent_call_settings_unsupported`: the request carried call-time model settings the
- * agent's runtime cannot apply (an Agent Orchestrator agent on OpenCode).
+ * agent's runtime cannot apply (an external-runtime Agent Orchestrator agent).
  */
 export type AiAgentDispatchDeniedCode = 'agent_invoke_denied' | 'agent_principal_missing' | 'agent_call_settings_unsupported'
 

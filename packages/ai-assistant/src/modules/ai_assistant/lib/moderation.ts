@@ -13,6 +13,7 @@
  */
 
 import { z } from 'zod'
+import { createHardenedAiFetch } from './llm-fetch'
 
 /** Default moderation model; override with `OM_AI_MODERATION_MODEL`. */
 export const DEFAULT_MODERATION_MODEL = 'omni-moderation-latest'
@@ -123,8 +124,9 @@ async function postModeration(input: ModerationCheckInput, chunks: string[]): Pr
   const baseURL = (input.baseURL ?? DEFAULT_OPENAI_BASE_URL).replace(/\/$/, '')
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const hardenedFetch = createHardenedAiFetch()
   try {
-    return await fetch(`${baseURL}/moderations`, {
+    return await hardenedFetch(`${baseURL}/moderations`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

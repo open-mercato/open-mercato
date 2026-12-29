@@ -1,11 +1,12 @@
+import { validateChatUploads } from '../../../lib/chat-attachment-access'
+import { checkAiChatRateLimit } from '../../../lib/rate-limit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { NoObjectGeneratedError, NoOutputGeneratedError, type UIMessage } from 'ai'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getAgent, loadAgentRegistry } from '../../../lib/agent-registry'
 import { checkAgentPolicy, type AgentPolicyDenyCode } from '../../../lib/agent-policy'
@@ -24,6 +25,7 @@ import {
   type AiAgentRunDispatcher,
 } from '../../../lib/agent-run-dispatcher'
 import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
+import { resolveAttachmentAllowedOrganizationIds } from '../../../lib/attachment-parts'
 
 const logger = createLogger('ai_assistant')
 
@@ -38,7 +40,7 @@ const agentIdSchema = z
   .regex(agentIdPattern, 'agent must match "<module>.<agent>" (lowercase, digits, underscores only)')
 
 const chatMessageSchema = z.object({
-  role: z.enum(['user', 'assistant', 'system']),
+  role: z.enum(['user', 'assistant']),
   content: z.string(),
 })
 
@@ -48,7 +50,7 @@ const pageContextSchema = z
     entityType: z.string().optional(),
     recordId: z.string().optional(),
   })
-  .passthrough()
+  .strip()
 
 const runObjectRequestSchema = z.object({
   agent: agentIdSchema,
@@ -56,7 +58,7 @@ const runObjectRequestSchema = z.object({
     .array(chatMessageSchema)
     .min(1, 'messages must contain at least one message')
     .max(MAX_MESSAGES, `messages must contain at most ${MAX_MESSAGES} entries`),
-  attachmentIds: z.array(z.string()).optional(),
+  attachmentIds: z.array(z.string().uuid()).max(20).optional(),
   pageContext: pageContextSchema.optional(),
   modelOverride: z.string().optional(),
   callSettings: aiAgentHttpCallSettingsSchema.optional(),
@@ -179,7 +181,7 @@ function findStructuredOutputFailure(error: unknown): StructuredOutputFailure | 
   return null
 }
 
-type RunObjectAuth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+type RunObjectAuth = NonNullable<Awaited<ReturnType<typeof getAiRequestAuth>>>
 
 type RunObjectMessage = z.infer<typeof chatMessageSchema>
 
@@ -278,7 +280,7 @@ async function dispatchRunObject(params: {
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -300,7 +302,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   try {
     await loadAgentRegistry()
 
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
+    const limited = await checkAiChatRateLimit({ req, container, userId: auth.sub, tenantId: auth.tenantId })
+    if (limited) return limited
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -324,6 +328,12 @@ export async function POST(req: NextRequest): Promise<Response> {
       })
     }
 
+    const attachmentMediaTypes = await validateChatUploads(container, auth, bodyResult.data.attachmentIds)
+    if (!attachmentMediaTypes) {
+      const { t } = await resolveTranslations()
+      return jsonError(403, t('ai_assistant.errors.attachmentAccessDenied'), 'attachment_access_denied')
+    }
+
     const decision = checkAgentPolicy({
       agentId: bodyResult.data.agent,
       authContext: {
@@ -331,19 +341,31 @@ export async function POST(req: NextRequest): Promise<Response> {
         isSuperAdmin: acl.isSuperAdmin,
       },
       requestedExecutionMode: 'object',
-      attachmentMediaTypes: undefined,
+      attachmentMediaTypes,
     })
 
     if (!decision.ok) {
       return jsonError(statusForDenyCode(decision.code), decision.message, decision.code)
     }
 
+    const principalIds = await resolveToolPrincipalIds(container, auth)
+    const allowedOrganizationIds = await resolveAttachmentAllowedOrganizationIds({
+      container,
+      tenantId: auth.tenantId ?? null,
+      organizationId: auth.orgId ?? null,
+      userId: auth.sub,
+      principalApiKeyId: principalIds?.principalApiKeyId ?? null,
+      isSuperAdmin: acl.isSuperAdmin,
+      requiredFeatures: ['ai_assistant.view', ...(decision.agent.requiredFeatures ?? [])],
+    })
+
     const result = await runAiAgentObject({
+      abortSignal: req.signal,
       agentId: bodyResult.data.agent,
       input: bodyResult.data.messages as unknown as UIMessage[],
       attachmentIds: bodyResult.data.attachmentIds,
       pageContext: bodyResult.data.pageContext,
-      modelOverride: bodyResult.data.modelOverride,
+      requestOverride: bodyResult.data.modelOverride ? { modelId: bodyResult.data.modelOverride } : undefined,
       callSettings: bodyResult.data.callSettings,
       trace: {
         channel: 'run-object',
@@ -352,8 +374,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       authContext: {
         tenantId: auth.tenantId ?? null,
         organizationId: auth.orgId ?? null,
+        ...(allowedOrganizationIds !== undefined ? { allowedOrganizationIds } : {}),
         userId: auth.sub,
-        ...(await resolveToolPrincipalIds(container, auth)),
+        ...(principalIds ?? {}),
         features: acl.features,
         isSuperAdmin: acl.isSuperAdmin,
       },

@@ -72,7 +72,7 @@ import { useActivityTypeOptions } from '../../../components/fields/useActivityTy
 import { resolveActivityIcon } from '../../../components/WorkflowRouteChips'
 import { performDeleteEdgeFlow, performDeleteNodeFlow } from '../../../lib/visual-editor-delete-flow'
 import { resolveCrudFormDialogsEnabled } from '../../../lib/crud-form-dialogs-flag'
-import { decideDraftRestore, isServerDraftEligible, stableSerializeDefinition } from '../../../lib/draft-restore'
+import { decideDraftRestore, isServerDraftEligible, resolveDraftMetadata, stableSerializeDefinition } from '../../../lib/draft-restore'
 import { buildDefinitionPayload, buildMetadataPayload } from '../../../lib/definition-payload'
 import { resolveDefinitionInterpolationMode, type WorkflowInterpolationMode } from '../../../lib/interpolation-pipeline'
 import { findRouteKindDescriptorForHandle } from '../../../lib/route-kinds'
@@ -125,7 +125,7 @@ import {
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { ConfirmDialog, useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { FormHeader, ActionsDropdown, type ActionMenuEntry } from '@open-mercato/ui/backend/forms'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -155,6 +155,9 @@ import type { WorkflowContextSchema, WorkflowDefinitionData, WorkflowDefinitionT
 import type { WorkflowMetadataState, WorkflowMetadataHandlers } from '../../../data/types'
 import * as React from 'react'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useDefinitionWriteAccess } from '../../../components/useDefinitionWriteAccess'
 
 const logger = createLogger('workflows')
 
@@ -246,7 +249,7 @@ async function loadSubWorkflowContracts(
 
 const PALETTE_NODE_TYPES = ['start', 'userTask', 'automated', 'invokeAgent', 'ifElse', 'switch', 'waitForSignal', 'waitForTimer', 'waitForCondition', 'subWorkflow', 'end'] as const
 
-/** Body of a definition update — shared by explicit Save and the quiet autosave. */
+/** Body of an explicit definition update. */
 type DefinitionUpdateBody = {
   workflowName: string
   description: string | null
@@ -256,6 +259,12 @@ type DefinitionUpdateBody = {
   enabled: boolean
   effectiveFrom: string | null
   effectiveTo: string | null
+}
+
+type DefinitionSaveResponse = {
+  data?: { id?: string; updatedAt?: string }
+  code?: string
+  error?: string
 }
 
 /**
@@ -277,7 +286,14 @@ function readStructuralEditConflictCount(status: number, body: unknown): number 
 }
 
 export default function VisualEditorPage() {
+  const scope = useOrganizationScopeVersion()
+  const params = useSearchParams()
+  return <ScopedVisualEditor key={JSON.stringify([scope, params.get('id')])} />
+}
+
+function ScopedVisualEditor() {
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
   const pathname = usePathname()
@@ -291,6 +307,9 @@ export default function VisualEditorPage() {
   const [isSaving, setIsSaving] = useState(false)
   const [nodes, setNodes] = useState<Node[]>([])
   const [edges, setEdges] = useState<Edge[]>([])
+  const [activities, setActivities] = useState<unknown[]>([])
+  const canWrite = useDefinitionWriteAccess(Boolean(definitionId))
+  const [loaded, setLoaded] = useState(!definitionId)
   const [selectedNode, setSelectedNode] = useState<Node | null>(null)
   const [selectedEdge, setSelectedEdge] = useState<Edge | null>(null)
   const [edgeDialogFocusFieldId, setEdgeDialogFocusFieldId] = useState<string | null>(null)
@@ -326,17 +345,8 @@ export default function VisualEditorPage() {
     setMetadataOpen(open)
   }, [])
   const [isCompactViewport, setIsCompactViewport] = useState(false)
-  const [autosaveState, setAutosaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [structuralConflict, setStructuralConflict] = useState<StructuralEditConflict | null>(null)
   const [isCreatingVersion, setIsCreatingVersion] = useState(false)
-  // Debounced autosave-on-drag plumbing. `performAutosaveRef` is reassigned each
-  // render so the debounced timer always runs the latest closure (no stale nodes).
-  const autosaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
-  const performAutosaveRef = React.useRef<() => Promise<void>>(async () => {})
-  // Last payload the quiet autosave actually persisted, so an unchanged graph
-  // never issues a redundant PUT (#4248). Cleared on failure so the next change
-  // retries the write.
-  const lastAutosavedBodyRef = React.useRef<string | null>(null)
   const { value: paletteCollapsed, toggle: togglePaletteCollapsed, setValue: setPaletteCollapsed } = usePersistedBooleanFlag('om:wf-editor-palette', false)
   const [showPaletteHowTo, setShowPaletteHowTo] = useState(false)
   const { value: focusMode, setValue: setFocusMode, toggle: toggleFocus } = usePersistedBooleanFlag('om:wf-editor-focus', false)
@@ -529,13 +539,14 @@ export default function VisualEditorPage() {
   })
   useEffect(() => {
     panelStateRef.current = {
+      activities,
       triggers,
       contextSchema,
       io: definitionIo,
       interpolation,
       errorHandler,
     }
-  }, [triggers, contextSchema, definitionIo, interpolation, errorHandler])
+  }, [activities, triggers, contextSchema, definitionIo, interpolation, errorHandler])
 
   const captureDocument = useCallback((): WorkflowEditorDocument => ({
     nodes: nodesRef.current,
@@ -565,7 +576,7 @@ export default function VisualEditorPage() {
     contextId: mutationContextId,
   })
 
-  const isCodeOnly = source === 'code'
+  const isReadOnly = source === 'code' || !canWrite || !loaded
   const isCodeOverride = source === 'code_override'
 
   // Per-user draft layer (spec §4.7): drafts persist server-side only for
@@ -573,7 +584,7 @@ export default function VisualEditorPage() {
   // workflows keep their state client-side only — no persistence at all.
   // Draft saves deliberately never participate in the definition's optimistic
   // lock; only the explicit Save PUT sends the lock header.
-  const draftEligible = isServerDraftEligible(definitionId) && !isCodeOnly
+  const draftEligible = isServerDraftEligible(definitionId) && !isReadOnly
   const [pendingDraft, setPendingDraft] = useState<{ draft: WorkflowDefinitionDraftPayload; baseMismatch: boolean } | null>(null)
   const [draftAutosaveReady, setDraftAutosaveReady] = useState(false)
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null)
@@ -581,10 +592,14 @@ export default function VisualEditorPage() {
   const [draftClock, setDraftClock] = useState(0)
   const lastPersistedDraftRef = useRef<string | null>(null)
   const draftSuspendedRef = useRef(false)
+  const pendingWrite = useRef<Promise<void>>(Promise.resolve())
 
   // Load existing definition if ID is provided
   useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
     const loadDefinition = async () => {
+      if (canWrite === null) return
       if (!definitionId) {
         setInterpolation('strict')
         setIsLoading(false)
@@ -592,10 +607,11 @@ export default function VisualEditorPage() {
       }
 
       try {
-        const result = await apiCall<{ data: any; error?: string }>(`/api/workflows/definitions/${definitionId}`)
+        const result = await apiCall<{ data: any; error?: string }>(`/api/workflows/definitions/${definitionId}`, { signal })
+        if (signal.aborted) return
 
         if (!result.ok) {
-          flash(`Failed to load workflow: ${result.result?.error || 'Unknown error'}`, 'error')
+          flash(t('workflows.errors.loadFailed'), 'error')
           setIsLoading(false)
           return
         }
@@ -617,6 +633,8 @@ export default function VisualEditorPage() {
         // Resolve referenced sub-workflow port contracts so SUB_WORKFLOW nodes
         // render IN/OUT ports without opening the child (fail-open).
         const childContracts = await loadSubWorkflowContracts(definition.definition)
+        if (signal.aborted) return
+        setActivities(definition.definition.activities ?? [])
 
         // Convert definition to graph. Annotations ride alongside the steps as
         // canvas nodes so a note drags, undoes and autosaves like everything
@@ -652,6 +670,7 @@ export default function VisualEditorPage() {
         // with Reset to code; user → editable, no banner.
         const loadedSource = (definition.source as 'code' | 'code_override' | 'user') ?? null
         setSource(loadedSource)
+        setLoaded(true)
         const loadedUpdatedAt = typeof definition.updatedAt === 'string' ? definition.updatedAt : null
         setUpdatedAt(loadedUpdatedAt)
 
@@ -659,7 +678,7 @@ export default function VisualEditorPage() {
         // definition with the same normalization the autosave uses) so a mere
         // load/serialize drift never looks like an unsaved draft.
         const comparableDefinition = buildDefinitionPayload({
-          graphDefinition: graphToDefinition(graph.nodes, graph.edges, { includePositions: true }),
+          graphDefinition: graphToDefinition(graph.nodes, graph.edges, { includePositions: true, activities: definition.definition.activities }),
           triggers: loadedTriggers,
           contextSchema: loadedContextSchema,
           io: loadedIo,
@@ -678,16 +697,19 @@ export default function VisualEditorPage() {
           metadata: loadedDraftMetadata,
         })
 
-        if (loadedSource !== 'code' && isServerDraftEligible(definitionId)) {
+        if (canWrite && loadedSource !== 'code' && isServerDraftEligible(definitionId)) {
           const draftResult = await apiCall<{ data?: WorkflowDefinitionDraftPayload; error?: string }>(
-            `/api/workflows/definitions/${definitionId}/draft`,
+            `/api/workflows/definitions/${definitionId}/draft`, { signal },
           )
+          if (signal.aborted) return
           const draft = draftResult.ok ? draftResult.result?.data : undefined
           const decision = draft
             ? decideDraftRestore({
                 draftDefinition: draft.definition,
+                draftMetadata: draft.metadata,
                 draftBaseUpdatedAt: draft.baseUpdatedAt,
                 loadedDefinition: comparableDefinition,
+                loadedMetadata: loadedDraftMetadata,
                 definitionUpdatedAt: loadedUpdatedAt,
               })
             : { offerRestore: false as const }
@@ -700,15 +722,17 @@ export default function VisualEditorPage() {
           }
         }
       } catch (error) {
+        if (signal.aborted) return
         logger.error('Error loading workflow definition', { err: error })
-        flash('Failed to load workflow definition', 'error')
+        flash(t('workflows.errors.loadFailed'), 'error')
       } finally {
-        setIsLoading(false)
+        if (!signal.aborted) setIsLoading(false)
       }
     }
 
-    loadDefinition()
-  }, [definitionId])
+    void loadDefinition()
+    return () => controller.abort()
+  }, [definitionId, canWrite])
 
   // The canvas owns the annotations, so every persistence path derives them back
   // out of the node array rather than tracking a second copy that could drift.
@@ -724,13 +748,13 @@ export default function VisualEditorPage() {
   // unsaved/new or code-defined definitions, and failures stay quiet — the
   // small indicator flips to "draft not saved" and the next change retries.
   useEffect(() => {
-    if (!draftAutosaveReady || !draftEligible || !definitionId) return
+    if (!draftAutosaveReady || !draftEligible || !definitionId || isSaving) return
     if (draftSuspendedRef.current) return
     let payload: { definition: ReturnType<typeof buildDefinitionPayload>; metadata: Record<string, unknown> | null; baseUpdatedAt: string | null }
     try {
       payload = {
         definition: buildDefinitionPayload({
-          graphDefinition: graphToDefinition(nodes, edges, { includePositions: true }),
+          graphDefinition: graphToDefinition(nodes, edges, { includePositions: true, activities }),
           triggers,
           contextSchema,
           io: definitionIo,
@@ -745,7 +769,7 @@ export default function VisualEditorPage() {
     }
     const serialized = stableSerializeDefinition({ definition: payload.definition, metadata: payload.metadata })
     if (serialized === lastPersistedDraftRef.current) return
-    const timer = window.setTimeout(async () => {
+    const persist = async () => {
       if (draftSuspendedRef.current) return
       try {
         const result = await apiCall<{ data?: WorkflowDefinitionDraftPayload; error?: string }>(
@@ -753,7 +777,9 @@ export default function VisualEditorPage() {
           {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
+            // Null identifies older graph-only drafts. An empty object records
+            // the intentional removal of the final editable metadata field.
+            body: JSON.stringify({ ...payload, metadata: payload.metadata ?? {} }),
           },
         )
         if (result.ok) {
@@ -766,9 +792,12 @@ export default function VisualEditorPage() {
       } catch {
         setDraftSaveFailed(true)
       }
+    }
+    const timer = window.setTimeout(() => {
+      pendingWrite.current = pendingWrite.current.then(persist)
     }, DRAFT_AUTOSAVE_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [draftAutosaveReady, draftEligible, definitionId, nodes, edges, triggers, contextSchema, definitionIo, interpolation, errorHandler, draftMetadata, updatedAt, workflowName, description, version, enabled, effectiveFrom, effectiveTo])
+  }, [draftAutosaveReady, draftEligible, definitionId, isSaving, nodes, edges, activities, triggers, contextSchema, definitionIo, interpolation, errorHandler, draftMetadata, updatedAt, workflowName, description, version, enabled, effectiveFrom, effectiveTo])
 
   // Keep the "Draft saved Xs ago" label fresh without re-rendering per second.
   useEffect(() => {
@@ -779,16 +808,18 @@ export default function VisualEditorPage() {
 
   const draftSavedLabel = useMemo(() => {
     if (!draftSavedAt) return null
-    return formatRelativeTime(draftSavedAt, { translate: t })
+    return formatRelativeTime(draftSavedAt, { locale, translate: t })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftSavedAt, draftClock, t])
+  }, [draftSavedAt, draftClock, locale, t])
 
   const handleRestoreDraft = useCallback(() => {
     if (!pendingDraft) return
     try {
       const draftDefinition = pendingDraft.draft.definition as unknown as Parameters<typeof definitionToGraph>[0]
       const graph = definitionToGraph(draftDefinition)
-      setNodes([...graph.nodes, ...annotationsToNodes(readEditorAnnotations(pendingDraft.draft.metadata ?? null))])
+      const restoredMetadata = resolveDraftMetadata(pendingDraft.draft.metadata, loadedMetadata)
+      setActivities(draftDefinition.activities ?? [])
+      setNodes([...graph.nodes, ...annotationsToNodes(readEditorAnnotations(restoredMetadata))])
       setEdges(graph.edges)
       const draftTriggers = pendingDraft.draft.definition.triggers
       setTriggers(Array.isArray(draftTriggers) ? (draftTriggers as WorkflowDefinitionTrigger[]) : [])
@@ -799,16 +830,13 @@ export default function VisualEditorPage() {
       setInterpolation(resolveDefinitionInterpolationMode(pendingDraft.draft.definition))
       const draftErrorHandler = (pendingDraft.draft.definition as { errorHandler?: WorkflowErrorHandlerConfig }).errorHandler
       setErrorHandler(draftErrorHandler ?? undefined)
-      const restoredMetadata = pendingDraft.draft.metadata ?? null
       setLoadedMetadata(restoredMetadata)
-      if (restoredMetadata) {
-        setCategory(typeof restoredMetadata.category === 'string' ? restoredMetadata.category : '')
-        setTags(Array.isArray(restoredMetadata.tags) ? restoredMetadata.tags.filter((tag): tag is string => typeof tag === 'string') : [])
-        setIcon(typeof restoredMetadata.icon === 'string' ? restoredMetadata.icon : '')
-      }
+      setCategory(typeof restoredMetadata?.category === 'string' ? restoredMetadata.category : '')
+      setTags(Array.isArray(restoredMetadata?.tags) ? restoredMetadata.tags.filter((tag): tag is string => typeof tag === 'string') : [])
+      setIcon(typeof restoredMetadata?.icon === 'string' ? restoredMetadata.icon : '')
       lastPersistedDraftRef.current = stableSerializeDefinition({
         definition: pendingDraft.draft.definition,
-        metadata: pendingDraft.draft.metadata ?? null,
+        metadata: restoredMetadata,
       })
       resetHistory()
       flash(t('workflows.visualEditor.draft.restored', 'Draft restored'), 'success')
@@ -819,7 +847,7 @@ export default function VisualEditorPage() {
       setPendingDraft(null)
       setDraftAutosaveReady(true)
     }
-  }, [pendingDraft, resetHistory, t])
+  }, [pendingDraft, loadedMetadata, resetHistory, t])
 
   const handleDiscardDraft = useCallback(async () => {
     setPendingDraft(null)
@@ -832,21 +860,6 @@ export default function VisualEditorPage() {
     }
   }, [definitionId])
 
-  // Schedule a quiet debounced autosave (~900ms). Only for already-saved,
-  // editable definitions; new unsaved drafts fall back to an explicit Save.
-  const scheduleAutosave = useCallback(() => {
-    if (!definitionId || isCodeOnly) return
-    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
-    autosaveTimerRef.current = setTimeout(() => {
-      autosaveTimerRef.current = null
-      void performAutosaveRef.current()
-    }, 900)
-  }, [definitionId, isCodeOnly])
-
-  // Clear any pending autosave timer on unmount.
-  useEffect(() => () => {
-    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
-  }, [])
 
   const applyHistoryDocument = useCallback((document: WorkflowEditorDocument) => {
     setNodes(document.nodes)
@@ -855,17 +868,17 @@ export default function VisualEditorPage() {
     // Entries captured before the panel fields were versioned carry none; then
     // the panel is left exactly as it is, which is the previous behaviour.
     if (document.panel) {
+      setActivities(document.panel.activities ?? [])
       setTriggers(document.panel.triggers as WorkflowDefinitionTrigger[])
       setContextSchema(document.panel.contextSchema as WorkflowContextSchema | undefined)
       setDefinitionIo(document.panel.io as WorkflowIoContract | undefined)
       setInterpolation(document.panel.interpolation as WorkflowInterpolationMode | undefined)
       setErrorHandler(document.panel.errorHandler as WorkflowErrorHandlerConfig | undefined)
     }
-    scheduleAutosave()
-  }, [scheduleAutosave])
+  }, [])
 
   const handleUndo = useCallback(() => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const step = undoEditorHistory(historyRef.current, captureDocument())
     if (!step) {
       flash(t('workflows.visualEditor.history.nothingToUndo', 'Nothing to undo'), 'info')
@@ -874,10 +887,10 @@ export default function VisualEditorPage() {
     setHistory(step.state)
     applyHistoryDocument(step.document)
     flash(t('workflows.visualEditor.history.undone', 'Undone: {label}', { label: step.label }), 'success')
-  }, [isCodeOnly, captureDocument, applyHistoryDocument, t])
+  }, [isReadOnly, captureDocument, applyHistoryDocument, t])
 
   const handleRedo = useCallback(() => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const step = redoEditorHistory(historyRef.current, captureDocument())
     if (!step) {
       flash(t('workflows.visualEditor.history.nothingToRedo', 'Nothing to redo'), 'info')
@@ -886,7 +899,7 @@ export default function VisualEditorPage() {
     setHistory(step.state)
     applyHistoryDocument(step.document)
     flash(t('workflows.visualEditor.history.redone', 'Redone: {label}', { label: step.label }), 'success')
-  }, [isCodeOnly, captureDocument, applyHistoryDocument, t])
+  }, [isReadOnly, captureDocument, applyHistoryDocument, t])
 
   // Copy / paste / duplicate of a selected subgraph (spec §4.5). The payload on
   // the system clipboard is portable JSON in the DEFINITION vocabulary, so it
@@ -942,15 +955,14 @@ export default function VisualEditorPage() {
     commitHistory(label)
     setNodes(result.nodes)
     setEdges(result.edges)
-    scheduleAutosave()
     flash(
       t('workflows.visualEditor.clipboard.pasted', 'Pasted {count} step(s)', { count: String(result.pastedNodeIds.length) }),
       'success',
     )
-  }, [commitHistory, scheduleAutosave, t])
+  }, [commitHistory, t])
 
   const handlePaste = useCallback(async () => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     let text: string | null = null
     try {
       text = await navigator.clipboard.readText()
@@ -974,17 +986,17 @@ export default function VisualEditorPage() {
       return
     }
     spliceSubgraph(parsed.payload, historyLabels.paste)
-  }, [isCodeOnly, describeClipboardFailure, spliceSubgraph, historyLabels.paste, t])
+  }, [isReadOnly, describeClipboardFailure, spliceSubgraph, historyLabels.paste, t])
 
   const handleDuplicateSelection = useCallback(() => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const payload = selectedSubgraph()
     if (!payload) {
       flash(t('workflows.visualEditor.clipboard.nothingSelected', 'Select one or more steps first'), 'info')
       return
     }
     spliceSubgraph(payload, historyLabels.duplicate)
-  }, [isCodeOnly, selectedSubgraph, spliceSubgraph, historyLabels.duplicate, t])
+  }, [isReadOnly, selectedSubgraph, spliceSubgraph, historyLabels.duplicate, t])
 
   // Handle node changes from ReactFlow. The lazy graph applies React Flow's
   // change reducers internally (#3169) and hands back the resolved nodes plus a
@@ -996,30 +1008,28 @@ export default function VisualEditorPage() {
   const dragBaselineRef = React.useRef<WorkflowEditorDocument | null>(null)
 
   const handleNodesChange = useCallback((nextNodes: Node[], meta?: WorkflowGraphNodesChangeMeta) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     if ((meta?.dragging || meta?.resizing) && !dragBaselineRef.current) dragBaselineRef.current = captureDocument()
     const baseline = dragBaselineRef.current ?? captureDocument()
     setNodes(nextNodes)
     if (meta && !meta.persistable) return
     dragBaselineRef.current = null
     commitCapturedDocument(baseline, historyLabels.move)
-    scheduleAutosave()
-  }, [isCodeOnly, captureDocument, commitCapturedDocument, historyLabels.move, scheduleAutosave])
+  }, [isReadOnly, captureDocument, commitCapturedDocument, historyLabels.move])
 
   // Auto-arrange / Tidy: the single intentional full re-layout. Re-runs dagre
   // (LR) over the current graph, overwrites positions, and persists via autosave.
   const handleAutoArrange = useCallback(() => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     commitHistory(historyLabels.tidy)
     setNodes((nds) => applyAutoLayout(nds, edges))
-    scheduleAutosave()
-  }, [isCodeOnly, edges, commitHistory, historyLabels.tidy, scheduleAutosave])
+  }, [isReadOnly, edges, commitHistory, historyLabels.tidy])
 
   // Handle edge changes from ReactFlow (resolved edges from the lazy graph).
   const handleEdgesChange = useCallback((nextEdges: Edge[]) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     setEdges(nextEdges)
-  }, [isCodeOnly])
+  }, [isReadOnly])
 
   const buildPaletteNode = useCallback((nodeType: string, dropPosition?: { x: number; y: number } | null): Node => ({
     id: generateStepId(nodeType),
@@ -1038,18 +1048,17 @@ export default function VisualEditorPage() {
   // right-most card. Both are nudged clear of existing cards (#4248) and both
   // count as a manual arrangement, so the placement is persisted like a drag.
   const handleAddNode = useCallback((nodeType: string, dropPosition?: { x: number; y: number } | null) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const newNode = buildPaletteNode(nodeType, dropPosition)
     commitHistory(historyLabels.addStep)
     setNodes((nds) => [...nds, newNode])
-    scheduleAutosave()
-  }, [isCodeOnly, buildPaletteNode, commitHistory, historyLabels.addStep, scheduleAutosave])
+  }, [isReadOnly, buildPaletteNode, commitHistory, historyLabels.addStep])
 
   // Notes and groups are added from the palette exactly like steps: a click
   // appends one at a free spot and opens its inspector, so the keyboard path is
   // the same path.
   const handleAddAnnotation = useCallback((kind: 'note' | 'group') => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const position = resolveNewNodePlacement(nodesRef.current, {})
     const node = kind === 'note'
       ? createNoteNode(position, '')
@@ -1058,8 +1067,7 @@ export default function VisualEditorPage() {
     setNodes((nds) => [...nds, node])
     setSelectedAnnotation(node)
     setShowAnnotationDialog(true)
-    scheduleAutosave()
-  }, [isCodeOnly, commitHistory, historyLabels.addNote, historyLabels.addGroup, scheduleAutosave, t])
+  }, [isReadOnly, commitHistory, historyLabels.addNote, historyLabels.addGroup, t])
 
   const activityTypeOptions = useActivityTypeOptions()
 
@@ -1078,7 +1086,7 @@ export default function VisualEditorPage() {
   // graph resolved the flow-space position and the route under the cursor — the
   // effect itself is pure (`lib/palette-drop.ts`).
   const handleCanvasDrop = useCallback((event: WorkflowGraphDropEvent) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const item = readPaletteDragItem(event.dataTransfer)
     if (!item) return
 
@@ -1100,7 +1108,6 @@ export default function VisualEditorPage() {
       commitHistory(historyLabels.insertOnRoute)
       setNodes(result.nodes)
       setEdges(result.edges)
-      scheduleAutosave()
       flash(t('workflows.visualEditor.palette.insertedOnRoute', 'Step inserted on the route'), 'success')
       return
     }
@@ -1122,10 +1129,9 @@ export default function VisualEditorPage() {
     }
     commitHistory(historyLabels.addActivity)
     setEdges(result.edges)
-    scheduleAutosave()
     flash(t('workflows.visualEditor.palette.activityAdded', '{activity} added to the route', { activity: activityLabel }), 'success')
   }, [
-    isCodeOnly,
+    isReadOnly,
     handleAddNode,
     buildPaletteNode,
     activityTypeOptions,
@@ -1133,7 +1139,6 @@ export default function VisualEditorPage() {
     commitHistory,
     historyLabels.insertOnRoute,
     historyLabels.addActivity,
-    scheduleAutosave,
     t,
   ])
 
@@ -1148,7 +1153,7 @@ export default function VisualEditorPage() {
   // Handle node selection - open edit dialog (suppressed in read-only mode
   // so users can't open the node editor on a code-defined workflow).
   const handleNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     if (isAnnotationNode(node)) {
       setSelectedAnnotation(node)
       setSelectedNode(null)
@@ -1163,30 +1168,30 @@ export default function VisualEditorPage() {
     // rail; the modal variant could never reach this state.
     setShowEdgeDialog(false)
     setShowNodeDialog(true)
-  }, [isCodeOnly])
+  }, [isReadOnly])
 
   // Handle edge selection - open edit dialog
   const handleEdgeClick = useCallback((_event: React.MouseEvent, edge: Edge) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     setSelectedEdge(edge)
     setSelectedNode(null)
     setEdgeDialogFocusFieldId(null)
     setShowNodeDialog(false)
     setShowEdgeDialog(true)
-  }, [isCodeOnly])
+  }, [isReadOnly])
 
   // Route chips (#4244) open the edge dialog on the section behind the chip.
   // Chips render inside React Flow's label portal, so they announce on `window`
   // instead of bubbling to `onEdgeClick` — same bridge as the node delete button.
   const handleRouteChipOpen = useCallback((edgeId: string, section: RouteChipEventDetail['section']) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const edge = edgesRef.current.find((candidate) => candidate.id === edgeId)
     if (!edge) return
     setSelectedEdge(edge)
     setSelectedNode(null)
     setEdgeDialogFocusFieldId(section === 'condition' ? 'condition' : 'activities')
     setShowEdgeDialog(true)
-  }, [isCodeOnly])
+  }, [isReadOnly])
 
   // Save node updates
   const handleSaveNode = useCallback((nodeId: string, updates: Partial<Node['data']>) => {
@@ -1241,8 +1246,7 @@ export default function VisualEditorPage() {
     const nodeType = nodes.find((node) => node.id === nodeId)?.type
     commitHistory(historyLabels.branchRoutes)
     setEdges((eds) => (nodeType === 'switch' ? applySwitchRoutes(eds, nodeId, value) : applyIfElseRoutes(eds, nodeId, value.routes)))
-    scheduleAutosave()
-  }, [nodes, commitHistory, historyLabels.branchRoutes, scheduleAutosave])
+  }, [nodes, commitHistory, historyLabels.branchRoutes])
 
   // Route order (spec 4.4): a non-branching step's outgoing routes are ordered
   // in the inspector and the priority number is derived from that order.
@@ -1268,12 +1272,11 @@ export default function VisualEditorPage() {
   }, [source])
 
   const handleSaveRouteOrder = useCallback((nodeId: string, entries: RouteOrderEntry[]) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     commitHistory(historyLabels.routeOrder)
     normalizeRoutesOnFirstEdit(nodeId)
     setEdges((eds) => applyRouteOrder(eds, nodeId, entries))
-    scheduleAutosave()
-  }, [isCodeOnly, normalizeRoutesOnFirstEdit, commitHistory, historyLabels.routeOrder, scheduleAutosave])
+  }, [isReadOnly, normalizeRoutesOnFirstEdit, commitHistory, historyLabels.routeOrder])
 
   // Save edge updates
   const handleSaveEdge = useCallback((edgeId: string, updates: Partial<Edge['data']>) => {
@@ -1307,14 +1310,13 @@ export default function VisualEditorPage() {
   // Annotation inspector (spec 4.5). Notes and groups edit a single field each
   // and commit one undo entry, exactly like a step inspector save.
   const handleSaveAnnotation = useCallback((nodeId: string, updates: Partial<WorkflowNoteNodeData & WorkflowGroupNodeData>) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     commitHistory(historyLabels.editAnnotation)
     setNodes((nds) => updateAnnotationNode(nds, nodeId, updates))
-    scheduleAutosave()
-  }, [isCodeOnly, commitHistory, historyLabels.editAnnotation, scheduleAutosave])
+  }, [isReadOnly, commitHistory, historyLabels.editAnnotation])
 
   const handleDeleteAnnotation = useCallback(async (nodeId: string) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const before = captureDocument()
     setShowAnnotationDialog(false)
     setSelectedAnnotation(null)
@@ -1326,18 +1328,16 @@ export default function VisualEditorPage() {
     if (!confirmed) return
     commitCapturedDocument(before, historyLabels.deleteAnnotation)
     setNodes((nds) => removeAnnotationNode(nds, nodeId))
-    scheduleAutosave()
-  }, [isCodeOnly, captureDocument, commitCapturedDocument, historyLabels.deleteAnnotation, confirm, scheduleAutosave, t])
+  }, [isReadOnly, captureDocument, commitCapturedDocument, historyLabels.deleteAnnotation, confirm, t])
 
   const handleToggleGroupCollapsed = useCallback((nodeId: string) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const node = nodesRef.current.find((candidate) => candidate.id === nodeId)
     if (!node) return
     const collapsed = (node.data as Partial<WorkflowGroupNodeData> | undefined)?.collapsed === true
     commitHistory(historyLabels.toggleGroup)
     setNodes((nds) => updateAnnotationNode(nds, nodeId, { collapsed: !collapsed }))
-    scheduleAutosave()
-  }, [isCodeOnly, commitHistory, historyLabels.toggleGroup, scheduleAutosave])
+  }, [isReadOnly, commitHistory, historyLabels.toggleGroup])
 
   useEffect(() => {
     const onToggle = (event: Event) => {
@@ -1375,7 +1375,7 @@ export default function VisualEditorPage() {
   // inspector. The dialog closes before the confirm so only one modal is on
   // screen (same reason as the delete flow).
   const handleConvertNodeType = useCallback(async (nodeId: string, targetType: ConvertibleStepType) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const node = nodesRef.current.find((candidate) => candidate.id === nodeId)
     if (!node) return
 
@@ -1408,27 +1408,26 @@ export default function VisualEditorPage() {
           : candidate,
       ),
     )
-    scheduleAutosave()
     flash(
       result.quarantined.length > 0
         ? t('workflows.stepConversion.convertedWithQuarantine', 'Step type changed; {count} setting(s) parked as unmapped configuration', { count: String(result.quarantined.length) })
         : t('workflows.stepConversion.converted', 'Step type changed'),
       result.quarantined.length > 0 ? 'warning' : 'success',
     )
-  }, [isCodeOnly, confirm, captureDocument, commitCapturedDocument, historyLabels.convert, scheduleAutosave, t])
+  }, [isReadOnly, confirm, captureDocument, commitCapturedDocument, historyLabels.convert, t])
 
   // Inline node delete: a node's trash button dispatches WORKFLOW_NODE_DELETE_EVENT
   // (decoupled from the node component); route it through the same confirm +
   // edge-cleanup flow as the edit dialog's delete. No-op in read-only mode.
   useEffect(() => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const onNodeDelete = (event: Event) => {
       const nodeId = (event as CustomEvent<{ nodeId?: string }>).detail?.nodeId
       if (typeof nodeId === 'string') void handleDeleteNode(nodeId)
     }
     window.addEventListener(WORKFLOW_NODE_DELETE_EVENT, onNodeDelete)
     return () => window.removeEventListener(WORKFLOW_NODE_DELETE_EVENT, onNodeDelete)
-  }, [isCodeOnly, handleDeleteNode])
+  }, [isReadOnly, handleDeleteNode])
 
   useEffect(() => {
     const onChipOpen = (event: Event) => {
@@ -1441,7 +1440,7 @@ export default function VisualEditorPage() {
 
   useEffect(() => {
     const onActivityOpen = (event: Event) => {
-      if (isCodeOnly) return
+      if (isReadOnly) return
       const detail = (event as CustomEvent<RouteActivityEventDetail>).detail
       if (detail?.edgeId && detail?.activityId) {
         setActivityEdit({ edgeId: detail.edgeId, activityId: detail.activityId })
@@ -1449,7 +1448,7 @@ export default function VisualEditorPage() {
     }
     window.addEventListener(WORKFLOW_ROUTE_ACTIVITY_EVENT, onActivityOpen)
     return () => window.removeEventListener(WORKFLOW_ROUTE_ACTIVITY_EVENT, onActivityOpen)
-  }, [isCodeOnly])
+  }, [isReadOnly])
 
   // Handle new connections. A drop onto a sub-workflow IN port authors a field
   // mapping (written to the target step's config.inputMapping + a distinct data
@@ -1548,7 +1547,7 @@ export default function VisualEditorPage() {
   }, [t])
 
   const handleReconnect = useCallback((oldEdge: Edge, connection: Connection) => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const result = reattachWorkflowEdge(nodesRef.current, edgesRef.current, oldEdge.id, connection)
     if (!result.ok) {
       flash(describeReattachRejection(result), 'error')
@@ -1556,9 +1555,8 @@ export default function VisualEditorPage() {
     }
     commitHistory(historyLabels.reattach)
     setEdges(result.edges)
-    scheduleAutosave()
     flash(t('workflows.reattach.retargeted', 'Route re-targeted'), 'success')
-  }, [isCodeOnly, describeReattachRejection, commitHistory, historyLabels.reattach, scheduleAutosave, t])
+  }, [isReadOnly, describeReattachRejection, commitHistory, historyLabels.reattach, t])
 
   // Typed trigger contextMapping targets (spec section 3.1, step 1.9): the
   // ledger stays pure, so trigger event payload contracts are pre-resolved
@@ -1592,10 +1590,10 @@ export default function VisualEditorPage() {
   // TARGET step's incoming view, matching the transition scope rule in
   // lib/expression-refs.ts.
   const dialogLedger = useMemo(() => {
-    if (!showNodeDialog && !showEdgeDialog) return null
+    if (!showNodeDialog && !showEdgeDialog && !activityEdit) return null
     try {
       const definitionData = buildDefinitionPayload({
-        graphDefinition: graphToDefinition(nodes, edges),
+        graphDefinition: graphToDefinition(nodes, edges, { activities }),
         triggers,
         contextSchema,
         io: definitionIo,
@@ -1604,7 +1602,7 @@ export default function VisualEditorPage() {
     } catch {
       return null
     }
-  }, [showNodeDialog, showEdgeDialog, nodes, edges, triggers, contextSchema, definitionIo, triggerPayloadContracts])
+  }, [showNodeDialog, showEdgeDialog, activityEdit, nodes, edges, activities, triggers, contextSchema, definitionIo, triggerPayloadContracts])
 
   // A step nobody has wired yet has no incoming route, so the fixpoint leaves
   // its ledger empty and the Input data panel opened on nothing at all (issue
@@ -1773,12 +1771,12 @@ export default function VisualEditorPage() {
     let flowLogicLedger: ReturnType<typeof computeClientContextLedger> | undefined
 
     try {
-      const definitionData = graphToDefinition(nodes, edges, { includePositions: true })
-      const result = workflowDefinitionDataSchema.safeParse(definitionData)
+      const definitionData = graphToDefinition(nodes, edges, { includePositions: true, activities })
+      const ledgerDefinition = buildDefinitionPayload({ graphDefinition: definitionData, triggers, contextSchema, io: definitionIo, interpolation, errorHandler })
+      const result = workflowDefinitionDataSchema.safeParse(ledgerDefinition)
       if (!result.success) {
         zodIssues = result.error.issues
       }
-      const ledgerDefinition = buildDefinitionPayload({ graphDefinition: definitionData, triggers, contextSchema, io: definitionIo, interpolation, errorHandler })
       flowLogicDefinition = ledgerDefinition
       flowLogicLedger = computeClientContextLedger(ledgerDefinition, triggerPayloadContracts)
       configWarnings = [
@@ -1807,7 +1805,7 @@ export default function VisualEditorPage() {
       })
     }
     return issues
-  }, [nodes, edges, triggers, contextSchema, definitionIo, interpolation, errorHandler, triggerPayloadContracts, translateIssue, t])
+  }, [nodes, edges, activities, triggers, contextSchema, definitionIo, interpolation, errorHandler, triggerPayloadContracts, translateIssue, t])
 
   // Validate workflow — collect every graph and schema issue into the problems
   // panel. Shared by the explicit Validate action and by the "Problems pass
@@ -1839,7 +1837,7 @@ export default function VisualEditorPage() {
     if (!showCodeView) return ''
     try {
       const definitionData = buildDefinitionPayload({
-        graphDefinition: graphToDefinition(nodes, edges, { includePositions: true }),
+        graphDefinition: graphToDefinition(nodes, edges, { includePositions: true, activities }),
         triggers,
         contextSchema,
         io: definitionIo,
@@ -1854,7 +1852,7 @@ export default function VisualEditorPage() {
         { message: error instanceof Error ? error.message : String(error) },
       )
     }
-  }, [showCodeView, nodes, edges, triggers, contextSchema, definitionIo, interpolation, errorHandler, t])
+  }, [showCodeView, nodes, edges, activities, triggers, contextSchema, definitionIo, interpolation, errorHandler, t])
 
   const codeViewIssues = useMemo(
     () => (showCodeView ? evaluateWorkflowIssues() : []),
@@ -1935,7 +1933,8 @@ export default function VisualEditorPage() {
     // panel fields the applied definition also carried.
     commitHistory(label)
     const graph = definitionToGraph(definition, { autoLayout: true })
-    setNodes(graph.nodes)
+    setNodes((current) => [...graph.nodes, ...current.filter(isAnnotationNode)])
+    setActivities(definition.activities ?? [])
     setEdges(graph.edges)
     setTriggers(definition.triggers ?? [])
     // The zod-parsed shapes leave the optional field flags optional; the editor
@@ -1945,8 +1944,7 @@ export default function VisualEditorPage() {
     setDefinitionIo(definition.io as WorkflowIoContract | undefined)
     setInterpolation(definition.interpolation)
     setErrorHandler(definition.errorHandler)
-    scheduleAutosave()
-  }, [commitHistory, scheduleAutosave])
+  }, [commitHistory])
 
   const handleApplyCodeDraft = useCallback(() => {
     if (!codeApplyDecision.ok) return
@@ -2064,6 +2062,7 @@ export default function VisualEditorPage() {
 
   // Save workflow definition
   const handleSave = useCallback(async () => {
+    if (isReadOnly || isSaving || draftSuspendedRef.current) return
     // Validate required fields. They live in the details drawer, so open it —
     // an error toast pointing at fields the author cannot see is a dead end.
     if (!workflowId || !workflowName) {
@@ -2078,7 +2077,7 @@ export default function VisualEditorPage() {
     // Generate definition data and re-attach triggers, contextSchema, io, and
     // the interpolation mode
     const definitionData = buildDefinitionPayload({
-      graphDefinition: graphToDefinition(nodes, edges, { includePositions: true }),
+      graphDefinition: graphToDefinition(nodes, edges, { includePositions: true, activities }),
       triggers,
       contextSchema,
       io: definitionIo,
@@ -2109,9 +2108,11 @@ export default function VisualEditorPage() {
       return
     }
 
+    draftSuspendedRef.current = true
     setIsSaving(true)
 
     try {
+      await pendingWrite.current
 
       const metadataPayload = buildMetadataPayload({ loadedMetadata, tags, category, icon, definition: definitionData, annotations })
 
@@ -2137,15 +2138,17 @@ export default function VisualEditorPage() {
         }
         result = await withScopedApiRequestHeaders(
           buildOptimisticLockHeader(updatedAt),
-          () => apiCall<{ data: any; error?: string }>(`/api/workflows/definitions/${definitionId}`, {
+          () => apiCall<DefinitionSaveResponse>(`/api/workflows/definitions/${definitionId}`, {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            // Let Studio translate the structured author refusal before the
+            // shared fetch layer turns it into a generic ForbiddenError.
+            headers: { 'Content-Type': 'application/json', 'x-om-forbidden-redirect': '0' },
             body: JSON.stringify(updateBody),
           }),
         )
       } else {
         // Create new definition
-        result = await apiCall<{ data: any; error?: string }>('/api/workflows/definitions', {
+        result = await apiCall<DefinitionSaveResponse>('/api/workflows/definitions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2173,25 +2176,24 @@ export default function VisualEditorPage() {
           ...(result.result && typeof result.result === 'object' ? result.result : {}),
         })
         if (!surfaceRecordConflict(conflictError, t)) {
-          flash(formatWorkflowValidationError(result.result, t('workflows.messages.saveFailed', 'Failed to save')), 'error')
+          flash(formatWorkflowValidationError(result.result, t('workflows.messages.saveFailed', 'Failed to save'), t), 'error')
         }
         return
       }
 
       setStructuralConflict(null)
-      if (updateBody) lastAutosavedBodyRef.current = stableSerializeDefinition(updateBody)
 
       const savedDefinition = result.result?.data
 
       // Explicit Save promoted the working copy: drop the per-user draft
       // (fire-and-forget) and suspend autosave so a pending debounce can't
       // recreate it before the redirect.
-      draftSuspendedRef.current = true
+      lastPersistedDraftRef.current = stableSerializeDefinition({ definition: definitionData, metadata: draftMetadata })
       setPendingDraft(null)
       setDraftSavedAt(null)
       setDraftSaveFailed(false)
       if (isUpdate && isServerDraftEligible(definitionId)) {
-        void apiCall(`/api/workflows/definitions/${definitionId}/draft`, { method: 'DELETE' }).catch(() => undefined)
+        await apiCall(`/api/workflows/definitions/${definitionId}/draft`, { method: 'DELETE' }).catch(() => undefined)
       }
 
       flash(
@@ -2218,9 +2220,10 @@ export default function VisualEditorPage() {
       logger.error('Error saving workflow definition', { err: error })
       flash(t('workflows.messages.saveFailed', 'Failed to save'), 'error')
     } finally {
+      draftSuspendedRef.current = false
       setIsSaving(false)
     }
-  }, [nodes, edges, workflowId, workflowName, description, version, enabled, category, tags, icon, effectiveFrom, effectiveTo, triggers, contextSchema, definitionIo, interpolation, errorHandler, loadedMetadata, annotations, definitionId, updatedAt, router, t])
+  }, [isReadOnly, isSaving, draftMetadata, activities, nodes, edges, workflowId, workflowName, description, version, enabled, category, tags, icon, effectiveFrom, effectiveTo, triggers, contextSchema, definitionIo, interpolation, errorHandler, loadedMetadata, annotations, definitionId, updatedAt, router, t])
 
   // ── Non-pointer authoring path (spec §4.6) ────────────────────────────────
   // Every canvas operation is reachable from the keyboard: the command palette
@@ -2236,7 +2239,7 @@ export default function VisualEditorPage() {
     const selected = nodesRef.current.find((node) => node.selected)
     if (!selected) {
       const selectedEdgeNode = edgesRef.current.find((edge) => edge.selected)
-      if (!selectedEdgeNode || isCodeOnly) return
+      if (!selectedEdgeNode || isReadOnly) return
       setSelectedEdge(selectedEdgeNode)
       setSelectedNode(null)
       setEdgeDialogFocusFieldId(null)
@@ -2244,13 +2247,13 @@ export default function VisualEditorPage() {
       return
     }
     handleNodeClick({} as React.MouseEvent, selected)
-  }, [isCodeOnly, handleNodeClick])
+  }, [isReadOnly, handleNodeClick])
 
   // Del removes whatever is selected. Each removal runs its own confirm +
   // cleanup flow, so a multi-selection deletes exactly as clicking each trash
   // button would — and each one is undoable.
   const handleDeleteSelection = useCallback(async () => {
-    if (isCodeOnly) return
+    if (isReadOnly) return
     const nodeIds = selectedNodeIds(nodesRef.current)
     const edgeIds = edgesRef.current.filter((edge) => edge.selected).map((edge) => edge.id)
     if (nodeIds.length === 0 && edgeIds.length === 0) {
@@ -2259,7 +2262,7 @@ export default function VisualEditorPage() {
     }
     for (const edgeId of edgeIds) await handleDeleteEdge(edgeId)
     for (const nodeId of nodeIds) await handleDeleteNode(nodeId)
-  }, [isCodeOnly, handleDeleteEdge, handleDeleteNode, t])
+  }, [isReadOnly, handleDeleteEdge, handleDeleteNode, t])
 
   // Arrow-key nudging follows the drag rule (#4248): a burst of keystrokes is
   // ONE arrangement, so the baseline is captured on the first press and the undo
@@ -2268,7 +2271,7 @@ export default function VisualEditorPage() {
   const nudgeCommitTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const handleNudge = useCallback((key: string, coarse: boolean) => {
-    if (isCodeOnly) return false
+    if (isReadOnly) return false
     const direction = resolveNudgeDirection(key)
     if (!direction) return false
     if (selectedNodeIds(nodesRef.current).length === 0) return false
@@ -2280,17 +2283,16 @@ export default function VisualEditorPage() {
       const baseline = nudgeBaselineRef.current
       nudgeBaselineRef.current = null
       if (baseline) commitCapturedDocument(baseline, historyLabels.move)
-      scheduleAutosave()
     }, NUDGE_COMMIT_DELAY_MS)
     return true
-  }, [isCodeOnly, captureDocument, commitCapturedDocument, historyLabels.move, scheduleAutosave])
+  }, [isReadOnly, captureDocument, commitCapturedDocument, historyLabels.move])
 
   useEffect(() => () => {
     if (nudgeCommitTimerRef.current) clearTimeout(nudgeCommitTimerRef.current)
   }, [])
 
   const commandPaletteCommands = useMemo<WorkflowEditorCommand[]>(() => buildWorkflowEditorCommands({
-    readOnly: isCodeOnly,
+    readOnly: isReadOnly,
     canUndo: canUndoEditorHistory(history),
     canRedo: canRedoEditorHistory(history),
     hasNodes: nodes.length > 0,
@@ -2354,7 +2356,7 @@ export default function VisualEditorPage() {
       aiDraft: () => setShowAiDraft(true),
     },
   }), [
-    isCodeOnly, history, nodes, edges, definitionId, t,
+    isReadOnly, history, nodes, edges, definitionId, t,
     handleUndo, handleRedo, handleDeleteSelection, handleCopySelection, handlePaste, handleDuplicateSelection,
     handleAddNode, handleAddAnnotation, focusNode, handleAutoArrange, togglePaletteCollapsed, toggleFocus,
     toggleCompensation, handleValidate, handleSave,
@@ -2398,7 +2400,7 @@ export default function VisualEditorPage() {
         return
       }
       if (isCommandKey && !event.shiftKey && (event.key === 's' || event.key === 'S')) {
-        if (isDialogOpen || isCodeOnly) return
+        if (isDialogOpen || isReadOnly) return
         event.preventDefault()
         void handleSave()
         return
@@ -2472,106 +2474,9 @@ export default function VisualEditorPage() {
     isMobile, focusMode, inspectorsDocked, showNodeDialog, showEdgeDialog, showAnnotationDialog, showClearConfirm, startOpen,
     showCodeView, metadataOpen, showAiDraft, showCommandPalette, toggleFocus, setFocusMode, handleUndo, handleRedo, handleCopySelection, handlePaste,
     handleDuplicateSelection, openSelectedInspector, handleDeleteSelection, handleNudge,
-    handleSave, isCodeOnly,
+    handleSave, isReadOnly,
   ])
 
-  // Quiet autosave routine (no redirect, no success flash). Mirrors the update
-  // branch of `handleSave` exactly — same payload and the same optimistic-lock
-  // header — so dragged positions persist without an explicit Save. Reassigned
-  // every render and invoked through `performAutosaveRef` by the debounced timer
-  // so it always sees the latest nodes/edges/metadata.
-  performAutosaveRef.current = async () => {
-    if (!definitionId || isCodeOnly) return
-    if (!workflowId || !workflowName) return
-
-    const criticalErrors = validateWorkflowGraph(nodes, edges).filter((e) => e.type === 'error')
-    if (criticalErrors.length > 0) return
-
-    // Same payload builders as the explicit Save: the quiet autosave must not
-    // strip contextSchema, io, interpolation, or unedited metadata keys
-    // (editor samples).
-    const definitionData = buildDefinitionPayload({
-      graphDefinition: graphToDefinition(nodes, edges, { includePositions: true }),
-      triggers,
-      contextSchema,
-      io: definitionIo,
-      interpolation,
-      errorHandler,
-    })
-    if (!workflowDefinitionDataSchema.safeParse(definitionData).success) return
-
-    const metadataPayload = buildMetadataPayload({ loadedMetadata, tags, category, icon, definition: definitionData, annotations })
-
-    const updateBody: DefinitionUpdateBody = {
-      workflowName,
-      description: description || null,
-      version,
-      definition: definitionData,
-      metadata: metadataPayload,
-      enabled,
-      effectiveFrom: effectiveFrom || null,
-      effectiveTo: effectiveTo || null,
-    }
-
-    // Autosave only when the payload actually differs from what the row already
-    // holds. Without this a selection or a re-render would PUT an identical body
-    // and bump the optimistic-lock token for nothing.
-    const serializedBody = stableSerializeDefinition(updateBody)
-    if (serializedBody === lastAutosavedBodyRef.current) return
-    lastAutosavedBodyRef.current = serializedBody
-
-    setAutosaveState('saving')
-    try {
-      const result = await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(updatedAt),
-        () => apiCall<{ data: any; error?: string }>(`/api/workflows/definitions/${definitionId}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(updateBody),
-        }),
-      )
-
-      if (!result.ok) {
-        setAutosaveState('idle')
-        lastAutosavedBodyRef.current = null
-        // A quiet autosave carrying a structural change hits the same edit-safety
-        // rule as Save. Surfacing the banner here keeps the author from watching
-        // "Saved" never appear with no explanation.
-        const activeInstanceCount = readStructuralEditConflictCount(result.status, result.result)
-        if (activeInstanceCount !== null) {
-          setStructuralConflict({ activeInstanceCount, payload: updateBody })
-          return
-        }
-        const conflictError = Object.assign(new Error('[internal] workflow autosave failed'), {
-          status: result.status,
-          ...(result.result && typeof result.result === 'object' ? result.result : {}),
-        })
-        surfaceRecordConflict(conflictError, t)
-        return
-      }
-
-      setStructuralConflict(null)
-
-      const savedDefinition = result.result?.data
-      if (typeof savedDefinition?.updatedAt === 'string') {
-        setUpdatedAt(savedDefinition.updatedAt)
-      }
-      setAutosaveState('saved')
-    } catch (error) {
-      logger.error('workflow autosave failed', {
-        error: error instanceof Error ? error.message : String(error),
-      })
-      lastAutosavedBodyRef.current = null
-      setAutosaveState('idle')
-    }
-  }
-
-  // Fade the "Saved" affordance back to idle shortly after a successful autosave.
-  useEffect(() => {
-    if (autosaveState !== 'saved') return
-    const timer = setTimeout(() => setAutosaveState('idle'), 2000)
-    return () => clearTimeout(timer)
-  }, [autosaveState])
 
   // Remedy for the edit-safety rule: mint the next version from the stored
   // definition (the same machinery Publish uses), apply the rejected edit to
@@ -2759,6 +2664,7 @@ export default function VisualEditorPage() {
     setIcon(template.icon)
 
     const graph = definitionToGraph(template.definition)
+    setActivities(template.definition.activities ?? [])
     setNodes(graph.nodes)
     setEdges(graph.edges)
     setTriggers(template.definition.triggers || [])
@@ -2824,13 +2730,16 @@ export default function VisualEditorPage() {
     setEffectiveFrom('')
     setEffectiveTo('')
     setTriggers([])
+    setActivities([])
+    setErrorHandler(undefined)
+    setInterpolation('strict')
     setContextSchema(undefined)
     setDefinitionIo(undefined)
     setLoadedMetadata(null)
     setShowClearConfirm(false)
     resetHistory()
-    flash('Canvas cleared', 'success')
-  }, [resetHistory])
+    flash(t('workflows.visualEditor.canvasCleared'), 'success')
+  }, [resetHistory, t])
 
   // Publish page-load record context to the AppShell-owned `backend:record:current`
   // mount so the enterprise record_locks widget resolves `workflows.definition` + id
@@ -2875,7 +2784,7 @@ export default function VisualEditorPage() {
 
   // The required identity fields now live behind the details drawer, so the
   // toolbar has to say when they are still blank.
-  const metadataIncomplete = !isCodeOnly && (!workflowId || !workflowName)
+  const metadataIncomplete = !isReadOnly && (!workflowId || !workflowName)
 
   const inspectorPanels = (
     <>
@@ -2912,7 +2821,7 @@ export default function VisualEditorPage() {
         onOpenChange={handleMetadataOpenChange}
         focusSection={metadataFocusSection}
         definitionId={definitionId}
-        readOnly={isCodeOnly}
+        readOnly={isReadOnly}
         metadata={metadata}
         handlers={metadataHandlers}
         errorHandlerStepOptions={errorHandlerStepOptions}
@@ -2920,10 +2829,10 @@ export default function VisualEditorPage() {
         isSaving={isSaving}
       />
       <TriggersDialog
-        open={triggersDialogOpen}
+        open={!isReadOnly && triggersDialogOpen}
         onOpenChange={setTriggersDialogOpen}
         triggers={triggers}
-        onSave={setTriggers}
+        onSave={(value) => { if (!isReadOnly) setTriggers(value) }}
       />
       {(() => {
         const edge = activityEdit ? edges.find((candidate) => candidate.id === activityEdit.edgeId) ?? null : null
@@ -2937,6 +2846,7 @@ export default function VisualEditorPage() {
             open={!!activity}
             onOpenChange={(open) => { if (!open) setActivityEdit(null) }}
             activity={activity}
+            ledgerEntries={edge ? dialogLedger?.steps[edge.target]?.entries : undefined}
             routeLabel={routeLabel}
             onSave={(updated) => {
               if (!activityEdit) return
@@ -2963,7 +2873,7 @@ export default function VisualEditorPage() {
         issues={codeViewIssues}
         onCopy={() => { void handleCopyDefinitionJson() }}
         onPasteSubgraph={() => { void handlePaste() }}
-        canPaste={!isCodeOnly}
+        canPaste={!isReadOnly}
         onIssueClick={handleProblemClick}
         draftText={codeDraftText}
         onDraftChange={setCodeDraft}
@@ -3155,7 +3065,7 @@ export default function VisualEditorPage() {
       <Alert variant="info">
         <AlertTitle>
           {t('workflows.visualEditor.draft.bannerTitle', 'You have an unsaved draft from {time}', {
-            time: formatRelativeTime(pendingDraft.draft.updatedAt, { translate: t }) ?? '',
+            time: formatRelativeTime(pendingDraft.draft.updatedAt, { locale, translate: t }) ?? '',
           })}
         </AlertTitle>
         {pendingDraft.baseMismatch && (
@@ -3241,6 +3151,9 @@ export default function VisualEditorPage() {
         {structuralConflictBanner}
         {draftRestoreBanner}
         <MobileVisualEditor
+          editable={!isReadOnly}
+          triggers={triggers}
+          onOpenTriggers={isReadOnly ? undefined : handleOpenTriggers}
           definitionId={definitionId}
           isSaving={isSaving}
           nodes={nodes}
@@ -3260,6 +3173,7 @@ export default function VisualEditorPage() {
           metadata={metadata}
           onMetadataOpenChange={handleMetadataOpenChange}
         />
+        {problemsPanel}
         {sharedDialogs}
         {ConfirmDialogElement}
       </Page>
@@ -3309,11 +3223,6 @@ export default function VisualEditorPage() {
                     : t('workflows.visualEditor.draft.saved', 'Draft saved {time}', { time: draftSavedLabel ?? '' })}
                 </span>
               )}
-              {!isCodeOnly && definitionId && autosaveState !== 'idle' && (
-                <span className="mr-1 text-xs text-muted-foreground" aria-live="polite">
-                  {autosaveState === 'saving' ? t('workflows.visualEditor.autosaving') : t('workflows.visualEditor.autosaved')}
-                </span>
-              )}
               {focusMode ? (
                 // Focus mode collapses the toolbar to the essentials; the toggle
                 // stays reachable so the author can leave, and Cmd+K still opens
@@ -3351,7 +3260,7 @@ export default function VisualEditorPage() {
                   )}
                   {t('workflows.visualEditor.validate')}
                   {problemErrorCount > 0 && (
-                    <span className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-xs font-semibold text-white">
+                    <span className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-xs font-semibold text-primary-foreground">
                       {problemErrorCount}
                     </span>
                   )}
@@ -3364,17 +3273,17 @@ export default function VisualEditorPage() {
                   const moreActions: ActionMenuEntry[] = []
                   moreActions.push({ id: 'group-tools', header: t('workflows.visualEditor.menuGroups.tools', 'Tools') })
                   moreActions.push({ id: 'commands', label: t('workflows.commandPalette.buttonLabel', 'Commands'), icon: Command, onSelect: () => setShowCommandPalette(true) })
-                  if (!isCodeOnly) moreActions.push({ id: 'ai-draft', label: t('workflows.aiDraft.toggleShort', 'AI draft'), icon: Sparkles, onSelect: () => setShowAiDraft(true) })
+                  if (!isReadOnly) moreActions.push({ id: 'ai-draft', label: t('workflows.aiDraft.toggleShort', 'AI draft'), icon: Sparkles, onSelect: () => setShowAiDraft(true) })
                   moreActions.push({ id: 'group-view', header: t('workflows.visualEditor.menuGroups.view', 'View') })
                   moreActions.push({ id: 'focus', label: t('workflows.visualEditor.enterFocusMode'), icon: Maximize2, onSelect: toggleFocus, disabled: isSaving })
                   moreActions.push({ id: 'settings', label: t('workflows.visualEditor.metadata.buttonLabel', 'Settings'), icon: metadataIncomplete ? TriangleAlert : PanelRightOpen, onSelect: () => setMetadataOpen(true), disabled: isSaving })
                   moreActions.push({ id: 'code', label: t('workflows.visualEditor.codeView.title', 'Code'), icon: Code, onSelect: () => setShowCodeView(true) })
                   moreActions.push({ id: 'group-canvas', header: t('workflows.visualEditor.menuGroups.canvas', 'Canvas') })
-                  if (!isCodeOnly) moreActions.push({ id: 'load-example', label: t('workflows.visualEditor.loadExample'), onSelect: handleOpenTemplateGallery, disabled: isSaving })
-                  if (!isCodeOnly) moreActions.push({ id: 'auto-arrange', label: t('workflows.visualEditor.autoArrange'), icon: Network, onSelect: handleAutoArrange, disabled: isSaving || nodes.length === 0 })
+                  if (!isReadOnly) moreActions.push({ id: 'load-example', label: t('workflows.visualEditor.loadExample'), onSelect: handleOpenTemplateGallery, disabled: isSaving })
+                  if (!isReadOnly) moreActions.push({ id: 'auto-arrange', label: t('workflows.visualEditor.autoArrange'), icon: Network, onSelect: handleAutoArrange, disabled: isSaving || nodes.length === 0 })
                   moreActions.push({ id: 'compensation', label: t('workflows.compensation.toggleShort', 'Compensation'), icon: ShieldMinus, onSelect: toggleCompensation })
                   if (isCodeOverride) moreActions.push({ id: 'reset-to-code', label: t('workflows.actions.resetToCode'), onSelect: handleResetToCode, disabled: isSaving })
-                  if (!isCodeOnly) {
+                  if (!isReadOnly) {
                     moreActions.push({ separator: true, id: 'sep-destructive' })
                     moreActions.push({ id: 'clear', label: t('workflows.visualEditor.clear'), icon: Trash2, onSelect: handleClear, disabled: isSaving, destructive: true })
                   }
@@ -3430,7 +3339,7 @@ export default function VisualEditorPage() {
                 )}
                 </>
               )}
-              {isCodeOnly ? (
+              {!canWrite || !loaded ? null : source === 'code' ? (
                 <Button
                   size="sm"
                   onClick={handleCustomize}
@@ -3457,9 +3366,9 @@ export default function VisualEditorPage() {
       </div>
 
       {/* Source banner (code-defined / customized) */}
-      {(isCodeOnly || isCodeOverride) && (
+      {(source === 'code' || isCodeOverride) && (
         <div className="shrink-0 border-b border-border bg-background px-3 py-2 md:px-6 md:py-3">
-          {isCodeOnly && (
+          {source === 'code' && (
             <Alert status="information">
               <AlertTitle>{t('workflows.source.code.readonlyBanner')}</AlertTitle>
             </Alert>
@@ -3493,7 +3402,7 @@ export default function VisualEditorPage() {
                 onConnect={handleConnect}
                 onReconnect={handleReconnect}
                 onCanvasDrop={handleCanvasDrop}
-                editable={!isCodeOnly}
+                editable={!isReadOnly}
                 height="100%"
                 focusTarget={focusTarget}
                 nodeErrorCounts={nodeErrorCounts}
@@ -3502,7 +3411,7 @@ export default function VisualEditorPage() {
                 runAgentLabels={lastRunOverlay.agentLabels}
                 triggers={triggers}
                 definitionEnabled={enabled}
-                onOpenTriggers={handleOpenTriggers}
+                onOpenTriggers={isReadOnly ? undefined : handleOpenTriggers}
               />
             </div>
 
@@ -3522,7 +3431,7 @@ export default function VisualEditorPage() {
             )}
           </div>
 
-          {!isCodeOnly && (
+          {!isReadOnly && (
             <div className="mt-3 rounded-lg border bg-card p-3">
               <h2 className="mb-2 text-xs font-semibold uppercase text-muted-foreground">{t('workflows.visualEditor.stepPalette')}</h2>
               <p className="mb-3 text-xs text-muted-foreground">{t('workflows.visualEditor.tapToAdd')}</p>
@@ -3550,7 +3459,7 @@ export default function VisualEditorPage() {
       ) : (
         <div data-testid="workflow-editor-row" className="flex min-h-0 min-w-0 flex-1 border-t border-border pl-3 md:pl-6">
           {/* Left Sidebar - Step Palette rail (hidden in read-only mode) */}
-          {!isCodeOnly && (
+          {!isReadOnly && (
           <div className={`${paletteCollapsed ? 'w-14' : 'w-48'} shrink-0 overflow-y-auto border-r border-border bg-background p-2`}>
             <div className={`mb-2 flex items-center ${paletteCollapsed ? 'justify-center' : 'justify-between'}`}>
               {!paletteCollapsed && (
@@ -3725,7 +3634,7 @@ export default function VisualEditorPage() {
                   onConnect={handleConnect}
                   onReconnect={handleReconnect}
                   onCanvasDrop={handleCanvasDrop}
-                  editable={!isCodeOnly}
+                  editable={!isReadOnly}
                   height="100%"
                   focusTarget={focusTarget}
                   nodeErrorCounts={nodeErrorCounts}
@@ -3734,7 +3643,7 @@ export default function VisualEditorPage() {
                   runAgentLabels={lastRunOverlay.agentLabels}
                   triggers={triggers}
                   definitionEnabled={enabled}
-                  onOpenTriggers={handleOpenTriggers}
+                  onOpenTriggers={isReadOnly ? undefined : handleOpenTriggers}
                 />
               </div>
 

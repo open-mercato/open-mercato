@@ -1,8 +1,9 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { validateImportedChatUploads } from '../../../../lib/chat-attachment-access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { aiChatConversationImportSchema } from '../../../../data/validators'
 import { hasRequiredFeatures } from '../../../../lib/auth'
@@ -27,6 +28,8 @@ export const openApi: OpenApiRouteDoc = {
         'Idempotent: messages with `clientMessageId` already present in the server transcript are ' +
         'skipped and counted in `skippedMessageCount`. New messages are appended with the original ' +
         '`clientMessageId` so subsequent retries continue to dedupe. Up to 100 messages per request. ' +
+        'Each message accepts up to 32 attachment references. Legacy opaque IDs are history only. ' +
+        'Access to server uploads is verified before import. ' +
         'Attachment previews stored as `data:` URLs in the source localStorage record MUST NOT be ' +
         'forwarded to this endpoint; the UI strips them before upload.',
       responses: [
@@ -59,7 +62,7 @@ function jsonError(
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) return jsonError(401, 'Unauthorized', 'unauthenticated')
 
   let rawBody: unknown
@@ -76,7 +79,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -87,6 +90,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
     if (!auth.tenantId) {
       return jsonError(400, 'Caller is not bound to a tenant.', 'tenant_required')
+    }
+
+    const ids = parseResult.data.messages.flatMap(message => message.attachmentIds ?? [])
+    if (!(await validateImportedChatUploads(container, auth, ids))) {
+      const { t } = await resolveTranslations()
+      return jsonError(403, t('ai_assistant.errors.attachmentAccessDenied'), 'attachment_access_denied')
     }
 
     const repo = createConversationStorage(container)

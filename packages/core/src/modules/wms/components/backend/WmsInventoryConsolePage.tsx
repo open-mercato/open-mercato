@@ -767,6 +767,7 @@ export function InventoryBalancesSection({
           initialWarehouseId={movePreset?.warehouse_id ?? undefined}
           initialFromLocationId={movePreset?.location_id ?? undefined}
           initialLotId={movePreset?.lot_id ?? undefined}
+          initialSerialNumber={movePreset?.serial_number ?? undefined}
           initialAvailable={movePreset ? parseInventoryQuantity(movePreset.quantity_available) : null}
           lockSourceContext
         />

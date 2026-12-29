@@ -50,7 +50,14 @@ const TEST_ORDER_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const TEST_SHIPMENT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 
 function buildMockTx() {
+  const lockQuery = {
+    select: () => lockQuery,
+    where: () => lockQuery,
+    forNoKeyUpdate: () => lockQuery,
+    executeTakeFirst: jest.fn().mockResolvedValue({ id: TEST_ORDER_ID }),
+  }
   return {
+    getKysely: () => ({ selectFrom: () => lockQuery }),
     findOne: jest.fn().mockResolvedValue(null),
     find: jest.fn().mockResolvedValue([]),
     create: jest.fn(),

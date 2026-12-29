@@ -25,9 +25,8 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { UserTask } from '../../../../data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -37,6 +36,7 @@ import { reassignUserTaskSchema, userTaskIdParamSchema } from '../../../../data/
 import { serializeUserTask } from '../../serialize'
 import {
   workflowsTag,
+  workflowUuidPathSchema,
   userTaskReassignResponseSchema,
   workflowErrorSchema,
 } from '../../../openapi'
@@ -60,12 +60,13 @@ export const metadata = {
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } },
+  context: { params: { id: string } } & WorkflowRouteAuth,
 ) {
   try {
+    const { params } = context
     const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -73,7 +74,7 @@ export async function POST(
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -181,6 +182,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Reassign user task',
   methods: {
     POST: {
+      pathParams: workflowUuidPathSchema,
       summary: 'Move a task to another assignee or role queue',
       description:
         'Records who moved the task, when, and why (`reassignedBy` / `reassignedAt` / `reassignReason`) and logs a `USER_TASK_REASSIGNED` workflow event. Requires `workflows.tasks.reassign`. An in-flight claim is released and an IN_PROGRESS task returns to PENDING; the status vocabulary is unchanged. Honours the optimistic-lock header `x-om-ext-optimistic-lock-expected-updated-at`.',

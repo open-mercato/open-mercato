@@ -19,19 +19,24 @@
  * so wait-all counting and JOIN firing are race-free.
  */
 
+import { randomUUID } from 'node:crypto'
 import { EntityManager, LockMode } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   WorkflowInstance,
   WorkflowBranchInstance,
+  type WorkflowBranchInstanceStatus,
   WorkflowDefinition,
   StepInstance,
   UserTask,
   WorkflowEvent,
 } from '../data/entities'
+import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import { logWorkflowEvent } from './event-logger'
+import { excludeNonNormalTransitions } from './route-kinds'
 import { normalizeWorkflowUserId } from './unattended-initiator'
 import {
   ASYNC_ACTIVITY_OUTCOME_EVENT_TYPES,
@@ -64,56 +69,194 @@ export interface ResumeBranchOptions {
   /** Step instance to exit (the paused step's instance) before the branch advances past it. */
   exitStepInstanceId?: string | null
   exitOutput?: any
+  /** When true and `exitStepInstanceId` is provided, refuse to resume if no matching ACTIVE step exists. */
+  requireActiveExitStep?: boolean
+  /** Optional `StepInstance.stepType` filter applied when loading `exitStepInstanceId`. */
+  expectedStepType?: string
+  /** Branch statuses eligible to resume (defaults to `['PAUSED', 'WAITING_FOR_ACTIVITIES']`). */
+  expectedBranchStatuses?: WorkflowBranchInstanceStatus[]
+}
+
+const DEFAULT_RESUMABLE_BRANCH_STATUSES: WorkflowBranchInstanceStatus[] = [
+  'PAUSED',
+  'WAITING_FOR_ACTIVITIES',
+]
+
+export interface ActiveForkMetadata {
+  forkStepId: string
+  generationId: string
+  branchIds: string[]
 }
 
 /**
- * Resume a single paused/waiting branch: optionally merge data into its
- * namespace, exit its paused step instance, and mark it ACTIVE. The caller then
- * re-enters `executeWorkflow` (FORKED mode) so the interleaved loop advances the
- * branch and, if it is the last to arrive, fires the JOIN.
+ * Read the engine-owned active fork generation metadata stored on
+ * `WorkflowInstance.metadata.activeFork` (no DB schema migration required).
+ */
+export function readActiveForkMetadata(
+  instance: Pick<WorkflowInstance, 'metadata'> | null | undefined,
+): ActiveForkMetadata | null {
+  const raw = (instance?.metadata as Record<string, unknown> | null | undefined)?.activeFork
+  if (!raw || typeof raw !== 'object') return null
+  const candidate = raw as { forkStepId?: unknown; generationId?: unknown; branchIds?: unknown }
+  if (
+    typeof candidate.forkStepId !== 'string' ||
+    typeof candidate.generationId !== 'string' ||
+    !Array.isArray(candidate.branchIds)
+  ) {
+    return null
+  }
+  const branchIds = candidate.branchIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+  return {
+    forkStepId: candidate.forkStepId,
+    generationId: candidate.generationId,
+    branchIds,
+  }
+}
+
+/** Resolve an agent wait against the current fork generation and exact step attempt. */
+export async function isAgentBranchParked(
+  em: EntityManager,
+  instance: WorkflowInstance,
+  step: StepInstance,
+): Promise<boolean> {
+  if (instance.status !== 'FORKED' || !step.branchInstanceId || step.status !== 'ACTIVE') return false
+  const fork = readActiveForkMetadata(instance)
+  if (fork && !fork.branchIds.includes(step.branchInstanceId)) return false
+  const branch = await em.findOne(WorkflowBranchInstance, {
+    id: step.branchInstanceId,
+    workflowInstanceId: instance.id,
+    currentStepId: step.stepId,
+    status: 'PAUSED',
+    tenantId: instance.tenantId,
+    organizationId: instance.organizationId,
+  })
+  return !!branch
+}
+
+async function findForkBranches(
+  em: EntityManager,
+  instance: WorkflowInstance,
+  forkStepId: string,
+): Promise<WorkflowBranchInstance[]> {
+  const activeFork = readActiveForkMetadata(instance)
+  const generationBranchIds =
+    activeFork && activeFork.forkStepId === forkStepId && activeFork.branchIds.length > 0
+      ? activeFork.branchIds
+      : null
+
+  const branches = await em.find(WorkflowBranchInstance, {
+    workflowInstanceId: instance.id,
+    forkStepId,
+    tenantId: instance.tenantId,
+    organizationId: instance.organizationId,
+    ...(generationBranchIds ? { id: { $in: generationBranchIds } } : {}),
+  })
+
+  if (!generationBranchIds) return branches
+  const allowedIds = new Set(generationBranchIds)
+  return branches.filter((branch) => allowedIds.has(branch.id))
+}
+
+/**
+ * Resume a single paused/waiting branch: lock the parent instance and branch
+ * row (strictly `WorkflowInstance` -> `WorkflowBranchInstance` -> `StepInstance`
+ * to match the executor lock order), optionally merge data into its namespace,
+ * exit its paused step instance, and mark it ACTIVE. The caller then re-enters
+ * `executeWorkflow` (FORKED mode) so the interleaved loop advances the branch
+ * and, if it is the last to arrive, fires the JOIN.
  *
- * Idempotent: a re-delivered signal/timer/task on an already-ACTIVE or terminal
- * branch is a no-op. Returns false when there is nothing to resume.
+ * Idempotent: concurrent or stale re-deliveries of a signal/timer/task on an
+ * already-ACTIVE, advanced, or terminal branch/instance are no-ops returning
+ * `false`.
  */
 export async function resumeBranch(
   em: EntityManager,
   options: ResumeBranchOptions,
 ): Promise<boolean> {
-  const branch = await em.findOne(WorkflowBranchInstance, {
-    id: options.branchInstanceId,
-    workflowInstanceId: options.instanceId,
-    tenantId: options.tenantId,
-    organizationId: options.organizationId,
-  })
+  const allowedStatuses = options.expectedBranchStatuses ?? DEFAULT_RESUMABLE_BRANCH_STATUSES
 
-  if (!branch) return false
-  if (branch.status !== 'PAUSED' && branch.status !== 'WAITING_FOR_ACTIVITIES') {
-    // Already active or terminal — re-delivery; nothing to do.
-    return false
-  }
-
-  const now = new Date()
-  if (options.contextMerge) {
-    branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
-  }
-
-  if (options.exitStepInstanceId) {
-    const stepInstance = await em.findOne(StepInstance, {
-      id: options.exitStepInstanceId,
-      workflowInstanceId: options.instanceId,
-      status: 'ACTIVE',
-    })
-    if (stepInstance) {
-      await stepHandler.exitStep(em, stepInstance, options.exitOutput)
+  const run = async (trx: EntityManager): Promise<boolean> => {
+    // Lock parent instance first to keep lock order identical to `executeWorkflow`,
+    // `resumeBranchAfterActivities`, `condition-handler`, and `completeWorkflow('CANCELLED')`,
+    // and to wait for in-flight fork/pause transactions before checking branch status.
+    const instance = await trx.findOne(
+      WorkflowInstance,
+      {
+        id: options.instanceId,
+        tenantId: options.tenantId,
+        organizationId: options.organizationId,
+      },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
+    if (!instance || instance.status !== 'FORKED') {
+      return false
     }
+
+    const branch = await trx.findOne(
+      WorkflowBranchInstance,
+      {
+        id: options.branchInstanceId,
+        workflowInstanceId: options.instanceId,
+        tenantId: options.tenantId,
+        organizationId: options.organizationId,
+      },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
+
+    if (!branch) return false
+    if (!allowedStatuses.includes(branch.status)) {
+      // Already active or terminal — re-delivery; nothing to do.
+      return false
+    }
+
+    let stepInstance: StepInstance | null = null
+    if (options.exitStepInstanceId) {
+      stepInstance = await trx.findOne(
+        StepInstance,
+        {
+          id: options.exitStepInstanceId,
+          workflowInstanceId: options.instanceId,
+          branchInstanceId: options.branchInstanceId,
+          tenantId: options.tenantId,
+          organizationId: options.organizationId,
+          status: 'ACTIVE',
+          ...(options.expectedStepType ? { stepType: options.expectedStepType } : {}),
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (options.requireActiveExitStep !== false && !stepInstance) {
+        return false
+      }
+    }
+
+    const now = new Date()
+    if (options.contextMerge) {
+      branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
+    }
+
+    if (stepInstance) {
+      await stepHandler.exitStep(trx, stepInstance, options.exitOutput)
+    }
+
+    branch.status = 'ACTIVE'
+    branch.pendingTransition = null
+    branch.updatedAt = now
+    await trx.flush()
+
+    return true
   }
 
-  branch.status = 'ACTIVE'
-  branch.pendingTransition = null
-  branch.updatedAt = now
-  await em.flush()
-
-  return true
+  const transactionalEm = em as EntityManager & {
+    isInTransaction?: () => boolean
+    transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
+  }
+  if (typeof transactionalEm.isInTransaction === 'function' && transactionalEm.isInTransaction()) {
+    return run(em)
+  }
+  if (typeof transactionalEm.transactional === 'function') {
+    return transactionalEm.transactional(run)
+  }
+  return run(em)
 }
 
 interface ParallelContext {
@@ -149,12 +292,17 @@ export async function openFork(
     throw new Error(`[internal] PARALLEL_FORK "${forkStepId}" missing config.joinStepId`)
   }
 
-  const outgoing = (definition.definition.transitions || []).filter(
+  const outgoing = excludeNonNormalTransitions(definition.definition.transitions || []).filter(
     (transition: any) => transition.fromStepId === forkStepId && transition.trigger === 'auto',
   )
+  if (outgoing.length === 0) {
+    throw new Error(`[internal] PARALLEL_FORK "${forkStepId}" has no outgoing normal auto transitions`)
+  }
 
   const now = new Date()
+  const generationId = randomUUID()
   const branchKeys: string[] = []
+  const createdBranches: WorkflowBranchInstance[] = []
   for (const transition of outgoing) {
     branchKeys.push(transition.transitionId)
     const branch = em.create(WorkflowBranchInstance, {
@@ -174,17 +322,30 @@ export async function openFork(
       updatedAt: now,
     })
     em.persist(branch)
+    createdBranches.push(branch)
   }
+
+  // Flush first so DB-generated branch UUIDs are populated before recording
+  // the current fork generation on instance metadata.
+  await em.flush()
+
+  const branchIds = createdBranches
+    .map((branch) => branch.id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0)
 
   instance.status = 'FORKED'
   instance.activeForkStepId = forkStepId
+  instance.metadata = {
+    ...(instance.metadata || {}),
+    activeFork: { forkStepId, generationId, branchIds },
+  } as WorkflowInstance['metadata']
   instance.updatedAt = now
   await em.flush()
 
   await logWorkflowEvent(em, {
     workflowInstanceId: instance.id,
     eventType: 'PARALLEL_FORK_OPENED',
-    eventData: { forkStepId, joinStepId, branchKeys },
+    eventData: { forkStepId, joinStepId, branchKeys, generationId, branchIds },
     tenantId: instance.tenantId,
     organizationId: instance.organizationId,
   })
@@ -251,6 +412,10 @@ export async function resumeBranchAfterActivities(
 
   const now = new Date()
   if (failedCount > 0) {
+    const cleanedNamespace: Record<string, any> = { ...namespace }
+    delete cleanedNamespace._pendingAsyncActivities
+    branch.contextNamespace = cleanedNamespace
+    branch.pendingTransition = null
     branch.status = 'FAILED'
     branch.errorMessage = `${failedCount} async activities failed in branch "${branch.branchKey}"`
     branch.updatedAt = now
@@ -281,9 +446,21 @@ export async function resumeBranchAfterActivities(
     if (instance) {
       branch.currentStepId = pending.toStepId
       await em.flush()
+      const definition = await findDefinitionForInstance(em, instance, {
+        tenantId: instance.tenantId,
+        organizationId: instance.organizationId,
+      })
+      const fallbackUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy) ?? undefined
+      const actorUserId = definition
+        ? ((await resolveWorkflowDefinitionExecutionUserId(
+            em as unknown as PostgreSqlEntityManager,
+            definition,
+            fallbackUserId,
+          )) ?? undefined)
+        : fallbackUserId
       const evalContext = {
         workflowContext: { ...(instance.context || {}), ...(branch.contextNamespace || {}) },
-        userId: normalizeWorkflowUserId(instance.metadata?.initiatedBy) ?? undefined,
+        userId: actorUserId,
       }
       const stepResult = await stepHandler.executeStep(
         em,
@@ -295,7 +472,6 @@ export async function resumeBranchAfterActivities(
       )
       if (stepResult.status === 'FAILED') {
         const token = branchToken(instance, branch)
-        const definition = await findDefinitionForInstance(em, instance)
         const handling = resolveStepFailureHandling(definition?.definition, pending.toStepId)
         if (handling.kind === 'continue') {
           await logWorkflowEvent(em, {
@@ -346,6 +522,28 @@ export async function resumeBranchAfterActivities(
         }
       }
     }
+  } else if (instance && typeof em.findOne === 'function') {
+    // Step-level async activities (AUTOMATED step without pendingTransition):
+    // close the active AUTOMATED StepInstance before the branch advances out of it.
+    const activeAutomatedStep = await em.findOne(StepInstance, {
+      workflowInstanceId: instance.id,
+      branchInstanceId: branch.id,
+      stepId: branch.currentStepId,
+      stepType: 'AUTOMATED',
+      status: 'ACTIVE',
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+    })
+    if (
+      activeAutomatedStep &&
+      activeAutomatedStep.status === 'ACTIVE' &&
+      activeAutomatedStep.stepType === 'AUTOMATED'
+    ) {
+      await stepHandler.exitStep(em, activeAutomatedStep, {
+        stepType: 'AUTOMATED',
+        completedActivities: completedEvents.length,
+      })
+    }
   }
 
   return { continueExecution: true }
@@ -371,20 +569,14 @@ export async function advanceBranches(
 
   // Branch-aware iteration budget: each branch gets the same per-token budget as
   // the single-token loop, so fan-out alone never trips the guard.
-  const allBranchesForBudget = await em.find(WorkflowBranchInstance, {
-    workflowInstanceId: instance.id,
-    forkStepId,
-  })
+  const allBranchesForBudget = await findForkBranches(em, instance, forkStepId)
   const maxIterations = Math.max(1, allBranchesForBudget.length) * 100
   let iterations = 0
 
   while (iterations < maxIterations) {
     iterations++
 
-    const branches = await em.find(WorkflowBranchInstance, {
-      workflowInstanceId: instance.id,
-      forkStepId,
-    })
+    const branches = await findForkBranches(em, instance, forkStepId)
 
     const active = branches.filter((b) => b.status === 'ACTIVE')
 
@@ -624,17 +816,12 @@ async function failBranch(
  * Cancel sibling branches of a failed branch (best-effort), cancel their open
  * user tasks, and log a cancellation event per branch.
  */
-async function cancelSiblings(
+export async function cancelSiblings(
   em: EntityManager,
   instance: WorkflowInstance,
   failedBranch: WorkflowBranchInstance,
 ): Promise<void> {
-  const siblings = await em.find(WorkflowBranchInstance, {
-    workflowInstanceId: instance.id,
-    forkStepId: failedBranch.forkStepId,
-    tenantId: instance.tenantId,
-    organizationId: instance.organizationId,
-  })
+  const siblings = await findForkBranches(em, instance, failedBranch.forkStepId)
 
   const now = new Date()
   for (const sibling of siblings) {
@@ -695,9 +882,12 @@ async function fireJoin(
   const joinStep = definition.definition.steps.find((s: any) => s.stepId === joinStepId)
 
   // Deterministic merge — no silent collisions: each branch keeps its own slot.
+  const orderedBranches = [...branches].sort((left, right) =>
+    left.branchKey.localeCompare(right.branchKey) || String(left.id).localeCompare(String(right.id)),
+  )
   const branchesContext: Record<string, any> = { ...(instance.context?.branches || {}) }
   const mergedBranchKeys: string[] = []
-  for (const branch of branches) {
+  for (const branch of orderedBranches) {
     branchesContext[branch.branchKey] = branch.contextNamespace || {}
     mergedBranchKeys.push(branch.branchKey)
   }
@@ -723,7 +913,7 @@ async function fireJoin(
   // instance would hang), and any activities on the JOIN's outgoing transition
   // would be skipped. The JOIN step itself is a no-op, so the loop simply runs
   // its outgoing transition through the normal step-entry path.
-  const afterJoinStepId = (definition.definition.transitions || []).find(
+  const afterJoinStepId = excludeNonNormalTransitions(definition.definition.transitions || []).find(
     (transition: any) => transition.fromStepId === joinStepId,
   )?.toStepId ?? null
 
@@ -731,6 +921,12 @@ async function fireJoin(
   instance.context = nextContext
   instance.status = 'RUNNING'
   instance.activeForkStepId = null
+  if (readActiveForkMetadata(instance)) {
+    instance.metadata = {
+      ...(instance.metadata || {}),
+      activeFork: null,
+    } as WorkflowInstance['metadata']
+  }
   instance.currentStepId = joinStepId
   instance.updatedAt = now
   await em.flush()

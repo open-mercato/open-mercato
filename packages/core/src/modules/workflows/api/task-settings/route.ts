@@ -18,18 +18,17 @@
  * cross-tenant write primitive.
  */
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readWorkflowSettings, reportSettingsUnavailable, writeWorkflowSettings } from '../../lib/settings-write'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../lib/route-context'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import {
-  readTaskPermissionsBusinessContext,
-  writeTaskPermissionsBusinessContext,
-  type TaskPermissionsConfigService,
+  TASK_PERMISSIONS_BUSINESS_CONTEXT_DEFAULT,
+  TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY,
 } from '../../lib/task-permission-settings'
 import { workflowsTag, workflowErrorSchema } from '../openapi'
 
@@ -42,6 +41,7 @@ export const metadata = {
 }
 
 const settingsResponseSchema = z.object({
+  updatedAt: z.string().optional(),
   taskPermissionsBusinessContext: z.boolean(),
 })
 
@@ -51,31 +51,21 @@ const putBodySchema = z.object({
 
 const putResponseSchema = settingsResponseSchema.extend({ ok: z.boolean() })
 
-async function resolveModuleConfigService(): Promise<TaskPermissionsConfigService | null> {
-  try {
-    const { resolve } = await createRequestContainer()
-    return resolve('moduleConfigService') as TaskPermissionsConfigService
-  } catch {
-    // Fails to the default, which is the NEW model — never the permissive one.
-    return null
-  }
-}
-
-export async function GET(request: Request) {
-  const auth = await getAuthFromRequest(request)
+export async function GET(request: Request, context?: WorkflowRouteAuth) {
+  const auth = await workflowRouteAuth(request, context)
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const moduleConfigService = await resolveModuleConfigService()
-  const taskPermissionsBusinessContext = await readTaskPermissionsBusinessContext(
-    moduleConfigService,
-    auth.tenantId,
-  )
-  return NextResponse.json({ taskPermissionsBusinessContext })
+  const container = await createRequestContainer().catch(reportSettingsUnavailable)
+  const { value, updatedAt } = await readWorkflowSettings(container, auth.tenantId, TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY)
+  return NextResponse.json({
+    taskPermissionsBusinessContext: parseBooleanFromUnknown(value) ?? TASK_PERMISSIONS_BUSINESS_CONTEXT_DEFAULT,
+    updatedAt,
+  })
 }
 
-export async function PUT(request: Request) {
-  const auth = await getAuthFromRequest(request)
+export async function PUT(request: Request, context?: WorkflowRouteAuth) {
+  const auth = await workflowRouteAuth(request, context)
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -95,40 +85,21 @@ export async function PUT(request: Request) {
     )
   }
 
-  let moduleConfigService: TaskPermissionsConfigService | null
-  try {
-    const container = await createRequestContainer()
-    await requireTenantWideWriteAccess({
-      container,
-      userId: auth.sub,
-      tenantId: auth.tenantId,
-      features: ['workflows.tasks.manage'],
-    })
-    moduleConfigService = container.resolve('moduleConfigService') as TaskPermissionsConfigService
-  } catch (error) {
-    if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status })
-    }
-    getTelemetryRuntime()?.reportError(error, {
-      module: 'workflows',
-      code: 'workflows.task_settings_write_failed',
-    })
-    moduleConfigService = null
-  }
-  if (!moduleConfigService) {
-    return NextResponse.json({ error: 'Settings storage unavailable' }, { status: 503 })
-  }
-
-  await writeTaskPermissionsBusinessContext(
-    moduleConfigService,
-    auth.tenantId,
-    parsed.data.taskPermissionsBusinessContext,
+  const container = await createRequestContainer().catch(reportSettingsUnavailable)
+  return writeWorkflowSettings(
+    container,
+    request,
+    { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId },
+    metadata.PUT.requireFeatures,
+    TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY,
+    parsed.data,
+    input => {
+      const checked = putBodySchema.safeParse(input)
+      if (!checked.success) throw new CrudHttpError(400, { error: 'Invalid task permission settings' })
+      return checked.data.taskPermissionsBusinessContext
+    },
+    (value, version) => ({ ...version, ok: true, taskPermissionsBusinessContext: value }),
   )
-
-  return NextResponse.json({
-    ok: true,
-    taskPermissionsBusinessContext: parsed.data.taskPermissionsBusinessContext,
-  })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -152,7 +123,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Updated settings', schema: putResponseSchema },
         { status: 400, description: 'Invalid payload', schema: workflowErrorSchema },
+        { status: 409, description: 'The settings were changed since they were loaded', schema: workflowErrorSchema },
         { status: 401, description: 'Missing authentication', schema: workflowErrorSchema },
+        { status: 403, description: 'Management access to all organizations is required', schema: workflowErrorSchema },
         { status: 503, description: 'Settings storage unavailable', schema: workflowErrorSchema },
       ],
     },

@@ -53,6 +53,7 @@ describe('webhooks retention-prune worker', () => {
       .fn()
       .mockResolvedValueOnce({ affectedRows: 4 })
       .mockResolvedValueOnce({ affectedRows: 2 })
+      .mockResolvedValueOnce({ affectedRows: 1 })
     const forkedEm = {
       execute,
       transactional: jest.fn(async <T>(cb: (em: EntityManager) => Promise<T>) =>
@@ -87,7 +88,7 @@ describe('webhooks retention-prune worker', () => {
     )
 
     expect(fork).toHaveBeenCalledTimes(1)
-    expect(result?.totalAffected).toBe(6)
+    expect(result?.totalAffected).toBe(7)
     expect(result?.errors).toEqual([])
   })
 

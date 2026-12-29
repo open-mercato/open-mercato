@@ -79,7 +79,7 @@ test.describe('TC-INBOX-002: Inbox Ops Text Extract API', () => {
 
     test('accepts optional title and metadata', async ({ request }) => {
       const customTitle = 'Custom title for extraction';
-      const customMetadata = { source: 'integration_test', testId: 'TC-INBOX-002' };
+      const customMetadata = { origin: 'integration_test', testId: 'TC-INBOX-002' };
 
       const result = await submitTextExtraction(request, token, {
         text: 'Please send a quote for 100 units of Part ABC-123.',
@@ -87,7 +87,8 @@ test.describe('TC-INBOX-002: Inbox Ops Text Extract API', () => {
         metadata: customMetadata,
       });
 
-      expect(result.ok).toBe(true);
+      expect(result.ok, result.error).toBe(true);
+      expect(result.status).toBe(200);
       expect(result.emailId).toBeTruthy();
       if (result.emailId) createdEmailIds.push(result.emailId);
 
@@ -95,11 +96,11 @@ test.describe('TC-INBOX-002: Inbox Ops Text Extract API', () => {
       const fetchResponse = await apiRequest(request, 'GET', `/api/inbox_ops/emails/${result.emailId}`, { token });
       expect(fetchResponse.status()).toBe(200);
       const emailBody = await readJsonSafe<{ email?: { id?: string; subject?: string; metadata?: Record<string, unknown> } }>(fetchResponse);
-      expect(emailBody).toBeDefined();
-      expect(emailBody!.email!.id).toBe(result.emailId);
-      if (emailBody!.email!.subject) {
-        expect(emailBody!.email!.subject).toContain(customTitle);
-      }
+      expect(emailBody?.email).toMatchObject({
+        id: result.emailId,
+        subject: customTitle,
+        metadata: { ...customMetadata, source: 'text_extract' },
+      });
     });
 
     test('created email appears in emails list', async ({ request }) => {

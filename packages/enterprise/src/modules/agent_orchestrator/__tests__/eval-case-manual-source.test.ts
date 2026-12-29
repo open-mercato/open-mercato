@@ -48,6 +48,33 @@ describe('hand-authored eval cases', () => {
     expect(row.status).toBe('approved')
   })
 
+  it('persists and normalizes name on create and update without demoting approved status (G24)', () => {
+    const created = buildManualEvalCase(
+      { agentDefinitionId: 'deals.health_check', name: '  High-value refund  ', input: { a: 1 } },
+      SCOPE,
+    )
+    expect(created.name).toBe('High-value refund')
+
+    const blankCreated = buildManualEvalCase(
+      { agentDefinitionId: 'deals.health_check', name: '   ', input: { a: 1 } },
+      SCOPE,
+    )
+    expect(blankCreated.name).toBeNull()
+
+    const row = existingCase({ name: 'Original name' })
+    applyEvalCaseUpdate(row, { id: row.id, processType: 'renewal' })
+    expect(row.name).toBe('Original name')
+    expect(row.status).toBe('approved')
+
+    applyEvalCaseUpdate(row, { id: row.id, name: '  Renamed case  ' })
+    expect(row.name).toBe('Renamed case')
+    expect(row.status).toBe('approved')
+
+    applyEvalCaseUpdate(row, { id: row.id, name: '   ' })
+    expect(row.name).toBeNull()
+    expect(row.status).toBe('approved')
+  })
+
   it('can be filtered by the manual source type', () => {
     expect(evalCaseListQuerySchema.safeParse({ sourceType: 'manual' }).success).toBe(true)
   })

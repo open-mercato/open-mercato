@@ -740,7 +740,7 @@ describe('company relationship type commands', () => {
     expect(store.rows).toEqual([partner])
   })
 
-  it('restores the original ID and timestamp only after deleting a re-assignment of the same token', async () => {
+  it('refuses to undo a type change after another assignment of the same token', async () => {
     const { ctx, store, bus } = fixture(new CompanyStore().seed(partner, supplier))
     const input = { id: companyId, relationshipType: ['supplier'] }
     const first = await bus.execute(update.id, { ctx, input })
@@ -749,14 +749,10 @@ describe('company relationship type commands', () => {
     expect(reassigned.id).not.toBe(partner.id)
     store.entity!.updatedAt = originalVersion
     store.trace = []
-    await bus.undo(first.logEntry.undoToken, ctx)
-    expect(store.rows).toEqual([supplier, partner])
-    expect(store.entity?.updatedAt).not.toEqual(originalVersion)
-    expect(store.trace.filter(action => action.startsWith('delete ') || action.startsWith('insert ')))
-      .toEqual(['delete ' + reassigned.id, 'insert ' + partner.id])
-    expect(store.rows[1].createdAt).toBeInstanceOf(Date)
-    await bus.execute(update.id, { ctx, input, redoLogEntry: first.logEntry })
-    expect(store.rows).toEqual([supplier])
+    await expect(bus.undo(first.logEntry.undoToken, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(store.rows).toEqual([supplier, reassigned])
+    expect(store.entity?.updatedAt).toEqual(originalVersion)
+    expect(store.trace.filter(action => action.startsWith('delete ') || action.startsWith('insert '))).toEqual([])
   })
 
   it('rolls back the version, profile and assignment removal when update undo cannot reinsert the previous rows', async () => {

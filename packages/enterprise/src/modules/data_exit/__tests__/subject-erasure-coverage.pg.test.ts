@@ -260,6 +260,9 @@ describeWithPostgres('TC-PRIVACY-014 runtime unknown-coverage fail-closed (Postg
       const container = createContainer()
       container.register({
         em: asValue(activeEm),
+        rbacService: asValue({
+          loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }),
+        }),
         moduleConfigService: asValue({ getRecord: async () => ({ value: twoPersonApproval }) }),
         authPrivacyHandler: asValue({
           findSubjects: async () => [{ kind: 'auth:user', id: subjectUser.id }],

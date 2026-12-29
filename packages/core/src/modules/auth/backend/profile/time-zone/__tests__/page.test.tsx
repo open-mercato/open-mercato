@@ -151,3 +151,41 @@ test('does not silently save the previous zone when Ctrl+Enter is pressed on an 
   expect(picker).toHaveValue('Europe/Warsaw')
   expect(updateCrud).not.toHaveBeenCalled()
 })
+
+test('shows localized load error without leaking raw Failed to fetch and recovers on retry', async () => {
+  const plDict = await import('../../../../i18n/pl.json')
+  jest.mocked(readApiResultOrThrow)
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockResolvedValueOnce({ timezone: 'Europe/Warsaw', updatedAt: null })
+
+  renderWithProviders(<ProfileTimeZonePage />, {
+    locale: 'pl',
+    dict: plDict.default,
+  })
+
+  expect(await screen.findByText('Nie udało się wczytać Twojej strefy czasowej.')).toBeInTheDocument()
+  expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+  expect(await screen.findByRole('combobox', { name: 'Strefa czasowa' })).toHaveValue('Europe/Warsaw')
+  expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
+})
+
+test('shows localized load error on 5xx server failure without leaking raw server text and recovers on retry', async () => {
+  const plDict = await import('../../../../i18n/pl.json')
+  jest.mocked(readApiResultOrThrow)
+    .mockRejectedValueOnce(new Error('Internal Server Error'))
+    .mockResolvedValueOnce({ timezone: 'Europe/Warsaw', updatedAt: null })
+
+  renderWithProviders(<ProfileTimeZonePage />, {
+    locale: 'pl',
+    dict: plDict.default,
+  })
+
+  expect(await screen.findByText('Nie udało się wczytać Twojej strefy czasowej.')).toBeInTheDocument()
+  expect(screen.queryByText('Internal Server Error')).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+  expect(await screen.findByRole('combobox', { name: 'Strefa czasowa' })).toHaveValue('Europe/Warsaw')
+  expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
+})

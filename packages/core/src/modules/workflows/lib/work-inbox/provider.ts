@@ -91,6 +91,8 @@ export type WorkInboxRow = {
 }
 
 export type WorkInboxQuery = {
+  unassignedOnly?: boolean
+  entityId?: string
   kinds: string[] | null
   moduleIds: string[] | null
   entityTypes: string[] | null

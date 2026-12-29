@@ -8,7 +8,7 @@ import { Migration20261202120000_portal_mfa_principal } from '../../migrations/M
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import { TOTP, Secret } from 'otpauth'
 import type { StartedTestContainer } from 'testcontainers'
-import { EnforcementAudience, EnforcementScope, MfaChallenge, MfaEnforcementPolicy, MfaRecoveryCode, MfaVerificationState, PrincipalType, UserMfaMethod } from '../../data/entities'
+import { EnforcementAudience, EnforcementScope, MfaChallenge, MfaChallengeStep, MfaEnforcementPolicy, MfaRecoveryCode, MfaVerificationState, PrincipalType, UserMfaMethod } from '../../data/entities'
 import { MfaProviderRegistry } from '../../lib/mfa-provider-registry'
 import { TotpProvider } from '../../lib/providers/TotpProvider'
 import { defaultSecurityModuleConfig } from '../../lib/security-config'
@@ -616,7 +616,10 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
           em,
           registry,
           mfaService,
-          { getEffectivePolicyForUser: async () => null } as unknown as MfaEnforcementService,
+          {
+            getEffectivePolicyForUser: async () => null,
+            resolveEffectivePolicy: async () => null,
+          } as unknown as MfaEnforcementService,
           config,
         ),
       }
@@ -805,6 +808,173 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
       expect(await freshRecoveryService.verifyRecoveryCodeForChallenge(challengeId, principal, recoveryCodes[0]))
         .toEqual({ status: 'verified' })
       expect(await manager().count(MfaRecoveryCode, { userId: principal.id, isUsed: true })).toBe(1)
+    })
+
+    test('expiring pending enrolment challenges invalidates sibling setup challenges and stale pending setups, serializes confirmMethod under the confirmation lock, and rolls back cleanly on failure', async () => {
+      const principal = { type: PrincipalType.CUSTOMER_USER, id: randomUUID() } as const
+      const otherPrincipal = { type: PrincipalType.CUSTOMER_USER, id: randomUUID() } as const
+      const tenantId = randomUUID()
+      const organizationId = randomUUID()
+      const resolver = {
+        resolve: async (id: string) => ({ id, email: `${id}@portal.test`, tenantId, organizationId }),
+      }
+
+      const createContextEm = () => {
+        if (!orm) throw new Error('[internal] Test database not initialized')
+        return orm.em.fork({ useContext: true })
+      }
+
+      const createPortalServicesWithResolver = (em: EntityManager = createContextEm()) => {
+        const provider = new TotpProvider(config, 'test-setup-secret')
+        const registry = new MfaProviderRegistry()
+        registry.register(provider)
+        const mfaService = new MfaService(em, registry, config, resolver)
+        const service = new MfaVerificationService(
+          em,
+          registry,
+          mfaService,
+          {
+            getEffectivePolicyForUser: async () => null,
+            resolveEffectivePolicy: async () => null,
+          } as unknown as MfaEnforcementService,
+          config,
+        )
+        return { mfaService, service }
+      }
+
+      const setupPair = createPortalServicesWithResolver()
+      const first = await setupPair.service.createChallenge(principal, {
+        step: MfaChallengeStep.ENROLL,
+        tenantId,
+        organizationId,
+      })
+      const second = await setupPair.service.createChallenge(principal, {
+        step: MfaChallengeStep.ENROLL,
+        tenantId,
+        organizationId,
+      })
+      const unrelated = await setupPair.service.createChallenge(otherPrincipal, {
+        step: MfaChallengeStep.ENROLL,
+        tenantId,
+        organizationId,
+      })
+
+      const ownerSetup = await setupPair.mfaService.setupMethod(principal, 'totp', { label: 'Owner TOTP' })
+      const attackerSetup = await setupPair.mfaService.setupMethod(principal, 'totp', { label: 'Attacker TOTP' })
+      const legacyNullHashSetup = manager().create(UserMfaMethod, {
+        userId: principal.id,
+        principalType: principal.type,
+        tenantId,
+        organizationId,
+        type: 'totp',
+        isActive: false,
+        secret: 'legacy-null-hash-setup',
+        secretHash: null,
+        providerMetadata: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      const legacyEm = manager()
+      legacyEm.persist(legacyNullHashSetup)
+      await legacyEm.flush()
+
+      const ownerSecret = String(ownerSetup.clientData.secret)
+      const ownerCode = new TOTP({ secret: Secret.fromBase32(ownerSecret), period: 30, digits: 6 }).generate()
+      const wrongCode = ['000000', '000001', '000002', '000003'].find((code) => code !== ownerCode) ?? '999999'
+
+      // 1. Failed confirmation inside the lock rolls back verified_at and leaves sibling challenges/setups untouched.
+      const failingAttempt = createPortalServicesWithResolver()
+      await expect(
+        failingAttempt.service.runWithEnrollmentConfirmationLock(principal, tenantId, async () => {
+          const claimed = await failingAttempt.service.markChallengeVerified(first.challengeId, principal, 'totp')
+          expect(claimed).toBe(true)
+          await failingAttempt.mfaService.confirmMethod(principal, ownerSetup.setupId, { code: wrongCode }, 'totp')
+        }),
+      ).rejects.toThrow('Invalid TOTP code')
+
+      expect((await manager().findOneOrFail(MfaChallenge, { id: first.challengeId })).verifiedAt).toBeNull()
+      expect((await manager().findOneOrFail(MfaChallenge, { id: second.challengeId })).expiresAt.getTime()).toBeGreaterThan(Date.now())
+      expect((await manager().findOneOrFail(UserMfaMethod, { id: legacyNullHashSetup.id })).deletedAt).toBeNull()
+
+      // 2. Successful confirmation nests confirmMethod as a savepoint on the lock connection, blocks concurrent try/wait contenders, and invalidates sibling challenges + pending setups (including secret_hash IS NULL).
+      let entered: () => void = () => undefined
+      let release: () => void = () => undefined
+      const reached = new Promise<void>((resolve) => { entered = resolve })
+      const gate = new Promise<void>((resolve) => { release = resolve })
+
+      const holder = createPortalServicesWithResolver()
+      const contender = createPortalServicesWithResolver()
+      const waiter = createPortalServicesWithResolver()
+
+      statements.length = 0
+      const firstRun = holder.service.runWithEnrollmentConfirmationLock(principal, tenantId, async () => {
+        entered()
+        await gate
+        const claimed = await holder.service.markChallengeVerified(first.challengeId, principal, 'totp')
+        await holder.mfaService.confirmMethod(principal, ownerSetup.setupId, { code: ownerCode }, 'totp')
+        const expired = await holder.service.expirePendingEnrollmentChallenges(principal, {
+          tenantId,
+          excludeChallengeId: first.challengeId,
+          invalidatePendingSetups: true,
+        })
+        return { claimed, expired }
+      })
+
+      let waiterRun: Promise<{ acquired: true; value: number } | { acquired: false }>
+      try {
+        await reached
+        const tryContender = await contender.service.runWithEnrollmentConfirmationLock(principal, tenantId, async () => 'should-not-run')
+        expect(tryContender).toEqual({ acquired: false })
+        waiterRun = waiter.service.runWithEnrollmentConfirmationLock(
+          principal,
+          tenantId,
+          async () => (await waiter.mfaService.getUserMethods(principal)).length,
+          { mode: 'wait' },
+        )
+        expect(await waitForBlockedQuery()).toBe(true)
+      } finally {
+        release()
+      }
+
+      expect(await firstRun).toEqual({ acquired: true, value: { claimed: true, expired: 1 } })
+      expect(await waiterRun!).toEqual({ acquired: true, value: 1 })
+      await expect(contender.service.markChallengeVerified(second.challengeId, principal, 'passkey')).resolves.toBe(false)
+      await expect(contender.service.markChallengeVerified(unrelated.challengeId, otherPrincipal, 'totp')).resolves.toBe(true)
+      expect((await manager().findOneOrFail(UserMfaMethod, { id: legacyNullHashSetup.id })).deletedAt).toBeInstanceOf(Date)
+
+      // 3. Passing excludeSetupId explicitly preserves only the excluded setup and still invalidates secret_hash IS NULL rows.
+      const keepSetup = await setupPair.mfaService.setupMethod(otherPrincipal, 'totp', { label: 'Keep TOTP' })
+      const dropLegacyRow = manager().create(UserMfaMethod, {
+        userId: otherPrincipal.id,
+        principalType: otherPrincipal.type,
+        tenantId,
+        organizationId,
+        type: 'totp',
+        isActive: false,
+        secret: 'drop-legacy-null-hash',
+        secretHash: null,
+        providerMetadata: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      const dropEm = manager()
+      dropEm.persist(dropLegacyRow)
+      await dropEm.flush()
+
+      await setupPair.service.expirePendingEnrollmentChallenges(otherPrincipal, {
+        tenantId,
+        invalidatePendingSetups: true,
+        excludeSetupId: keepSetup.setupId,
+      })
+      expect((await manager().findOneOrFail(UserMfaMethod, { id: dropLegacyRow.id })).deletedAt).toBeInstanceOf(Date)
+      const keepCode = new TOTP({ secret: Secret.fromBase32(String(keepSetup.clientData.secret)), period: 30, digits: 6 }).generate()
+      await expect(setupPair.mfaService.confirmMethod(otherPrincipal, keepSetup.setupId, { code: keepCode }, 'totp')).resolves.toEqual({})
+
+      const attackerSecret = String(attackerSetup.clientData.secret)
+      const attackerCode = new TOTP({ secret: Secret.fromBase32(attackerSecret), period: 30, digits: 6 }).generate()
+      await expect(
+        contender.mfaService.confirmMethod(principal, attackerSetup.setupId, { code: attackerCode }, 'totp'),
+      ).rejects.toMatchObject({ statusCode: 404 })
     })
   })
 })

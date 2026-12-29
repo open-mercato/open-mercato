@@ -46,6 +46,30 @@ describe('reevaluateReservationsAfterStockIncrease', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  it('continues past lock contention and signals the persistent subscriber to retry the batch', async () => {
+    const query = jest.fn()
+      .mockResolvedValueOnce({ items: ['one', 'two'].map((id) => ({ id, status: 'confirmed' })) })
+      .mockResolvedValueOnce({ items: [{ order_id: 'one' }, { order_id: 'two' }] })
+      .mockResolvedValueOnce({ items: [] })
+    const busy = forkWithLockTransaction()
+    busy.execute.mockRejectedValueOnce(Object.assign(new Error('lock timeout'), { code: '55P03' }))
+    const next = forkWithLockTransaction()
+    const em = { fork: jest.fn().mockReturnValueOnce(busy).mockReturnValue(next) }
+    const services: Record<string, unknown> = {
+      featureTogglesService: { getBoolConfig: async () => ({ ok: true, value: true }) },
+      em,
+      queryEngine: { query },
+    }
+
+    await expect(reevaluateReservationsAfterStockIncrease(
+      { catalogVariantId: 'variant-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { resolve: <T>(name: string) => services[name] as T },
+    )).rejects.toMatchObject({ name: 'AdvisoryLockUnavailableError', reason: 'transient_db' })
+    expect(busy.rollback).toHaveBeenCalledTimes(1)
+    expect(next.commit).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenLastCalledWith('sales:sales_order', expect.objectContaining({ filters: { id: { $eq: 'two' } } }))
+  })
+
   it('re-runs reservation for confirmed orders that include the received variant', async () => {
     const execute = jest.fn(async () => ({ result: {} }))
     const query = jest

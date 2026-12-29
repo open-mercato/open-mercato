@@ -2,7 +2,6 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WebhookDeliveryEntity, WebhookEntity } from '../../data/entities'
 import { webhookDeliveryQuerySchema } from '../../data/validators'
@@ -55,22 +54,34 @@ const crud = makeCrudRoute<never, never, z.infer<typeof webhookDeliveryQuerySche
   hooks: {
     beforeList: async (query, ctx) => {
       const auth = ctx.auth
-      const scopedOrganizationId = resolveSingleOrganizationIdOrDeny(ctx.organizationScope, auth)
       const { translate } = await resolveTranslations()
       if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
 
       const page = query.page ?? 1
       const pageSize = Math.min(query.pageSize ?? 50, 100)
 
+      const organizationIds = Array.isArray(ctx.organizationIds)
+        ? ctx.organizationIds
+        : Array.isArray(ctx.organizationScope?.filterIds)
+          ? ctx.organizationScope.filterIds
+          : null
+      if (
+        (organizationIds && organizationIds.length === 0)
+        || (Array.isArray(ctx.organizationScope?.allowedIds) && ctx.organizationScope.allowedIds.length === 0)
+      ) {
+        throw json({ items: [], total: 0, page, pageSize, totalPages: 0 })
+      }
+
+      const scopedOrganizationId = resolveSingleOrganizationIdOrDeny(ctx.organizationScope, ctx.organizationScope ? null : auth)
+      const scopedOrganizationIds = organizationIds
+        ?? (scopedOrganizationId ? [scopedOrganizationId] : ctx.organizationScope?.allowedIds ?? null)
+
       const em = ctx.container.resolve('em') as EntityManager
       const qb = em.createQueryBuilder(WebhookDeliveryEntity, 'd')
       qb.where({ tenantId: auth.tenantId })
 
-      const allowedIds = ctx.organizationScope?.allowedIds ?? null
-      if (allowedIds && allowedIds.length > 0) {
-        qb.andWhere({ organizationId: { $in: allowedIds } })
-      } else if (scopedOrganizationId) {
-        qb.andWhere({ organizationId: scopedOrganizationId })
+      if (scopedOrganizationIds) {
+        qb.andWhere({ organizationId: { $in: scopedOrganizationIds } })
       }
 
       if (query.webhookId) {
@@ -85,6 +96,11 @@ const crud = makeCrudRoute<never, never, z.infer<typeof webhookDeliveryQuerySche
         qb.andWhere({ status: query.status })
       }
 
+      qb.select([
+        'id', 'tenantId', 'organizationId', 'webhookId', 'eventType', 'messageId', 'status', 'responseStatus',
+        'errorMessage', 'attemptNumber', 'maxAttempts', 'targetUrl', 'durationMs', 'enqueuedAt', 'lastAttemptAt',
+        'deliveredAt', 'createdAt',
+      ])
       qb.orderBy({ createdAt: 'desc', id: 'desc' })
       qb.limit(pageSize).offset((page - 1) * pageSize)
       const [items, total] = await qb.getResultAndCount()
@@ -96,10 +112,11 @@ const crud = makeCrudRoute<never, never, z.infer<typeof webhookDeliveryQuerySche
           {
             id: { $in: webhookIds },
             tenantId: auth.tenantId,
+            ...(scopedOrganizationIds ? { organizationId: { $in: scopedOrganizationIds } } : {}),
             deletedAt: null,
           },
-          undefined,
-          { tenantId: auth.tenantId, organizationId: auth.orgId ?? '' },
+          { fields: ['id', 'name'] },
+          { tenantId: auth.tenantId, organizationId: scopedOrganizationId ?? null },
         )
         : []
       const webhookNames = new Map(webhooks.map((webhook) => [webhook.id, webhook.name]))

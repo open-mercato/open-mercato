@@ -6,8 +6,10 @@ import { RotateCw } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
@@ -99,11 +101,17 @@ const statusVariantMap: Record<string, 'default' | 'secondary' | 'destructive' |
 const DELIVERY_AUTO_REFRESH_INTERVAL_MS = 30000
 
 export default function WebhookDetailPage({ params }: { params?: { id?: string } }) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWebhookDetailPage key={String(scopeVersion) + '/' + params?.id} webhookId={params?.id ?? null} />
+}
+
+function ScopedWebhookDetailPage({ webhookId }: { webhookId: string | null }) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const t = useT()
   const locale = useLocale()
-  const webhookId = params?.id ?? null
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const deliveriesRequest = React.useRef(0)
 
   const [webhook, setWebhook] = React.useState<Webhook | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -170,6 +178,7 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
   const fetchDeliveries = React.useCallback(async (options?: { silent?: boolean }) => {
     if (!webhookId) return
 
+    const requestId = ++deliveriesRequest.current
     const silent = options?.silent === true
     if (!silent) {
       setDeliveriesLoading(true)
@@ -188,14 +197,20 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
         { fallback },
       )
 
+      if (requestId !== deliveriesRequest.current) return
       if (call.ok && call.result) {
+        const lastPage = Math.max(1, call.result.totalPages)
+        if (deliveryPage > lastPage) {
+          setDeliveryPage(lastPage)
+          return
+        }
         setDeliveries(call.result.items)
         setDeliveryTotal(call.result.total)
-        setDeliveryTotalPages(call.result.totalPages)
+        setDeliveryTotalPages(lastPage)
         setDeliveryTotalIsCapped(call.result.totalIsCapped === true)
       }
     } finally {
-      if (!silent) {
+      if (requestId === deliveriesRequest.current) {
         setDeliveriesLoading(false)
       }
     }
@@ -290,40 +305,65 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
         `/api/webhooks/${encodeURIComponent(webhook.id)}`,
         {
           method: 'PUT',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            ...buildOptimisticLockHeader(webhook.updatedAt),
+          },
           body: JSON.stringify({ isActive: !webhook.isActive }),
         },
         { fallback: null },
       )
-      if (call.ok) {
-        setWebhook((prev) => prev ? { ...prev, isActive: !prev.isActive } : prev)
-        flash(t('webhooks.form.updateSuccess'), 'success')
-        void refreshDeliveryState()
+      if (!call.ok) {
+        if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) return
+        const errorPayload = call.result as { error?: string } | undefined
+        const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('webhooks.form.updateError')
+        flash(message, 'error')
+        return
       }
-    } catch {
+      if (call.result) {
+        setWebhook(call.result)
+      } else {
+        setWebhook((prev) => prev ? { ...prev, isActive: !prev.isActive } : prev)
+      }
+      flash(t('webhooks.form.updateSuccess'), 'success')
+      void refreshDeliveryState()
+    } catch (toggleError) {
+      if (surfaceRecordConflict(toggleError, t)) return
       flash(t('webhooks.form.updateError'), 'error')
     }
   }, [refreshDeliveryState, webhook, t])
 
   const handleRotateSecret = React.useCallback(async () => {
     if (!webhook) return
+    const confirmed = await confirm({
+      title: t('webhooks.detail.confirmRotateSecret'),
+      description: t('webhooks.form.secretRotationTip'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
     try {
-      const call = await apiCall<{ secret: string }>(
+      const call = await apiCall<{ secret: string; error?: string }>(
         `/api/webhooks/${encodeURIComponent(webhook.id)}/rotate-secret`,
-        { method: 'POST' },
+        {
+          method: 'POST',
+          headers: buildOptimisticLockHeader(webhook.updatedAt),
+        },
         { fallback: null },
       )
-      if (!call.ok || !call.result) {
-        flash(t('webhooks.detail.rotateError'), 'error')
+      if (!call.ok || !call.result?.secret) {
+        if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) return
+        const message = typeof call.result?.error === 'string' ? call.result.error : t('webhooks.detail.rotateError')
+        flash(message, 'error')
         return
       }
       setRevealedSecret(call.result.secret)
       flash(t('webhooks.detail.rotateSuccess'), 'success')
       void refreshDeliveryState()
-    } catch {
+    } catch (rotateError) {
+      if (surfaceRecordConflict(rotateError, t)) return
       flash(t('webhooks.detail.rotateError'), 'error')
     }
-  }, [refreshDeliveryState, t, webhook])
+  }, [confirm, refreshDeliveryState, t, webhook])
 
   const handleTest = React.useCallback(async () => {
     if (!webhook) return
@@ -367,7 +407,7 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
     }
   }, [refreshDeliveryState, t])
 
-  const handleDelete = React.useCallback(async () => {
+  const performDelete = React.useCallback(async () => {
     if (!webhook) return
     try {
       await deleteCrud(`webhooks/${encodeURIComponent(webhook.id)}`, {
@@ -381,6 +421,16 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
       flash(t('webhooks.list.deleteError'), 'error')
     }
   }, [router, t, webhook])
+
+  const handleDeleteWithConfirm = React.useCallback(async () => {
+    if (!webhook) return
+    const confirmed = await confirm({
+      title: t('webhooks.list.confirmDelete'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
+    await performDelete()
+  }, [confirm, performDelete, t, webhook])
 
   const handleDeliveryOpen = React.useCallback(async (deliveryId: string) => {
     setSelectedDeliveryLoading(true)
@@ -475,12 +525,12 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
       items.push({
         id: 'delete',
         label: t('webhooks.list.actions.delete'),
-        onSelect: () => { void handleDelete() },
+        onSelect: () => { void handleDeleteWithConfirm() },
       })
     }
 
     return items
-  }, [access.canManage, access.canSecrets, access.canTest, detailHref, handleDelete, handleRotateSecret, handleTest, handleToggleActive, router, t, webhook?.isActive])
+  }, [access.canManage, access.canSecrets, access.canTest, detailHref, handleDeleteWithConfirm, handleRotateSecret, handleTest, handleToggleActive, router, t, webhook?.isActive])
 
   if (isLoading) return <Page><PageBody><LoadingMessage label={t('webhooks.detail.loading')} /></PageBody></Page>
   if (isNotFound) {
@@ -513,7 +563,7 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
             submitLabel={t('common.save')}
             cancelHref={detailHref}
             contentHeader={contentHeader}
-            onDelete={access.canManage ? handleDelete : undefined}
+            onDelete={access.canManage ? performDelete : undefined}
             onSubmit={async (values) => {
               const payload = normalizeWebhookFormPayload(values as WebhookFormValues, t)
               await updateCrud(`webhooks/${encodeURIComponent(webhook.id)}`, payload)
@@ -613,11 +663,23 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
             </div>
             <div>
               <span className="text-muted-foreground">{t('webhooks.list.columns.lastDelivery')}:</span>
-              <span className="ml-2">{webhook.lastSuccessAt ?? webhook.lastFailureAt ?? '—'}</span>
+              <span className="ml-2">
+                {(() => {
+                  const lastSuccessAt = webhook.lastSuccessAt ? new Date(webhook.lastSuccessAt).getTime() : null
+                  const lastFailureAt = webhook.lastFailureAt ? new Date(webhook.lastFailureAt).getTime() : null
+                  const lastTimestamp = Math.max(lastSuccessAt ?? 0, lastFailureAt ?? 0)
+                  if (!lastTimestamp) return '—'
+                  return formatDisplayDateTime(new Date(lastTimestamp), locale) ?? '—'
+                })()}
+              </span>
             </div>
             <div>
               <span className="text-muted-foreground">{t('webhooks.detail.previousSecretSetAt')}:</span>
-              <span className="ml-2">{webhook.previousSecretSetAt ?? '—'}</span>
+              <span className="ml-2">
+                {webhook.previousSecretSetAt
+                  ? (formatDisplayDateTime(webhook.previousSecretSetAt, locale) ?? '—')
+                  : '—'}
+              </span>
             </div>
             <div className="min-w-0 md:col-span-2">
               <span className="text-muted-foreground">{t('webhooks.form.customHeaders')}:</span>
@@ -732,6 +794,7 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
           </div>
         ) : null}
       </PageBody>
+      {ConfirmDialogElement}
     </Page>
   )
 }

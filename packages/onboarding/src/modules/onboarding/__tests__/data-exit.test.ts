@@ -104,7 +104,7 @@ describe('onboarding data-exit GDPR return declaration', () => {
     expect(declarationSrc).not.toMatch(/modules\/data_exit/)
     expect(declarationSrc).not.toMatch(/from\s+['"]\.\./)
 
-    // Preserve existing privacy/erasure and system-scoped encryption declarations unchanged.
+    // Preserve privacy/erasure and system-scoped encryption declarations with notices exempt from tenant erasure.
     expect(onboardingPrivacy.dataClasses).toEqual([
       expect.objectContaining({
         id: 'onboarding.requests',
@@ -118,18 +118,15 @@ describe('onboarding data-exit GDPR return declaration', () => {
         supportedEraseModes: ['anonymize', 'hard_delete'],
         capabilities: ['export', 'erase'],
       }),
-      expect.objectContaining({
-        id: 'onboarding.existing_account_notices',
-        subjectKinds: ['auth:user'],
-        identifierKinds: ['email'],
-        tables: ['onboarding_existing_account_notices'],
-        handler: 'onboardingPrivacyHandler',
-        eraseMode: 'delete',
-        erasePhase: 'dependant',
-        eraseOrder: 60,
-        supportedEraseModes: ['anonymize', 'hard_delete'],
-        capabilities: ['erase'],
-      }),
+    ])
+    expect(onboardingPrivacy.exemptTables).toEqual({
+      onboarding_existing_account_notices: {
+        reason: expect.stringMatching(/operational retention/i),
+      },
+    })
+    expect(onboardingPrivacy.operationalRetention?.[0]?.tables).toEqual([
+      'onboarding_requests',
+      'onboarding_existing_account_notices',
     ])
     expect(onboardingEncryptionMaps).toEqual([
       {

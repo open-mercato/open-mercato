@@ -16,6 +16,8 @@ export interface SandboxOptions {
   maxOutputSize?: number
   /** Maximum number of api.request() calls allowed (default: 50) */
   maxApiCalls?: number
+  /** Optional AbortController aborted when execution times out or settles. */
+  abortController?: AbortController
 }
 
 export interface SandboxResult {
@@ -78,6 +80,22 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
     async execute(code: string): Promise<SandboxResult> {
       const logs: string[] = []
       const start = Date.now()
+      const deadlineMs = start + timeout
+      const pendingWakeups: Array<() => void> = []
+      let cleanedUp = false
+
+      const wakeAndAbort = () => {
+        if (cleanedUp) return
+        cleanedUp = true
+        options.abortController?.abort()
+        for (const wake of pendingWakeups) {
+          try {
+            wake()
+          } catch {
+            // Best-effort wakeup prior to isolate disposal
+          }
+        }
+      }
 
       const isolate = new ivm.Isolate({ memoryLimit: MEMORY_LIMIT_MB })
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined
@@ -90,7 +108,15 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
         const runtime = await bootstrapSandboxRuntime(ctx, logs, maxOutputSize, maxLogBytes)
 
         // Inject caller-provided globals (spec, api, context, etc.)
-        await injectGlobals(ctx, globals, runtime.packHostArgsRef, maxOutputSize)
+        await injectGlobals(ctx, globals, runtime.packHostArgsRef, maxOutputSize, deadlineMs, pendingWakeups)
+
+        // Lock down Atomics and SharedArrayBuffer after injectFn has captured
+        // its private Atomics.wait closure so user code cannot futex-freeze the
+        // isolate thread indefinitely (AI-19).
+        await ctx.eval(
+          `Object.defineProperty(globalThis, 'Atomics', { value: undefined, writable: false, configurable: false });
+           Object.defineProperty(globalThis, 'SharedArrayBuffer', { value: undefined, writable: false, configurable: false });`
+        )
 
         // Shadow globalThis so user code cannot navigate to the isolate's global
         // object and inspect/escape via its properties
@@ -99,10 +125,10 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
         const normalized = normalizeCode(code)
 
         const timeoutPromise = new Promise<never>((_, reject) => {
-          timeoutHandle = globalThis.setTimeout(
-            () => reject(new Error(`Execution timed out after ${timeout}ms`)),
-            timeout
-          )
+          timeoutHandle = globalThis.setTimeout(() => {
+            wakeAndAbort()
+            reject(new Error(`Execution timed out after ${timeout}ms`))
+          }, timeout)
           const timer = timeoutHandle as { unref?: () => void }
           if (typeof timer.unref === 'function') {
             timer.unref()
@@ -166,6 +192,7 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
         if (timeoutHandle !== undefined) {
           globalThis.clearTimeout(timeoutHandle)
         }
+        wakeAndAbort()
         // Always release the V8 isolate to avoid memory leaks
         isolate.dispose()
       }
@@ -918,7 +945,9 @@ async function injectGlobals(
   ctx: ivm.Context,
   globals: Record<string, unknown>,
   packHostArgsRef: SandboxRuntimeRefs['packHostArgsRef'],
-  maxOutputSize: number
+  maxOutputSize: number,
+  deadlineMs: number,
+  pendingWakeups: Array<() => void>
 ): Promise<void> {
   const jail = ctx.global
 
@@ -934,7 +963,9 @@ async function injectGlobals(
         value as (...a: unknown[]) => unknown,
         `globalThis[${JSON.stringify(key)}]`,
         packHostArgsRef,
-        maxOutputSize
+        maxOutputSize,
+        deadlineMs,
+        pendingWakeups
       )
       continue
     }
@@ -962,7 +993,9 @@ async function injectGlobals(
           fn,
           `globalThis[${JSON.stringify(key)}][${JSON.stringify(prop)}]`,
           packHostArgsRef,
-          maxOutputSize
+          maxOutputSize,
+          deadlineMs,
+          pendingWakeups
         )
       }
       continue
@@ -985,14 +1018,32 @@ async function injectFn(
   fn: (...a: unknown[]) => unknown,
   target: string,
   packHostArgsRef: SandboxRuntimeRefs['packHostArgsRef'],
-  maxOutputSize: number
+  maxOutputSize: number,
+  deadlineMs: number,
+  pendingWakeups: Array<() => void>
 ): Promise<void> {
   const sab = new SharedArrayBuffer(4)
   const signal = new Int32Array(sab)
   const pending: { result: { ok: boolean; v?: unknown; e?: string } | null } = { result: null }
+  let aborted = false
+
+  pendingWakeups.push(() => {
+    aborted = true
+    if (pending.result === null) {
+      pending.result = { ok: false, e: 'Sandbox execution timed out' }
+    }
+    Atomics.store(signal, 0, 1)
+    Atomics.notify(signal, 0)
+  })
 
   const startCb = new ivm.Callback(
     (argsJson: unknown) => {
+      if (aborted) {
+        pending.result = { ok: false, e: 'Sandbox execution timed out' }
+        Atomics.store(signal, 0, 1)
+        Atomics.notify(signal, 0)
+        return
+      }
       try {
         if (typeof argsJson !== 'string' || Buffer.byteLength(argsJson, 'utf8') > maxOutputSize) {
           throw new Error(`Host call arguments exceeded maximum size of ${maxOutputSize} bytes`)
@@ -1005,11 +1056,13 @@ async function injectFn(
         const p = ret instanceof Promise ? ret : Promise.resolve(ret)
         p.then(
           (v) => {
+            if (aborted) return
             pending.result = { ok: true, v }
             Atomics.store(signal, 0, 1)
             Atomics.notify(signal, 0)
           },
           (e: unknown) => {
+            if (aborted) return
             const message = e instanceof Error ? e.message : String(e)
             pending.result = { ok: false, e: message }
             Atomics.store(signal, 0, 1)
@@ -1017,6 +1070,7 @@ async function injectFn(
           }
         )
       } catch (e) {
+        if (aborted) return
         const message = e instanceof Error ? e.message : String(e)
         pending.result = { ok: false, e: message }
         Atomics.store(signal, 0, 1)
@@ -1027,24 +1081,27 @@ async function injectFn(
   )
 
   const getResultCb = new ivm.Callback(() => {
-    const r = pending.result!
+    const r = pending.result ?? { ok: false, e: 'Sandbox execution timed out' }
     pending.result = null
     Atomics.store(signal, 0, 0)
     return new ivm.ExternalCopy(r).copyInto()
   })
 
   await ctx.evalClosure(
-    `const _s=$0,_sig=new Int32Array(_s),_start=$1,_get=$2,_pack=$3,_wait=Atomics.wait,_Error=Error
+    `const _s=$0,_sig=new Int32Array(_s),_start=$1,_get=$2,_pack=$3,_deadline=$4,_wait=Atomics.wait,_now=Date.now,_Error=Error
      ${target} = function(...a) {
+       const remaining = _deadline - _now()
+       if (remaining <= 0) throw new _Error('Execution timed out')
        const packed = _pack(a)
        if (!packed.ok) throw new _Error(packed.error)
        _start(packed.json)
-       _wait(_sig, 0, 0)
+       const status = _wait(_sig, 0, 0, remaining)
+       if (status === 'timed-out') throw new _Error('Execution timed out')
        const r = _get()
        if (!r.ok) throw new _Error(r.e)
        return r.v
      }`,
-    [new ivm.ExternalCopy(sab).copyInto(), startCb, getResultCb, packHostArgsRef.derefInto()]
+    [new ivm.ExternalCopy(sab).copyInto(), startCb, getResultCb, packHostArgsRef.derefInto(), deadlineMs]
   )
 }
 

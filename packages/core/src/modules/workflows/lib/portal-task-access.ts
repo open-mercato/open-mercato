@@ -48,7 +48,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { UserTask } from '../data/entities'
 import {
   decideTaskVisibility,
@@ -122,11 +121,13 @@ export async function resolvePortalTaskPrincipal(input: {
   if (isPortalAdmin) {
     // The exact filter `portal/users.ts` uses, so "my company" means the same
     // thing on both surfaces.
-    const members = await findWithDecryption<CustomerUser>(
+    const { CustomerUser } = await import('@open-mercato/core/modules/customer_accounts/data/entities')
+    const members = await findWithDecryption(
       em,
       CustomerUser,
       {
         customerEntityId: auth.customerEntityId,
+        organizationId: auth.orgId,
         tenantId: auth.tenantId,
         deletedAt: null,
       },
@@ -168,10 +169,9 @@ export async function resolvePortalTaskPrincipal(input: {
  * - `entity_types IS NOT NULL` drops unbound rows, which the predicate denies
  *   anyway. Doing it in SQL is what keeps `pagination.total` honest.
  *
- * Ownership itself is NOT expressible: it is a containment test over the
- * `entity_bindings` jsonb against a per-principal id set. The predicate answers
- * it, and any row it drops that SQL admitted is an authoring anomaly, not a
- * routine case.
+ * The portal list route also requires every JSONB binding to belong to the
+ * principal. That condition is applied before pagination, then checked against
+ * the visibility predicate after loading each row.
  */
 export function buildPortalTaskConditions(input: {
   principal: PortalTaskPrincipal
@@ -197,10 +197,8 @@ export function decidePortalTaskAccess(
 /**
  * The rows of an already-filtered page the predicate agrees are visible.
  *
- * The SQL above is not the whole rule — ownership is not expressible — so unlike
- * the backoffice list this genuinely drops rows: a task assigned to a company
- * member but bound to a record outside the company. Dropping is the correct
- * direction, and the caller logs the divergence rather than hiding it.
+ * Recheck the list query against the predicate so malformed bindings are
+ * denied. The caller logs any divergence.
  */
 export function filterVisiblePortalTasks(
   principal: PortalTaskPrincipal,

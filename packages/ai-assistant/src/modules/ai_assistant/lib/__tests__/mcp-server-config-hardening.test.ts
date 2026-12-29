@@ -39,7 +39,8 @@ describe('issue #2672 — MCP server-config hardening', () => {
     })
 
     it('accepts a public http URL', () => {
-      expect(validateMcpServerUrl('http://203.0.113.5:3001/mcp')).toEqual({ valid: true })
+      expect(validateMcpServerUrl('http://mcp.example.com:3001/mcp')).toEqual({ valid: true })
+      expect(validateMcpServerUrl('http://203.0.113.5:3001/mcp').valid).toBe(false)
     })
 
     it('rejects a malformed URL', () => {
