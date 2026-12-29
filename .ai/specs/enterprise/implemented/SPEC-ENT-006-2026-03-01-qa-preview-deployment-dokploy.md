@@ -1,5 +1,7 @@
 # SPEC-ENT-006: QA Deployment on Dokploy via GitHub Actions
 
+> **Status: removed on 2026-12-29.** The Dokploy workflows, QA slots and their credentials no longer exist. The preview image and `starters/docker/compose.preview.yml` stay for local use. This document is kept as history; see [`.github/QA-DEPLOYMENT.md`](../../../../.github/QA-DEPLOYMENT.md) for the current options.
+
 ## TLDR
 
 **Key Points:**
@@ -17,7 +19,7 @@
 - `docker-compose.preview.yaml` — local single-service compose for running the preview image on a developer machine (port 5000→5001)
 - `.github/QA-DEPLOYMENT.md` — QA engineer runbook covering remote slot deploys and local preview usage
 - Dokploy application configuration (Docker provider, not GitHub source)
-- 1Password credentials (through the `dokploy-qa` GitHub environment) and repository variables for GHCR + Dokploy API
+- `dokploy-qa` GitHub environment secrets and repository variables for GHCR + Dokploy API
 
 **Concerns:**
 - docker.sock mount gives the Dokploy container access to the host Docker daemon — acceptable for internal QA; must not be used in production.
@@ -99,7 +101,7 @@ Steps:
 | `closed` activity type in stop workflow | Fires on any PR close — merged or abandoned. Ensures slots are reclaimed regardless of how the PR was resolved. |
 | `pull_request_target` for the stop workflow | Runs the trusted default-branch version, so the `dokploy-qa` environment can allow only `main`. Safe because no job checks out PR code. |
 | Marker accepted only from `github-actions[bot]` | Anyone can comment on a public PR; without the author check a forged marker could stop another PR's slot or block cleanup. |
-| 1Password token in the `dokploy-qa` environment | A repository secret is readable by a workflow pushed to any branch. An environment limited to `main` is not. |
+| Secrets in the `dokploy-qa` environment | A repository secret is readable by a workflow pushed to any branch. An environment limited to `main` is not. |
 | Pre-build image in CI, push to GHCR, then tell Dokploy | Decouples build from deployment. CI has build cache (`type=gha`); Dokploy does not need GitHub App access. Cleaner separation of concerns. |
 | Named slots (`qa1`, `qa2`, `qa3`, `qa4`) instead of per-PR ephemeral URLs | Predictable URLs, predictable resource usage, easier to share with stakeholders. |
 | `cancel-in-progress: false` concurrency per slot | Queues concurrent deploys to the same slot rather than cancelling in-flight builds; prevents partial deployments. |
@@ -274,16 +276,16 @@ The stop workflow scans comments in reverse chronological order and uses the **m
 
 ## Configuration
 
-### Credentials (1Password vault `open-mercato-dokploy-qa`)
+### GitHub Environment Secrets (`dokploy-qa`)
 
-Both workflows load these from 1Password. The `dokploy-qa` environment holds only `OP_SERVICE_ACCOUNT_TOKEN`, a service account token that can read that vault. Do not store any of them as GitHub secrets. Restrict the environment to branch `main` and dispatch `qa-deploy.yml` from `main`; the `branch` input selects what to build. See [CONTRIBUTING.md](../../../../CONTRIBUTING.md#one-time-setup-maintainers).
+Both workflows read these from the `dokploy-qa` environment. Do not store them as repository or organization secrets. Restrict the environment to branch `main` and dispatch `qa-deploy.yml` from `main`; the `branch` input selects what to build. See [CONTRIBUTING.md](../../../../CONTRIBUTING.md#one-time-setup-maintainers).
 
-| Field | Loaded as | Description |
-|-------|-----------|-------------|
-| `dokploy-qa/url` | `DOKPLOY_URL` | Base URL of the Dokploy server (e.g. `https://dokploy.example.com`) |
-| `dokploy-qa/api-key` | `DOKPLOY_API_KEY` | Dokploy API key with deploy + stop permissions |
-| `ghcr/username` | `GHCR_USERNAME` | GitHub username Dokploy uses when authenticating to GHCR |
-| `ghcr/token` | `GHCR_TOKEN` | GHCR token Dokploy uses to pull the private QA image (`read:packages` required) |
+| Secret | Description |
+|--------|-------------|
+| `DOKPLOY_URL` | Base URL of the Dokploy server (e.g. `https://dokploy.example.com`) |
+| `DOKPLOY_API_KEY` | Dokploy API key with deploy + stop permissions |
+| `GHCR_USERNAME` | GitHub username Dokploy uses when authenticating to GHCR |
+| `GHCR_TOKEN` | GHCR token Dokploy uses to pull the private QA image (`read:packages` required) |
 
 ### GitHub Repository Variables
 
@@ -396,7 +398,7 @@ permissions:
    - Jobs: `detect-slot` (no secrets) → `stop-qa` (`environment: dokploy-qa`)
    - Steps: detect `qa:qa1`/`qa:qa2`/`qa:qa3`/`qa:qa4` label → resolve app ID → find the `github-actions[bot]` marker comment → fetch current Dokploy image → compare → stop if match
 
-3. **Create the `dokploy-qa` GitHub environment**, allow only branch `main`, and store the `OP_SERVICE_ACCOUNT_TOKEN` for the `open-mercato-dokploy-qa` vault in it. Put the URL, API key and GHCR credentials in that vault.
+3. **Create the `dokploy-qa` GitHub environment**, allow only branch `main`, and add the required secrets to it: `DOKPLOY_URL`, `DOKPLOY_API_KEY`, `GHCR_USERNAME`, `GHCR_TOKEN`.
 
 4. **Add required variables** to the GitHub repository: `DOKPLOY_APP_ID_QA1`, `DOKPLOY_APP_ID_QA2`, `DOKPLOY_APP_ID_QA3`, `DOKPLOY_APP_ID_QA4`.
 
@@ -482,7 +484,7 @@ The QA environment is fully ephemeral and self-contained. No production data is 
 ## Changelog
 
 ### 2026-12-29
-- Dokploy and GHCR credentials load from the 1Password vault `open-mercato-dokploy-qa`; `dokploy-qa` keeps only the service account token.
+- Removed `qa-deploy.yml`, `qa-stop-on-merge.yml` and `dev-deploy.yml`, with the `dokploy-qa` and `dokploy-dev` environments. QA uses the sandbox preview or the local preview image.
 
 ### 2026-12-27
 - `qa-stop-on-merge.yml` runs on `pull_request_target` from the default branch, split into a secretless `detect-slot` job and a `stop-qa` job.

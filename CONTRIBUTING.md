@@ -151,11 +151,13 @@ On demand (not daily, not automatically) a maintainer cuts `main` into one batch
    ```
 
    Open the batch PR ready for review, never as a draft: draft PRs get no CI (the required `test` check fails on a draft; see above). The `stabilize/` head forces the full suite (typecheck, unit, all 15 integration shards) on every push to the batch PR. Write the range start commit and any open `qa-blocker` issues in the PR description. Open it from an account in `ALLOWED_LOGINS` (`scripts/ci/enterprise-contribution-guard.ts`), because the enterprise guard runs on this PR too.
-2. **QA deploy.** QA deploys the batch to a free slot (`qa1`–`qa4`):
+2. **QA deploy.** QA deploys the batch to a sandbox that lives for up to 7 days:
 
    ```bash
-   gh workflow run qa-deploy.yml -f slot=qa1 -f branch=stabilize/qa-<YYYY-MM-DD> -f pr_number=<batch-PR>
+   gh workflow run preview-deploy.yml -f branch=stabilize/qa-<YYYY-MM-DD> -f auto_delete_after_hours=168
    ```
+
+   A maintainer reads the address and sign-in details as described in [`.github/QA-DEPLOYMENT.md`](.github/QA-DEPLOYMENT.md). If the sandbox is not available, run the preview image locally as described there.
 
 3. **QA pass.** The tester adds `qa-in-progress` to the batch PR and runs the smoke (`.ai/qa/batch-smoke.md`) plus the batch checklist from `om-qa-batch --range <start-sha>..<batch-head>` (PRs labelled `qa-batch-check`, PRs that reached `main` with `needs-human-qa` but no human `qa-approved`, visibly changed PRs with no human QA evidence). A `qa-approved` counts only when a human from `qaBatch.testers` or `.github/core-team.json` applied it with a `QA head: <sha>` evidence comment; one applied by an agent or automation account counts as not covered, so test that PR again. If the checklist is too long for one sitting, split it across QA sessions on this batch and list what each session covered under "QA sessions" in the record file; do not cut extra batches. While `qa-in-progress` is on, do not refresh the batch with newer `main` commits. Findings become issues: `bug` + `daily-qa` + `qa-blocker` for a blocker (a user cannot finish a main task, a migration fails, data is lost or leaks across tenants) plus a comment on the batch PR mentioning the stabilizer; `bug` + `daily-qa` for anything else. Cosmetics, translations and small UX issues never block.
 4. **Verdict.** QA sets `qa-approved` (stable) or `qa-failed` (at least one open blocker) on the batch PR, with a comment carrying `QA verdict: STABLE|UNSTABLE`, `QA head: <sha>` and the commit range. A new head needs a new verdict; retests cover only the fixed area. Bots never give the verdict.
@@ -364,11 +366,9 @@ Patches usually ship with the generated notes, so **every PR needs a category la
    | `production` | Tags `v*` | Yes | `OP_SERVICE_ACCOUNT_TOKEN` | Release publish |
    | `npm-preview` | Branch `main` | Yes | None | NPM Snapshot Preview ([setup](#npm-snapshot-preview-security-setup)) |
    | `docs-production` | Branch `main` | None | `OP_SERVICE_ACCOUNT_TOKEN` | Docs Deploy |
-   | `dokploy-dev` | Branch `main` | Optional | `OP_SERVICE_ACCOUNT_TOKEN` | Deploy to Dokploy Dev |
-   | `dokploy-qa` | Branch `main` | None | `OP_SERVICE_ACCOUNT_TOKEN` | Deploy to Dokploy QA, Stop QA slot on merge |
    | `preview-sandbox` | Branch `main` | Optional | `OP_SERVICE_ACCOUNT_TOKEN` | Deploy Preview Environment |
 
-   Disable **Allow administrators to bypass configured protection rules** on every environment. Where reviewers are required, also enable **Prevent self-review**. Environments marked *None* run unattended, so a reviewer would hold every backport, snapshot, docs deploy or slot cleanup.
+   Disable **Allow administrators to bypass configured protection rules** on every environment. Where reviewers are required, also enable **Prevent self-review**. Environments marked *None* run unattended, so a reviewer would hold every backport, snapshot or docs deploy.
 
    The `if:` ref checks in the workflows only stop accidental runs from the wrong ref. A branch can carry an edited workflow without them, so the branch policy is what keeps the secrets and npm publishing out of its reach. GitHub creates a missing environment without any protection the first time a job names it, so configure the environment before merging a job that uses it. Check the live settings with:
 
@@ -383,11 +383,9 @@ Patches usually ship with the generated notes, so **every PR needs a category la
    |---|---|---|
    | `open-mercato-release` | `release-automation`, `production` | `release-app/private-key` |
    | `open-mercato-docs` | `docs-production` | `cloudflare/api-token`, `cloudflare/account-id` |
-   | `open-mercato-dokploy-qa` | `dokploy-qa` | `dokploy-qa/url`, `dokploy-qa/api-key`, `ghcr/username`, `ghcr/token` |
-   | `open-mercato-dokploy-dev` | `dokploy-dev` | `dokploy-dev/url`, `dokploy-dev/api-key`, `dokploy-dev/compose-id` |
    | `open-mercato-sandbox` | `preview-sandbox` | `mercato-sandbox/api-token` |
 
-   Every deploy target has its own vault, so a token never opens the credentials of another one. Only `release-automation` and `production` share a vault, because both need the same key. Name each service account after its vault, give it `read_items` on that vault only, and let it expire after 90 days. To renew a token, create a new service account, store its token in every environment of the vault, then delete the old account:
+   Every deploy target has its own vault, so a token never opens the credentials of another one. Only `release-automation` and `production` share a vault, because both need the same key. Name each service account after its vault, give it `read_items` on that vault only, and let it expire after 90 days. Nothing warns before that, and Backport, Merge queue guard, releases and deploys stop when a token expires, so whoever creates the accounts sets a calendar reminder for the `@open-mercato/deploy-admins` team 10 days earlier. To renew a token, create a new service account, store its token in every environment of the vault, then delete the old account:
 
    ```bash
    TOKEN=$(op service-account create open-mercato-release --vault open-mercato-release:read_items --expires-in 90d --raw)
@@ -397,7 +395,7 @@ Patches usually ship with the generated notes, so **every PR needs a category la
    unset TOKEN
    ```
 
-   Never store a token at repository or organization level: a repository secret is readable by any workflow pushed to any branch. To rotate a credential, replace the field in 1Password; GitHub needs no change. Dispatch the deploy workflows from `main` and pick the branch to deploy with the `branch` input.
+   Never store a token at repository or organization level: a repository secret is readable by any workflow pushed to any branch. To rotate a credential, replace the field in 1Password; GitHub needs no change. The Cloudflare and Mercato tokens expire too, so renew them together with the service accounts. Dispatch Deploy Preview Environment from `main` and pick the branch to deploy with the `branch` input.
 
    Release publish needs approval for each tag. For two-person control across Release and Release publish, choose production reviewers who cannot dispatch Release. GitHub checks self-review against the publish run's initiator, which is the release app for automated tag pushes. Branch policies allow snapshots, backports, and merge-queue guard runs automatically from the allowed refs.
 
@@ -420,6 +418,7 @@ Patches usually ship with the generated notes, so **every PR needs a category la
 1. Finish any in-flight stable publish before cutover. Configure the environments (`release-automation`, `npm-snapshot`, `production`) and store a new release-app key in the `open-mercato-release` vault, with its service account token in both `release-automation` and `production`. Workflows on `release/v0.11.x` still read the environment secret `RELEASE_ENV_APP_PRIVATE_KEY`: keep the same key there in both environments until that line loads it from 1Password. Register the main snapshot publishers immediately before merging the workflow changes to `main` so that the merge can publish the snapshot.
 2. Backport the workflow changes to every release line that can still publish before its next release. Register the production publishers just before the first planned stable publish with the updated workflow. Older tags keep their original workflow definition, so coordinate the cutover around any tagged release that still needs a retry.
 3. During cutover, revoke the legacy `NPM_TOKEN` and any `NPM_PREVIEW_TOKEN` on npmjs.com, delete their repository, environment and organization secret entries, and remove the old `RELEASE_APP_PRIVATE_KEY` secret entries at both levels. Revoke the old private key in the GitHub App settings.
+4. After Docs Deploy and Deploy Preview Environment have each succeeded with the 1Password credentials, delete the secrets they replaced at repository, environment and organization level: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `MERCATO_API_TOKEN`. Delete the secrets of the removed Dokploy workflows right away: `DOKPLOY_URL`, `DOKPLOY_API_KEY`, `DOKPLOY_API_KEY_DEV_DEPLOY`, `DOKPLOY_DEV_COMPOSE_ID`, `GHCR_USERNAME` and `GHCR_TOKEN`. Revoke every old token at its provider: a value that was stored at repository level was readable from any branch.
 
 ## Helpful Resources
 
