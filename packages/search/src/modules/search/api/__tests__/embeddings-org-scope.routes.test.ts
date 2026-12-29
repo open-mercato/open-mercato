@@ -13,6 +13,7 @@ const mockClearReindexLock = jest.fn()
 const mockGetReindexLockStatus = jest.fn()
 const mockReindexAll = jest.fn()
 const mockCancelReindexProgress = jest.fn()
+const mockRemoveQueuedJobsByScope = jest.fn()
 const mockVectorCount = jest.fn()
 const mockSaveEmbeddingSettings = jest.fn()
 const mockResolveFeatureOrganizationAccess = jest.fn()
@@ -82,6 +83,7 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
     mockGetReindexLockStatus.mockResolvedValue(null)
     mockReindexAll.mockResolvedValue({ success: true, entitiesProcessed: 1, recordsIndexed: 0, jobsEnqueued: 0, errors: [] })
     mockCancelReindexProgress.mockResolvedValue(undefined)
+    mockRemoveQueuedJobsByScope.mockResolvedValue({ removed: 0 })
     mockVectorCount.mockResolvedValue(7)
     mockSaveEmbeddingSettings.mockResolvedValue(null)
     mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false, filterOrganizationIds: () => [ORG_B] })
@@ -113,6 +115,7 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
     mockCreateRequestContainer.mockResolvedValue({
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === 'vectorIndexQueue') return { removeQueuedJobsByScope: mockRemoveQueuedJobsByScope }
         if (name === 'rbacService') {
           return {
             loadAcl: mockLoadAcl,
@@ -183,6 +186,21 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
     )
     expect(rejectedRes.status).toBe(422)
     expect(mockClearReindexLock).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an inaccessible selection without cancelling work in an authorized home organization', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-b', tenantId: TENANT_ID, orgId: ORG_B })
+    const response = await cancelReindexPost(
+      new Request('http://localhost/api/search/embeddings/reindex/cancel', {
+        method: 'POST',
+        headers: { Cookie: `om_selected_org=${ORG_A}` },
+      }),
+    )
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(mockRemoveQueuedJobsByScope).not.toHaveBeenCalled()
+    expect(mockCancelReindexProgress).not.toHaveBeenCalled()
+    expect(mockClearReindexLock).not.toHaveBeenCalled()
   })
 
   it('rejects selecting unauthorized home org A with 422 on reindex', async () => {

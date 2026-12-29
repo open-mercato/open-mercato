@@ -86,7 +86,12 @@ for (const type of ['fulltext', 'vector'] as const) {
         token: actor.token,
         headers: { Cookie: `om_selected_org=${orgBId}` },
       })
-      expect(denied.status(), 'an inaccessible organization must not fall back to the home organization').toBe(403)
+      // Vector writes report the invalid selection explicitly. Fulltext denies it at the feature-scope check.
+      expect(denied.status(), 'an inaccessible organization must not fall back to the home organization')
+        .toBe(type === 'vector' ? 422 : 403)
+      if (type === 'vector') {
+        expect(await readJsonSafe<{ code?: string }>(denied)).toMatchObject({ code: 'organization_selection_invalid' })
+      }
 
       const cancelRes = await apiRequest(request, 'POST', cancelPath, {
         token: actor.token,
