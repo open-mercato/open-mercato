@@ -53,7 +53,7 @@ export function ToolPickerDrawer({
   }, [open, selectedTools])
 
   const modules = React.useMemo(
-    () => Array.from(new Set(catalogTools.map((tool) => tool.moduleId))).sort(),
+    () => Array.from(new Set(catalogTools.map((tool) => tool.moduleId))).sort((a, b) => a.localeCompare(b)),
     [catalogTools],
   )
 
@@ -83,7 +83,7 @@ export function ToolPickerDrawer({
   }
 
   const handleApply = React.useCallback(() => {
-    onApply(Array.from(draft).sort())
+    onApply(Array.from(draft).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
     onOpenChange(false)
   }, [draft, onApply, onOpenChange])
 

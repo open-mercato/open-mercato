@@ -5,7 +5,7 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveAclFeatureCatalogProviders } from '@open-mercato/shared/lib/auth/featureCatalog'
 import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
 import { AiTenantModelAllowlistRepository } from '@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiTenantModelAllowlistRepository'
@@ -272,7 +272,10 @@ export async function callerHasAuthorFeature(params: {
       return await rbac.userHasAllFeatures(principalId, [AGENTS_AUTHOR_FEATURE], scope)
     }
     const acl = await loadCallerAcl(params)
-    return acl.isSuperAdmin || hasFeature(acl.features, AGENTS_AUTHOR_FEATURE)
+    return authorizeFeatures([AGENTS_AUTHOR_FEATURE], {
+      grantedFeatures: acl.features,
+      unrestricted: acl.isSuperAdmin,
+    })
   } catch {
     return false
   }
@@ -385,18 +388,21 @@ export function assertToolAclAntiEscalation(
   compiled: Pick<CompiledAgentDefinition, 'resolvedTools'>,
   callerAcl: CallerAclSnapshot,
 ): void {
-  if (callerAcl.isSuperAdmin) return
+  const subject = {
+    grantedFeatures: callerAcl.features,
+    unrestricted: callerAcl.isSuperAdmin,
+  }
   const missing = new Set<string>()
   for (const tool of compiled.resolvedTools) {
     const required = Array.isArray(tool.requiredFeatures) ? tool.requiredFeatures : []
     for (const feature of required) {
-      if (!hasFeature(callerAcl.features, feature)) {
+      if (!authorizeFeatures([feature], subject)) {
         missing.add(feature)
       }
     }
   }
   if (missing.size > 0) {
-    const missingFeatures = Array.from(missing).sort()
+    const missingFeatures = Array.from(missing).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     throw new CrudHttpError(403, {
       error: `Caller lacks required features for one or more attached tools/skills: ${missingFeatures.join(', ')}`,
       code: 'agent_definition_tool_acl_escalation',
@@ -427,10 +433,13 @@ export async function assertRequiredFeaturesValidAndHeld(params: {
       fieldErrors: { requiredFeatures: unknown.map((f) => `Unknown feature "${f}"`) },
     })
   }
-  if (params.callerAcl.isSuperAdmin) return
+  const subject = {
+    grantedFeatures: params.callerAcl.features,
+    unrestricted: params.callerAcl.isSuperAdmin,
+  }
   const missing: string[] = []
   for (const feature of params.requiredFeatures) {
-    if (!hasFeature(params.callerAcl.features, feature)) {
+    if (!authorizeFeatures([feature], subject)) {
       missing.push(feature)
     }
   }

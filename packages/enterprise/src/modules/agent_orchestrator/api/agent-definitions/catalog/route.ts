@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { loadAllModuleTools } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-loader'
 import { getToolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
@@ -37,9 +37,11 @@ export const metadata = {
 const INTERNAL_TOOL_SET: ReadonlySet<string> = new Set(INTERNAL_AO_TOOL_IDS)
 
 function callerSatisfiesFeatures(callerAcl: CallerAclSnapshot, required: readonly string[] | undefined): boolean {
-  if (callerAcl.isSuperAdmin) return true
   if (!required || required.length === 0) return true
-  return required.every((feature) => hasFeature(callerAcl.features, feature))
+  return authorizeFeatures(required, {
+    grantedFeatures: callerAcl.features,
+    unrestricted: callerAcl.isSuperAdmin,
+  })
 }
 
 function isPermittedUiTool(tool: AiToolDefinition, callerAcl: CallerAclSnapshot): boolean {
