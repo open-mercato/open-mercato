@@ -55,8 +55,8 @@ Add first-class, provider-agnostic `reasoningEffort` (`'none' | 'low' | 'medium'
 
 ### Phase 3: Eval CLI Parity
 
-- [ ] 3.1 Add `--max-output-tokens` and `--reasoning-effort` to `evalRunSettings.ts` and `cli.ts`
-- [ ] 3.2 Add unit tests for eval CLI flags and HTTP `evalRunCreateSchema`
+- [x] 3.1 Add `--max-output-tokens` and `--reasoning-effort` to `evalRunSettings.ts` and `cli.ts` — 1b9ba040be7
+- [x] 3.2 Add unit tests for eval CLI flags and HTTP `evalRunCreateSchema` — 1b9ba040be7
 
 ### Phase 4: Validation & Review
 
