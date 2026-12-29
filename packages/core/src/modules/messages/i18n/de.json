@@ -127,6 +127,11 @@
   "messages.errors.invalidComposePayload": "Ungültige Nachrichtendaten",
   "messages.errors.invalidContext": "Nachrichtenkontext fehlt.",
   "messages.errors.invalidListQuery": "Ungültige Anfrageparameter",
+<<<<<<< HEAD
+=======
+  "messages.errors.invalidRecipients": "Ein oder mehrere Empfänger sind ungültig.",
+  "messages.errors.invalidResendPayload": "Ungültige Anfrage zum erneuten Senden",
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
   "messages.errors.loadAttachmentOptionsFailed": "Anhänge konnten nicht geladen werden.",
   "messages.errors.loadAttachmentsFailed": "Anhänge konnten nicht geladen werden.",
   "messages.errors.loadDetailFailed": "Nachrichtendetails konnten nicht geladen werden.",

@@ -608,6 +608,13 @@ describe('messages /api/messages/[id] PATCH', () => {
 
     const em = {
       fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: draftMessage.tenantId }))
+        }
+        return []
+      }),
       findOne: jest.fn().mockResolvedValue(draftMessage),
     }
     const commandBus = {
@@ -758,6 +765,13 @@ describe('messages /api/messages/[id] PATCH send on a channel thread (#6432)', (
     const lockedDraft = { ...commandDraft, visibility: options.lockedVisibility ?? commandDraft.visibility }
     const em = {
       fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: draftMessage.tenantId }))
+        }
+        return []
+      }),
       findOne: jest.fn().mockResolvedValue(draftMessage),
       begin: jest.fn(async () => undefined),
       flush: jest.fn(async () => undefined),
@@ -1125,6 +1139,13 @@ describe('messages /api/messages/[id] optimistic locking', () => {
     }
     const em = {
       fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: draftMessage.tenantId }))
+        }
+        return []
+      }),
       findOne: jest.fn().mockResolvedValue(draftMessage),
     }
     const commandBus = {
@@ -1559,3 +1580,219 @@ describe('messages /api/messages/[id] GET on a channel-linked thread (#5535)', (
     })
   })
 })
+<<<<<<< HEAD
+=======
+
+describe('messages /api/messages/[id] PATCH scheduled send', () => {
+  const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+  const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+  const userId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const messageId = '22222222-2222-4222-8222-222222222222'
+  const currentUpdatedAt = new Date('2026-02-24T10:00:00.000Z')
+
+  function inMinutes(minutes: number): string {
+    const date = new Date(Date.now() + minutes * 60_000)
+    date.setUTCSeconds(0, 0)
+    return date.toISOString()
+  }
+
+  function setup(message: Record<string, unknown>, options: { scheduler?: boolean } = {}) {
+    const em = {
+      fork: jest.fn().mockReturnThis(),
+      findOne: jest.fn().mockResolvedValue({
+        id: messageId,
+        tenantId,
+        organizationId,
+        senderUserId: userId,
+        deletedAt: null,
+        updatedAt: currentUpdatedAt,
+        visibility: 'internal',
+        ...message,
+      }),
+    }
+    const commandBus = {
+      execute: jest.fn().mockResolvedValue({ result: { ok: true, id: messageId }, logEntry: null }),
+    }
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'commandBus') return commandBus
+        return null
+      },
+      hasRegistration: (name: string) => name === 'schedulerService' && options.scheduler !== false,
+    }
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container, auth: null },
+      scope: { tenantId, organizationId, userId },
+    })
+    return { commandBus }
+  }
+
+  function patch(body: Record<string, unknown>, expectedUpdatedAt = currentUpdatedAt.toISOString()) {
+    return PATCH(new Request(`https://example.test/api/messages/${messageId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', [OPTIMISTIC_LOCK_HEADER_NAME]: expectedUpdatedAt },
+      body: JSON.stringify(body),
+    }), { params: { id: messageId } })
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    hasOrganizationAccessMock.mockReturnValue(true)
+  })
+
+  it('reschedules a scheduled message through update_draft', async () => {
+    const { commandBus } = setup({ isDraft: true, status: 'scheduled' })
+    const scheduledAt = inMinutes(90)
+    const response = await patch({ scheduledAt })
+    expect(response.status).toBe(200)
+    expect(commandBus.execute).toHaveBeenCalledWith('messages.messages.update_draft', expect.objectContaining({
+      input: expect.objectContaining({ scheduledAt: new Date(scheduledAt), messageId }),
+    }))
+  })
+
+  it('cancels a schedule (scheduledAt: null) and sends now (with isDraft: false)', async () => {
+    const { commandBus } = setup({ isDraft: true, status: 'scheduled' })
+    expect((await patch({ scheduledAt: null })).status).toBe(200)
+    expect((await patch({ scheduledAt: null, isDraft: false })).status).toBe(200)
+    expect(commandBus.execute.mock.calls.map(([, args]) => (args as { input: Record<string, unknown> }).input))
+      .toEqual([
+        expect.objectContaining({ scheduledAt: null }),
+        expect.objectContaining({ scheduledAt: null, isDraft: false }),
+      ])
+  })
+
+  it('rejects a stale edit of a scheduled message with 409', async () => {
+    const { commandBus } = setup({ isDraft: true, status: 'scheduled' })
+    const response = await patch({ subject: 'Edit' }, '2026-02-24T09:00:00.000Z')
+    expect(response.status).toBe(409)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('answers 409 once the release already sent the message', async () => {
+    const { commandBus } = setup({ isDraft: false, status: 'sent' })
+    expect((await patch({ scheduledAt: null })).status).toBe(409)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 with fieldErrors for an invalid schedule and 422 without the scheduler', async () => {
+    setup({ isDraft: true, status: 'draft' })
+    const invalid = await patch({ scheduledAt: inMinutes(-5) })
+    expect(invalid.status).toBe(400)
+    expect((await invalid.json()).fieldErrors).toEqual({ scheduledAt: 'messages.errors.scheduleInPast' })
+
+    const { commandBus } = setup({ isDraft: true, status: 'draft' }, { scheduler: false })
+    const unavailable = await patch({ scheduledAt: inMinutes(30) })
+    expect(unavailable.status).toBe(422)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('messages /api/messages/[id] GET — tenant-scoped sender User lookups (#14638)', () => {
+  const detailTenantId = '11111111-1111-4111-8111-111111111111'
+  const detailOrgId = '22222222-2222-4222-8222-222222222222'
+  const detailUserId = '33333333-3333-4333-8333-333333333333'
+  const detailMsgId = '44444444-4444-4444-8444-444444444444'
+  const foreignSenderId = '55555555-5555-4555-8555-555555555555'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    hasOrganizationAccessMock.mockReturnValue(true)
+  })
+
+  it('filters senderUser and threadSenders by tenantId without deletedAt and ignores foreign-tenant rows', async () => {
+    const message = {
+      id: detailMsgId,
+      threadId: detailMsgId,
+      parentMessageId: null,
+      senderUserId: foreignSenderId,
+      type: 'default',
+      visibility: 'internal',
+      sourceEntityType: null,
+      sourceEntityId: null,
+      externalEmail: null,
+      externalName: null,
+      subject: 'Detail test',
+      body: 'Body',
+      bodyFormat: 'text',
+      priority: 'normal',
+      status: 'sent',
+      isDraft: false,
+      sentAt: new Date('2026-06-01T10:00:00Z'),
+      updatedAt: new Date('2026-06-01T10:00:00Z'),
+      tenantId: detailTenantId,
+      organizationId: detailOrgId,
+      deletedAt: null,
+    }
+    const em = {
+      fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === MessageRecipient) {
+          return [{ messageId: detailMsgId, recipientUserId: detailUserId, recipientType: 'to', status: 'read', readAt: null, deletedAt: null }]
+        }
+        if (entity === MessageObject) return []
+        return []
+      }),
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === MessageRecipient) {
+          return { messageId: detailMsgId, recipientUserId: detailUserId, recipientType: 'to', status: 'read', readAt: null, deletedAt: null }
+        }
+        return null
+      }),
+    }
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Message) return message
+      if (entity === User) {
+        return { id: foreignSenderId, tenantId: 'other-tenant', name: 'Foreign User', email: 'foreign@other.test' }
+      }
+      return null
+    })
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Message) return [message]
+      if (entity === User) {
+        return [{ id: foreignSenderId, tenantId: 'other-tenant', name: 'Foreign User', email: 'foreign@other.test' }]
+      }
+      if (entity === MessageExternalParticipant) return []
+      return []
+    })
+
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: {
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return em
+            if (name === 'rbacService') return { userHasAllFeatures: jest.fn(async () => true) }
+            return null
+          },
+        },
+        auth: { sub: detailUserId, tenantId: detailTenantId, orgId: detailOrgId },
+      },
+      scope: { tenantId: detailTenantId, organizationId: detailOrgId, userId: detailUserId },
+    })
+
+    const response = await GET(
+      new Request(`https://example.test/api/messages/${detailMsgId}`),
+      { params: { id: detailMsgId } },
+    )
+    expect(response.status).toBe(200)
+    const body = await response.json() as {
+      senderName: string | null
+      senderEmail: string | null
+      thread: Array<{ senderName: string | null; senderEmail: string | null }>
+    }
+    expect(body.senderName).toBeNull()
+    expect(body.senderEmail).toBeNull()
+    expect(body.thread[0]).toMatchObject({ senderName: null, senderEmail: null })
+
+    const senderLookup = findOneWithDecryptionMock.mock.calls.find(([, entity]) => entity === User)
+    expect(senderLookup).toBeDefined()
+    expect(senderLookup![2]).toEqual({ id: foreignSenderId, tenantId: detailTenantId })
+    expect(senderLookup![2]).not.toHaveProperty('deletedAt')
+
+    const threadSenderLookup = findWithDecryptionMock.mock.calls.find(([, entity]) => entity === User)
+    expect(threadSenderLookup).toBeDefined()
+    expect(threadSenderLookup![2]).toEqual({ id: { $in: [foreignSenderId] }, tenantId: detailTenantId })
+    expect(threadSenderLookup![2]).not.toHaveProperty('deletedAt')
+  })
+})
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))

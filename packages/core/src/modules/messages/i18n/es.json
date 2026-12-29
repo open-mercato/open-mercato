@@ -127,6 +127,11 @@
   "messages.errors.invalidComposePayload": "Datos del mensaje no válidos",
   "messages.errors.invalidContext": "Falta el contexto del mensaje.",
   "messages.errors.invalidListQuery": "Parámetros de solicitud no válidos",
+<<<<<<< HEAD
+=======
+  "messages.errors.invalidRecipients": "Uno o más destinatarios no son válidos.",
+  "messages.errors.invalidResendPayload": "Solicitud de reenvío no válida",
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
   "messages.errors.loadAttachmentOptionsFailed": "No se pudieron cargar los adjuntos.",
   "messages.errors.loadAttachmentsFailed": "No se pudieron cargar los adjuntos.",
   "messages.errors.loadDetailFailed": "No se pudieron cargar los detalles del mensaje.",

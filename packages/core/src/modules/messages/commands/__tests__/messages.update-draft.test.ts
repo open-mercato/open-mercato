@@ -1,5 +1,10 @@
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+<<<<<<< HEAD
 import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
+=======
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { Message, MessageExternalParticipant, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
 import { linkAttachmentsToMessage } from '@open-mercato/core/modules/messages/lib/attachments'
 
 type RegisteredCommand = {
@@ -97,7 +102,13 @@ function createHarness(
   const userHasAllFeatures = options.userHasAllFeatures ?? jest.fn(async () => true)
   const emFork = {
     flush: jest.fn(async () => {}),
-    find: jest.fn(async () => []),
+    find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+      if (entity === User) {
+        const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+        return ids.map((id) => ({ id, tenantId }))
+      }
+      return []
+    }),
     findOne: jest.fn(async (): Promise<Message | null> => null),
     nativeDelete: jest.fn(async () => {}),
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),

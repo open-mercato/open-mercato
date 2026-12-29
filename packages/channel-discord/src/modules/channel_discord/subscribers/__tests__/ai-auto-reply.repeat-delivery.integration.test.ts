@@ -22,6 +22,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import type { MailboxComposeTransaction } from '@open-mercato/shared/modules/messages/compose-payload'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   ChannelThreadMapping,
   CommunicationChannel,
@@ -125,7 +126,29 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
     } as never)
+<<<<<<< HEAD
     await em.persist([channel, inbound]).flush()
+=======
+    const entities: unknown[] = [channel, inbound]
+    if (reviewerUserId) {
+      entities.push(em.create(User, {
+        id: reviewerUserId,
+        email: `reviewer-${reviewerUserId}@example.test`,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        kind: 'human',
+      }))
+    }
+    if (reviewerUserId && opts.addRecipient !== false) {
+      entities.push(em.create(MessageRecipient, {
+        messageId: inboundId,
+        recipientUserId: reviewerUserId,
+        recipientType: 'to',
+        status: 'unread',
+      } as never))
+    }
+    await em.persist(entities as never).flush()
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
     return {
       payload: {
         providerKey: 'discord',
@@ -164,11 +187,25 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
 
   async function insertBotUser(tenantId: string): Promise<string> {
     const id = randomUUID()
+<<<<<<< HEAD
     const [emailHash] = lookupHashCandidates(systemUserEmail(tenantId))
     await orm.em.getConnection().execute(
       'insert into users (id, email_hash, tenant_id) values (?, ?, ?)',
       [id, emailHash, tenantId],
     )
+=======
+    const email = systemUserEmail(tenantId)
+    const [emailHash] = lookupHashCandidates(email)
+    const em = orm.em.fork()
+    const user = em.create(User, {
+      id,
+      email,
+      emailHash,
+      tenantId,
+      kind,
+    })
+    await em.persist(user).flush()
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
     return id
   }
 
@@ -191,6 +228,7 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       user: DATABASE_USER,
       password: DATABASE_PASSWORD,
       entities: [
+        User,
         Message,
         MessageRecipient,
         MessageObject,
@@ -204,9 +242,12 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       pool: { min: 0, max: 8 },
     })
     await orm.schema.create()
+<<<<<<< HEAD
     await orm.em.getConnection().execute(
       'create table users (id uuid primary key, email_hash text, tenant_id uuid, deleted_at timestamptz)',
     )
+=======
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
     setGlobalEventBus({
       emit: async (id: string, payload: unknown) => {
         emitted.push({ id, payload: payload as EmittedEvent['payload'] })

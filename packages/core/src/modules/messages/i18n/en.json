@@ -127,6 +127,11 @@
   "messages.errors.invalidComposePayload": "Invalid message payload",
   "messages.errors.invalidContext": "Message context is missing.",
   "messages.errors.invalidListQuery": "Invalid request parameters",
+<<<<<<< HEAD
+=======
+  "messages.errors.invalidRecipients": "One or more recipients are invalid.",
+  "messages.errors.invalidResendPayload": "Invalid resend request",
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
   "messages.errors.loadAttachmentOptionsFailed": "Failed to load attachments.",
   "messages.errors.loadAttachmentsFailed": "Failed to load attachments.",
   "messages.errors.loadDetailFailed": "Failed to load message details.",
