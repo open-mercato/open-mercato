@@ -24,13 +24,13 @@ function compareSemver(left, right) {
 }
 
 function isTarEightBelowPatch(version) {
-  return version.startsWith('8.') && compareSemver(version, '8.1.5') < 0
+  return version.startsWith('8.') && compareSemver(version, '8.1.6') < 0
 }
 
-test('GHSA-q6pp-gp3x-fc7h / GHSA-qxp6-2fh7-hvwj: resolved tar 8.x is 8.1.5 or later', () => {
+test('GHSA-q6pp-gp3x-fc7h / GHSA-qxp6-2fh7-hvwj / GHSA-2h56-6pjq-xv8m: resolved tar 8.x is 8.1.6 or later', () => {
   assert.ok(
-    compareSemver(tarPackage.version, '8.1.5') >= 0,
-    `tar ${tarPackage.version} is still in the GHSA-q6pp-gp3x-fc7h / GHSA-qxp6-2fh7-hvwj affected range`
+    compareSemver(tarPackage.version, '8.1.6') >= 0,
+    `tar ${tarPackage.version} is still in the GHSA-q6pp-gp3x-fc7h / GHSA-qxp6-2fh7-hvwj / GHSA-2h56-6pjq-xv8m affected range`
   )
   const lockfile = fs.readFileSync(path.join(repositoryRoot, 'yarn.lock'), 'utf8')
   const resolved = [...lockfile.matchAll(/^"?tar@npm:([^"]+)"?:$/gm)].map((match) => match[1])
