@@ -115,6 +115,46 @@ async function projectSubject(
   return pending
 }
 
+export type ProjectedAttachmentAccessSubjectResult =
+  | { ok: true; subject: AttachmentAccessSubject }
+  | { ok: false; status: 403 | 504; reason: 'subject_projection_failed' }
+
+export async function projectAttachmentAccessSubject(
+  context: AttachmentAccessContext,
+  auth: NonNullable<AuthContext>,
+  scope: { tenantId?: string | null; organizationId?: string | null },
+  options?: { deadline?: number; action?: AttachmentAccessAction },
+): Promise<ProjectedAttachmentAccessSubjectResult> {
+  const remainingMs = options?.deadline === undefined ? DEFAULT_TIMEOUT_MS : options.deadline - Date.now()
+  if (remainingMs <= 0) {
+    return { ok: false, status: 504, reason: 'subject_projection_failed' }
+  }
+  const timeoutMs = Math.min(DEFAULT_TIMEOUT_MS, remainingMs)
+  const scopedStub = {
+    tenantId: scope.tenantId ?? null,
+    organizationId: scope.organizationId ?? null,
+  } as AttachmentAccessRecord
+  try {
+    const subject = await withinBudget(
+      () => projectSubject(context, auth, scopedStub),
+      timeoutMs,
+      new AbortController(),
+    )
+    return { ok: true, subject }
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(new Error('[internal] Attachment subject projection failed'), {
+      module: 'attachments',
+      code: 'attachments.subject_projection_failed',
+      attributes: { action: options?.action ?? 'metadata' },
+    })
+    return {
+      ok: false,
+      status: error instanceof AccessTimeout ? 504 : 403,
+      reason: 'subject_projection_failed',
+    }
+  }
+}
+
 export const ORGANIZATION_BRANDING_LOGO_CHECKER_KEY = 'attachmentOrganizationBrandingLogoChecker'
 
 export type OrganizationBrandingLogoChecker = (input: {

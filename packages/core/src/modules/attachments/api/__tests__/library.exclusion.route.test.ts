@@ -144,10 +144,10 @@ async function listLibrary(search = '') {
   return { status: response.status, body: await response.json() as { items: Array<{ id: string }>; total: number; availableTags: string[] } }
 }
 
-function expectEveryQueryExcludesInbox() {
-  // Records page, count (a clone of it) and the facet query each carry the exclusion.
+function expectEveryQueryExcludesInbox(minimumQueries = 2) {
+  // Every query builder (single-pass unfiltered scan, or filtered page + separate facet scan) carries the exclusion.
   const queries = mockState.filters.filter((conditions) => conditions.length > 0)
-  expect(queries.length).toBeGreaterThanOrEqual(3)
+  expect(queries.length).toBeGreaterThanOrEqual(minimumQueries)
   for (const conditions of queries) {
     expect(conditions).toContainEqual(expect.objectContaining({
       tenantId: 'tenant-1', organizationId: 'org-1', entityId: { $nin: ['inbox_ops:inbox_email'] },
@@ -178,7 +178,19 @@ describe('attachments library exclusion of listInLibrary: false owners', () => {
     expect(body.items.map((item) => item.id)).toEqual(['a-doc-1', 'a-doc-2'])
     expect(body.total).toBe(2)
     expect(body.availableTags).toEqual(['contract'])
-    expectEveryQueryExcludesInbox()
+    expectEveryQueryExcludesInbox(2)
+    expect(resolveInbox).not.toHaveBeenCalled()
+  })
+
+  it('excludes the owner in both the filtered page query and separate unfiltered facet query', async () => {
+    registerOwners({ inbox: true })
+    seed(5)
+    const { status, body } = await listLibrary('?partition=privateAttachments')
+    expect(status).toBe(200)
+    expect(body.items.map((item) => item.id)).toEqual(['a-doc-1', 'a-doc-2'])
+    expect(body.total).toBe(2)
+    expect(body.availableTags).toEqual(['contract'])
+    expectEveryQueryExcludesInbox(4)
     expect(resolveInbox).not.toHaveBeenCalled()
   })
 
