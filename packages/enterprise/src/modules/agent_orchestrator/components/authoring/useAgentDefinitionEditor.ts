@@ -1,0 +1,297 @@
+"use client"
+
+import * as React from 'react'
+import { useRouter } from 'next/navigation'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+import {
+  buildManagedProposalSchema,
+  defaultResearchSchema,
+  initialCreateForm,
+  recordToForm,
+  serializeEditorPayload,
+  type AgentDefinitionDetailDto,
+  type AgentDefinitionFormState,
+  type AgentDefinitionRecordDto,
+  type AuthoringCatalogDto,
+  type AuthoringResultKind,
+} from './types'
+import { extractProposalPayloadSchema, validateOutcomeSchemaClient } from './schemaValidation'
+import type { AuthoringConfirmKind } from './AuthoringConfirmDialog'
+
+const EMPTY_CATALOG: AuthoringCatalogDto = { tools: [], skills: [], allowedActions: [], providers: [] }
+
+export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: string) {
+  const t = useT()
+  const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
+  const errorBannerRef = React.useRef<HTMLDivElement | null>(null)
+
+  const [loading, setLoading] = React.useState(true)
+  const [notFound, setNotFound] = React.useState(false)
+  const [orgScopeRequired, setOrgScopeRequired] = React.useState(false)
+  const [catalog, setCatalog] = React.useState<AuthoringCatalogDto>(EMPTY_CATALOG)
+  const [detail, setDetail] = React.useState<AgentDefinitionDetailDto | null>(null)
+  const [form, setForm] = React.useState<AgentDefinitionFormState>(() => initialCreateForm())
+  const [busy, setBusy] = React.useState(false)
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = React.useState<Record<string, string[]>>({})
+  const [confirmKind, setConfirmKind] = React.useState<AuthoringConfirmKind | null>(null)
+  const [reloadKey, setReloadKey] = React.useState(0)
+
+  const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
+    contextId: 'agent_orchestrator.agent_definitions.editor',
+    blockedMessage: t('agent_orchestrator.proposal.flash.blocked', 'Action blocked'),
+  })
+
+  const showError = React.useCallback((message: string, nextFieldErrors: Record<string, string[]> = {}) => {
+    setErrorMessage(message)
+    setFieldErrors(nextFieldErrors)
+    flash(message, 'error')
+    requestAnimationFrame(() => {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      errorBannerRef.current?.focus()
+    })
+  }, [])
+
+  React.useEffect(() => {
+    if (chromeReady && chromePayload?.currentOrganization == null) {
+      setOrgScopeRequired(true)
+      setLoading(false)
+      return
+    }
+    setOrgScopeRequired(false)
+    let cancelled = false
+    async function load() {
+      setLoading(true)
+      setNotFound(false)
+      const [catCall, defCall] = await Promise.all([
+        apiCall<AuthoringCatalogDto & { code?: string }>('/api/agent_orchestrator/agent-definitions/catalog'),
+        mode === 'edit' && agentId
+          ? apiCall<AgentDefinitionDetailDto & { code?: string }>(
+              `/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}`,
+            )
+          : Promise.resolve(null),
+      ])
+      if (cancelled) return
+      if (catCall.status === 400 && catCall.result?.code === 'organization_scope_required') {
+        setOrgScopeRequired(true)
+        setLoading(false)
+        return
+      }
+      if (catCall.ok && catCall.result) setCatalog(catCall.result)
+      if (mode === 'edit') {
+        if (!defCall || defCall.status === 404) {
+          setNotFound(true)
+          setLoading(false)
+          return
+        }
+        if (defCall.status === 400 && defCall.result?.code === 'organization_scope_required') {
+          setOrgScopeRequired(true)
+          setLoading(false)
+          return
+        }
+        if (defCall.ok && defCall.result) {
+          setDetail(defCall.result)
+          const active = defCall.result.draft ?? defCall.result.published ?? defCall.result.latestArchived
+          if (active) setForm(recordToForm(active))
+        }
+      }
+      setLoading(false)
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [mode, agentId, scopeVersion, reloadKey, chromeReady, chromePayload?.currentOrganization])
+
+  const inheritedTools = React.useMemo(() => {
+    const set = new Set<string>()
+    for (const s of catalog.skills) {
+      if (form.skills.includes(s.id)) s.tools.forEach((id) => set.add(id))
+    }
+    return set
+  }, [catalog.skills, form.skills])
+
+  const updateField = <K extends keyof AgentDefinitionFormState>(key: K, value: AgentDefinitionFormState[K]) => {
+    setForm((prev) => ({ ...prev, [key]: value }))
+  }
+
+  const handleResultKindChange = (nextKind: AuthoringResultKind) => {
+    setForm((prev) => {
+      if (nextKind === prev.resultKind) return prev
+      const nextSchema =
+        nextKind === 'proposal'
+          ? buildManagedProposalSchema(extractProposalPayloadSchema(prev.outcomeSchema) ?? {}, prev.allowedActions)
+          : defaultResearchSchema()
+      return {
+        ...prev,
+        resultKind: nextKind,
+        allowedActions: nextKind === 'research' ? [] : prev.allowedActions,
+        outcomeSchema: nextSchema,
+      }
+    })
+  }
+
+  const handleAllowedActionsChange = (nextActions: string[]) => {
+    setForm((prev) => ({
+      ...prev,
+      allowedActions: nextActions,
+      outcomeSchema:
+        prev.resultKind === 'proposal'
+          ? buildManagedProposalSchema(extractProposalPayloadSchema(prev.outcomeSchema) ?? {}, nextActions)
+          : prev.outcomeSchema,
+    }))
+  }
+
+  const handleSave = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setErrorMessage(null)
+    setFieldErrors({})
+    const schemaErrors = validateOutcomeSchemaClient(form.outcomeSchema, form.resultKind, form.allowedActions)
+    if (schemaErrors.length > 0) {
+      showError(schemaErrors[0], { outcomeSchema: schemaErrors })
+      return
+    }
+    let parsedSample: unknown = null
+    if (form.sampleInputText.trim()) {
+      try {
+        parsedSample = JSON.parse(form.sampleInputText)
+      } catch {
+        showError(t('agent_orchestrator.authoring.errors.invalidSampleJson', 'Sample input must be valid JSON'), {
+          sampleInput: ['Invalid JSON'],
+        })
+        return
+      }
+    }
+    const payload = serializeEditorPayload(mode, form, parsedSample)
+    setBusy(true)
+    try {
+      if (mode === 'create') {
+        const created = await runMutation({
+          operation: async () => {
+            const res = await apiCallOrThrow<{ item: AgentDefinitionRecordDto }>(
+              '/api/agent_orchestrator/agent-definitions',
+              { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) },
+            )
+            return res.result?.item ?? null
+          },
+          context: { retryLastMutation },
+          mutationPayload: payload,
+        })
+        flash(t('agent_orchestrator.authoring.flash.created', 'Draft created'), 'success')
+        if (created?.agentId) router.push(`/backend/agents/${encodeURIComponent(created.agentId)}/edit`)
+      } else if (agentId) {
+        const lockTarget = detail?.draft ?? detail?.published ?? detail?.latestArchived
+        await runMutation({
+          operation: () =>
+            withScopedApiRequestHeaders(buildOptimisticLockHeader(lockTarget?.updatedAt), () =>
+              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}`, {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(payload),
+              }),
+            ),
+          context: { retryLastMutation },
+          mutationPayload: payload,
+        })
+        flash(t('agent_orchestrator.authoring.flash.saved', 'Draft saved'), 'success')
+        setReloadKey((k) => k + 1)
+      }
+    } catch (err) {
+      if (surfaceRecordConflict(err, t)) {
+        setReloadKey((k) => k + 1)
+        return
+      }
+      const errObj = err as { message?: string; body?: { error?: string; fieldErrors?: Record<string, string[]> } }
+      showError(errObj?.body?.error ?? errObj?.message ?? t('agent_orchestrator.authoring.errors.saveFailed', 'Save failed'), errObj?.body?.fieldErrors)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleConfirmAction = async (opts: { includeDraft: boolean }) => {
+    if (!confirmKind || !agentId) return
+    setBusy(true)
+    setErrorMessage(null)
+    try {
+      if (confirmKind === 'publish' && detail?.draft) {
+        await runMutation({
+          operation: () =>
+            withScopedApiRequestHeaders(buildOptimisticLockHeader(detail.draft!.updatedAt), () =>
+              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}/publish`, { method: 'POST' }),
+            ),
+          context: { retryLastMutation },
+        })
+        flash(t('agent_orchestrator.authoring.flash.published', 'Agent published'), 'success')
+        setConfirmKind(null)
+        setReloadKey((k) => k + 1)
+      } else if (confirmKind === 'archive' && detail?.published) {
+        await runMutation({
+          operation: () =>
+            withScopedApiRequestHeaders(buildOptimisticLockHeader(detail.published!.updatedAt), () =>
+              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}/archive`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ includeDraft: opts.includeDraft }),
+              }),
+            ),
+          context: { retryLastMutation },
+        })
+        flash(t('agent_orchestrator.authoring.flash.archived', 'Agent archived'), 'success')
+        setConfirmKind(null)
+        setReloadKey((k) => k + 1)
+      } else if (confirmKind === 'discard') {
+        const lockTarget = detail?.draft ?? detail?.latestArchived
+        await runMutation({
+          operation: () =>
+            withScopedApiRequestHeaders(buildOptimisticLockHeader(lockTarget?.updatedAt), () =>
+              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}`, { method: 'DELETE' }),
+            ),
+          context: { retryLastMutation },
+        })
+        flash(t('agent_orchestrator.authoring.flash.discarded', 'Draft discarded'), 'success')
+        setConfirmKind(null)
+        if (!detail?.published && !detail?.latestArchived) router.push('/backend/agents')
+        else setReloadKey((k) => k + 1)
+      }
+    } catch (err) {
+      setConfirmKind(null)
+      if (surfaceRecordConflict(err, t)) {
+        setReloadKey((k) => k + 1)
+        return
+      }
+      showError(err instanceof Error ? err.message : t('agent_orchestrator.authoring.errors.actionFailed', 'Action failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return {
+    loading,
+    notFound,
+    orgScopeRequired,
+    catalog,
+    detail,
+    form,
+    busy,
+    errorMessage,
+    fieldErrors,
+    confirmKind,
+    setConfirmKind,
+    errorBannerRef,
+    inheritedTools,
+    updateField,
+    handleResultKindChange,
+    handleAllowedActionsChange,
+    handleSave,
+    handleConfirmAction,
+  }
+}

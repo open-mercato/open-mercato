@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { Activity, FlaskConical, LayoutGrid, SlidersHorizontal, FolderTree, Calculator } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primitives/tabs'
@@ -38,6 +38,9 @@ import EvaluationTab from './components/EvaluationTab'
 import { FilesTab } from './components/FilesTab'
 import { AgentIntegrityRulesSection } from './components/AgentIntegrityRulesSection'
 import { AgentAccessSection } from './components/AgentAccessSection'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { UiAgentHeaderActions } from '../../../components/authoring/UiAgentHeaderActions'
 import { TokenCalculatorTab } from './components/TokenCalculatorTab'
 import { computeAgentMetrics, computeRuntimeTokens, type Autonomy, type WorkspaceTab } from './components/workspaceShared'
 
@@ -60,6 +63,9 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
 function ScopedAgentDetail({ agentId }: { agentId: string }) {
   const t = useT()
   const locale = useLocale()
+  const router = useRouter()
+  const { payload: chromePayload } = useBackendChrome()
+  const canAuthor = hasFeature(chromePayload?.grantedFeatures, 'agent_orchestrator.agents.author')
   const { timeZone } = useDateLocaleSettings()
   const searchParams = useSearchParams()
 
@@ -106,6 +112,17 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
       )
       if (cancelled) return
       if (!call.ok) {
+        if (call.status === 404 && agentId.startsWith('custom.') && canAuthor) {
+          const defCall = await apiCall<{ draft?: unknown; latestArchived?: unknown }>(
+            `/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}`,
+            OPTIONAL_REQUEST_INIT,
+          )
+          if (cancelled) return
+          if (defCall.ok && (defCall.result?.draft || defCall.result?.latestArchived)) {
+            router.replace(`/backend/agents/${encodeURIComponent(agentId)}/edit`)
+            return
+          }
+        }
         if (call.status === 404) setState('notFound')
         else if (call.status === 403) setState('forbidden')
         else setState('error')
@@ -143,7 +160,7 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
     return () => {
       cancelled = true
     }
-  }, [agentId, reloadKey])
+  }, [agentId, reloadKey, canAuthor, router])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.agents.detail',
@@ -337,6 +354,11 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
           onIconChange={updateIcon}
           onTagsChange={updateTags}
           onConfigure={() => setConfigOpen(true)}
+          extraActions={
+            agent.source === 'ui' ? (
+              <UiAgentHeaderActions agentId={agent.id} onMutated={() => setReloadKey((k) => k + 1)} />
+            ) : undefined
+          }
         />
 
         <Tabs value={injectedActive ?? activeValue} onValueChange={selectAnyTab} variant="underline">

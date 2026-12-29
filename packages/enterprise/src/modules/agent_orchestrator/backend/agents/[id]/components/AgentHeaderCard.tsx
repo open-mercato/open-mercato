@@ -40,6 +40,7 @@ export type AgentHeaderCardProps = {
   onIconChange: (value: string) => void
   onTagsChange: (next: string[]) => void
   onConfigure: () => void
+  extraActions?: React.ReactNode
 }
 
 export function AgentHeaderCard({
@@ -52,6 +53,7 @@ export function AgentHeaderCard({
   onIconChange,
   onTagsChange,
   onConfigure,
+  extraActions,
 }: AgentHeaderCardProps) {
   const t = useT()
   const locale = useLocale()
@@ -143,7 +145,8 @@ export function AgentHeaderCard({
               </SelectContent>
             </Select>
           </div>
-          {previewUi ? (
+          {extraActions}
+          {previewUi && agent.source !== 'ui' ? (
             <>
               {/* Pause had no handler beyond a toast, so it is DISABLED rather
                   than clickable: a control that looks live and then explains it

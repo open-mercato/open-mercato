@@ -344,6 +344,10 @@ export default function AgentTracesPage() {
                   <span className="shrink-0" data-testid="trace-row-eval-badge">
                     <StatusBadge variant="info">{t('agent_orchestrator.traces.badge.eval')}</StatusBadge>
                   </span>
+                ) : row.original.source === 'draft' ? (
+                  <span className="shrink-0" data-testid="trace-row-draft-badge">
+                    <StatusBadge variant="warning">{t('agent_orchestrator.traces.badge.draft', 'Draft')}</StatusBadge>
+                  </span>
                 ) : null}
               </div>
               {label && label !== row.original.agentId ? (
@@ -516,6 +520,7 @@ export default function AgentTracesPage() {
                   <SegmentedControlItem value="all">{t('agent_orchestrator.traces.source.all')}</SegmentedControlItem>
                   <SegmentedControlItem value="runtime">{t('agent_orchestrator.traces.source.runtime')}</SegmentedControlItem>
                   <SegmentedControlItem value="eval">{t('agent_orchestrator.traces.source.eval')}</SegmentedControlItem>
+                  <SegmentedControlItem value="draft">{t('agent_orchestrator.traces.source.draft', 'Draft')}</SegmentedControlItem>
                 </SegmentedControl>
                 <div
                   className="flex items-center gap-1.5"

@@ -78,7 +78,15 @@ describe('agent_orchestrator_otel_export integration definition', () => {
   test('registers the health check service in DI under the declared name', () => {
     const registrations: Record<string, unknown> = {}
     const container = {
-      register: (entries: Record<string, unknown>) => Object.assign(registrations, entries),
+      hasRegistration: (key: string) => key in registrations,
+      resolve: (key: string) => registrations[key],
+      register: (nameOrEntries: string | Record<string, unknown>, resolver?: unknown) => {
+        if (typeof nameOrEntries === 'string') {
+          registrations[nameOrEntries] = resolver
+          return
+        }
+        Object.assign(registrations, nameOrEntries)
+      },
     }
     register(container as unknown as Parameters<typeof register>[0])
     expect(registrations[OTEL_EXPORT_HEALTH_CHECK_SERVICE]).toBeDefined()

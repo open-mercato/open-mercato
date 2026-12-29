@@ -695,6 +695,10 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                         <span data-testid="trace-detail-eval-badge">
                           <StatusBadge variant="info">{t('agent_orchestrator.traces.badge.eval')}</StatusBadge>
                         </span>
+                      ) : run.source === 'draft' ? (
+                        <span data-testid="trace-detail-draft-badge">
+                          <StatusBadge variant="warning">{t('agent_orchestrator.traces.badge.draft', 'Draft')}</StatusBadge>
+                        </span>
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
