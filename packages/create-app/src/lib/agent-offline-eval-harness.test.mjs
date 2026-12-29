@@ -15,7 +15,7 @@ test('offline eval routing delivers the native CI contract through one owner', (
   assert.deepEqual(entry.requiredDecisions, [
     'installed-eval-cli-first', 'synthetic-record-before-offline-replay', 'replay-alone-live-model',
     'error-on-miss-no-live-fallback', 'tenant-org-eval-scope', 'per-case-per-trial-model-tools',
-    'private-decrypted-fixtures', 'reject-opencode-offline', 'invalidate-schema-call-sequence',
+    'private-decrypted-fixtures', 'reject-non-native-offline', 'invalidate-schema-call-sequence',
     'runtime-proof-not-helper-only',
   ])
   const forbidden = entry.forbiddenPatterns.map((pattern) => new RegExp(pattern, 'i'))
@@ -29,7 +29,7 @@ test('offline eval routing delivers the native CI contract through one owner', (
   for (const required of [
     '--record', '--replay', '--offline true', '--on-fixture-miss error', '--tenant', '--org',
     '<caseKey>.<trialIndex>.model.json', '<caseKey>.tools.json', '<caseKey>.<trialIndex>.tools.json',
-    'onMiss: error', 'schema', 'OpenCode', 'decrypted', 'synthetic', 'OM_AI_SCRIPTED_',
+    'onMiss: error', 'schema', 'non-native', 'decrypted', 'synthetic', 'OM_AI_SCRIPTED_',
     'helper-only', 'still calls the live model', 'node_modules',
   ]) assert.ok(owner.includes(required), `offline eval owner must explain ${required}`)
   assert.match(owner, /installed.*CLI/i)

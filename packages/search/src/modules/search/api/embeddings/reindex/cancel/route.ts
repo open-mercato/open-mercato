@@ -8,7 +8,7 @@ import type { ProgressService } from '@open-mercato/core/modules/progress/lib/pr
 import { clearReindexLock, getActiveReindexLock, isManagedReindex, withReindexTransaction } from '../../../../lib/reindex-lock'
 import { cancelReindexProgress, findActiveReindexProgressJob } from '../../../../lib/reindex-progress'
 import { tryResolve } from '../../../../lib/tryResolve'
-import { resolveReindexOrganizationScope } from '../../../../lib/reindex-scope'
+import { resolveVectorReindexScope } from '../../../../lib/vector-reindex-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { embeddingsReindexCancelOpenApi } from '../../../openapi'
@@ -39,13 +39,8 @@ export async function POST(req: Request) {
   const tenantId = auth.tenantId
   try {
     const em = container.resolve('em') as EntityManager
-    const scope = await resolveReindexOrganizationScope(container, em, req, auth, tenantId, metadata.POST.requireFeatures)
-    if (!scope.ok && scope.status === 503) {
-      return NextResponse.json({ error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') }, { status: 503 })
-    }
-    if (!scope.ok || (scope.organizationId === null && scope.organizationIds !== null)) {
-      return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
-    }
+    const scope = await resolveVectorReindexScope([container, em, req, auth, tenantId, metadata.POST.requireFeatures], t)
+    if (scope instanceof Response) return scope
     const { organizationId } = scope
     const progressService = tryResolve<ProgressService>(container, 'progressService')
     const queue = tryResolve<Queue>(container, 'vectorIndexQueue')

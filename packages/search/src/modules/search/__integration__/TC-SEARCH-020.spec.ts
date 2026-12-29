@@ -38,17 +38,36 @@ test('TC-SEARCH-020: Search settings loads safely with a malformed organization 
     })
     const token = await getAuthToken(request, email, password)
 
-    for (const path of ['/api/search/settings', '/api/search/embeddings']) {
-      const unselected = await apiRequest(request, 'GET', path, { token })
-      expect(unselected.status()).toBe(200)
-      const settings = await readJsonSafe(unselected)
-      expect(settings).toMatchObject({ settings: expect.any(Object) })
+    // `/api/search/settings` keeps its safe fallback on malformed selection cookies.
+    const unselectedSettings = await apiRequest(request, 'GET', '/api/search/settings', { token })
+    expect(unselectedSettings.status()).toBe(200)
+    expect(await readJsonSafe(unselectedSettings)).toMatchObject({ settings: expect.any(Object) })
 
-      for (const selectedOrgId of ['all', organizationId, ALL_ORGANIZATIONS_COOKIE_VALUE]) {
-        const response = await apiRequestWithSelectedOrg(request, 'GET', path, { token, selectedOrgId })
-        expect(response.status(), `${path}, selection ${selectedOrgId}`).toBe(200)
-        expect(await readJsonSafe(response)).toMatchObject({ settings: expect.any(Object) })
-      }
+    for (const selectedOrgId of ['all', organizationId, ALL_ORGANIZATIONS_COOKIE_VALUE]) {
+      const response = await apiRequestWithSelectedOrg(request, 'GET', '/api/search/settings', { token, selectedOrgId })
+      expect(response.status(), `/api/search/settings, selection ${selectedOrgId}`).toBe(200)
+      expect(await readJsonSafe(response)).toMatchObject({ settings: expect.any(Object) })
+    }
+
+    // `/api/search/embeddings` enforces authorized organization selection: valid org / canonical `__all__`
+    // succeed while malformed `om_selected_org=all` fails closed with 422 and clears the stale cookie.
+    const unselectedEmbeddings = await apiRequest(request, 'GET', '/api/search/embeddings', { token })
+    expect(unselectedEmbeddings.status()).toBe(200)
+    expect(await readJsonSafe(unselectedEmbeddings)).toMatchObject({ settings: expect.any(Object) })
+
+    const malformedEmbeddings = await apiRequestWithSelectedOrg(request, 'GET', '/api/search/embeddings', {
+      token,
+      selectedOrgId: 'all',
+    })
+    expect(malformedEmbeddings.status(), '/api/search/embeddings, malformed selection all').toBe(422)
+    expect(await readJsonSafe(malformedEmbeddings)).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(malformedEmbeddings.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
+    expect(malformedEmbeddings.headers()['set-cookie'] ?? '').toContain('Max-Age=0')
+
+    for (const selectedOrgId of [organizationId, ALL_ORGANIZATIONS_COOKIE_VALUE]) {
+      const response = await apiRequestWithSelectedOrg(request, 'GET', '/api/search/embeddings', { token, selectedOrgId })
+      expect(response.status(), `/api/search/embeddings, selection ${selectedOrgId}`).toBe(200)
+      expect(await readJsonSafe(response)).toMatchObject({ settings: expect.any(Object) })
     }
   } finally {
     await deleteUserIfExists(request, administratorToken, userId)

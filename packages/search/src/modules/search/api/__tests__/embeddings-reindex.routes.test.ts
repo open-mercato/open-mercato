@@ -22,7 +22,9 @@ const mockResolveOrganizationScope = jest.fn(async ({ tenantId }) => ({
   tenantId, selectedId: null, filterIds: null, allowedIds: null,
 }))
 const mockResolveFeatureScope = jest.fn().mockResolvedValue(null)
+const mockAuthorizedOrganization = jest.fn(async ({ auth }) => auth.orgId)
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: (options: unknown) => mockAuthorizedOrganization(options),
   resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScope(...args),
   resolveFeatureScopedOrganizationIds: (...args: unknown[]) => mockResolveFeatureScope(...args),
 }))
@@ -94,6 +96,7 @@ describe('POST /api/search/embeddings/reindex', () => {
   test('does not disclose another organization’s progress in lock conflicts', async () => {
     mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant', orgId: 'home', sub: 'user' })
     mockResolveOrganizationScope.mockResolvedValueOnce({ tenantId: 'tenant', selectedId: 'selected', filterIds: ['selected'] })
+    mockAuthorizedOrganization.mockResolvedValueOnce('selected')
     mockGetReindexLockStatus.mockResolvedValueOnce({
       type: 'vector', organizationId: 'other', startedAt: new Date().toISOString(), processedCount: 7, totalCount: 13,
     })
@@ -135,6 +138,7 @@ describe('POST /api/search/embeddings/reindex', () => {
       sub: 'user-789',
     })
     mockResolveOrganizationScope.mockResolvedValueOnce({ tenantId: 'tenant-123', selectedId: 'org-456', filterIds: ['org-456'] })
+    mockAuthorizedOrganization.mockResolvedValueOnce('org-456')
 
     const mockDb = { db: true }
     const mockEm = { getKysely: jest.fn(() => mockDb) }
@@ -248,6 +252,7 @@ describe('POST /api/search/embeddings/reindex', () => {
       sub: 'user-789',
     })
     mockResolveOrganizationScope.mockResolvedValueOnce({ tenantId: 'tenant-123', selectedId: 'org-456', filterIds: ['org-456'] })
+    mockAuthorizedOrganization.mockResolvedValueOnce('org-456')
 
     const mockDb = { db: true }
     const mockEm = { getKysely: jest.fn(() => mockDb) }

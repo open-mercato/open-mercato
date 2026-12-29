@@ -230,28 +230,54 @@ async function handlePost(req: Request) {
     for (const issue of parsed.error.issues) {
       const path = issue.path[0]
       if (!path) continue
+      const isInvalidText = issue.code === 'custom' || issue.code === 'too_big'
       switch (path) {
         case 'token':
           hasTokenError = true
           break
         case 'firstName':
-          fieldErrors.firstName = translate('onboarding.errors.firstNameRequired', 'First name is required.')
+          if (!fieldErrors.firstName) {
+            fieldErrors.firstName = isInvalidText
+              ? translate(
+                  'onboarding.errors.firstNameInvalid',
+                  'Enter a valid first name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.firstNameRequired', 'First name is required.')
+          }
           break
         case 'lastName':
-          fieldErrors.lastName = translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+          if (!fieldErrors.lastName) {
+            fieldErrors.lastName = isInvalidText
+              ? translate(
+                  'onboarding.errors.lastNameInvalid',
+                  'Enter a valid last name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+          }
           break
         case 'organizationName':
-          fieldErrors.organizationName = translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+          if (!fieldErrors.organizationName) {
+            fieldErrors.organizationName = isInvalidText
+              ? translate(
+                  'onboarding.errors.organizationNameInvalid',
+                  'Enter a valid organization name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+          }
           break
         case 'password':
-          fieldErrors.password = translate(
-            'onboarding.errors.passwordRequired',
-            'Password must meet the requirements: {requirements}.',
-            { requirements: passwordRequirements },
-          )
+          if (!fieldErrors.password) {
+            fieldErrors.password = translate(
+              'onboarding.errors.passwordRequired',
+              'Password must meet the requirements: {requirements}.',
+              { requirements: passwordRequirements },
+            )
+          }
           break
         case 'confirmPassword':
-          fieldErrors.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
+          if (!fieldErrors.confirmPassword) {
+            fieldErrors.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
+          }
           break
         default:
           break

@@ -1114,6 +1114,70 @@ describe('entities rotate-encryption-key CLI', () => {
       ).rejects.toThrow('vector:vector_search')
       expect(execute).not.toHaveBeenCalled()
     })
+
+    it('succeeds once dropped agent_orchestrator:agent_run_session encryption_maps rows are soft-deleted', async () => {
+      const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+      const encryptedValue = shapeValidCiphertext('cipher')
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = 'fixture-old-root-secret-0123456789abcdef'
+
+      const rows = [
+        {
+          id: 'map-access-log',
+          entityId: 'audit_logs:access_log',
+          tenantId: scopeTenantId,
+          organizationId: scopeOrganizationId,
+          fieldsJson: [{ field: 'resource_id' }],
+          isActive: true,
+          deletedAt: null as Date | null,
+        },
+        {
+          id: 'map-dropped-session',
+          entityId: 'agent_orchestrator:agent_run_session',
+          tenantId: scopeTenantId,
+          organizationId: scopeOrganizationId,
+          fieldsJson: [{ field: 'outcome' }],
+          isActive: true,
+          deletedAt: null as Date | null,
+        },
+      ]
+
+      find.mockImplementation(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === EncryptionMap) {
+          return rows.filter((row) => {
+            if (where && 'deletedAt' in where && where.deletedAt === null && row.deletedAt !== null) return false
+            if (where && 'isActive' in where && where.isActive === true && row.isActive !== true) return false
+            return true
+          })
+        }
+        if (entity === Organization) return [{ id: scopeOrganizationId, tenantId: scopeTenantId }]
+        return []
+      })
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        // While live, the orphaned dropped-table map blocks rotation before any row is touched.
+        await expect(
+          rotate.run(['--acknowledge-unprotected-key-rotation', '--tenant', scopeTenantId]),
+        ).rejects.toThrow('agent_orchestrator:agent_run_session')
+        expect(execute).not.toHaveBeenCalled()
+
+        // After the drop migration soft-deletes live rows for agent_orchestrator:agent_run_session:
+        rows[1].deletedAt = new Date()
+        rows[1].isActive = false
+
+        execute.mockResolvedValueOnce([]).mockResolvedValueOnce([
+          { id: 'row-1', resource_id: encryptedValue },
+        ])
+        ;(decryptWithAesGcm as jest.Mock).mockReturnValueOnce('resource-value')
+
+        await expect(
+          rotate.run(['--acknowledge-unprotected-key-rotation', '--tenant', scopeTenantId]),
+        ).resolves.toBeUndefined()
+        expect(decryptWithAesGcm).toHaveBeenCalledTimes(1)
+      } finally {
+        warnSpy.mockRestore()
+      }
+    })
   })
 
 })

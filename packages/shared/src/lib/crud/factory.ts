@@ -13,6 +13,7 @@ import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityMana
 import { compileRowAccessTermsFilter, narrowRowAccessDecision } from '@open-mercato/shared/lib/access/terms'
 import { fieldHookAppliesTo, RECORD_ACCESS_META_KEY, type AccessScopeFieldHook, type PrincipalAccessSubject, type RowAccessDecision, type RowAccessTerm } from '@open-mercato/shared/lib/access/types'
 import { AccessSubjectRequiredError, isAccessFieldQueryDeniedError, resolveAccessFieldQueryDeniedCode } from '@open-mercato/shared/lib/access/errors'
+import { ENCRYPTED_NEGATION_UNSUPPORTED_ERROR_CODE, isEncryptedNegationUnsupportedError } from '../query/not-ilike'
 import { collectQueryFieldUse } from '@open-mercato/shared/lib/query/field-access'
 import { queryExportContinuation } from '../query/export-continuation'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -866,6 +867,15 @@ async function handleError(err: unknown, request?: Request, resourceKind?: strin
       error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'),
       code: resolveAccessFieldQueryDeniedCode(err),
     }, { status: 403 })
+  }
+  if (isEncryptedNegationUnsupportedError(err)) {
+    return json({
+      error: translate(
+        'api.errors.encryptedNegationUnsupported',
+        'Negated text filtering on encrypted fields requires an indexable search term and enabled search tokens',
+      ),
+      code: ENCRYPTED_NEGATION_UNSUPPORTED_ERROR_CODE,
+    }, { status: 400 })
   }
   if (err instanceof z.ZodError) {
     return json({ error: translate('errors.invalid_input', 'Invalid input'), details: translateZodIssues(err.issues, translate) }, { status: 400 })

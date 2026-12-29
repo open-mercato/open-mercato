@@ -55,6 +55,8 @@ export interface StorageCredentialEnhancerContext {
   readonly env?: Record<string, string | undefined>
   readonly defaultBucket?: string
   readonly allowedBuckets?: readonly string[]
+  readonly defaultContainer?: string
+  readonly allowedContainers?: readonly string[]
   readonly defaultEndpoint?: string
 }
 
@@ -246,6 +248,22 @@ export function readAllowedStorageBuckets(
   return Object.freeze([...buckets])
 }
 
+export function readAllowedStorageContainers(
+  driverKey: string,
+  env: Record<string, string | undefined> = process.env,
+): readonly string[] {
+  const normalizedToken = driverKey.toUpperCase().replace(/[^A-Z0-9]+/g, '_')
+  const tokens = new Set<string>([...(PROVIDER_ENV_TOKEN_ALIASES[driverKey] ?? []), normalizedToken])
+  const containers = new Set<string>()
+  for (const token of tokens) {
+    const raw = env[`OM_STORAGE_${token}_ALLOWED_CONTAINERS`]
+    for (const entry of parseCommaSeparatedList(raw)) {
+      containers.add(entry)
+    }
+  }
+  return Object.freeze([...containers])
+}
+
 export function readDefaultStorageBucket(
   driverKey: string,
   env: Record<string, string | undefined> = process.env,
@@ -259,6 +277,19 @@ export function readDefaultStorageBucket(
   if (driverKey === 's3') {
     const legacyS3Bucket = env.STORAGE_S3_BUCKET?.trim()
     if (legacyS3Bucket) return legacyS3Bucket
+  }
+  return undefined
+}
+
+export function readDefaultStorageContainer(
+  driverKey: string,
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const normalizedToken = driverKey.toUpperCase().replace(/[^A-Z0-9]+/g, '_')
+  const tokens = new Set<string>([...(PROVIDER_ENV_TOKEN_ALIASES[driverKey] ?? []), normalizedToken])
+  for (const token of tokens) {
+    const raw = env[`OM_STORAGE_${token}_CONTAINER`]?.trim()
+    if (raw) return raw
   }
   return undefined
 }
@@ -353,6 +384,25 @@ export function isBucketAllowedForOperatorCredentials(
   if (envDefault && envDefault === trimmed) return true
   if (options.allowedBuckets?.some((entry) => entry.trim() === trimmed)) return true
   return readAllowedStorageBuckets(driverKey, env).includes(trimmed)
+}
+
+export function isContainerAllowedForOperatorCredentials(
+  driverKey: string,
+  container: string | null | undefined,
+  env: Record<string, string | undefined> = process.env,
+  options: {
+    readonly defaultContainer?: string | null
+    readonly allowedContainers?: readonly string[]
+  } = {},
+): boolean {
+  const trimmed = typeof container === 'string' ? container.trim() : ''
+  if (!trimmed) return true
+  const configuredDefault = options.defaultContainer?.trim()
+  if (configuredDefault && configuredDefault === trimmed) return true
+  const envDefault = readDefaultStorageContainer(driverKey, env)
+  if (envDefault && envDefault === trimmed) return true
+  if (options.allowedContainers?.some((entry) => entry.trim() === trimmed)) return true
+  return readAllowedStorageContainers(driverKey, env).includes(trimmed)
 }
 
 export function registerStorageValidatorBridge(bridge: StorageDefinitionValidatorBridge): () => void {
@@ -839,8 +889,10 @@ const RESERVED_INTERNAL_STORAGE_CONFIG_KEYS = new Set([
   'credentialsource',
   'env',
   'operatordefaultbucket',
+  'operatordefaultcontainer',
   'operatordefaultendpoint',
   'allowedbuckets',
+  'allowedcontainers',
   'proto',
   'constructor',
   'prototype',
@@ -907,6 +959,8 @@ function stripReservedInternalConfigFields(
 function extractSettingsOperatorPolicy(rawSettings: unknown): {
   readonly defaultBucket?: string
   readonly allowedBuckets?: readonly string[]
+  readonly defaultContainer?: string
+  readonly allowedContainers?: readonly string[]
   readonly defaultEndpoint?: string
 } {
   if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) return {}
@@ -914,6 +968,10 @@ function extractSettingsOperatorPolicy(rawSettings: unknown): {
   const defaultBucket =
     typeof record.bucket === 'string' && record.bucket.trim().length > 0
       ? record.bucket.trim()
+      : undefined
+  const defaultContainer =
+    typeof record.container === 'string' && record.container.trim().length > 0
+      ? record.container.trim()
       : undefined
   const defaultEndpoint =
     typeof record.endpoint === 'string' && record.endpoint.trim().length > 0
@@ -927,9 +985,19 @@ function extractSettingsOperatorPolicy(rawSettings: unknown): {
   } else if (typeof record.allowedBuckets === 'string' && record.allowedBuckets.trim().length > 0) {
     allowedBuckets = parseCommaSeparatedList(record.allowedBuckets)
   }
+  let allowedContainers: string[] | undefined
+  if (Array.isArray(record.allowedContainers)) {
+    allowedContainers = record.allowedContainers
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim())
+  } else if (typeof record.allowedContainers === 'string' && record.allowedContainers.trim().length > 0) {
+    allowedContainers = parseCommaSeparatedList(record.allowedContainers)
+  }
   return {
     ...(defaultBucket ? { defaultBucket } : {}),
     ...(allowedBuckets && allowedBuckets.length > 0 ? { allowedBuckets } : {}),
+    ...(defaultContainer ? { defaultContainer } : {}),
+    ...(allowedContainers && allowedContainers.length > 0 ? { allowedContainers } : {}),
     ...(defaultEndpoint ? { defaultEndpoint } : {}),
   }
 }
@@ -942,6 +1010,8 @@ function findRestrictedConfigViolation(
     readonly skipSecretKeyCheck?: boolean
     readonly defaultBucket?: string
     readonly allowedBuckets?: readonly string[]
+    readonly defaultContainer?: string
+    readonly allowedContainers?: readonly string[]
     readonly defaultEndpoint?: string
   },
   env: Record<string, string | undefined>,
@@ -971,6 +1041,10 @@ function findRestrictedConfigViolation(
     requestsS3OperatorCredentials
   ) {
     restrictedKeys.add('bucket')
+  }
+
+  if (provider.driverKey === 'azure-blob') {
+    restrictedKeys.add('container')
   }
 
   if (requestsS3OperatorCredentials) {
@@ -1004,6 +1078,17 @@ function findRestrictedConfigViolation(
       }
     }
 
+    if (fieldKey === 'container' && typeof rawVal === 'string') {
+      if (
+        isContainerAllowedForOperatorCredentials(provider.driverKey, rawVal, env, {
+          defaultContainer: options.defaultContainer,
+          allowedContainers: options.allowedContainers,
+        })
+      ) {
+        continue
+      }
+    }
+
     if (fieldKey === 'endpoint' && typeof rawVal === 'string') {
       if (
         isEndpointAllowedForOperatorCredentials(provider.driverKey, rawVal, env, {
@@ -1031,6 +1116,8 @@ function assertConfigSecurityPolicies(
   operatorPolicy: {
     readonly defaultBucket?: string
     readonly allowedBuckets?: readonly string[]
+    readonly defaultContainer?: string
+    readonly allowedContainers?: readonly string[]
     readonly defaultEndpoint?: string
   } = {},
 ): void {
@@ -1052,6 +1139,8 @@ function assertConfigSecurityPolicies(
       skipSecretKeyCheck: options.skipSecretKeyCheck,
       defaultBucket: operatorPolicy.defaultBucket,
       allowedBuckets: operatorPolicy.allowedBuckets,
+      defaultContainer: operatorPolicy.defaultContainer,
+      allowedContainers: operatorPolicy.allowedContainers,
       defaultEndpoint: operatorPolicy.defaultEndpoint,
     },
     env,
@@ -1175,6 +1264,8 @@ export async function resolveStorageProvider(
         env,
         defaultBucket: settingsOperatorPolicy.defaultBucket,
         allowedBuckets: settingsOperatorPolicy.allowedBuckets,
+        defaultContainer: settingsOperatorPolicy.defaultContainer,
+        allowedContainers: settingsOperatorPolicy.allowedContainers,
         defaultEndpoint: settingsOperatorPolicy.defaultEndpoint,
       })
     }
@@ -1515,6 +1606,8 @@ export async function validatePartitionProviderConfig(
       isSuperAdmin: options.isSuperAdmin === true,
       defaultBucket: settingsOperatorPolicy.defaultBucket,
       allowedBuckets: settingsOperatorPolicy.allowedBuckets,
+      defaultContainer: settingsOperatorPolicy.defaultContainer,
+      allowedContainers: settingsOperatorPolicy.allowedContainers,
       defaultEndpoint: settingsOperatorPolicy.defaultEndpoint,
     },
     env,

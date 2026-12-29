@@ -32,7 +32,8 @@ import {
   failReindexProgress,
 } from '../../../lib/reindex-progress'
 import { tryResolve } from '../../../lib/tryResolve'
-import { canReadReindexProgress, resolveReindexOrganizationScope } from '../../../lib/reindex-scope'
+import { canReadReindexProgress } from '../../../lib/reindex-scope'
+import { resolveVectorReindexScope } from '../../../lib/vector-reindex-scope'
 import { embeddingsReindexOpenApi } from '../../openapi'
 
 export const metadata = {
@@ -59,13 +60,8 @@ export async function POST(req: Request) {
   const container = await createRequestContainer()
   try {
     const em = container.resolve<EntityManager>('em')
-    const scope = await resolveReindexOrganizationScope(container, em, req, auth, auth.tenantId, metadata.POST.requireFeatures)
-    if (!scope.ok && scope.status === 503) {
-      return NextResponse.json({ error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') }, { status: 503 })
-    }
-    if (!scope.ok || (scope.organizationId === null && scope.organizationIds !== null)) {
-      return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
-    }
+    const scope = await resolveVectorReindexScope([container, em, req, auth, auth.tenantId, metadata.POST.requireFeatures], t)
+    if (scope instanceof Response) return scope
     return await runVectorReindex(container, em, {
       tenantId: auth.tenantId, organizationId: scope.organizationId, organizationIds: scope.organizationIds,
       userId: auth.sub, entityId, purgeFirst, t,

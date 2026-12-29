@@ -97,28 +97,54 @@ export default function VerifyPageClient({
       parsed.error.issues.forEach((issue) => {
         const path = issue.path[0]
         if (!path) return
+        const isInvalidText = issue.code === 'custom' || issue.code === 'too_big'
         switch (path) {
           case 'token':
             invalidToken = true
             break
           case 'firstName':
-            issueMap.firstName = translate('onboarding.errors.firstNameRequired', 'First name is required.')
+            if (!issueMap.firstName) {
+              issueMap.firstName = isInvalidText
+                ? translate(
+                    'onboarding.errors.firstNameInvalid',
+                    'Enter a valid first name without links, domains, email addresses, or control characters.',
+                  )
+                : translate('onboarding.errors.firstNameRequired', 'First name is required.')
+            }
             break
           case 'lastName':
-            issueMap.lastName = translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+            if (!issueMap.lastName) {
+              issueMap.lastName = isInvalidText
+                ? translate(
+                    'onboarding.errors.lastNameInvalid',
+                    'Enter a valid last name without links, domains, email addresses, or control characters.',
+                  )
+                : translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+            }
             break
           case 'organizationName':
-            issueMap.organizationName = translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+            if (!issueMap.organizationName) {
+              issueMap.organizationName = isInvalidText
+                ? translate(
+                    'onboarding.errors.organizationNameInvalid',
+                    'Enter a valid organization name without links, domains, email addresses, or control characters.',
+                  )
+                : translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+            }
             break
           case 'password':
-            issueMap.password = translate(
-              'onboarding.errors.passwordRequired',
-              'Password must meet the requirements: {requirements}.',
-              { requirements: passwordRequirements },
-            )
+            if (!issueMap.password) {
+              issueMap.password = translate(
+                'onboarding.errors.passwordRequired',
+                'Password must meet the requirements: {requirements}.',
+                { requirements: passwordRequirements },
+              )
+            }
             break
           case 'confirmPassword':
-            issueMap.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
+            if (!issueMap.confirmPassword) {
+              issueMap.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
+            }
             break
           default:
             break
