@@ -42,14 +42,23 @@ test('GHSA-9qhm-wq3j-j774: resolved node-forge is 1.5.0 or later', () => {
 
 test('GHSA-9qhm-wq3j-j774: a fresh resolve of the security pin succeeds under the 5-day age gate', () => {
   const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+  const rootPackage = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'))
+  const rootYarnrc = fs.readFileSync(path.join(repositoryRoot, '.yarnrc.yml'), 'utf8')
   const yarnrc = fs.readFileSync(path.join(repositoryRoot, 'packages/create-app/template/.yarnrc.yml.template'), 'utf8')
     .replace('{{REGISTRY_CONFIG}}', '')
+  for (const [label, contents] of [['.yarnrc.yml', rootYarnrc], ['packages/create-app/template/.yarnrc.yml.template', yarnrc]]) {
+    assert.doesNotMatch(
+      contents,
+      /^\s*-\s*["']?node-forge["']?\s*$/m,
+      `${label} must not preapprove unversioned "node-forge"; pin any temporary exemption to an exact version`
+    )
+  }
   const fixtureDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'node-forge-age-gate-'))
   try {
     fs.writeFileSync(path.join(fixtureDirectory, 'package.json'), `${JSON.stringify({
       name: 'node-forge-age-gate-consumer',
       private: true,
-      packageManager: 'yarn@4.17.1',
+      packageManager: rootPackage.packageManager,
       dependencies: { 'node-forge': '1.3.1' },
       resolutions: { 'node-forge': '1.5.0' },
     }, null, 2)}\n`)
