@@ -251,22 +251,22 @@ async function listRecordAttachments(req: Request) {
     }, scope)
   }
   const totalPages = usePaging && total !== null ? Math.max(1, Math.ceil(total / currentPageSize!)) : null
-  const responseItems = items.map((a: any) => {
-    const metadata = readAttachmentMetadata(a.storageMetadata)
+  const responseItems = items.map((attachment) => {
+    const metadata = readAttachmentMetadata(attachment.storageMetadata)
     return {
-      id: a.id,
-      url: a.url,
-      fileName: a.fileName,
-      fileSize: a.fileSize,
-      createdAt: a.createdAt,
-      mimeType: a.mimeType ?? null,
-      partitionCode: a.partitionCode,
-      content: a.content ?? null,
-      thumbnailUrl: canRenderInlineAttachment(a.mimeType)
-        ? buildAttachmentImageUrl(a.id, {
+      id: attachment.id,
+      url: attachment.url,
+      fileName: attachment.fileName,
+      fileSize: attachment.fileSize,
+      createdAt: attachment.createdAt,
+      mimeType: attachment.mimeType ?? null,
+      partitionCode: attachment.partitionCode,
+      content: attachment.content ?? null,
+      thumbnailUrl: canRenderInlineAttachment(attachment.mimeType)
+        ? buildAttachmentImageUrl(attachment.id, {
             width: 320,
             height: 320,
-            slug: slugifyAttachmentFileName(a.fileName),
+            slug: slugifyAttachmentFileName(attachment.fileName),
           })
         : undefined,
       tags: metadata.tags ?? [],

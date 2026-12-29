@@ -12,6 +12,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createVisibleDefinitionScopeClause } from '@open-mercato/core/modules/entities/lib/definition-scope-where'
 import { E } from '#generated/entities.ids.generated'
 import { Attachment, AttachmentPartition } from '../data/entities'
@@ -105,14 +106,21 @@ function isStorageObjectAlreadyExistsError(error: unknown): boolean {
   )
 }
 
+type AttachmentsUsageDb = {
+  attachments: {
+    tenant_id: string | null
+    file_size: number
+  }
+}
+
 async function readTenantAttachmentUsageBytes(em: EntityManager, tenantId: string): Promise<number> {
   try {
-    const db = em.getKysely<any>() as any
+    const db = em.getKysely<AttachmentsUsageDb>()
     const row = await db
       .selectFrom('attachments')
-      .select(sql<string>`sum(file_size)`.as('total_size'))
+      .select(sql<string | number | null>`sum(file_size)`.as('total_size'))
       .where('tenant_id', '=', tenantId)
-      .executeTakeFirst() as { total_size: string | number | null } | undefined
+      .executeTakeFirst()
     const total = row?.total_size
     if (typeof total === 'number') return Number.isFinite(total) ? total : 0
     if (typeof total === 'string') {
@@ -262,6 +270,11 @@ export const createAttachmentCommand: CommandHandler<
         }
       } catch (error) {
         if (isCrudHttpError(error)) throw error
+        logger.warn('Failed to load attachment custom field definition; skipping field constraints', {
+          err: error,
+          entityId,
+          fieldKey,
+        })
       }
     }
     if (
@@ -289,6 +302,7 @@ export const createAttachmentCommand: CommandHandler<
       } catch (error) {
         if (isCrudHttpError(error)) throw error
         logger.error('Attachment quota accounting failed', { err: error })
+        getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.quota_accounting_failed' })
         throw new CrudHttpError(500, {
           error: t('attachments.errors.quotaUnavailable', 'Storage quota accounting is unavailable.'),
         })
@@ -416,7 +430,13 @@ export const createAttachmentCommand: CommandHandler<
         }
       } catch (error) {
         if (quotaReservation) {
-          await attachmentQuotaService.release(quotaReservation.id, quotaReservation.leaseToken).catch(() => {})
+          const reservationId = quotaReservation.id
+          await attachmentQuotaService.release(reservationId, quotaReservation.leaseToken).catch((releaseError) => {
+            logger.warn('Failed to release attachment quota reservation after reserve failure', {
+              err: releaseError,
+              reservationId,
+            })
+          })
           quotaReservation = null
         }
         const code = (error as { code?: unknown })?.code
@@ -431,6 +451,7 @@ export const createAttachmentCommand: CommandHandler<
           })
         }
         logger.error('Attachment quota reservation failed', { err: error })
+        getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.quota_reservation_failed' })
         throw new CrudHttpError(500, {
           error: t('attachments.errors.quotaUnavailable', 'Storage quota accounting is unavailable.'),
         })
@@ -453,13 +474,20 @@ export const createAttachmentCommand: CommandHandler<
     } catch (error) {
       if (isStorageObjectAlreadyExistsError(error)) {
         if (quotaReservation) {
-          await attachmentQuotaService!.release(quotaReservation.id, quotaReservation.leaseToken).catch(() => {})
+          const reservationId = quotaReservation.id
+          await attachmentQuotaService!.release(reservationId, quotaReservation.leaseToken).catch((releaseError) => {
+            logger.warn('Failed to release attachment quota reservation after storage conflict', {
+              err: releaseError,
+              reservationId,
+            })
+          })
         }
         throw new CrudHttpError(409, {
           error: t('attachments.errors.storagePathExists', 'The target storage path already exists.'),
         })
       }
       logger.error('Failed to persist file', { err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.storage_write_failed' })
       if (preparedStoragePath) {
         try {
           const driverWithPending = uploadDriver as {
@@ -477,14 +505,15 @@ export const createAttachmentCommand: CommandHandler<
           }
         } catch (cleanupError) {
           logger.error('Failed to compensate attachment storage', { err: cleanupError })
+          getTelemetryRuntime()?.reportError(cleanupError, { module: 'attachments', code: 'attachments.storage_compensation_failed' })
         }
       }
       throw new CrudHttpError(500, { error: 'Failed to persist attachment.' })
     }
 
     const requiresOcr =
-      typeof (partition as any).requiresOcr === 'boolean'
-        ? Boolean((partition as any).requiresOcr)
+      typeof partition.requiresOcr === 'boolean'
+        ? partition.requiresOcr
         : resolveDefaultAttachmentOcrEnabled()
     let extractedContent: string | null = null
     const wantsLlmOcr = requiresOcr && shouldUseLlmOcr(fileMimeType, safeName)
@@ -499,8 +528,11 @@ export const createAttachmentCommand: CommandHandler<
         })
       } catch (error) {
         logger.error('Failed to extract attachment content', { err: error })
+        getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.content_extraction_failed' })
       } finally {
-        await cleanup().catch(() => {})
+        await cleanup().catch((cleanupError) => {
+          logger.warn('Failed to clean up temporary extracted attachment path', { err: cleanupError })
+        })
       }
     }
 
@@ -557,9 +589,11 @@ export const createAttachmentCommand: CommandHandler<
         }
       } catch (cleanupError) {
         logger.error('Failed to compensate attachment persistence', { err: cleanupError })
+        getTelemetryRuntime()?.reportError(cleanupError, { module: 'attachments', code: 'attachments.persistence_compensation_failed' })
       }
       if (isCrudHttpError(error)) throw error
       logger.error('Failed to persist attachment with custom attributes', { err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.persistence_failed' })
       throw new CrudHttpError(500, { error: 'Failed to save attachment attributes.' })
     }
 
@@ -568,6 +602,7 @@ export const createAttachmentCommand: CommandHandler<
         await requestOcrProcessing(em, att, uploadDriver, storedPath)
       } catch (error) {
         logger.error('Failed to queue OCR processing', { err: error })
+        getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.ocr_queue_failed' })
       }
     } else if (wantsLlmOcr) {
       logger.warn('OCR requested but no document OCR provider is available; falling back to native text extraction when supported')
@@ -967,6 +1002,7 @@ export const deleteAttachmentCommand: CommandHandler<
     if (clearThumbnailCache) {
       await clearAttachmentThumbnailCache(record.partitionCode, record.id).catch((error) => {
         logger.error('Failed to cleanup cached thumbnails', { err: error })
+        getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.thumbnail_cleanup_failed' })
       })
     }
     if (outcome.driver && outcome.releaseStorage) {

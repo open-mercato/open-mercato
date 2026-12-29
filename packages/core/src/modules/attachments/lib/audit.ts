@@ -80,8 +80,11 @@ export async function executeAttachmentCommand<TInput, TResult>(options: {
       if (dataEngine && typeof dataEngine.flushOrmEntityChanges === 'function') {
         await dataEngine.flushOrmEntityChanges()
       }
-    } catch {
-      // Optional in minimal containers.
+    } catch (error) {
+      logger.warn('Failed to flush dataEngine side effects in direct attachment command fallback', {
+        err: error,
+        commandId: options.commandId,
+      })
     }
   }
   return result

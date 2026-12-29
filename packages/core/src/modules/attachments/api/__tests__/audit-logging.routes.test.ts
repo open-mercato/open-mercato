@@ -247,6 +247,11 @@ describe('attachments audit and access logging', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockGetAuthFromRequest.mockImplementation(defaultAuth)
+    mockRbacService.loadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      organizations: [ORG_ID],
+      features: ['attachments.view', 'attachments.manage', 'example.todos.view', 'example.todos.manage'],
+    })
     currentPartition = { ...privatePartition }
     currentAttachment = {
       id: ATT_ID,
@@ -469,6 +474,54 @@ describe('attachments audit and access logging', () => {
       }))
       expect(mockMarkOrmEntityChange).toHaveBeenCalledTimes(1)
       expect(mockFlushOrmEntityChanges).toHaveBeenCalledTimes(1)
+    })
+
+    it('records the selected organization (not the home organization) on action and access logs when selected org differs from home org', async () => {
+      const homeOrgId = '99999999-9999-4999-8999-999999999999'
+      const selectedOrgId = '88888888-8888-4888-8888-888888888888'
+      mockRbacService.loadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        organizations: [homeOrgId, selectedOrgId],
+        features: ['attachments.view', 'attachments.manage', 'example.todos.view', 'example.todos.manage'],
+      })
+      mockGetAuthFromRequest.mockImplementation(() => ({
+        sub: USER_ID,
+        tenantId: TENANT_ID,
+        orgId: homeOrgId,
+        roles: ['admin'],
+        isSuperAdmin: false,
+      }))
+      const { resolveAttachmentRequestScope } = await import('@open-mercato/core/modules/attachments/lib/requestScope') as {
+        resolveAttachmentRequestScope: jest.Mock
+      }
+      resolveAttachmentRequestScope.mockResolvedValueOnce({ denied: false, organizationId: selectedOrgId })
+      resolveAttachmentRequestScope.mockResolvedValueOnce({ denied: false, organizationId: selectedOrgId })
+      currentAttachment = { ...currentAttachment, organizationId: selectedOrgId }
+
+      const form = new FormData()
+      form.set('entityId', 'example:todo')
+      form.set('recordId', COMPANY_ID)
+      form.set('file', new File(['hello'], 'multi-org.txt', { type: 'text/plain' }))
+      const uploadRes = await uploadAttachment(new Request('http://localhost/api/attachments', { method: 'POST', body: form }))
+      expect(uploadRes.status).toBe(200)
+      expect(mockActionLogCreate).toHaveBeenCalledWith(expect.objectContaining({
+        commandId: 'attachments.attachment.create',
+        organizationId: selectedOrgId,
+      }))
+
+      const downloadRes = await downloadFile(
+        new Request(`http://localhost/api/attachments/file/${ATT_ID}?download=1`) as NextRequest,
+        { params: Promise.resolve({ id: ATT_ID }) },
+      )
+      await flushPendingCrudAccessLogs()
+      expect(downloadRes.status).toBe(200)
+      expect(mockAccessLogMany).toHaveBeenCalledWith([
+        expect.objectContaining({
+          resourceKind: 'attachments.attachment',
+          resourceId: ATT_ID,
+          organizationId: selectedOrgId,
+        }),
+      ])
     })
 
     it('logs transfer action via CommandBus without emitting CRUD side effects', async () => {
