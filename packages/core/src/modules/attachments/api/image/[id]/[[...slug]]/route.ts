@@ -27,6 +27,25 @@ import {
 import { StorageDriverFactory } from '../../../../lib/drivers'
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+<<<<<<< HEAD
+=======
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../../../lib/audit'
+import { isIP } from 'node:net'
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitErrorSchema,
+  rateLimitUnavailableResponse,
+  RATE_LIMIT_ERROR_FALLBACK,
+  RATE_LIMIT_ERROR_KEY,
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 
 const logger = createLogger('attachments').child({ component: 'image' })
 
@@ -108,6 +127,7 @@ async function readAttachmentImage(
     if (cacheKey) {
       buffer = await readThumbnailCache(attachment.partitionCode, attachment.id, cacheKey)
     }
+<<<<<<< HEAD
     if (!buffer) {
       const { buffer: input } = await driver.read(attachment.partitionCode, attachment.storagePath)
       const magicBytesValidation = validateImageMagicBytes(input, attachment.mimeType)
@@ -146,6 +166,31 @@ async function readAttachmentImage(
       return NextResponse.json({ error: 'Failed to render image' }, { status: 500 })
     }
     const responseBody = new Uint8Array(buffer)
+=======
+    // Deliberate thumbnail policy (#14672): skip access logging for resized
+    // thumbnail renditions (width/height specified) and public partitions to
+    // avoid noisy log spam on library/gallery page views (listing endpoints
+    // already record `read:list`). Authenticated full-resolution unresized reads
+    // of private images are logged so they cannot bypass the file download trail.
+    const isResizedThumbnail = width !== undefined || height !== undefined
+    if (!isResizedThumbnail && !partition.isPublic) {
+      await logCrudAccess({
+        container,
+        auth: scopedAuth,
+        request: req,
+        items: [attachment],
+        idField: 'id',
+        resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
+        organizationId: attachment.organizationId ?? scopedAuth?.orgId ?? null,
+        tenantId: attachment.tenantId ?? scopedAuth?.tenantId ?? null,
+        query: { id: attachment.id },
+        accessType: 'read:item',
+        fields: ['id', 'fileName', 'mimeType', 'fileSize', 'partitionCode', 'entityId', 'recordId'],
+      })
+    }
+
+    const responseBody = new Uint8Array(rendition.buffer)
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 
     return new NextResponse(responseBody, {
       headers: {
@@ -168,7 +213,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Serve image with optional resizing',
-      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Private partitions require current attachments.view permission in addition to scope and owner policies, before cached images are read. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
+      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Private partitions require current attachments.view permission in addition to scope and owner policies, before cached images are read. Resized thumbnails (width/height specified) and public images intentionally skip access-log writes to avoid per-page thumbnail noise, while authenticated unresized private image reads are logged. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
       responses: [
         {
           status: 200,

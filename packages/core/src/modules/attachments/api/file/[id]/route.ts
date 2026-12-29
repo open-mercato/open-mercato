@@ -20,6 +20,43 @@ import {
 } from "@open-mercato/core/modules/attachments/lib/security";
 import { StorageDriverFactory } from '../../../lib/drivers';
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope';
+<<<<<<< HEAD
+=======
+import { createLogger } from '@open-mercato/shared/lib/logger';
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime';
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory';
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../../lib/audit';
+
+const logger = createLogger('attachments').child({ component: 'file' });
+
+const MISSING_STORAGE_OBJECT_CODES = new Set([
+  'ENOENT',
+  'NoSuchKey',
+  'NotFound',
+  'BlobNotFound',
+  'object_not_found',
+]);
+
+function readStorageErrorCode(error: unknown): string | null {
+  if (isStorageDriverError(error)) return error.code;
+  if (!error || typeof error !== 'object') return null;
+  const candidate = error as {
+    code?: unknown;
+    Code?: unknown;
+    name?: unknown;
+    details?: { errorCode?: unknown };
+  };
+  const values = [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
+  return values.find((value) => MISSING_STORAGE_OBJECT_CODES.has(value)) ?? values[0] ?? null;
+}
+
+function isMissingStorageObjectError(error: unknown, errorCode: string | null): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_not_found') return true;
+  return Boolean(errorCode && MISSING_STORAGE_OBJECT_CODES.has(errorCode));
+}
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 
 export const metadata = {
   GET: { requireAuth: false },
@@ -118,6 +155,20 @@ async function readAttachmentFile(
   if (attachment.fileSize > 0) {
     headers["Content-Length"] = String(attachment.fileSize);
   }
+
+  await logCrudAccess({
+    container,
+    auth: scopedAuth,
+    request: req,
+    items: [attachment],
+    idField: 'id',
+    resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
+    organizationId: attachment.organizationId ?? scopedAuth?.orgId ?? null,
+    tenantId: attachment.tenantId ?? scopedAuth?.tenantId ?? null,
+    query: { id: attachment.id, download: forceDownload ? '1' : undefined },
+    accessType: 'read:item',
+    fields: ['id', 'fileName', 'mimeType', 'fileSize', 'partitionCode', 'entityId', 'recordId'],
+  });
 
   const responseBody = new Uint8Array(buffer);
 

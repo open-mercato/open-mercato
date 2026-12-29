@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -6,13 +7,27 @@ import { createAttachmentAccessContext } from '../../lib/access-runner'
 import { assertAttachmentOwnerAccess } from '../../lib/access-query'
 import { withAttachmentAccessErrors, throwAttachmentAccessError } from '../../lib/access-errors'
 import { prepareAttachmentMutation } from '../../lib/access-mutation'
+=======
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { withAttachmentAccessErrors } from '../../lib/access-errors'
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+<<<<<<< HEAD
 import { mergeAttachmentMetadata, readAttachmentMetadata } from '../../lib/metadata'
+=======
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { ATTACHMENT_TRANSFER_MAX_IDS } from '../../lib/transferLimits'
+import { buildAttachmentCommandContext, executeAttachmentCommand } from '../../lib/audit'
+import {
+  TRANSFER_ATTACHMENTS_COMMAND_ID,
+  transferAttachmentsCommand,
+} from '../../commands/attachments'
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
 import {
   attachmentsTag,
   transferAttachmentsRequestSchema,
@@ -42,6 +57,7 @@ async function transferAttachments(req: Request) {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 })
   }
   const container = await createRequestContainer()
+<<<<<<< HEAD
   const em = container.resolve<EntityManager>('em')
   const guard = await prepareAttachmentMutation({ container, req, auth, operation: 'update', payload: parsed.data })
   const effective = transferSchema.safeParse(guard.modifiedPayload ?? parsed.data)
@@ -89,9 +105,34 @@ async function transferAttachments(req: Request) {
     }
     await tx.flush()
     return { updated: records.length, guards: changes.map((change) => change.guard) }
+=======
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+
+  const outcome = await executeAttachmentCommand({
+    commandId: TRANSFER_ATTACHMENTS_COMMAND_ID,
+    handler: transferAttachmentsCommand,
+    input: {
+      tenantId: auth.tenantId,
+      organizationId,
+      entityId: parsed.data.entityId,
+      attachmentIds: parsed.data.attachmentIds,
+      ...(parsed.data.fromRecordId !== undefined ? { fromRecordId: parsed.data.fromRecordId } : {}),
+      toRecordId: parsed.data.toRecordId,
+    },
+    ctx: buildAttachmentCommandContext({
+      container,
+      auth,
+      organizationId,
+      request: req,
+    }),
+    flushDataEngineOnDirectFallback: false,
+>>>>>>> 859c51e152 (fix(attachments): record audit and access logs for attachment lifecycle (#14746))
   })
-  await guard.runAfterSuccess()
-  for (const recordGuard of outcome.guards) await recordGuard.runAfterSuccess()
+
   return NextResponse.json({ ok: true, updated: outcome.updated })
 }
 
