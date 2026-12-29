@@ -116,6 +116,7 @@ export async function resolveLoginMfaAdmission(
       availableMethods: challenge.availableMethods,
       pendingToken: issueStaffSessionToken(identity, {
         stage: 'pending',
+        challengeId: challenge.challengeId,
         existingDeviceId: options.existingDeviceId,
         recordsPasswordAttempt: Boolean(options.signIn),
       }),

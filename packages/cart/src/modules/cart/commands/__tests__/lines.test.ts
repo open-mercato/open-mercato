@@ -793,7 +793,7 @@ describe('unitPriceOverride — D-R5-19 (slice CA2b, D-CA2b-1)', () => {
     }))
   })
 
-  it('refuses a system context scoped to another tenant or organization than the cart with 403', async () => {
+  it('refuses a system context scoped to another tenant (404) or organization (403) than the cart', async () => {
     const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
     const resolveLinePrice = jest.fn()
     const scopedTo = (tenantId: string, organizationId: string): CommandRuntimeContext => ({
@@ -806,7 +806,7 @@ describe('unitPriceOverride — D-R5-19 (slice CA2b, D-CA2b-1)', () => {
     await expect(handler.execute(
       addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
       scopedTo('other-tenant', ORG_ID),
-    )).rejects.toMatchObject({ status: 403 })
+    )).rejects.toMatchObject({ status: 404 })
     await expect(handler.execute(
       addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
       scopedTo(TENANT_ID, 'other-org'),

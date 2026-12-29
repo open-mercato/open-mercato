@@ -1,14 +1,16 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
+import { ArrowRight } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
-import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
-import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Badge } from '@open-mercato/ui/primitives/badge'
+import { Button } from '@open-mercato/ui/primitives/button'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 
 type McpMutationMode = 'direct' | 'deny' | 'approval'
 
@@ -27,10 +29,15 @@ export type McpExposureTool = {
   hiddenReason: McpHiddenReason | null
   isMutation: boolean
   agentRef: { agentId: string; engine: string } | null
+  effectiveMutationMode?: McpMutationMode | null
+  mutationModeSource?: 'tool_override' | 'tenant_override' | 'env' | 'default' | null
+  isDestructive?: boolean
+  externalWriteEligible?: boolean
 }
 
 export type McpExposureView = {
   mutationMode: McpMutationMode
+  envCeiling?: McpMutationMode | null
   allowlist: string[] | null
   denylist: string[]
   agentToolsEnabled: boolean
@@ -56,141 +63,158 @@ function mutationModeLabel(t: TranslateFn, mode: McpMutationMode): string {
   }
 }
 
-function hiddenReasonLabel(t: TranslateFn, reason: McpHiddenReason | null): string {
-  switch (reason) {
-    case 'expose_false':
-      return t('ai_assistant.mcp.exposure.hiddenReason.exposeFalse', 'Opted out of MCP by the tool')
-    case 'denylist':
-      return t('ai_assistant.mcp.exposure.hiddenReason.denylist', 'Matched by the denylist')
-    case 'not_allowlisted':
-      return t('ai_assistant.mcp.exposure.hiddenReason.notAllowlisted', 'Not on the allowlist')
-    case 'mutation_mode':
-      return t('ai_assistant.mcp.exposure.hiddenReason.mutationMode', 'Hidden by the mutation mode')
-    case 'agent_tools_off':
-      return t('ai_assistant.mcp.exposure.hiddenReason.agentToolsOff', 'Agent tools are disabled')
-    case 'agent_unavailable':
-      return t('ai_assistant.mcp.exposure.hiddenReason.agentUnavailable', 'The agent is unavailable')
+function ceilingModeLabel(t: TranslateFn, mode: McpMutationMode): string {
+  switch (mode) {
+    case 'deny':
+      return t('ai_assistant.mcpPolicies.modes.deny', 'Deny')
+    case 'approval':
+      return t('ai_assistant.mcpPolicies.modes.approval', 'Approval')
     default:
-      return t('ai_assistant.mcp.exposure.hidden', 'Hidden')
+      return t('ai_assistant.mcpPolicies.modes.direct', 'Direct')
   }
 }
 
-function ConfigRow({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-3">
-      <dt className="text-xs font-medium text-muted-foreground sm:w-40 sm:shrink-0">{label}</dt>
-      <dd className="min-w-0 break-words text-sm">{value}</dd>
-    </div>
-  )
+function computePostureCounts(view: McpExposureView) {
+  let direct = 0
+  let directDestructive = 0
+  let approval = 0
+  let deny = 0
+  let readOnly = 0
+
+  for (const tool of view.tools) {
+    if (!tool.isMutation) {
+      readOnly += 1
+      continue
+    }
+    const hiddenByExposure =
+      !tool.exposed && tool.hiddenReason !== null && tool.hiddenReason !== 'mutation_mode'
+    if (hiddenByExposure) continue
+    const effective = tool.effectiveMutationMode ?? view.mutationMode
+    if (effective === 'direct') {
+      direct += 1
+      if (tool.isDestructive) directDestructive += 1
+    } else if (effective === 'approval') {
+      approval += 1
+    } else {
+      deny += 1
+    }
+  }
+
+  return { direct, directDestructive, approval, deny, readOnly }
 }
 
 export function McpExposureSectionContent({ view }: { view: McpExposureView }) {
   const t = useT()
-  const none = t('ai_assistant.mcp.exposure.listNone', 'None')
+  const counts = React.useMemo(() => computePostureCounts(view), [view])
+
   return (
     <div className="space-y-4">
-      <dl className="space-y-2 rounded-md border bg-muted/30 p-3">
-        <ConfigRow
-          label={t('ai_assistant.mcp.exposure.mutationModeLabel', 'Mutation mode')}
-          value={mutationModeLabel(t, view.mutationMode)}
-        />
-        <ConfigRow
-          label={t('ai_assistant.mcp.exposure.allowlistLabel', 'Allowlist')}
-          value={
-            view.allowlist === null
-              ? t('ai_assistant.mcp.exposure.allowlistAll', 'All tools')
-              : view.allowlist.length > 0
-                ? <code className="text-xs">{view.allowlist.join(', ')}</code>
-                : none
-          }
-        />
-        <ConfigRow
-          label={t('ai_assistant.mcp.exposure.denylistLabel', 'Denylist')}
-          value={view.denylist.length > 0 ? <code className="text-xs">{view.denylist.join(', ')}</code> : none}
-        />
-        <ConfigRow
-          label={t('ai_assistant.mcp.exposure.agentToolsLabel', 'Agent tools')}
-          value={
-            view.agentToolsEnabled
-              ? t('ai_assistant.mcp.exposure.agentToolsOn', 'Enabled')
-              : t('ai_assistant.mcp.exposure.agentToolsOff', 'Disabled')
-          }
-        />
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-mcp-exposure-posture="">
+        <div className="rounded-md bg-muted/20 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('ai_assistant.mcpPolicies.kpi.direct', 'Direct')}
+            </span>
+            {counts.direct > 0 ? (
+              <StatusBadge variant={counts.directDestructive > 0 ? 'error' : 'warning'} dot>
+                {counts.direct}
+              </StatusBadge>
+            ) : (
+              <Badge variant="outline">{counts.direct}</Badge>
+            )}
+          </div>
+        </div>
+        <div className="rounded-md bg-muted/20 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('ai_assistant.mcpPolicies.kpi.approval', 'Approval')}
+            </span>
+            <StatusBadge variant="info" dot>
+              {counts.approval}
+            </StatusBadge>
+          </div>
+        </div>
+        <div className="rounded-md bg-muted/20 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('ai_assistant.mcpPolicies.kpi.deny', 'Deny')}
+            </span>
+            <StatusBadge variant="neutral" dot>
+              {counts.deny}
+            </StatusBadge>
+          </div>
+        </div>
+        <div className="rounded-md bg-muted/20 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('ai_assistant.mcpPolicies.kpi.readOnly', 'Read-only')}
+            </span>
+            <Badge variant="outline">{counts.readOnly}</Badge>
+          </div>
+        </div>
+      </div>
+
+      <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md bg-muted/30 px-3 py-2 text-xs">
+        <div className="flex items-center gap-2">
+          <dt className="font-medium text-muted-foreground">
+            {t('ai_assistant.mcp.exposure.mutationModeLabel', 'Mutation mode')}:
+          </dt>
+          <dd>{mutationModeLabel(t, view.mutationMode)}</dd>
+        </div>
+        {view.envCeiling ? (
+          <div className="flex items-center gap-2">
+            <dt className="font-medium text-muted-foreground">
+              {t('ai_assistant.mcpPolicies.env.ceilingLabel', 'Server ceiling')}:
+            </dt>
+            <dd>
+              <Badge variant="outline">{ceilingModeLabel(t, view.envCeiling)}</Badge>
+            </dd>
+          </div>
+        ) : null}
       </dl>
-      {view.tools.length === 0 ? (
-        <EmptyState title={t('ai_assistant.mcp.exposure.empty', 'No tools are available to you.')} />
-      ) : (
-        <ul className="divide-y rounded-md border">
-          {view.tools.map((tool) => (
-            <li
-              key={tool.name}
-              className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
-              data-mcp-exposure-tool={tool.name}
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{tool.name}</p>
-                <p className="text-xs text-muted-foreground">{tool.module}</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {tool.agentRef ? (
-                  <Badge variant="outline" title={tool.agentRef.agentId}>
-                    {t('ai_assistant.mcp.exposure.agentTool', 'Agent')}
-                  </Badge>
-                ) : null}
-                {tool.isMutation ? (
-                  <Badge variant="outline">{t('ai_assistant.mcp.exposure.mutationTool', 'Mutation')}</Badge>
-                ) : null}
-                {tool.exposed ? (
-                  <StatusBadge variant="success" dot>
-                    {t('ai_assistant.mcp.exposure.exposed', 'Exposed')}
-                  </StatusBadge>
-                ) : (
-                  <StatusBadge variant="neutral" dot>
-                    {hiddenReasonLabel(t, tool.hiddenReason)}
-                  </StatusBadge>
-                )}
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   )
 }
 
 export function McpExposureSection() {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const exposureQuery = useQuery({
-    queryKey: ['ai-assistant', 'tools', 'mcp-exposure'],
+    queryKey: ['ai-assistant', 'tools', 'mcp-exposure', scopeVersion],
     queryFn: fetchMcpExposure,
     staleTime: 60000,
   })
   const view = exposureQuery.data
-  const exposedCount = view ? view.tools.filter((tool) => tool.exposed).length : undefined
 
   return (
     <div className="rounded-lg border bg-card p-6" data-ai-assistant-mcp-exposure="">
-      <CollapsibleSection
-        title={t('ai_assistant.mcp.exposure.title', 'MCP exposure')}
-        count={exposedCount}
-        defaultCollapsed
-      >
-        <div className="space-y-4">
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-1">
+          <h2 className="text-sm font-semibold">
+            {t('ai_assistant.mcp.exposure.title', 'MCP exposure')}
+          </h2>
           <p className="text-xs text-muted-foreground">
             {t(
-              'ai_assistant.mcp.exposure.description',
-              'Tools you can use and whether an MCP client sees them, as resolved by this app from the OM_MCP_* environment variables. An MCP server started with its own CLI flags can differ.',
+              'ai_assistant.mcp.exposure.summaryDescription',
+              'Overview of MCP tool write posture for the active scope. Configure per-tool Deny, Approval, or Direct modes on the MCP Tools page.',
             )}
           </p>
-          {exposureQuery.isLoading ? (
-            <LoadingMessage label={t('ai_assistant.mcp.exposure.loading', 'Loading MCP exposure...')} />
-          ) : exposureQuery.isError || !view ? (
-            <ErrorMessage label={t('ai_assistant.mcp.exposure.error', 'Failed to load MCP exposure.')} />
-          ) : (
-            <McpExposureSectionContent view={view} />
-          )}
         </div>
-      </CollapsibleSection>
+        <Button asChild variant="outline" size="sm" className="shrink-0">
+          <Link href="/backend/config/ai-assistant/mcp-tools" data-mcp-exposure-manage-link="">
+            {t('ai_assistant.mcp.exposure.manageTools', 'Manage MCP tools')}
+            <ArrowRight className="size-4" aria-hidden="true" />
+          </Link>
+        </Button>
+      </div>
+
+      {exposureQuery.isLoading ? (
+        <LoadingMessage label={t('ai_assistant.mcp.exposure.loading', 'Loading MCP exposure...')} />
+      ) : exposureQuery.isError || !view ? (
+        <ErrorMessage label={t('ai_assistant.mcp.exposure.error', 'Failed to load MCP exposure.')} />
+      ) : (
+        <McpExposureSectionContent view={view} />
+      )}
     </div>
   )
 }

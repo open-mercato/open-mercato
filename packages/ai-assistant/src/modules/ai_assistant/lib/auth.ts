@@ -89,7 +89,7 @@ export async function authenticateMcpRequest(
     const sessionBound = apiKey
       ? (typeof isSessionBoundApiKey === 'function'
           ? isSessionBoundApiKey(apiKey)
-          : Boolean(apiKey.sessionTokenHash || apiKey.sessionToken || apiKey.sessionUserId || apiKey.sessionSecretEncrypted || apiKey.opencodeSessionId))
+          : Boolean(apiKey.sessionTokenHash || apiKey.sessionToken || apiKey.sessionUserId || apiKey.sessionSecretEncrypted))
       : false
     const apiKeyUserId = apiKey ? await resolveVerifiedSessionKeyUserId(em, apiKey) : null
 

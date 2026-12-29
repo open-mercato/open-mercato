@@ -535,7 +535,7 @@ const updateServiceCommand: CommandHandler<ServiceUpdateInput, { serviceId: stri
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(em, CatalogService, { id: parsed.id, deletedAt: null })
     if (!record) throw notFound(await translateServiceNotFound())
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, await translateServiceNotFound())
     ensureOrganizationScope(ctx, record.organizationId)
     const nextCategory =
       parsed.categoryId !== undefined
@@ -643,7 +643,7 @@ const deleteServiceCommand: CommandHandler<{ id: string }, { serviceId: string }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(em, CatalogService, { id, deletedAt: null })
     if (!record) throw notFound(await translateServiceNotFound())
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, await translateServiceNotFound())
     ensureOrganizationScope(ctx, record.organizationId)
     record.deletedAt = new Date()
     record.isActive = false

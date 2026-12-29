@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { SsoConfigService } from '../../../services/ssoConfigService'
 import { ssoDomainReleaseSchema } from '../../../data/validators'
@@ -17,16 +16,15 @@ export const metadata = {
 
 export async function POST(req: Request) {
   try {
-    const { auth, scope } = await resolveSsoAdminContext(req)
+    const { auth, scope, container } = await resolveSsoAdminContext(req)
     const parsed = ssoDomainReleaseSchema.safeParse(await req.json().catch(() => null))
     if (!parsed.success) {
       return ssoErrorResponse('sso.errors.invalidRequest', 'Invalid request', 400, { details: parsed.error.flatten() })
     }
-    const container = await createRequestContainer()
     const rbacService = container.resolve<RbacService>('rbacService')
-    const acl = await rbacService.loadAcl(auth!.sub, {
-      tenantId: auth?.tenantId ?? null,
-      organizationId: auth?.orgId ?? null,
+    const acl = await rbacService.loadAcl(auth.sub, {
+      tenantId: auth.tenantId ?? null,
+      organizationId: scope.organizationId,
     })
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const result = await service.releaseDomainClaim(

@@ -294,6 +294,7 @@ export async function PUT(
     const warnings = await collectAgentInvokeGrantWarnings(container, {
       definition: definition.definition,
       grantedFeatures: definition.grantedFeatures,
+      scope: { tenantId: definition.tenantId, organizationId: definition.organizationId },
     })
 
     return NextResponse.json({

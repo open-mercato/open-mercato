@@ -5,6 +5,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CONTRACT_VERSION, READY, type AdapterModule, type SearchAdapter } from '@open-mercato/web-research'
 import { POST as preview } from '../../../api/web-search/preview/route'
+import { withRunContext } from '../../runtime/runContext'
 import { webSearchTool } from '../tools'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
@@ -104,10 +105,6 @@ function fixture() {
     webResearchAdapterEntries: asValue(adapterModules.map((module) => ({ packageName: module.id, module }))),
     cache: asValue(cache),
     rateLimiterService: asValue(limiter),
-    agentRunSessionStore: asValue({
-      resolveActiveRunId: async () => runId,
-      resolveActiveAgentId: async () => 'fixture-agent',
-    }),
     moduleConfigService: asValue({
       getRecord: async () => ({
         source: 'tenant',
@@ -143,7 +140,8 @@ beforeEach(() => {
 
 it('preserves cached adapter provenance and page text with no new adapter or page debits', async () => {
   const { adapterSearch, usage, context } = fixture()
-  const search = (query: string) => webSearchTool.handler({ query, includeContent: true }, context)
+  const search = (query: string) =>
+    withRunContext(runId, () => webSearchTool.handler({ query, includeContent: true }, context))
 
   const cold = (await search('first')) as { diagnostics: { cached: boolean } }
   expect(cold).toMatchObject({
@@ -177,7 +175,7 @@ it('preserves cached adapter provenance and page text with no new adapter or pag
 it('runs the uncached comparison and charges the invoked adapter while leaving the skipped adapter free', async () => {
   const { adapterSearch, skippedSearch, cache, limiter, usage, container, context } = fixture()
   const query = 'compare'
-  await webSearchTool.handler({ query }, context)
+  await withRunContext(runId, () => webSearchTool.handler({ query }, context))
   cache.get.mockClear()
   cache.set.mockClear()
   jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
