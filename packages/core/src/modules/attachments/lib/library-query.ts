@@ -1,4 +1,4 @@
-import { IsolationLevel } from '@mikro-orm/core'
+import { IsolationLevel, TransactionPropagation } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { sql, type RawBuilder } from 'kysely'
@@ -223,8 +223,17 @@ function isPgQueryCanceledError(error: unknown): boolean {
   return false
 }
 
-function buildSqlTextList(values: readonly string[]): RawBuilder<unknown> {
-  return sql.join(values.map((value) => sql`${value}`), sql`, `)
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted && error === signal.reason) return true
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current)
+    const record = current as { name?: unknown; code?: unknown; cause?: unknown; previous?: unknown }
+    if (record.name === 'AbortError' || record.code === 'ABORT_ERR') return true
+    current = record.cause ?? record.previous
+  }
+  return false
 }
 
 function buildEntitySelectorPredicate(
@@ -234,7 +243,7 @@ function buildEntitySelectorPredicate(
   const trimmedExpr = sql`btrim(${expr}, ${JS_WHITESPACE_TRIM_CHARS})`
   const parts: RawBuilder<unknown>[] = []
   if (rule.exactEntities.length > 0) {
-    parts.push(sql`${trimmedExpr} in (${buildSqlTextList(rule.exactEntities)})`)
+    parts.push(sql`${trimmedExpr} = any(${[...rule.exactEntities]}::text[])`)
   }
   for (const prefixWithDot of rule.prefixSelectors) {
     parts.push(sql`starts_with(${trimmedExpr}, ${prefixWithDot})`)
@@ -265,15 +274,19 @@ function buildProtectedCandidatePredicate(rules: readonly LibraryPartitionProtec
               and jsonb_typeof("a"."storage_metadata"->'assignments'->'type') = 'string'
               and ${singleAssignmentMatch}
             )
-            or (
-              jsonb_typeof("a"."storage_metadata"->'assignments') = 'array'
-              and exists (
-                select 1
-                from jsonb_array_elements("a"."storage_metadata"->'assignments') as "assignment_elem"
-                where jsonb_typeof("assignment_elem") = 'object'
-                  and jsonb_typeof("assignment_elem"->'type') = 'string'
-                  and ${arrayAssignmentMatch}
-              )
+            or exists (
+              select 1
+              from jsonb_array_elements(
+                case
+                  when jsonb_typeof("a"."storage_metadata") = 'object'
+                    and jsonb_typeof("a"."storage_metadata"->'assignments') = 'array'
+                  then "a"."storage_metadata"->'assignments'
+                  else '[]'::jsonb
+                end
+              ) as "assignment_elem"
+              where jsonb_typeof("assignment_elem") = 'object'
+                and jsonb_typeof("assignment_elem"->'type') = 'string'
+                and ${arrayAssignmentMatch}
             )
           )
         )
@@ -298,13 +311,13 @@ function buildCandidateWhereSql(filter: SqlCandidateFilter): RawBuilder<unknown>
   const clauses: RawBuilder<unknown>[] = [
     sql`"a"."tenant_id" = ${filter.tenantId}`,
     sql`"a"."organization_id" = ${filter.organizationId}`,
-    sql`"a"."partition_code" in (${buildSqlTextList(filter.visiblePartitionCodes)})`,
+    sql`"a"."partition_code" = any(${[...filter.visiblePartitionCodes]}::text[])`,
   ]
   if (filter.excludedEntityIds.length > 0) {
-    clauses.push(sql`"a"."entity_id" not in (${buildSqlTextList(filter.excludedEntityIds)})`)
+    clauses.push(sql`not ("a"."entity_id" = any(${[...filter.excludedEntityIds]}::text[]))`)
   }
   if (filter.allowedEntityIds && filter.allowedEntityIds.length > 0) {
-    clauses.push(sql`"a"."entity_id" in (${buildSqlTextList(filter.allowedEntityIds)})`)
+    clauses.push(sql`"a"."entity_id" = any(${[...filter.allowedEntityIds]}::text[])`)
   }
   if (filter.search) {
     clauses.push(sql`"a"."file_name" ilike ${buildIlikeTerm(filter.search)}`)
@@ -339,8 +352,24 @@ type FastPathPhaseOutcome =
   | { kind: 'fallback' }
   | { kind: 'done'; records: Attachment[]; total: number; tags: string[] }
 
+type NormalizedPagination = {
+  offset: number
+  limit: number
+  skipPageRows: boolean
+}
+
+function normalizePagination(input: { offset: number; limit: number }): NormalizedPagination {
+  const limit = Number.isFinite(input.limit) ? Math.max(0, Math.floor(input.limit)) : 0
+  if (!Number.isFinite(input.offset) || input.offset > Number.MAX_SAFE_INTEGER) {
+    return { offset: 0, limit: 0, skipPageRows: true }
+  }
+  const offset = Math.max(0, Math.floor(input.offset))
+  return { offset, limit, skipPageRows: limit === 0 }
+}
+
 async function executeFastPathPhase(input: {
   tx: EntityManager
+  outerEm: EntityManager
   container: AwilixContainer
   auth: NonNullable<AuthContext>
   context: AttachmentAccessContext
@@ -348,7 +377,7 @@ async function executeFastPathPhase(input: {
   filter: SqlCandidateFilter
   includePage: boolean
   includeTags: boolean
-  pagination: { offset: number; limit: number }
+  pagination: NormalizedPagination
   sort: { column: LibrarySortColumn; dir: LibrarySortDir }
   deadline: number
   isAborted: () => boolean
@@ -356,6 +385,7 @@ async function executeFastPathPhase(input: {
 }): Promise<FastPathPhaseOutcome> {
   const {
     tx,
+    outerEm,
     container,
     auth,
     context,
@@ -427,29 +457,36 @@ async function executeFastPathPhase(input: {
     return { kind: 'done', records: [], total: 0, tags: [] }
   }
 
-  // 4. Evaluate parent-entity authorization per distinct entity_id. Polymorphic owners for
-  //    non-superadmins require per-record parent lookup and fall back to the live scan.
+  // 4. Evaluate parent-entity authorization per distinct entity_id. Superadmins pass every
+  //    parent-entity branch unconditionally; non-superadmin polymorphic owners require
+  //    per-record parent lookup and fall back to the live scan. Run custom-entity lookups on
+  //    `outerEm` (never `tx`) so swallowed DB errors inside `classifyRecordsEntity` cannot
+  //    leave the REPEATABLE READ transaction in an aborted (25P02) state.
   const allowedEntityIds: string[] = []
   let hasDeniedEntities = false
-  for (const rawEntityId of rawEntityIds) {
-    if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
-    const normalized = typeof rawEntityId === 'string' ? rawEntityId.trim() : ''
-    if (isPolymorphicAttachmentParentEntity(normalized) && !projected.subject.isSuperAdmin) {
-      return { kind: 'fallback' }
+  if (projected.subject.isSuperAdmin) {
+    allowedEntityIds.push(...rawEntityIds)
+  } else {
+    for (const rawEntityId of rawEntityIds) {
+      if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+      const normalized = typeof rawEntityId === 'string' ? rawEntityId.trim() : ''
+      if (isPolymorphicAttachmentParentEntity(normalized)) {
+        return { kind: 'fallback' }
+      }
+      const decision = await evaluateAttachmentParentEntityAccess({
+        entityId: normalized,
+        recordId: null,
+        action: 'view',
+        subject: projected.subject,
+        em: outerEm,
+        container,
+        cache: context.parentEntityCache,
+        featureCache: context.parentFeatureCache,
+      })
+      if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+      if (decision.ok) allowedEntityIds.push(rawEntityId)
+      else hasDeniedEntities = true
     }
-    const decision = await evaluateAttachmentParentEntityAccess({
-      entityId: normalized,
-      recordId: null,
-      action: 'view',
-      subject: projected.subject,
-      em: tx,
-      container,
-      cache: context.parentEntityCache,
-      featureCache: context.parentFeatureCache,
-    })
-    if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
-    if (decision.ok) allowedEntityIds.push(rawEntityId)
-    else hasDeniedEntities = true
   }
 
   if (allowedEntityIds.length === 0) {
@@ -466,37 +503,39 @@ async function executeFastPathPhase(input: {
   let records: Attachment[] = []
   let total = 0
   if (includePage) {
-    const pageQb = tx.createQueryBuilder(Attachment, 'a')
-    const ormWhere: Record<string, unknown> = {
-      tenantId: authorizedFilter.tenantId,
-      organizationId: authorizedFilter.organizationId,
-      partitionCode: { $in: [...authorizedFilter.visiblePartitionCodes] },
-    }
-    if (authorizedFilter.excludedEntityIds.length > 0) {
-      ormWhere.entityId = { $nin: [...authorizedFilter.excludedEntityIds] }
-    }
-    pageQb.where(ormWhere)
-    if (authorizedFilter.allowedEntityIds && authorizedFilter.allowedEntityIds.length > 0) {
-      pageQb.andWhere({ entityId: { $in: [...authorizedFilter.allowedEntityIds] } })
-    }
-    if (authorizedFilter.search) {
-      pageQb.andWhere({ fileName: { $ilike: buildIlikeTerm(authorizedFilter.search) } })
-    }
-    if (authorizedFilter.partition) {
-      pageQb.andWhere({ partitionCode: authorizedFilter.partition })
-    }
-    if (authorizedFilter.tags.length > 0) {
-      pageQb.andWhere(`coalesce(a.storage_metadata->'tags', '[]'::jsonb) @> ?::jsonb`, [
-        JSON.stringify(authorizedFilter.tags),
-      ])
-    }
-    pageQb
-      .orderBy({ [sort.column]: sort.dir, 'a.id': 'asc' })
-      .limit(pagination.limit)
-      .offset(pagination.offset)
+    if (!pagination.skipPageRows) {
+      const pageQb = tx.createQueryBuilder(Attachment, 'a')
+      const ormWhere: Record<string, unknown> = {
+        tenantId: authorizedFilter.tenantId,
+        organizationId: authorizedFilter.organizationId,
+        partitionCode: { $in: [...authorizedFilter.visiblePartitionCodes] },
+      }
+      if (authorizedFilter.excludedEntityIds.length > 0) {
+        ormWhere.entityId = { $nin: [...authorizedFilter.excludedEntityIds] }
+      }
+      pageQb.where(ormWhere)
+      if (authorizedFilter.allowedEntityIds && authorizedFilter.allowedEntityIds.length > 0) {
+        pageQb.andWhere({ entityId: { $in: [...authorizedFilter.allowedEntityIds] } })
+      }
+      if (authorizedFilter.search) {
+        pageQb.andWhere({ fileName: { $ilike: buildIlikeTerm(authorizedFilter.search) } })
+      }
+      if (authorizedFilter.partition) {
+        pageQb.andWhere({ partitionCode: authorizedFilter.partition })
+      }
+      if (authorizedFilter.tags.length > 0) {
+        pageQb.andWhere(`coalesce(a.storage_metadata->'tags', '[]'::jsonb) @> ?::jsonb`, [
+          JSON.stringify(authorizedFilter.tags),
+        ])
+      }
+      pageQb
+        .orderBy({ [sort.column]: sort.dir, 'a.id': 'asc' })
+        .limit(pagination.limit)
+        .offset(pagination.offset)
 
-    records = await pageQb.getResultList()
-    if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+      records = await pageQb.getResultList()
+      if (isAborted() || Date.now() >= deadline) await throwAttachmentAccessError(504)
+    }
 
     await ensureStatementTimeout()
     const countResult = await sql<{ count: number }>`
@@ -559,24 +598,48 @@ async function runSnapshotTransaction<Result>(
   if (Date.now() >= deadline) throw new CrudHttpError(504, timeoutBody)
   let timer: ReturnType<typeof setTimeout> | undefined
   let aborted = false
+  let timeoutReported = false
+  const reportTimeoutOnce = () => {
+    if (timeoutReported) return
+    timeoutReported = true
+    getTelemetryRuntime()?.reportError(
+      new Error('[internal] Attachment library fast-path query exceeded its time budget'),
+      { module: 'attachments', code: 'attachments.library_query_timeout' },
+    )
+  }
   const controller = new AbortController()
-  const txPromise = em.transactional(
+  // Fork without ambient transaction context so REPEATABLE READ READ ONLY never downgrades to a nested SAVEPOINT.
+  const snapshotEm = typeof (em as Partial<{ fork: unknown }>).fork === 'function'
+    ? em.fork({ clear: true, useContext: false })
+    : em
+  const txPromise = snapshotEm.transactional(
     (tx) => work(tx, () => aborted),
     {
       isolationLevel: IsolationLevel.REPEATABLE_READ,
+      propagation: TransactionPropagation.REQUIRES_NEW,
       readOnly: true,
       clear: true,
       signal: controller.signal,
     },
   )
-  // Observe late rejections after the deadline timer wins Promise.race;
-  // errors thrown before abort propagate through Promise.race directly.
+  // Observe late unexpected rejections after the deadline timer wins Promise.race;
+  // expected aborts, timeouts, and pre-abort errors are handled on the main path.
   txPromise.catch((error) => {
-    if (!aborted || isCrudHttpError(error) || isPgQueryCanceledError(error)) return
-    getTelemetryRuntime()?.reportError(error, {
-      module: 'attachments',
-      code: 'attachments.library_query_late_error',
-    })
+    if (
+      !aborted
+      || isCrudHttpError(error)
+      || isPgQueryCanceledError(error)
+      || isAbortError(error, controller.signal)
+    ) {
+      return
+    }
+    getTelemetryRuntime()?.reportError(
+      new Error('[internal] Attachment library fast-path query failed after timeout'),
+      {
+        module: 'attachments',
+        code: 'attachments.library_query_late_error',
+      },
+    )
   })
   try {
     return await Promise.race([
@@ -585,17 +648,15 @@ async function runSnapshotTransaction<Result>(
         timer = setTimeout(() => {
           aborted = true
           controller.abort()
+          reportTimeoutOnce()
           reject(new CrudHttpError(504, timeoutBody))
         }, Math.max(1, deadline - Date.now()))
       }),
     ])
   } catch (error) {
     if (isCrudHttpError(error)) throw error
-    if (aborted || isPgQueryCanceledError(error)) {
-      getTelemetryRuntime()?.reportError(
-        new Error('[internal] Attachment library fast-path query exceeded its time budget'),
-        { module: 'attachments', code: 'attachments.library_query_timeout' },
-      )
+    if (aborted || isPgQueryCanceledError(error) || isAbortError(error, controller.signal)) {
+      reportTimeoutOnce()
       throw new CrudHttpError(504, timeoutBody)
     }
     throw error
@@ -627,7 +688,10 @@ export async function listAuthorizedLibraryAttachments(
   const trimmedSearch = input.filters.search?.trim() || ''
   const trimmedPartition = input.filters.partition?.trim() || ''
   const tagList = input.filters.tags
+    .map((tag) => (typeof tag === 'string' ? tag.trim() : ''))
+    .filter((tag) => tag.length > 0)
   const hasActiveFilter = trimmedSearch.length > 0 || trimmedPartition.length > 0 || tagList.length > 0
+  const normalizedPagination = normalizePagination(input.pagination)
 
   if (input.partitions.length === 0) {
     return {
@@ -673,6 +737,7 @@ export async function listAuthorizedLibraryAttachments(
       if (canTryPageFastPath && (pagePlan.mode === 'unprotected' || pagePlan.mode === 'conditional')) {
         pageFast = await executeFastPathPhase({
           tx,
+          outerEm: input.em,
           container: input.container,
           auth: input.auth,
           context: input.context,
@@ -688,7 +753,7 @@ export async function listAuthorizedLibraryAttachments(
           },
           includePage: true,
           includeTags: !hasActiveFilter,
-          pagination: input.pagination,
+          pagination: normalizedPagination,
           sort: input.sort,
           deadline,
           isAborted,
@@ -699,6 +764,7 @@ export async function listAuthorizedLibraryAttachments(
       if (canTryFacetFastPath && (facetPlan.mode === 'unprotected' || facetPlan.mode === 'conditional')) {
         facetFast = await executeFastPathPhase({
           tx,
+          outerEm: input.em,
           container: input.container,
           auth: input.auth,
           context: input.context,
@@ -712,7 +778,7 @@ export async function listAuthorizedLibraryAttachments(
           },
           includePage: false,
           includeTags: true,
-          pagination: { offset: 0, limit: 0 },
+          pagination: { offset: 0, limit: 0, skipPageRows: true },
           sort: { column: 'a.created_at', dir: 'desc' },
           deadline,
           isAborted,
@@ -761,14 +827,13 @@ export async function listAuthorizedLibraryAttachments(
         qb.andWhere(`coalesce(a.storage_metadata->'tags', '[]'::jsonb) @> ?::jsonb`, [JSON.stringify(tagList)])
       }
       qb.orderBy({ [input.sort.column]: input.sort.dir, 'a.id': 'asc' })
-      qb.limit(input.pagination.limit).offset(input.pagination.offset)
 
       const scanned = await scanAuthorizedAttachments({
         auth: input.auth,
         context: input.context,
         partitions: input.partitions,
-        offset: input.pagination.offset,
-        limit: input.pagination.limit,
+        offset: normalizedPagination.skipPageRows ? 0 : normalizedPagination.offset,
+        limit: normalizedPagination.skipPageRows ? 0 : normalizedPagination.limit,
         collectTags: !hasActiveFilter,
         deadline,
         loadBatch: async (batchOffset, limit) => {

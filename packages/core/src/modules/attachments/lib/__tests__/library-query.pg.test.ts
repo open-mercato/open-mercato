@@ -9,6 +9,7 @@ import {
   BOOTSTRAP_REGISTRATIONS_FAILED_KEY,
   markBootstrapRegistrationsFailed,
 } from '@open-mercato/shared/lib/bootstrap/bootstrapRegistrations'
+import { CustomEntity } from '../../../entities/data/entities'
 import { Attachment, AttachmentPartition } from '../../data/entities'
 import { resolveLibraryExcludedEntities } from '../access-protection'
 import { scanAuthorizedAttachments } from '../access-query'
@@ -113,6 +114,23 @@ describeWithPostgres('attachment library fast path vs scan parity against Postgr
         "content" text NULL,
         "created_at" timestamptz NOT NULL DEFAULT now()
       );
+      CREATE TABLE "custom_entities" (
+        "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        "entity_id" text NOT NULL,
+        "label" text NOT NULL,
+        "description" text NULL,
+        "label_field" text NULL,
+        "default_editor" text NULL,
+        "show_in_sidebar" boolean NOT NULL DEFAULT false,
+        "access_restricted" boolean NOT NULL DEFAULT false,
+        "privacy_policy_json" jsonb NULL,
+        "organization_id" uuid NULL,
+        "tenant_id" uuid NULL,
+        "is_active" boolean NOT NULL DEFAULT true,
+        "created_at" timestamptz NOT NULL DEFAULT now(),
+        "updated_at" timestamptz NOT NULL DEFAULT now(),
+        "deleted_at" timestamptz NULL
+      );
     `)
 
     orm = await MikroORM.init({
@@ -122,7 +140,7 @@ describeWithPostgres('attachment library fast path vs scan parity against Postgr
       dbName: 'attachments_library_pg_test',
       user: 'attachments_library_pg_test',
       password: 'attachments_library_pg_test',
-      entities: [Attachment, AttachmentPartition],
+      entities: [Attachment, AttachmentPartition, CustomEntity],
     })
   }, 120_000)
 
@@ -136,7 +154,7 @@ describeWithPostgres('attachment library fast path vs scan parity against Postgr
   beforeEach(async () => {
     registerAttachmentAccessResolvers([])
     delete (globalThis as Record<string, unknown>)[BOOTSTRAP_REGISTRATIONS_FAILED_KEY]
-    await client.query('TRUNCATE attachments, attachment_partitions')
+    await client.query('TRUNCATE attachments, attachment_partitions, custom_entities')
   })
 
   async function insertPartition(entry: {
@@ -366,9 +384,6 @@ describeWithPostgres('attachment library fast path vs scan parity against Postgr
     await insertRow({ entityId: 'attachments:library', tenantId, organizationId: null, fileName: 'partial_null.pdf', storageMetadata: { tags: ['partial-null-tag'] } })
     await insertRow({ entityId: 'attachments:library', partitionCode: 'deletedPartition', fileName: 'orphan_partition.pdf', storageMetadata: { tags: ['orphan-tag'] } })
 
-    const em = orm.em.fork({ clear: true })
-    const container = makeContainer(em)
-
     const cases = [
       { sortColumn: 'a.created_at' as const, sortDir: 'desc' as const, offset: 0, limit: 2 },
       { sortColumn: 'a.created_at' as const, sortDir: 'desc' as const, offset: 2, limit: 2 },
@@ -376,6 +391,7 @@ describeWithPostgres('attachment library fast path vs scan parity against Postgr
       { sortColumn: 'a.file_size' as const, sortDir: 'asc' as const, offset: 0, limit: 10 },
       { search: '100%_' },
       { partition: 'productsMedia' },
+      { tags: ['apple'] },
       { tags: ['Zebra'] },
     ]
 
@@ -387,7 +403,31 @@ describeWithPostgres('attachment library fast path vs scan parity against Postgr
       expect(fast.tags).toEqual(ref.tags)
       expect(fast.executionPath.page).toBe('fast_path')
       expect(fast.tags).toEqual(['Zebra', 'apple', 'beta', 'gamma'])
+      if (queryCase.tags?.[0] === 'apple') {
+        expect(fast.total).toBe(1)
+        expect(fast.ids).toHaveLength(1)
+      }
     }
+
+    // Defensive pagination and empty-tag normalization: never throw PG 42804 / 22003
+    const fractional = await runLibraryQuery(
+      orm.em.fork({ clear: true }),
+      makeContainer(orm.em.fork({ clear: true })),
+      { offset: 1.5, limit: 2.5, tags: ['   ', ''] },
+    )
+    expect(fractional.executionPath).toEqual({ page: 'fast_path', facets: 'reused' })
+    expect(fractional.total).toBe(3)
+    expect(fractional.ids).toHaveLength(2)
+
+    const overflow = await runLibraryQuery(
+      orm.em.fork({ clear: true }),
+      makeContainer(orm.em.fork({ clear: true })),
+      { offset: Number.POSITIVE_INFINITY, limit: 25 },
+    )
+    expect(overflow.executionPath).toEqual({ page: 'fast_path', facets: 'reused' })
+    expect(overflow.total).toBe(3)
+    expect(overflow.ids).toEqual([])
+    expect(overflow.tags).toEqual(['Zebra', 'apple', 'beta', 'gamma'])
   })
 
   it('uses conditional SQL fast path when declarations exist but zero candidates match, and falls back to live scan on primary or assignment matches', async () => {
@@ -657,5 +697,97 @@ describeWithPostgres('attachment library fast path vs scan parity against Postgr
       slowContainer,
       { deadline: Date.now() + 25 },
     )).rejects.toMatchObject({ status: 504 })
+  })
+
+  it('handles legacy single-object assignments, custom entities, ambient transactions, and >100-row keyset facet scans', async () => {
+    await insertPartition({ code: 'privateAttachments' })
+    await insertPartition({ code: 'productsMedia', isPublic: true })
+
+    await client.query(
+      `INSERT INTO custom_entities (entity_id, label, access_restricted, tenant_id, organization_id)
+       VALUES ($1, $2, false, $3, $4), ($5, $6, true, $3, $4)`,
+      ['custom:open_board', 'Open Board', tenantId, orgId, 'custom:secret_vault', 'Secret Vault'],
+    )
+
+    registerAttachmentAccessResolvers([{
+      moduleId: 'documents',
+      resolvers: [{
+        id: 'documents.document-attachments',
+        targetPartition: 'privateAttachments',
+        targetEntity: 'documents:document',
+        resolve: async () => ({ ok: false, status: 404, reason: 'not_found' }),
+      }],
+    }])
+
+    // Legacy single-object assignment (non-protected) must never crash CASE-guarded jsonb_array_elements
+    const legacyObjId = await insertRow({
+      entityId: 'attachments:library',
+      fileName: 'legacy-obj.pdf',
+      storageMetadata: {
+        tags: ['legacy-obj'],
+        assignments: { type: 'catalog:catalog_product', id: randomUUID() },
+      },
+    })
+    const openCustomId = await insertRow({
+      entityId: 'custom:open_board',
+      fileName: 'open-custom.pdf',
+      storageMetadata: { tags: ['custom-open'] },
+    })
+    await insertRow({
+      entityId: 'custom:secret_vault',
+      fileName: 'secret-custom.pdf',
+      storageMetadata: { tags: ['custom-secret'] },
+    })
+
+    // Run inside an ambient READ COMMITTED transaction to prove REQUIRES_NEW opens an isolated REPEATABLE READ snapshot
+    const customFeatures = ['attachments.view', 'catalog.products.view', 'entities.records.view']
+    const outerEm = orm.em.fork({ clear: true })
+    const customFast = await outerEm.transactional(async (ambientEm) =>
+      runLibraryQuery(
+        ambientEm,
+        makeContainer(ambientEm, { features: customFeatures }),
+      ),
+    )
+    const customRef = await runScanReference(
+      orm.em.fork({ clear: true }),
+      makeContainer(orm.em.fork({ clear: true }), { features: customFeatures }),
+    )
+    expect(customFast.executionPath).toEqual({ page: 'fast_path', facets: 'reused' })
+    expect(customFast.ids.sort()).toEqual([legacyObjId, openCustomId].sort())
+    expect(customFast.tags).toEqual(['custom-open', 'legacy-obj'])
+    expect(customFast).toMatchObject(customRef)
+
+    // Multi-batch (>100 rows) filtered facet scan exercises keyset cursor (a.id > lastFacetId) + scanEm.clear()
+    await insertRow({
+      entityId: 'documents:document',
+      partitionCode: 'privateAttachments',
+      fileName: 'denied-doc-trigger.pdf',
+      storageMetadata: { tags: ['denied-doc-tag'] },
+    })
+    for (let index = 0; index < 210; index += 1) {
+      await insertRow({
+        entityId: 'catalog:catalog_product',
+        partitionCode: 'productsMedia',
+        fileName: `bulk-${String(index).padStart(3, '0')}.pdf`,
+        storageMetadata: { tags: [`bulk-tag-${index % 7}`] },
+      })
+    }
+    const filtered = await runLibraryQuery(
+      orm.em.fork({ clear: true }),
+      makeContainer(orm.em.fork({ clear: true }), { features: customFeatures }),
+      { partition: 'productsMedia', offset: 0, limit: 15 },
+    )
+    const filteredRef = await runScanReference(
+      orm.em.fork({ clear: true }),
+      makeContainer(orm.em.fork({ clear: true }), { features: customFeatures }),
+      { partition: 'productsMedia', offset: 0, limit: 15 },
+    )
+    expect(filtered.executionPath).toEqual({ page: 'fast_path', facets: 'scan' })
+    expect(filtered.total).toBe(210)
+    expect(filtered.ids).toEqual(filteredRef.ids)
+    expect(filtered.tags).toEqual(filteredRef.tags)
+    expect(filtered.tags).not.toContain('denied-doc-tag')
+    expect(filtered.tags).toContain('bulk-tag-6')
+    expect(filtered.tags).toContain('legacy-obj')
   })
 })

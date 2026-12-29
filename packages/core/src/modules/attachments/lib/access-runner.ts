@@ -79,7 +79,7 @@ async function withinBudget<Result>(work: () => Promise<Result>, timeoutMs: numb
 async function projectSubject(
   context: AttachmentAccessContext,
   auth: NonNullable<AuthContext>,
-  attachment: AttachmentAccessRecord,
+  attachment: Pick<AttachmentAccessRecord, 'tenantId' | 'organizationId'>,
 ): Promise<AttachmentAccessSubject> {
   const scope = {
     tenantId: attachment.tenantId ?? auth.tenantId ?? null,
@@ -130,13 +130,13 @@ export async function projectAttachmentAccessSubject(
     return { ok: false, status: 504, reason: 'subject_projection_failed' }
   }
   const timeoutMs = Math.min(DEFAULT_TIMEOUT_MS, remainingMs)
-  const scopedStub = {
+  const scopedScope = {
     tenantId: scope.tenantId ?? null,
     organizationId: scope.organizationId ?? null,
-  } as AttachmentAccessRecord
+  }
   try {
     const subject = await withinBudget(
-      () => projectSubject(context, auth, scopedStub),
+      () => projectSubject(context, auth, scopedScope),
       timeoutMs,
       new AbortController(),
     )

@@ -290,18 +290,23 @@ describe('late policy completion and 504 budget enforcement', () => {
     expect(loadBatch).not.toHaveBeenCalled()
   })
 
-  it('aborts a stalled fast-path snapshot transaction at the deadline and maps PG 57014 cancellations to 504', async () => {
+  it('aborts a stalled fast-path snapshot transaction at the deadline with REQUIRES_NEW isolation and maps PG 57014 cancellations to 504', async () => {
     jest.useFakeTimers()
     const reportError = jest.fn()
     jest.mocked(getTelemetryRuntime).mockReturnValue({ reportError } as never)
 
-    let capturedSignal: AbortSignal | undefined
-    let finishLateTx: ((value: unknown) => void) | undefined
-    const stalledEm = {
-      transactional: jest.fn((_work: unknown, options?: { signal?: AbortSignal }) => {
-        capturedSignal = options?.signal
-        return new Promise((resolve) => { finishLateTx = resolve })
+    let capturedOptions: { signal?: AbortSignal; propagation?: unknown; isolationLevel?: unknown; readOnly?: boolean } | undefined
+    let rejectLateTx: ((error: unknown) => void) | undefined
+    const forkedEm = {
+      transactional: jest.fn((_work: unknown, options?: typeof capturedOptions) => {
+        capturedOptions = options
+        return new Promise((_resolve, reject) => { rejectLateTx = reject })
       }),
+    }
+    const fork = jest.fn(() => forkedEm)
+    const stalledEm = {
+      fork,
+      transactional: jest.fn(),
       createQueryBuilder: jest.fn(),
       getKysely: jest.fn(),
       getConnection: () => ({ execute: jest.fn() }),
@@ -316,7 +321,7 @@ describe('late policy completion and 504 budget enforcement', () => {
       scope,
       partitions: [makePartition()],
       excludedEntityIds: [],
-      filters: { tags: [] },
+      filters: { tags: ['  ', ''] },
       pagination: { offset: 0, limit: 25 },
       sort: { column: 'a.created_at', dir: 'desc' },
       context: createAttachmentAccessContext(container),
@@ -325,12 +330,26 @@ describe('late policy completion and 504 budget enforcement', () => {
     const assertion = expect(pending).rejects.toMatchObject({ status: 504 })
     await jest.advanceTimersByTimeAsync(35)
     await assertion
-    expect(capturedSignal?.aborted).toBe(true)
-    finishLateTx?.({ pageFast: { kind: 'done', records: [], total: 999, tags: ['leaked'] }, facetFast: null })
+    expect(fork).toHaveBeenCalledWith({ clear: true, useContext: false })
+    expect(capturedOptions?.signal?.aborted).toBe(true)
+    expect(capturedOptions?.propagation).toBe('requires_new')
+    expect(capturedOptions?.isolationLevel).toBe('repeatable read')
+    expect(capturedOptions?.readOnly).toBe(true)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ module: 'attachments', code: 'attachments.library_query_timeout' }),
+    )
+
+    // Normal AbortError arriving after timeout must NOT fire a spurious late_error.
+    rejectLateTx?.(capturedOptions?.signal?.reason)
     await Promise.resolve()
+    await Promise.resolve()
+    expect(reportError).toHaveBeenCalledTimes(1)
     expect(jest.getTimerCount()).toBe(0)
 
     jest.useRealTimers()
+    reportError.mockClear()
     const pgCanceledEm = {
       transactional: jest.fn(async () => {
         throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
@@ -353,6 +372,7 @@ describe('late policy completion and 504 budget enforcement', () => {
       context: createAttachmentAccessContext(container),
       deadline: Date.now() + 5_000,
     })).rejects.toMatchObject({ status: 504 })
+    expect(reportError).toHaveBeenCalledTimes(1)
     expect(reportError).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({ module: 'attachments', code: 'attachments.library_query_timeout' }),

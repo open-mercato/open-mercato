@@ -171,10 +171,13 @@ export async function scanAuthorizedAttachments(input: {
   // errors thrown before timeout propagate through Promise.race directly.
   scanPromise.catch((error) => {
     if (!timedOut || isCrudHttpError(error)) return
-    getTelemetryRuntime()?.reportError(error, {
-      module: 'attachments',
-      code: 'attachments.access_scan_late_error',
-    })
+    getTelemetryRuntime()?.reportError(
+      new Error('[internal] Attachment access scan failed after timeout'),
+      {
+        module: 'attachments',
+        code: 'attachments.access_scan_late_error',
+      },
+    )
   })
   try {
     return await Promise.race([scanPromise, new Promise<never>((_resolve, reject) => {

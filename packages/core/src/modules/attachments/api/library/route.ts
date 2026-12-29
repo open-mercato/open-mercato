@@ -27,8 +27,8 @@ import {
 } from '../openapi'
 
 const listQuerySchema = z.object({
-  page: z.coerce.number().min(1).default(1),
-  pageSize: z.coerce.number().min(1).max(100).default(25),
+  page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
   search: z.string().optional(),
   partition: z.string().optional(),
   tags: z.string().optional(),

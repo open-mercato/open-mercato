@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import {
-  apiRequest,
   getAuthToken,
   withCredentialIsolatedRequest,
 } from '@open-mercato/core/helpers/integration/api'
@@ -157,6 +156,38 @@ test('TC-ATT-041: library fast path and protected scan preserve exact totals, fa
     expect(orgBList.body?.total).toBe(1)
     expect(orgBList.body?.items.map((item) => item.id)).toEqual([fileB])
     expect(orgBList.body?.availableTags).toEqual([tagB])
+
+    // Fractional page query rejects cleanly with 400 instead of 500
+    const badPage = await listInOrg(orgA, '?page=1.5&pageSize=25')
+    expect(badPage.status).toBe(400)
+
+    // Superadmin single-org fast path sees all 3 files in orgA including invoice
+    const superOrgA = await ownerPolicyRequest<OwnerAccessList>(
+      'GET',
+      '/api/attachments/library?page=1&pageSize=25',
+      superadmin,
+      undefined,
+      'Bearer',
+      { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${orgA}` },
+    )
+    expect(superOrgA.status).toBe(200)
+    expect(superOrgA.headers['cache-control']).toBe('private, no-store')
+    expect(superOrgA.body?.total).toBe(3)
+    expect(superOrgA.body?.availableTags).toEqual([tagA1, tagA2, tagInvoiceHidden].sort())
+
+    // Superadmin all-organizations view (no selected org) uses live scan and spans orgA + orgB
+    const superAllOrgs = await ownerPolicyRequest<OwnerAccessList>(
+      'GET',
+      `/api/attachments/library?search=${encodeURIComponent(suffix)}&page=1&pageSize=25`,
+      superadmin,
+      undefined,
+      'Bearer',
+      { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=` },
+    )
+    expect(superAllOrgs.status).toBe(200)
+    expect(superAllOrgs.headers['cache-control']).toBe('private, no-store')
+    expect(superAllOrgs.body?.total).toBe(4)
+    expect(superAllOrgs.body?.availableTags).toEqual(expect.arrayContaining([tagA1, tagA2, tagInvoiceHidden, tagB]))
   } finally {
     for (const cleanup of cleanups.reverse()) await cleanup()
   }
