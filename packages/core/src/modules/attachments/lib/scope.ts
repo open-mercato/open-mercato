@@ -1,3 +1,6 @@
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from './access'
+
 export type AttachmentScopePair = {
   organizationId: string | null
   tenantId: string | null
@@ -6,6 +9,12 @@ export type AttachmentScopePair = {
 export type AttachmentScopeCandidate = {
   organizationId?: string | null
   tenantId?: string | null
+}
+
+export type AttachmentReadRequestScope = {
+  denied: boolean
+  organizationId: string | null
+  organizationIds?: string[] | null
 }
 
 function normalizeScopeValue(value: string | null | undefined): string | null {
@@ -39,4 +48,79 @@ export function resolveAttachmentScopePair(
     }
   }
   return null
+}
+
+/**
+ * Resolves the set of organization IDs an attachment read route may access:
+ * - `null`: all organizations in the caller's tenant (explicitly resolved "All
+ *   organizations" scope, superadmin, or anonymous).
+ * - `string[]`: bounded set of authorized organization IDs (`[]` = deny-all).
+ *
+ * Legacy callers/mocks that omit `organizationIds` stay single-org when
+ * `organizationId` is set and fail closed (`[]`) for authenticated
+ * non-superadmin callers with no resolved organization.
+ */
+export function resolveAttachmentReadOrganizationIds(
+  requestScope: AttachmentReadRequestScope,
+  auth: AuthContext | null | undefined,
+): string[] | null {
+  if (requestScope.denied) return []
+  if (requestScope.organizationIds !== undefined) {
+    return requestScope.organizationIds
+  }
+  if (requestScope.organizationId) {
+    return [requestScope.organizationId]
+  }
+  if (!auth || isSuperAdminAuth(auth)) {
+    return null
+  }
+  return []
+}
+
+/**
+ * Builds the `organizationId` predicate for attachment read queries.
+ * When reading across all organizations for a non-superadmin (`null`), requires
+ * `organizationId: { $ne: null }` so invalid partial-null rows (#2107) stay
+ * unreachable even at the lookup boundary.
+ */
+export function buildAttachmentReadOrganizationFilter(
+  organizationIds: readonly string[] | null,
+  options?: { isSuperAdmin?: boolean },
+): Record<string, unknown> {
+  if (organizationIds === null) {
+    return options?.isSuperAdmin ? {} : { organizationId: { $ne: null } }
+  }
+  if (organizationIds.length === 1) {
+    return { organizationId: organizationIds[0] }
+  }
+  return { organizationId: { $in: [...organizationIds] } }
+}
+
+/**
+ * Binds `auth.orgId` to the attachment's own organization when (and only when)
+ * the attachment is fully scoped to the caller's tenant and its organization is
+ * authorized by `requestScope`. Downstream `checkAttachmentAccess`, live RBAC
+ * subject projection, parent-entity ACL checks, and owner resolvers then
+ * evaluate in the attachment's actual organization rather than the caller's
+ * home organization (#14717).
+ */
+export function bindAttachmentAuthToAuthorizedOrganization<T extends AuthContext>(
+  auth: T,
+  requestScope: AttachmentReadRequestScope,
+  attachment: AttachmentScopeCandidate,
+): T {
+  if (!auth) return auth
+  const fallbackAuth = { ...auth, orgId: requestScope.organizationId } as T
+  if (requestScope.denied) return fallbackAuth
+  const attachmentOrgId = normalizeScopeValue(attachment.organizationId)
+  const attachmentTenantId = normalizeScopeValue(attachment.tenantId)
+  const authTenantId = normalizeScopeValue(auth.tenantId)
+  if (!attachmentOrgId || !attachmentTenantId || !authTenantId || attachmentTenantId !== authTenantId) {
+    return fallbackAuth
+  }
+  const readOrgIds = resolveAttachmentReadOrganizationIds(requestScope, auth)
+  if (readOrgIds === null || readOrgIds.includes(attachmentOrgId)) {
+    return { ...auth, orgId: attachmentOrgId } as T
+  }
+  return fallbackAuth
 }

@@ -24,6 +24,11 @@ import {
 } from "@open-mercato/core/modules/attachments/lib/security";
 import { StorageDriverFactory } from '../../../lib/drivers';
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope';
+import {
+  bindAttachmentAuthToAuthorizedOrganization,
+  buildAttachmentReadOrganizationFilter,
+  resolveAttachmentReadOrganizationIds,
+} from '../../../lib/scope';
 import { createLogger } from '@open-mercato/shared/lib/logger';
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime';
 
@@ -86,12 +91,18 @@ async function readAttachmentFile(
       { status: 404 },
     );
   }
-  const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth;
+  const readOrgIds = resolveAttachmentReadOrganizationIds(requestScope, auth);
+  if (auth && !isSuperAdminAuth(auth) && Array.isArray(readOrgIds) && readOrgIds.length === 0) {
+    return NextResponse.json(
+      { error: "Attachment not found" },
+      { status: 404 },
+    );
+  }
   const findFilter: Record<string, unknown> = { id };
-  if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
+  if (auth && !isSuperAdminAuth(auth)) {
     const scopedBranch: Record<string, unknown> = {};
-    if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId;
-    if (scopedAuth.orgId) scopedBranch.organizationId = scopedAuth.orgId;
+    if (auth.tenantId) scopedBranch.tenantId = auth.tenantId;
+    Object.assign(scopedBranch, buildAttachmentReadOrganizationFilter(readOrgIds));
     if (Object.keys(scopedBranch).length > 0) {
       findFilter.$or = [scopedBranch, { tenantId: null, organizationId: null }];
     }
@@ -115,6 +126,7 @@ async function readAttachmentFile(
   const url = new URL(req.url);
   const forceDownload = url.searchParams.get("download") === "1";
   const renderInline = !forceDownload && canRenderInlineAttachment(attachment.mimeType);
+  const scopedAuth = bindAttachmentAuthToAuthorizedOrganization(auth, requestScope, attachment);
   const access = await evaluateAttachmentAccess({
     auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, allowOrganizationLogoRender: renderInline,
     requireParentEntityAccess: !partition.isPublic, action: renderInline ? 'render' : 'read',

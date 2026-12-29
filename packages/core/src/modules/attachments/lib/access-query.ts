@@ -120,6 +120,7 @@ export async function scanAuthorizedAttachments(input: {
   context: AttachmentAccessContext
   partitions: readonly AttachmentPartition[]
   loadBatch(offset: number, limit: number): Promise<Attachment[]>
+  resolveAuthForAttachment?: (attachment: Attachment) => NonNullable<AuthContext>
   offset?: number
   limit?: number
   collectTags?: boolean
@@ -143,8 +144,9 @@ export async function scanAuthorizedAttachments(input: {
         if (Date.now() >= deadline) await throwAttachmentAccessError(504)
         const partition = partitions(attachment.partitionCode, attachment)
         if (!partition) continue
+        const rowAuth = input.resolveAuthForAttachment ? input.resolveAuthForAttachment(attachment) : input.auth
         const access = await evaluateAttachmentAccess({
-          auth: input.auth, attachment, partition, action: 'metadata', context: input.context,
+          auth: rowAuth, attachment, partition, action: 'metadata', context: input.context,
           requireAuthForPublic: true, requireParentEntityAccess: true,
         })
         if (Date.now() >= deadline || (!access.ok && access.status === 504)) await throwAttachmentAccessError(504)

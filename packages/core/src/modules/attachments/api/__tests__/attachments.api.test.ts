@@ -1486,4 +1486,117 @@ describe('attachments API', () => {
     })
   })
 
+  describe('GET cross-organization reads under All organizations (#14717)', () => {
+    const productAttachmentInOrgB = {
+      id: 'att-org-b',
+      entityId: 'catalog:catalog_product',
+      recordId: 'prod-org-b',
+      organizationId: 'org-b',
+      tenantId: 't1',
+      fileName: 'product-photo.png',
+      mimeType: 'image/png',
+      url: '/api/attachments/file/att-org-b',
+      fileSize: 512,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      partitionCode: 'productsMedia',
+      storageMetadata: {},
+    }
+
+    it('lists another organization product attachments when All organizations is selected by a non-superadmin tenant admin', async () => {
+      mockGrantedFeatures = ['attachments.view', 'catalog.products.view']
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: 'org-home',
+        organizationIds: null,
+      })
+      mockEm.find.mockImplementation(async (entity: { name?: string }) => {
+        if (entity?.name === 'AttachmentPartition') return partitions
+        if (entity?.name === 'Attachment') return [productAttachmentInOrgB]
+        return []
+      })
+
+      const { GET: list } = await loadHandlers()
+      const res = await list(
+        new Request('http://x/api/attachments?entityId=catalog:catalog_product&recordId=prod-org-b'),
+      )
+
+      expect(res.status).toBe(200)
+      const payload = await res.json()
+      expect(payload.items).toHaveLength(1)
+      expect(payload.items[0]).toEqual(
+        expect.objectContaining({
+          id: 'att-org-b',
+          fileName: 'product-photo.png',
+          thumbnailUrl: '/api/attachments/image/att-org-b/product-photo.png?width=320&height=320',
+        }),
+      )
+      const attachmentCall = mockEm.find.mock.calls.find(([entity]) => entity?.name === 'Attachment')
+      expect(attachmentCall?.[1]).toEqual({
+        entityId: 'catalog:catalog_product',
+        recordId: 'prod-org-b',
+        tenantId: 't1',
+        organizationId: { $ne: null },
+      })
+      expect(mockRbacService.loadAcl).toHaveBeenCalledWith('user-1', {
+        tenantId: 't1',
+        organizationId: 'org-b',
+      })
+    })
+
+    it('filters out another organization attachments when live RBAC lacks the parent feature in that organization', async () => {
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: 'org-home',
+        organizationIds: null,
+      })
+      mockRbacService.getEffectiveFeatures
+        .mockResolvedValueOnce(['attachments.view', 'catalog.products.view'])
+        .mockResolvedValueOnce(['attachments.view'])
+      mockEm.find.mockImplementation(async (entity: { name?: string }) => {
+        if (entity?.name === 'AttachmentPartition') return partitions
+        if (entity?.name === 'Attachment') return [productAttachmentInOrgB]
+        return []
+      })
+
+      const { GET: list } = await loadHandlers()
+      const res = await list(
+        new Request('http://x/api/attachments?entityId=catalog:catalog_product&recordId=prod-org-b'),
+      )
+
+      expect(res.status).toBe(200)
+      const payload = await res.json()
+      expect(payload.items).toEqual([])
+    })
+
+    it('uses $in filter for bounded multi-organization read scopes', async () => {
+      mockGrantedFeatures = ['attachments.view', 'catalog.products.view']
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: 'org-home',
+        organizationIds: ['org-home', 'org-b'],
+      })
+      mockEm.find.mockImplementation(async (entity: { name?: string }) => {
+        if (entity?.name === 'AttachmentPartition') return partitions
+        if (entity?.name === 'Attachment') return [productAttachmentInOrgB]
+        return []
+      })
+
+      const { GET: list } = await loadHandlers()
+      const res = await list(
+        new Request('http://x/api/attachments?entityId=catalog:catalog_product&recordId=prod-org-b'),
+      )
+
+      expect(res.status).toBe(200)
+      const payload = await res.json()
+      expect(payload.items.map((item: { id: string }) => item.id)).toEqual(['att-org-b'])
+      const attachmentCall = mockEm.find.mock.calls.find(([entity]) => entity?.name === 'Attachment')
+      expect(attachmentCall?.[1]).toEqual({
+        entityId: 'catalog:catalog_product',
+        recordId: 'prod-org-b',
+        tenantId: 't1',
+        organizationId: { $in: ['org-home', 'org-b'] },
+      })
+    })
+  })
+
 })

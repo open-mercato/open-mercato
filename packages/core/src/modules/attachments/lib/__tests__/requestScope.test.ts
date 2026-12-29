@@ -33,13 +33,17 @@ describe('resolveAttachmentRequestScope', () => {
     })
     const auth = { sub: 'u1', tenantId: 't1', orgId: 'home-org' } as Auth
     const resolved = await resolveAttachmentRequestScope(container, auth, request)
-    expect(resolved).toEqual({ denied: false, organizationId: 'selected-org' })
+    expect(resolved).toEqual({
+      denied: false,
+      organizationId: 'selected-org',
+      organizationIds: ['selected-org'],
+    })
     expect(mockResolveFeatureCheckContext).toHaveBeenCalledWith(
       expect.objectContaining({ container, auth, request }),
     )
   })
 
-  it('falls back to the auth home organization when no selection resolves', async () => {
+  it('preserves all-organizations read scope when a tenant-wide admin selects All organizations (#14717)', async () => {
     mockResolveFeatureCheckContext.mockResolvedValue({
       organizationId: 'home-org',
       scope: {
@@ -51,7 +55,30 @@ describe('resolveAttachmentRequestScope', () => {
     })
     const auth = { sub: 'u1', tenantId: 't1', orgId: 'home-org' } as Auth
     const resolved = await resolveAttachmentRequestScope(container, auth, request)
-    expect(resolved).toEqual({ denied: false, organizationId: 'home-org' })
+    expect(resolved).toEqual({
+      denied: false,
+      organizationId: 'home-org',
+      organizationIds: null,
+    })
+  })
+
+  it('preserves deduplicated multi-organization read scope when descendants or multiple orgs apply', async () => {
+    mockResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: 'parent-org',
+      scope: {
+        selectedId: 'parent-org',
+        filterIds: ['parent-org', 'child-org', 'parent-org'],
+        allowedIds: null,
+        tenantId: 't1',
+      },
+    })
+    const auth = { sub: 'u1', tenantId: 't1', orgId: 'parent-org' } as Auth
+    const resolved = await resolveAttachmentRequestScope(container, auth, request)
+    expect(resolved).toEqual({
+      denied: false,
+      organizationId: 'parent-org',
+      organizationIds: ['parent-org', 'child-org'],
+    })
   })
 
   it('uses the organization the dispatcher authorized when the home organization is outside the allowed set', async () => {
@@ -66,7 +93,11 @@ describe('resolveAttachmentRequestScope', () => {
     })
     const auth = { sub: 'u1', tenantId: 't1', orgId: 'org-a' } as Auth
     const resolved = await resolveAttachmentRequestScope(container, auth, request)
-    expect(resolved).toEqual({ denied: false, organizationId: 'org-b' })
+    expect(resolved).toEqual({
+      denied: false,
+      organizationId: 'org-b',
+      organizationIds: ['org-b'],
+    })
   })
 
   it('denies an explicit empty scope instead of widening back to the home organization', async () => {
@@ -85,13 +116,13 @@ describe('resolveAttachmentRequestScope', () => {
     const auth = { sub: 'u1', tenantId: 't1', orgId: 'home-org' } as Auth
 
     const resolved = await resolveAttachmentRequestScope(container, auth, request)
-    expect(resolved).toEqual({ denied: true, organizationId: null })
+    expect(resolved).toEqual({ denied: true, organizationId: null, organizationIds: [] })
     expect(container.resolve).not.toHaveBeenCalled()
   })
 
   it('returns no organization when there is no authenticated principal', async () => {
     const resolved = await resolveAttachmentRequestScope(container, null, request)
-    expect(resolved).toEqual({ denied: false, organizationId: null })
+    expect(resolved).toEqual({ denied: false, organizationId: null, organizationIds: null })
     expect(mockResolveFeatureCheckContext).not.toHaveBeenCalled()
   })
 })

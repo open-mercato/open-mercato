@@ -30,9 +30,14 @@ import { isAttachmentOcrAvailable } from '../lib/ocrHost'
 import { clearAttachmentThumbnailCache } from '../lib/thumbnailCache'
 import { lockAttachmentStorageForRemoval } from '../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib/documentStructure/purge'
-import { assertAttachmentScopeInvariant } from '../lib/access'
+import { assertAttachmentScopeInvariant, isSuperAdminAuth } from '../lib/access'
 import { withUploadProvenance } from '../lib/uploadProvenance'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
+import {
+  bindAttachmentAuthToAuthorizedOrganization,
+  buildAttachmentReadOrganizationFilter,
+  resolveAttachmentReadOrganizationIds,
+} from '../lib/scope'
 import {
   mergeAttachmentMetadata,
   normalizeAttachmentAssignments,
@@ -254,6 +259,10 @@ async function listRecordAttachments(req: Request) {
   const requestScope = await resolveAttachmentRequestScope(container, auth, req)
   if (requestScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = requestScope.organizationId
+  const readOrgIds = resolveAttachmentReadOrganizationIds(requestScope, auth)
+  if (Array.isArray(readOrgIds) && readOrgIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const parentAccess = await authorizeAttachmentParentEntityRequest({
     container,
     em,
@@ -270,22 +279,34 @@ async function listRecordAttachments(req: Request) {
       { status: parentAccess.status },
     )
   }
-  const filter: Record<string, unknown> = { entityId, recordId, tenantId: auth.tenantId! }
-  if (orgId) filter.organizationId = orgId
+  const superAdmin = isSuperAdminAuth(auth)
+  const filter: Record<string, unknown> = {
+    entityId,
+    recordId,
+    tenantId: auth.tenantId!,
+    ...buildAttachmentReadOrganizationFilter(readOrgIds, { isSuperAdmin: superAdmin }),
+  }
   const orderBy: Record<string, 'ASC' | 'DESC'> = { createdAt: 'DESC', id: 'DESC' }
   const usePaging = typeof page === 'number' && typeof pageSize === 'number'
   const currentPage = usePaging ? Math.max(1, page) : null
   const currentPageSize = usePaging ? pageSize : null
   const pageOffset = usePaging ? (currentPage! - 1) * currentPageSize! : undefined
-  const scope = { tenantId: auth.tenantId ?? null, organizationId: orgId ?? null }
-  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !orgId))
+  const multiOrgRead = readOrgIds === null || readOrgIds.length > 1
+  const scope = { tenantId: auth.tenantId ?? null, organizationId: multiOrgRead ? null : (readOrgIds[0] ?? orgId ?? null) }
+  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, multiOrgRead || !orgId))
   const protectedScan = requiresAttachmentAccessScan(partitions)
+  const needsRowScan = protectedScan || (multiOrgRead && !superAdmin)
   let items: Attachment[]
   let total: number | null
-  if (protectedScan) {
+  if (needsRowScan) {
     const scanned = await scanAuthorizedAttachments({
-      auth: { ...auth, orgId }, context: createAttachmentAccessContext(container), partitions,
-      offset: pageOffset, limit: currentPageSize ?? ATTACHMENT_LIST_MAX_PAGE_SIZE,
+      auth: { ...auth, orgId },
+      context: createAttachmentAccessContext(container),
+      partitions,
+      offset: pageOffset,
+      limit: currentPageSize ?? ATTACHMENT_LIST_MAX_PAGE_SIZE,
+      resolveAuthForAttachment: (attachment) =>
+        bindAttachmentAuthToAuthorizedOrganization(auth, requestScope, attachment),
       loadBatch: (offset, limit) => findWithDecryption(em, Attachment, filter, { orderBy, offset, limit }, scope),
     })
     items = scanned.records
