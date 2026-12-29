@@ -14,7 +14,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Support array wildcard paths in eval assertion resolvers and scorers | dispatch | done | 5cb365f8526 |
-| 1 | 1.2 | Add list_recall and input_quote_match scorers plus custom scorer registry API | dispatch | todo | — |
+| 1 | 1.2 | Add list_recall and input_quote_match scorers plus custom scorer registry API | dispatch | done | c4b8367499f |
 | 1 | 1.3 | Add nullable min_pass_score column, migration, and backend suite threshold gating | dispatch | todo | — |
 | 1 | 1.4 | Expose minPassScore in eval run UI, types, and all locale files | dispatch | todo | — |
 | 1 | 1.5 | Fix wildcard assertion shadow toggle and file eval-set case name resolution | dispatch | todo | — |

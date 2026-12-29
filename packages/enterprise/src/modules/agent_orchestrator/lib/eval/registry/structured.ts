@@ -359,4 +359,154 @@ function applyOperator(actual: Json | null, operator: JsonPathCompareConfig['ope
   return left <= right
 }
 
-export const structuredScorers = [jsonValid, jsonSchema, jsonMatch, jsonPathCompare] as const
+const listRecallConfig = baseConfigSchema.extend({
+  source: sourceSchema,
+  value: z.string().optional(),
+  path: z.string().optional(),
+  keyField: z.string().optional(),
+  caseInsensitive: z.boolean().default(false),
+  minRecall: z.number().min(0).max(1).default(1),
+})
+export type ListRecallConfig = z.infer<typeof listRecallConfig>
+
+function listValuesEqual(left: Json | null, right: Json | null, caseInsensitive: boolean): boolean {
+  if (caseInsensitive && typeof left === 'string' && typeof right === 'string') {
+    return left.toLowerCase() === right.toLowerCase()
+  }
+  return jsonEquals(left, right)
+}
+
+function listItemMatches(
+  actualItem: Json | null,
+  expectedItem: Json | null,
+  keyField: string | undefined,
+  caseInsensitive: boolean,
+): boolean {
+  if (keyField) {
+    return listValuesEqual(
+      resolvePath(actualItem, keyField),
+      resolvePath(expectedItem, keyField),
+      caseInsensitive,
+    )
+  }
+  if (expectedItem !== null && typeof expectedItem === 'object' && !Array.isArray(expectedItem)) {
+    return jsonSubsetMatch(actualItem, expectedItem).matched
+  }
+  return listValuesEqual(actualItem, expectedItem, caseInsensitive)
+}
+
+export const listRecall: ScorerDefinition<ListRecallConfig> = {
+  scorerKey: 'list_recall',
+  labelKey: `${I18N}.list_recall`,
+  group: 'structured',
+  kind: 'deterministic',
+  configSchema: listRecallConfig,
+  fields: [
+    {
+      name: 'source',
+      kind: 'select',
+      labelKey: `${I18N}.field.source`,
+      hintKey: `${I18N}.field.source.hint`,
+      default: 'expected',
+      options: [
+        { value: 'expected', labelKey: `${I18N}.source.expected` },
+        { value: 'config', labelKey: `${I18N}.source.config` },
+      ],
+    },
+    {
+      name: 'value',
+      kind: 'json',
+      labelKey: `${I18N}.list_recall.field.value`,
+      hintKey: `${I18N}.list_recall.field.value.hint`,
+    },
+    { name: 'path', kind: 'text', labelKey: `${I18N}.field.path`, hintKey: `${I18N}.field.path.hint` },
+    {
+      name: 'keyField',
+      kind: 'text',
+      labelKey: `${I18N}.list_recall.field.keyField`,
+      hintKey: `${I18N}.list_recall.field.keyField.hint`,
+    },
+    { name: 'caseInsensitive', kind: 'boolean', labelKey: `${I18N}.field.caseInsensitive`, default: false },
+    {
+      name: 'minRecall',
+      kind: 'slider',
+      labelKey: `${I18N}.list_recall.field.minRecall`,
+      hintKey: `${I18N}.list_recall.field.minRecall.hint`,
+      min: 0,
+      max: 1,
+      step: 0.05,
+      default: 1,
+    },
+  ],
+  needsExpected: (config) => config.source === 'expected',
+  score: (run, expected, config) => {
+    let expectedList: Array<Json | null>
+    if (config.source === 'config') {
+      if (!config.value) return skipped(SKIP_REASON.invalidConfig, { reason: 'no comparison value' })
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(config.value)
+      } catch {
+        return skipped(SKIP_REASON.invalidConfig, { reason: 'value is not valid JSON' })
+      }
+      if (!Array.isArray(parsed)) {
+        return skipped(SKIP_REASON.invalidConfig, { reason: 'value must be a JSON array' })
+      }
+      expectedList = parsed as Array<Json | null>
+    } else {
+      if (expected === null) return skipped(SKIP_REASON.noExpected)
+      const rawExpected = hasWildcardPath(config.path)
+        ? resolvePathAll(expected, config.path).map((match) => match.value)
+        : resolvePath(expected, config.path)
+      if (!Array.isArray(rawExpected)) {
+        return skipped(SKIP_REASON.invalidConfig, { reason: 'expected path did not resolve to an array' })
+      }
+      expectedList = rawExpected
+    }
+
+    if (expectedList.length === 0) {
+      return verdict(true, 1, {
+        recall: 1,
+        minRecall: config.minRecall,
+        matched: 0,
+        total: 0,
+        missing: [],
+      })
+    }
+
+    const actualList: Array<Json | null> = hasWildcardPath(config.path)
+      ? resolvePathAll(run.output, config.path).map((match) => match.value)
+      : (() => {
+          const rawActual = resolvePath(run.output, config.path)
+          return Array.isArray(rawActual) ? rawActual : []
+        })()
+
+    const keyField = config.keyField?.trim() || undefined
+    const missingItems: Array<Json | null> = []
+    let matchedCount = 0
+
+    for (const expItem of expectedList) {
+      const found = actualList.some((actItem) =>
+        listItemMatches(actItem, expItem, keyField, config.caseInsensitive),
+      )
+      if (found) {
+        matchedCount += 1
+      } else {
+        missingItems.push(expItem)
+      }
+    }
+
+    const recall = matchedCount / expectedList.length
+    const passed = recall >= config.minRecall
+    return verdict(passed, recall, {
+      recall,
+      minRecall: config.minRecall,
+      matched: matchedCount,
+      total: expectedList.length,
+      missing: missingItems.slice(0, MAX_DIFF_ENTRIES).map(summarizeJsonValue),
+      ...(missingItems.length > MAX_DIFF_ENTRIES ? { missingOmitted: missingItems.length - MAX_DIFF_ENTRIES } : {}),
+    })
+  },
+}
+
+export const structuredScorers = [jsonValid, jsonSchema, jsonMatch, jsonPathCompare, listRecall] as const

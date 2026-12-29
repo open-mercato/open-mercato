@@ -16,17 +16,15 @@ import { agentOrchestratorTag } from '../openapi'
  * the descriptors instead keeps the registry server-side and the client bundle
  * flat, and gives third parties a stable contract for the catalog.
  *
- * The payload is a projection of CODE, not of tenant data, so it is identical for
- * every caller and is cached for the process lifetime — a deploy replaces the
- * process, so there is no invalidation path to get wrong.
+ * The payload is a projection of the registered built-in and custom scorers
+ * (code-defined, not tenant data), built fresh per request so newly registered
+ * custom scorers are immediately visible without stale process caching.
  */
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.eval.manage'] },
 }
 
 const errorSchema = z.object({ error: z.string() })
-
-let cachedScorers: ReturnType<typeof describeScorers> | null = null
 
 const querySchema = z.object({ agentDefinitionId: z.string().min(1).max(100).optional() })
 
@@ -73,17 +71,17 @@ function withoutAgentRubricText(entries: RubricDescriptor[]): RubricDescriptor[]
  * scope the dispatcher uses); others get the key and title.
  */
 export async function GET(req: Request, ctx?: { auth?: AuthContext | null }) {
-  if (!cachedScorers) cachedScorers = describeScorers()
+  const scorers = describeScorers()
   const url = new URL(req.url)
   const query = querySchema.safeParse({ agentDefinitionId: url.searchParams.get('agentDefinitionId') ?? undefined })
   const agentId = query.success ? query.data.agentDefinitionId ?? null : null
-  if (!agentId) return NextResponse.json({ scorers: cachedScorers, rubrics: listRubrics(null) })
+  if (!agentId) return NextResponse.json({ scorers, rubrics: listRubrics(null) })
   await ensureAgentRubricsLoaded()
   const rubrics = listRubrics(agentId)
   const visible = rubrics.some((entry) => entry.source === 'agent') && !(await canReadAgentSource(req, ctx?.auth))
     ? withoutAgentRubricText(rubrics)
     : rubrics
-  return NextResponse.json({ scorers: cachedScorers, rubrics: visible })
+  return NextResponse.json({ scorers, rubrics: visible })
 }
 
 export const openApi: OpenApiRouteDoc = {

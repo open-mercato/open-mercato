@@ -34,6 +34,14 @@ export {
   type IntegrityCheckerInput,
   type IntegrityCheckerResult,
 } from './integrityCheckers'
+export {
+  registerEvalScorer,
+  unregisterEvalScorer,
+  type ScorerDefinition,
+  type ScorerField,
+  type ScorerRunView,
+  type ScorerVerdict,
+} from './evalScorers'
 import type { JsonSchemaNode } from './outcomeSchema'
 import type { AgentTokenUsage, FileAgentFile } from '../tokens/types'
 import {
