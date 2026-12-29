@@ -131,7 +131,7 @@ describe('parseAgentMarkdown', () => {
       'id: a.flow',
       'label: A',
       'description: d',
-      'modelSettings: { temperature: 0, seed: 7, reasoningEffort: none }',
+      'modelSettings: { temperature: 0, seed: 7, reasoningEffort: none, stopSequences: [\'END, NOW\', \'DONE\'] }',
       '---',
       'body',
     ].join('\n')
@@ -139,6 +139,7 @@ describe('parseAgentMarkdown', () => {
       temperature: 0,
       seed: 7,
       reasoningEffort: 'none',
+      stopSequences: ['END, NOW', 'DONE'],
     })
   })
 
@@ -148,6 +149,10 @@ describe('parseAgentMarkdown', () => {
   })
 
   it.each([
+    [
+      'empty stopSequence item in inline array',
+      ['---', 'id: a.bad0', 'label: A', 'description: d', 'modelSettings:', '  stopSequences: ["END", ""]', '---', 'body'].join('\n'),
+    ],
     [
       'raw providerOptions in block form',
       ['---', 'id: a.bad', 'label: A', 'description: d', 'modelSettings:', '  providerOptions:', '    openai: {}', '---', 'body'].join('\n'),

@@ -1,6 +1,5 @@
 import {
   ANTHROPIC_REASONING_BUDGET_TOKENS,
-  ANTHROPIC_THINKING_OUTPUT_HEADROOM_TOKENS,
   GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS,
   aiAgentCallSettingsSchema,
   aiAgentHttpCallSettingsSchema,
@@ -234,7 +233,7 @@ describe('resolveReasoningEffortProviderOptions and toSdkCallSettings translatio
   })
 
   it.each(['low', 'medium', 'high'] as const)(
-    'maps Anthropic budget-based models for reasoningEffort=%s and keeps maxOutputTokens safely above budget',
+    'maps Anthropic budget-based models for reasoningEffort=%s and preserves maxOutputTokens (SDK adds budgetTokens)',
     (effort) => {
       const budget = ANTHROPIC_REASONING_BUDGET_TOKENS[effort]
       expect(
@@ -247,7 +246,7 @@ describe('resolveReasoningEffortProviderOptions and toSdkCallSettings translatio
         providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: budget } } },
       })
 
-      // Raises maxOutputTokens when below budget + headroom
+      // Preserves caller maxOutputTokens unchanged because @ai-sdk/anthropic adds budgetTokens itself.
       expect(
         toSdkCallSettings(
           { reasoningEffort: effort, maxOutputTokens: 512 },
@@ -255,12 +254,11 @@ describe('resolveReasoningEffortProviderOptions and toSdkCallSettings translatio
           { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
         ),
       ).toEqual({
-        maxOutputTokens: budget + ANTHROPIC_THINKING_OUTPUT_HEADROOM_TOKENS,
+        maxOutputTokens: 512,
         providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: budget } } },
       })
 
-      // Preserves maxOutputTokens when already safely above budget + headroom
-      const highCap = budget + ANTHROPIC_THINKING_OUTPUT_HEADROOM_TOKENS + 2000
+      const highCap = budget + 2000
       expect(
         toSdkCallSettings(
           { reasoningEffort: effort, maxOutputTokens: highCap },
@@ -366,7 +364,7 @@ describe('resolveReasoningEffortProviderOptions and toSdkCallSettings translatio
       },
     })
 
-    // Explicit Anthropic thinking overrides budget guard (caller owns maxOutputTokens)
+    // Explicit Anthropic thinking overrides derived thinking while preserving maxOutputTokens
     expect(
       toSdkCallSettings(
         {

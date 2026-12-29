@@ -264,6 +264,7 @@ describe('agent-files generator (Phase 4 sub-agents)', () => {
         '  temperature: 0.2',
         '  maxOutputTokens: 4096',
         '  reasoningEffort: medium',
+        '  stopSequences: ["END, NOW", "DONE"]',
         '---',
         'Assess deal.',
       ].join('\n'),
@@ -275,7 +276,9 @@ describe('agent-files generator (Phase 4 sub-agents)', () => {
     extension.generateOutput()
 
     const manifest = fs.readFileSync(repo.manifestPath, 'utf8')
-    expect(manifest).toContain('modelSettings: {"temperature":0.2,"maxOutputTokens":4096,"reasoningEffort":"medium"}')
+    expect(manifest).toContain(
+      'modelSettings: {"temperature":0.2,"maxOutputTokens":4096,"stopSequences":["END, NOW","DONE"],"reasoningEffort":"medium"}',
+    )
 
     const badRepo = makeRepo()
     created.push(badRepo.root)
@@ -293,5 +296,23 @@ describe('agent-files generator (Phase 4 sub-agents)', () => {
     })
     const badExt = createAgentFilesExtension()
     expect(() => badExt.scanModule(makeCtx(badRepo, 'agent_examples'))).toThrow(/invalid modelSettings/i)
+
+    const emptyStopRepo = makeRepo()
+    created.push(emptyStopRepo.root)
+    writeAgent(path.join(emptyStopRepo.appBase, 'agents', 'empty_stop'), {
+      claude: [
+        '---',
+        'id: deals.empty_stop',
+        'label: Empty stop sequence',
+        'description: Uses empty stop sequence.',
+        'modelSettings:',
+        '  stopSequences: ["END", ""]',
+        '---',
+        'body',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+    const emptyStopExt = createAgentFilesExtension()
+    expect(() => emptyStopExt.scanModule(makeCtx(emptyStopRepo, 'agent_examples'))).toThrow(/invalid modelSettings/i)
   })
 })

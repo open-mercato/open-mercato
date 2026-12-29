@@ -233,14 +233,14 @@ describe('agent runtime call settings forwarding', () => {
     expect('reasoningEffort' in options).toBe(false)
   })
 
-  it('object: translates reasoningEffort for anthropic budget model and adjusts maxOutputTokens', async () => {
+  it('object: translates reasoningEffort for anthropic budget model and preserves maxOutputTokens', async () => {
     mockProviderId = 'anthropic'
     mockDefaultModel = 'claude-haiku-4-5-20251001'
     const options = await runObject(
       makeAgent({ executionMode: 'object', modelSettings: { maxOutputTokens: 512, reasoningEffort: 'medium' } }),
     )
     expect(pickSettings(options)).toEqual({
-      maxOutputTokens: 5120,
+      maxOutputTokens: 512,
       providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 4096 } } },
     })
     expect('reasoningEffort' in options).toBe(false)

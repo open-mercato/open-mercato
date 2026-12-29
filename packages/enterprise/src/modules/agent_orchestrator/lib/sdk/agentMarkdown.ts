@@ -71,11 +71,23 @@ function stripInlineComment(value: string): string {
   return commentIndex >= 0 ? trimmed.slice(0, commentIndex).trim() : trimmed
 }
 
+function parseModelSettingsInlineList(raw: string): unknown[] {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (Array.isArray(parsed)) return parsed
+  } catch {
+    // Fall back to YAML flow-list splitting below.
+  }
+  const inner = raw.slice(1, -1).trim()
+  if (!inner) return []
+  return splitTopLevelComma(inner).map((item) => stripQuotes(item))
+}
+
 function parseModelSettingsScalar(raw: string): unknown {
   const cleaned = stripInlineComment(raw)
   if (!cleaned) return ''
   if (cleaned.startsWith('[') && cleaned.endsWith(']')) {
-    return parseInlineList(cleaned)
+    return parseModelSettingsInlineList(cleaned)
   }
   if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
     try {

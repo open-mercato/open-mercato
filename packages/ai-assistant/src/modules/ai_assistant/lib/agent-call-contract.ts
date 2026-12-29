@@ -146,9 +146,6 @@ export const ANTHROPIC_REASONING_BUDGET_TOKENS = {
   high: 16_384,
 } as const satisfies Record<Exclude<AiAgentReasoningEffort, 'none'>, number>
 
-/** Minimum output headroom preserved above Anthropic `thinking.budgetTokens` when `maxOutputTokens` is set. */
-export const ANTHROPIC_THINKING_OUTPUT_HEADROOM_TOKENS = 1024
-
 /** Token budgets mapped to `@ai-sdk/google` `thinkingConfig.thinkingBudget` for Gemini 2.5 models. */
 export const GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS = {
   none: 0,
@@ -307,29 +304,6 @@ export function toSdkCallSettings(
     ) {
       const { effort: _omittedEffort, ...anthropicWithoutEffort } = derivedProviderOptions.anthropic
       derivedProviderOptions = { ...derivedProviderOptions, anthropic: anthropicWithoutEffort }
-    }
-  }
-
-  // Ensure maxOutputTokens stays safely above derived Anthropic thinking budget
-  // when budget-based thinking is active and not overridden by caller providerOptions.
-  const explicitAnthropicThinking =
-    isPlainRecord(providerOptions) && isPlainRecord(providerOptions.anthropic)
-      ? providerOptions.anthropic.thinking
-      : undefined
-  const derivedAnthropicThinking =
-    derivedProviderOptions && isPlainRecord(derivedProviderOptions.anthropic)
-      ? derivedProviderOptions.anthropic.thinking
-      : undefined
-  if (
-    explicitAnthropicThinking === undefined &&
-    isPlainRecord(derivedAnthropicThinking) &&
-    derivedAnthropicThinking.type === 'enabled' &&
-    typeof derivedAnthropicThinking.budgetTokens === 'number' &&
-    rest.maxOutputTokens !== undefined
-  ) {
-    const minimumSafeOutputTokens = derivedAnthropicThinking.budgetTokens + ANTHROPIC_THINKING_OUTPUT_HEADROOM_TOKENS
-    if (rest.maxOutputTokens < minimumSafeOutputTokens) {
-      rest.maxOutputTokens = minimumSafeOutputTokens
     }
   }
 
