@@ -2,20 +2,15 @@
  * @jest-environment jsdom
  */
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const nodeUtil = require('node:util') as typeof import('node:util')
 if (typeof globalThis.TextEncoder === 'undefined') {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ;(globalThis as any).TextEncoder = nodeUtil.TextEncoder
 }
 if (typeof globalThis.TextDecoder === 'undefined') {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ;(globalThis as any).TextDecoder = nodeUtil.TextDecoder as unknown as typeof TextDecoder
 }
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const nodeStreamWeb = require('node:stream/web') as typeof import('node:stream/web')
 if (typeof (globalThis as unknown as { ReadableStream?: unknown }).ReadableStream === 'undefined') {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ;(globalThis as any).ReadableStream = nodeStreamWeb.ReadableStream
 }
 
