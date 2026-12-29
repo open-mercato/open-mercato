@@ -19,7 +19,7 @@ The server records the authenticated actor on successful configuration writes. A
 
 - **Modified: configuration writes.** WHEN an actor creates, updates, activates, or changes domains, THEN every final mapping target must belong to the organization's tenant and be grantable by that actor. An issuer-only edit cannot retain mappings above the editor's authority. Disabling or deleting an unsafe configuration remains available for recovery.
 - **Modified: SSO authentication.** WHEN an IdP assertion matches an existing email or identity, THEN its account's live role and direct ACL grants must fit the configuration author's current authority. A renamed privileged role, post-link promotion, missing author, or revoked permission cannot bypass this check.
-- **Modified: SCIM mutations.** WHEN a token creates, links, changes, or deactivates an account, THEN both its creator and the config author must authorize the operation. A token issued by a weaker actor cannot borrow the config author's privileges. Directory reads also require current config/token authorship; the account privilege ceiling applies to mutations.
+- **Modified: SCIM mutations.** WHEN a token creates, links, reads, reactivates, or edits attributes of an account (including mixed `PATCH` requests combining `active: false` with attribute edits), THEN both its creator and the config author must actively authorize the operation. A token issued by a weaker actor cannot borrow the config author's privileges. Pure deprovisioning (`DELETE` or `PATCH` setting `active: false` with no other attribute changes) on a linked non-superadmin human account remains permitted even if the config author or token creator has since been deactivated or lost rights, so leavers lose access immediately; super administrator targets and provenance-free legacy tokens/configs always retain the full check. Every 403 SCIM refusal is persisted to `scim_provisioning_log` outside the rolled-back transaction so administrators can audit blocked calls.
 - **Added: final-session check.** WHEN provider configuration or privilege state changes during a callback, THEN final session issuance rechecks eligibility under the shared authorization locks and refuses stale provider configuration.
 
 ## Architecture
@@ -65,6 +65,7 @@ Missing/deleted/non-human/unconfirmed/deprovisioned authors, removed config/SCIM
 | Risk | Severity | Mitigation and residual impact |
 | --- | --- | --- |
 | Existing enterprise SSO stops until reauthorized | High | Document review/save and token replacement; keep password break-glass access and config disable/delete available. |
+| Leaver deprovisioning blocked after config author or token creator departs | High | Allow pure SCIM deactivation (`DELETE` and `active: false`-only `PATCH`) for linked non-superadmin accounts via `assertDeprovisionAccount`, while keeping full active-author checks for superadmins and all other SCIM operations, and recording 403 refusals in `scim_provisioning_log`. |
 | Revoked authority reused by cached RBAC | High | Use transaction-bound uncached ACL reads under shared authorization locks. |
 | Author/target/config changes race with session creation | High | Lock config before the complete authorization footprint; compare provider snapshot at final issuance. |
 | Historical attacker-created grants survive | High | Require operator audit and session revocation; no automatic destructive remediation. |
@@ -98,5 +99,7 @@ Root, enterprise, auth, shared, and integration-test guides were reviewed. The d
 - 2026-11-15: Implemented approved provenance and live authority checks, exact mapped-role footprints, protected account/session/SCIM handling, migration/snapshot, regression coverage, and operator recovery documentation. Independent source review closed the role-selection race and related boundary issues. Validation, human compatibility sign-off, QA, and rollout are tracked separately.
 
 - 2026-11-20: Added authority revalidation when using or refreshing federated sessions, plus translated error feedback in SSO settings. Switched access and refresh validation to a read-only snapshot and added concurrent request coverage.
+
+- 2026-12-29: Added `SsoAuthorizationService.assertDeprovisionAccount` so pure SCIM deprovisioning (`DELETE` and `active: false`-only `PATCH`) still deactivates linked non-superadmin leavers when the configuration author or SCIM token creator has left or lost rights, while keeping full superadmin and mutation/read checks; added post-rollback 403 refusal entries in `scim_provisioning_log` (#14646).
 
 - 2026-11-24: Added optimistic version checks to SSO configuration mutations and enabled the shared conflict banner on stale settings saves (#10099).

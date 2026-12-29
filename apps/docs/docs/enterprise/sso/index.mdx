@@ -254,7 +254,10 @@ Google does not send group claims by default. Role mapping is not available for 
 - Check that the SSO config is active.
 
 ### SCIM requests return 403
-- The SSO config associated with the token is inactive. Activate it first.
+- The SSO config associated with the token is inactive or in JIT mode. Activate it in SCIM mode first.
+- The administrator who last saved the SSO configuration or created the SCIM token is deactivated, deleted, or lost `sso.config.manage` / `sso.scim.manage` (or lacks authority over the target account's roles). Another authorized administrator should review and re-save the SSO configuration and issue a new SCIM token.
+- Pure deprovisioning (`DELETE` and `PATCH` setting only `active: false`) on linked non-superadmin users continues to work even if the original administrator has left, so leavers lose access immediately; super administrator accounts remain protected and still return 403 unless both authors retain authority.
+- Refused SCIM requests are recorded with HTTP `403` and the refusal reason in `GET /api/sso/scim/logs` (`scim_provisioning_log`).
 
 ### HRD not detecting SSO for an email domain
 - Verify the domain is added to the SSO config's allowed domains.
