@@ -265,7 +265,22 @@ export async function GET(req: NextRequest) {
         const repo = new AiAgentRuntimeOverrideRepository(em)
         const overrideRow = await repo.getDefault({ tenantId, organizationId, agentId: null })
         const tenantWideInputModeration = overrideRow?.inputModeration ?? null
-        if (overrideRow) {
+        const effectiveDefaultOverride = overrideRow
+          ? {
+              providerId: overrideRow.providerId ?? null,
+              modelId: overrideRow.modelId ?? null,
+              baseURL: overrideRow.baseUrl ?? null,
+            }
+          : undefined
+        // Only expose `tenantOverride` (and its optimistic-lock `updatedAt`) for
+        // the exact current scope; an inherited tenant-wide fallback row must not
+        // send a foreign `updatedAt` into org-scoped PUT/DELETE mutations.
+        const isExactScopeDefaultRow = Boolean(
+          overrideRow
+          && (overrideRow.organizationId === undefined
+            || (overrideRow.organizationId ?? null) === (organizationId ?? null)),
+        )
+        if (overrideRow && isExactScopeDefaultRow) {
           tenantOverride = {
             providerId: overrideRow.providerId ?? null,
             modelId: overrideRow.modelId ?? null,
@@ -284,7 +299,7 @@ export async function GET(req: NextRequest) {
         const factory = createModelFactory(container)
         const defaultResolution = factory.resolveModel({
           tenantAllowlist: tenantAllowlistSnapshot,
-          tenantOverride: tenantOverride ?? undefined,
+          tenantOverride: effectiveDefaultOverride,
         })
         resolvedDefault = {
           providerId: defaultResolution.providerId,
@@ -314,7 +329,7 @@ export async function GET(req: NextRequest) {
             agentDefaultBaseUrl: agent.defaultBaseUrl,
             allowRuntimeOverride,
             agentOverride,
-            tenantOverride: tenantOverride ?? undefined,
+            tenantOverride: effectiveDefaultOverride,
             tenantAllowlist: tenantAllowlistSnapshot,
           })
           const agentEnvAllowlist = readAgentRuntimeOverrideAllowlist(

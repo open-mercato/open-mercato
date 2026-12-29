@@ -63,18 +63,19 @@ export interface AiAgentRuntimeOverrideInput extends AiAgentRuntimeOverrideLoopI
  * Repository for org/tenant-scoped AI runtime overrides (Phase 4a of spec
  * `2026-04-27-ai-agents-provider-model-baseurl-overrides`).
  *
- * All reads MUST filter by `tenant_id` first and match exact
- * `organization_id` (`ctx.organizationId ?? null`). The public methods follow
- * the same fail-safe pattern as sibling repositories: `getDefault`/`getExact`
- * return null on missing tenant context; `upsertDefault` validates provider id
- * at write time; `clearDefault` soft-deletes via `deleted_at`.
+ * All reads MUST filter by `tenant_id` first. `getDefault` resolves with
+ * org → tenant fallback when `organizationId` is non-null: preferring
+ * org-scoped rows (`organization_id = ctx.organizationId`) over tenant-wide
+ * rows (`organization_id IS NULL`), and agent-specific rows over `agent_id IS
+ * NULL` within each scope. `getExact`, `upsertDefault`, and `clearDefault`
+ * remain strictly exact on `organization_id` so org edits never mutate or
+ * delete the tenant-wide row.
  *
  * For model resolution, callers read per-agent rows (`getExact` with
- * `agentId`) separately from scope default rows (`getDefault` with
- * `agentId: null`) so `model-factory.ts` can place per-agent overrides above
- * `agentDefaultModel` and org/tenant defaults below it. Both rows are always
- * scoped to the caller's `tenant_id` — cross-tenant reads are impossible
- * because every query filters `WHERE tenant_id = ?`.
+ * `agentId`) separately from default rows (`getDefault` with `agentId: null`)
+ * so `model-factory.ts` can place per-agent overrides above `agentDefaultModel`
+ * and org/tenant defaults below it. Every query filters `WHERE tenant_id = ?`,
+ * so cross-tenant reads are impossible.
  */
 export class AiAgentRuntimeOverrideRepository {
   constructor(
@@ -99,8 +100,16 @@ export class AiAgentRuntimeOverrideRepository {
   /**
    * Returns the most-specific active runtime override for the given context.
    *
-   * When `agentId` is provided, an agent-specific row takes precedence over a
-   * tenant-wide null-agent row. Returns null when neither exists.
+   * Resolution precedence (highest to lowest), always scoped to `ctx.tenantId`:
+   *   1. `(tenantId, organizationId, agentId)` — org + agent (when both set)
+   *   2. `(tenantId, organizationId, null)` — org default (when org set)
+   *   3. `(tenantId, null, agentId)` — tenant-wide + agent (when agent set)
+   *   4. `(tenantId, null, null)` — tenant-wide default
+   *
+   * When multiple active rows match, individual axes (`providerId`, `modelId`,
+   * `baseUrl`) inherit from lower-precedence rows onto a detached copy without
+   * mutating managed ORM entities, while never mixing `modelId`/`baseUrl` from
+   * a row pinned to a different `providerId`. Returns null when none exists.
    *
    * Never returns a row with `deleted_at IS NOT NULL`.
    */
@@ -112,31 +121,63 @@ export class AiAgentRuntimeOverrideRepository {
     if (!ctx?.tenantId) return null
 
     const orgFilter = ctx.organizationId ?? null
+    const agentFilter = ctx.agentId ?? null
 
-    let agentRow: AiAgentRuntimeOverride | null = null
-    if (ctx.agentId) {
-      agentRow = await this.em.findOne(AiAgentRuntimeOverride, {
+    const findScopeRows = async (organizationId: string | null): Promise<AiAgentRuntimeOverride[]> => {
+      const found: AiAgentRuntimeOverride[] = []
+      if (agentFilter) {
+        const agentRow = await this.em.findOne(AiAgentRuntimeOverride, {
+          tenantId: ctx.tenantId,
+          organizationId,
+          agentId: agentFilter,
+          deletedAt: null,
+        } satisfies FilterQuery<AiAgentRuntimeOverride>)
+        if (agentRow) found.push(agentRow)
+      }
+      const defaultRow = await this.em.findOne(AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
-        organizationId: orgFilter,
-        agentId: ctx.agentId,
+        organizationId,
+        agentId: null,
         deletedAt: null,
       } satisfies FilterQuery<AiAgentRuntimeOverride>)
+      if (defaultRow) found.push(defaultRow)
+      return found
     }
 
-    // Fall back to tenant-wide row (agentId = null).
-    const tenantRow = await this.em.findOne(AiAgentRuntimeOverride, {
-      tenantId: ctx.tenantId,
-      organizationId: orgFilter,
-      agentId: null,
-      deletedAt: null,
-    } satisfies FilterQuery<AiAgentRuntimeOverride>)
-    if (!agentRow) return tenantRow ?? null
-    if (!tenantRow) return agentRow
-    // Keep managed rows untouched when inheriting individual tenant defaults.
-    return Object.assign(new AiAgentRuntimeOverride(), agentRow, {
-      providerId: agentRow.providerId ?? tenantRow.providerId,
-      modelId: agentRow.modelId ?? tenantRow.modelId,
-      baseUrl: agentRow.baseUrl ?? tenantRow.baseUrl,
+    const candidates: AiAgentRuntimeOverride[] = await findScopeRows(orgFilter)
+
+    // When scoped to an organization, fall back to tenant-wide (organizationId: null)
+    // rows if no org-scoped row exists or if model axes remain unset on policy-only rows.
+    if (orgFilter !== null) {
+      const hasAllModelAxes =
+        candidates.some((row) => row.providerId != null) &&
+        candidates.some((row) => row.modelId != null) &&
+        candidates.some((row) => row.baseUrl != null)
+      if (!hasAllModelAxes) {
+        const tenantFallbackRows = await findScopeRows(null)
+        candidates.push(...tenantFallbackRows)
+      }
+    }
+
+    if (candidates.length === 0) return null
+    if (candidates.length === 1) return candidates[0]
+
+    const primary = candidates[0]
+    const resolvedProviderId = candidates.find((row) => row.providerId != null)?.providerId ?? null
+    const compatibleRows = candidates.filter(
+      (row) =>
+        resolvedProviderId === null ||
+        row.providerId == null ||
+        row.providerId.toLowerCase() === resolvedProviderId.toLowerCase(),
+    )
+    const resolvedModelId = compatibleRows.find((row) => row.modelId != null)?.modelId ?? null
+    const resolvedBaseUrl = compatibleRows.find((row) => row.baseUrl != null)?.baseUrl ?? null
+
+    // Keep managed rows untouched when inheriting individual defaults.
+    return Object.assign(new AiAgentRuntimeOverride(), primary, {
+      providerId: resolvedProviderId,
+      modelId: resolvedModelId,
+      baseUrl: resolvedBaseUrl,
     })
   }
 

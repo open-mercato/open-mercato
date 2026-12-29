@@ -788,6 +788,37 @@ describe('GET /api/ai_assistant/settings', () => {
         }),
       ]))
     })
+
+    it('uses inherited tenant-wide fallback for resolution without exposing its updatedAt as an org-scoped tenantOverride', async () => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = ''
+      getDefaultMock.mockResolvedValue({
+        organizationId: null,
+        providerId: 'fixture-primary',
+        modelId: 'tenant-fallback-model',
+        baseUrl: null,
+        agentId: null,
+        inputModeration: null,
+        updatedAt,
+      })
+      getExactMock.mockResolvedValue(null)
+      listAgentsMock.mockReturnValue([{ id: 'customers.unpinned', moduleId: 'customers' }])
+
+      const response = await GET(new NextRequest('http://localhost/api/ai_assistant/settings'))
+      const json = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(json.tenantOverride).toBeNull()
+      expect(json.resolvedDefault).toMatchObject({
+        providerId: 'fixture-primary',
+        modelId: 'tenant-fallback-model',
+        source: 'tenant_override',
+      })
+      expect(json.agents[0]).toMatchObject({
+        agentId: 'customers.unpinned',
+        modelId: 'tenant-fallback-model',
+        source: 'tenant_override',
+      })
+    })
   })
 })
 

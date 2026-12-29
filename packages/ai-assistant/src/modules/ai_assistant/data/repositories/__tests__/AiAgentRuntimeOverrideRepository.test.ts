@@ -201,6 +201,166 @@ describe('AiAgentRuntimeOverrideRepository', () => {
       const result = await repo.getDefault({ tenantId: 't1', agentId: 'catalog.assistant' })
       expect(result).toBeNull()
     })
+
+    describe('org -> tenant fallback', () => {
+      it('org with own row wins over tenant-wide (organizationId: null) row', async () => {
+        const em = mockEm()
+        const repo = new AiAgentRuntimeOverrideRepository(em)
+
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'anthropic', modelId: 'claude-haiku' },
+          { tenantId: 't1', organizationId: null, userId: 'u1' },
+        )
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'openai', modelId: 'gpt-5-mini' },
+          { tenantId: 't1', organizationId: 'org-1', userId: 'u1' },
+        )
+
+        const orgResult = await repo.getDefault({ tenantId: 't1', organizationId: 'org-1' })
+        expect(orgResult?.organizationId).toBe('org-1')
+        expect(orgResult?.providerId).toBe('openai')
+        expect(orgResult?.modelId).toBe('gpt-5-mini')
+
+        const tenantResult = await repo.getDefault({ tenantId: 't1', organizationId: null })
+        expect(tenantResult?.organizationId).toBeNull()
+        expect(tenantResult?.providerId).toBe('anthropic')
+        expect(tenantResult?.modelId).toBe('claude-haiku')
+      })
+
+      it('org without own row inherits tenant-wide (organizationId: null) row', async () => {
+        const em = mockEm()
+        const repo = new AiAgentRuntimeOverrideRepository(em)
+
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'anthropic', modelId: 'claude-haiku' },
+          { tenantId: 't1', organizationId: null, userId: 'u1' },
+        )
+
+        const result = await repo.getDefault({ tenantId: 't1', organizationId: 'org-without-row' })
+        expect(result?.organizationId).toBeNull()
+        expect(result?.providerId).toBe('anthropic')
+        expect(result?.modelId).toBe('claude-haiku')
+
+        // getExact remains strictly exact on organizationId
+        expect(await repo.getExact({ tenantId: 't1', organizationId: 'org-without-row' })).toBeNull()
+        expect((await repo.getExact({ tenantId: 't1', organizationId: null }))?.providerId).toBe('anthropic')
+      })
+
+      it('prefers org-scoped rows over tenant-scoped rows and agent-specific over agentId: null', async () => {
+        const em = mockEm()
+        const repo = new AiAgentRuntimeOverrideRepository(em)
+
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'anthropic', modelId: 'tenant-default' },
+          { tenantId: 't1', organizationId: null, userId: 'u1' },
+        )
+        await repo.upsertDefault(
+          { agentId: 'catalog.assistant', providerId: 'openai', modelId: 'tenant-agent' },
+          { tenantId: 't1', organizationId: null, userId: 'u1' },
+        )
+
+        // Org with no rows falls back to tenant-wide agent row before tenant-wide default
+        const fromTenantAgent = await repo.getDefault({
+          tenantId: 't1',
+          organizationId: 'org-1',
+          agentId: 'catalog.assistant',
+        })
+        expect(fromTenantAgent?.providerId).toBe('openai')
+        expect(fromTenantAgent?.modelId).toBe('tenant-agent')
+
+        // Adding an org-scoped default beats tenant-wide rows for that org
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'google', modelId: 'org-default' },
+          { tenantId: 't1', organizationId: 'org-1', userId: 'u1' },
+        )
+        const fromOrgDefault = await repo.getDefault({
+          tenantId: 't1',
+          organizationId: 'org-1',
+          agentId: 'catalog.assistant',
+        })
+        expect(fromOrgDefault?.organizationId).toBe('org-1')
+        expect(fromOrgDefault?.providerId).toBe('google')
+        expect(fromOrgDefault?.modelId).toBe('org-default')
+
+        // Adding an org-scoped agent row beats org-scoped default
+        await repo.upsertDefault(
+          { agentId: 'catalog.assistant', providerId: 'openai', modelId: 'org-agent' },
+          { tenantId: 't1', organizationId: 'org-1', userId: 'u1' },
+        )
+        const fromOrgAgent = await repo.getDefault({
+          tenantId: 't1',
+          organizationId: 'org-1',
+          agentId: 'catalog.assistant',
+        })
+        expect(fromOrgAgent?.organizationId).toBe('org-1')
+        expect(fromOrgAgent?.providerId).toBe('openai')
+        expect(fromOrgAgent?.modelId).toBe('org-agent')
+      })
+
+      it('clearing org row falls back to tenant-wide row without deleting or mutating it', async () => {
+        const em = mockEm()
+        const repo = new AiAgentRuntimeOverrideRepository(em)
+
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'anthropic', modelId: 'claude-haiku' },
+          { tenantId: 't1', organizationId: null, userId: 'u1' },
+        )
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'openai', modelId: 'gpt-5-mini' },
+          { tenantId: 't1', organizationId: 'org-1', userId: 'u1' },
+        )
+
+        const cleared = await repo.clearDefault({ tenantId: 't1', organizationId: 'org-1' })
+        expect(cleared).toBe(true)
+
+        // Org exact row is gone; tenant-wide exact row is intact
+        expect(await repo.getExact({ tenantId: 't1', organizationId: 'org-1' })).toBeNull()
+        const tenantExact = await repo.getExact({ tenantId: 't1', organizationId: null })
+        expect(tenantExact?.providerId).toBe('anthropic')
+        expect(tenantExact?.modelId).toBe('claude-haiku')
+
+        // Subsequent clear on org-1 is a no-op and never touches tenant-wide row
+        expect(await repo.clearDefault({ tenantId: 't1', organizationId: 'org-1' })).toBe(false)
+        expect((await repo.getExact({ tenantId: 't1', organizationId: null }))?.providerId).toBe('anthropic')
+
+        // getDefault for org-1 now inherits the intact tenant-wide row
+        const fallback = await repo.getDefault({ tenantId: 't1', organizationId: 'org-1' })
+        expect(fallback?.organizationId).toBeNull()
+        expect(fallback?.providerId).toBe('anthropic')
+        expect(fallback?.modelId).toBe('claude-haiku')
+      })
+
+      it('does not mix tenant modelId onto an org row pinned to a different providerId', async () => {
+        const em = mockEm()
+        const repo = new AiAgentRuntimeOverrideRepository(em)
+
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'anthropic', modelId: 'claude-haiku' },
+          { tenantId: 't1', organizationId: null, userId: 'u1' },
+        )
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'openai', modelId: null },
+          { tenantId: 't1', organizationId: 'org-1', userId: 'u1' },
+        )
+
+        const resolved = await repo.getDefault({ tenantId: 't1', organizationId: 'org-1' })
+        expect(resolved?.providerId).toBe('openai')
+        expect(resolved?.modelId).toBeNull()
+      })
+
+      it('preserves strict cross-tenant isolation during org -> tenant fallback', async () => {
+        const em = mockEm()
+        const repo = new AiAgentRuntimeOverrideRepository(em)
+
+        await repo.upsertDefault(
+          { agentId: null, providerId: 'anthropic', modelId: 'claude-haiku' },
+          { tenantId: 'tenant-A', organizationId: null, userId: 'u1' },
+        )
+
+        expect(await repo.getDefault({ tenantId: 'tenant-B', organizationId: 'org-1' })).toBeNull()
+        expect(await repo.getDefault({ tenantId: '', organizationId: 'org-1' })).toBeNull()
+      })
+    })
   })
 
   describe('upsertDefault', () => {
