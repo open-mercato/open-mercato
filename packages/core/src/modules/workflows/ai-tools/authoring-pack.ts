@@ -49,9 +49,9 @@ import { isComponentKind } from '../lib/component-guard'
 import type { WorkflowRuleContainer } from '../lib/named-rules'
 import {
   computeDefinitionContextLedger,
+  loadContextLedgerContracts,
   narrowLedgerToStep,
-  resolveDefinitionDataForLedger,
-  warmContextLedgerResolvers,
+  resolveDefinitionForLedger,
 } from '../lib/definition-context-schema'
 import { evaluateWorkflowDefinition } from '../lib/definition-evaluation'
 import { normalizeDefinitionValidationIssues } from '../lib/definition-error-body'
@@ -171,10 +171,18 @@ function asDefinitionData(value: Record<string, unknown>): WorkflowDefinitionDat
 async function tryComputeLedger(
   ctx: WorkflowsToolContext,
   definition: WorkflowDefinitionData,
+  explicitOrganizationId?: string | null,
 ) {
   try {
-    await warmContextLedgerResolvers(ctx.container)
-    return computeDefinitionContextLedger(definition)
+    const scope = resolveScope(ctx)
+    const effectiveOrgId = explicitOrganizationId ?? scope?.organizationId ?? null
+    const agentOutcomeContracts = await loadContextLedgerContracts(
+      ctx.container,
+      scope?.tenantId && effectiveOrgId
+        ? { tenantId: scope.tenantId, organizationId: effectiveOrgId }
+        : undefined,
+    )
+    return computeDefinitionContextLedger(definition, { agentOutcomeContracts })
   } catch {
     return null
   }
@@ -274,15 +282,13 @@ const getContextSchemaTool: WorkflowsAiToolDefinition<
     const scope = resolveScope(ctx)
     if (!scope) return failure(MISSING_TENANT_ISSUE)
 
-    await warmContextLedgerResolvers(ctx.container)
-
-    const definitionData = await resolveDefinitionDataForLedger(
+    const resolved = await resolveDefinitionForLedger(
       resolveEm(ctx),
       input.definitionId,
       { tenantId: scope.tenantId, organizationWhere: organizationWhere(scope) },
     )
 
-    if (!definitionData) {
+    if (!resolved) {
       return failure(
         issue(
           ['definitionId'],
@@ -293,7 +299,12 @@ const getContextSchemaTool: WorkflowsAiToolDefinition<
       )
     }
 
-    const ledger = computeDefinitionContextLedger(definitionData)
+    const effectiveOrgId = resolved.organizationId ?? scope.organizationId
+    const agentOutcomeContracts = await loadContextLedgerContracts(
+      ctx.container,
+      effectiveOrgId ? { tenantId: scope.tenantId, organizationId: effectiveOrgId } : undefined,
+    )
+    const ledger = computeDefinitionContextLedger(resolved.definition, { agentOutcomeContracts })
 
     if (input.stepId === undefined) {
       return { ok: true, issues: [], steps: ledger.steps }
@@ -357,10 +368,11 @@ const validateDefinitionTool: WorkflowsAiToolDefinition<
     }
 
     let definitionData: WorkflowDefinitionData
+    let definitionOrgId: string | null = null
     if (input.definitionId) {
       const scope = resolveScope(ctx)
       if (!scope) return failure(MISSING_TENANT_ISSUE)
-      const resolved = await resolveDefinitionDataForLedger(
+      const resolved = await resolveDefinitionForLedger(
         resolveEm(ctx),
         input.definitionId,
         { tenantId: scope.tenantId, organizationWhere: organizationWhere(scope) },
@@ -372,12 +384,13 @@ const validateDefinitionTool: WorkflowsAiToolDefinition<
           }),
         )
       }
-      definitionData = resolved
+      definitionData = resolved.definition
+      definitionOrgId = resolved.organizationId
     } else {
       definitionData = asDefinitionData(input.definition!)
     }
 
-    const ledger = await tryComputeLedger(ctx, definitionData)
+    const ledger = await tryComputeLedger(ctx, definitionData, definitionOrgId)
     const evaluation = evaluateWorkflowDefinition(definitionData, { ledger })
 
     return {
@@ -495,7 +508,11 @@ const createDefinitionTool: WorkflowsAiToolDefinition<
       return failure(issue(['definition'], 'definition_rejected', 'Workflow definition was rejected'))
     }
 
-    const ledger = await tryComputeLedger(ctx, definitionData as WorkflowDefinitionData)
+    const ledger = await tryComputeLedger(
+      ctx,
+      definitionData as WorkflowDefinitionData,
+      created.organizationId ?? scope.organizationId,
+    )
     const evaluation = evaluateWorkflowDefinition(definitionData as WorkflowDefinitionData, {
       ledger,
     })
@@ -655,7 +672,11 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
     await em.flush()
 
     const definitionData = parsed.data as WorkflowDefinitionData
-    const ledger = await tryComputeLedger(ctx, definitionData)
+    const ledger = await tryComputeLedger(
+      ctx,
+      definitionData,
+      definition.organizationId ?? scope.organizationId,
+    )
     const evaluation = evaluateWorkflowDefinition(definitionData, { ledger })
 
     return {

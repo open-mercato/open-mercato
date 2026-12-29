@@ -54,6 +54,7 @@ const baseAuth = {
 
 const container = {
   resolve: (name: string) => {
+    if (name === 'em') return { find: async () => [], findOne: async () => null }
     throw new Error(`unknown dependency ${name}`)
   },
 } as unknown as AwilixContainer

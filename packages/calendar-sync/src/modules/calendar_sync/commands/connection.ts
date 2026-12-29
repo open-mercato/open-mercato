@@ -1,11 +1,17 @@
 import { commandOrganizationId } from '../lib/organization'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandRuntimeContext,
+} from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CalendarConnection } from '../data/entities'
 import {
   calendarConnectionUpdateSchema,
@@ -39,6 +45,112 @@ function captureSnapshot(conn: CalendarConnection): ConnectionSettingsSnapshot {
     importInteractionType: conn.importInteractionType,
     pushDefaultEnabled: conn.pushDefaultEnabled,
     notifyAttendeesDefault: conn.notifyAttendeesDefault,
+  }
+}
+
+function normalizeUserId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+async function createConnectionReplayForbiddenError() {
+  const fallback = 'Forbidden'
+  let message = fallback
+  try {
+    const { translate } = await resolveTranslations()
+    message = translate('api.errors.forbidden', fallback)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'calendar_sync',
+      code: 'calendar_sync.connection_replay_error_translation_failed',
+    })
+    message = fallback
+  }
+  return forbidden(message)
+}
+
+function asConnectionSnapshot(value: unknown): ConnectionSettingsSnapshot | null {
+  if (!value || typeof value !== 'object') return null
+  const candidate = value as Partial<ConnectionSettingsSnapshot>
+  if (typeof candidate.id !== 'string' || typeof candidate.tenantId !== 'string' || typeof candidate.userId !== 'string') {
+    return null
+  }
+  return candidate as ConnectionSettingsSnapshot
+}
+
+async function authorizeConnectionReplay({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<CalendarConnectionUpdateInput>): Promise<void> {
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
+  const actorTenantId = normalizeUserId(ctx.auth?.tenantId)
+  if (!actorUserId || !actorTenantId) {
+    throw await createConnectionReplayForbiddenError()
+  }
+  const logTenantId = normalizeUserId(logEntry.tenantId)
+  if (logTenantId && logTenantId !== actorTenantId) {
+    throw await createConnectionReplayForbiddenError()
+  }
+
+  const ownerIds = new Set<string>()
+  const logActorId = normalizeUserId(logEntry.actorUserId)
+  if (logActorId) ownerIds.add(logActorId)
+
+  const payload = extractUndoPayload<ConnectionUndoPayload>(logEntry)
+  const before = asConnectionSnapshot(payload?.before ?? logEntry.snapshotBefore)
+  const after = asConnectionSnapshot(payload?.after ?? logEntry.snapshotAfter)
+
+  for (const snapshot of [before, after]) {
+    if (!snapshot) continue
+    if (normalizeUserId(snapshot.tenantId) !== actorTenantId) {
+      throw await createConnectionReplayForbiddenError()
+    }
+    const snapshotOwnerId = normalizeUserId(snapshot.userId)
+    if (snapshotOwnerId) ownerIds.add(snapshotOwnerId)
+  }
+
+  for (const ownerId of ownerIds) {
+    if (ownerId !== actorUserId) {
+      throw await createConnectionReplayForbiddenError()
+    }
+  }
+
+  const connectionIds = new Set<string>()
+  if (before?.id) connectionIds.add(before.id)
+  if (after?.id) connectionIds.add(after.id)
+  if (operation === 'redo' && input && typeof input === 'object' && typeof input.id === 'string' && input.id.trim().length > 0) {
+    connectionIds.add(input.id.trim())
+  }
+  if (typeof logEntry.resourceId === 'string' && logEntry.resourceId.trim().length > 0) {
+    connectionIds.add(logEntry.resourceId.trim())
+  }
+  const tenantId = before?.tenantId ?? after?.tenantId ?? logEntry.tenantId ?? ctx.auth!.tenantId!
+  const organizationId = before?.organizationId ?? after?.organizationId ?? logEntry.organizationId ?? null
+
+  if (connectionIds.size === 0) {
+    throw await createConnectionReplayForbiddenError()
+  }
+
+  // Isolated read context when authorizeReplay runs outside an ambient transaction.
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+  const connections = await em.find(CalendarConnection, {
+    id: { $in: Array.from(connectionIds) },
+    tenantId,
+    ...(organizationId !== null ? { organizationId } : {}),
+  })
+  for (const conn of connections) {
+    const liveOwnerId = normalizeUserId(conn.userId)
+    if (!liveOwnerId || liveOwnerId !== actorUserId) {
+      throw await createConnectionReplayForbiddenError()
+    }
+    ownerIds.add(liveOwnerId)
+  }
+
+  if (ownerIds.size === 0) {
+    throw await createConnectionReplayForbiddenError()
   }
 }
 
@@ -160,6 +272,7 @@ const updateConnectionCommand: CommandHandler<
       },
     }
   },
+  authorizeReplay: authorizeConnectionReplay,
   async undo({ logEntry, ctx }) {
     const payload = extractUndoPayload<ConnectionUndoPayload>(logEntry)
     const before = payload?.before

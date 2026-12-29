@@ -21,7 +21,7 @@ Read these file pairs and compare versions:
 
 Compare services required for development:
 
-1. Read `starters/docker/compose.infra.yml` — list all infrastructure services (ignore app/verdaccio/opencode)
+1. Read `starters/docker/compose.infra.yml` — list all infrastructure services (ignore app/verdaccio)
 2. Read `.devcontainer/docker-compose.yml` — list all services except `workspace`
 3. Any infrastructure service in root but missing from devcontainer needs to be added
 

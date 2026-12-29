@@ -79,20 +79,74 @@ describe('perfSeed encryption', () => {
     expect(unhealthyService.encryptEntityPayload).toHaveBeenCalledTimes(1)
   })
 
-  it('fast-paths entities with zero encrypted fields', async () => {
+  it('fast-paths entities with zero encrypted fields and refreshes policy between batches', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'true'
-    const encryptEntityPayload = jest.fn()
-    const getEncryptedFieldNames = jest.fn().mockResolvedValue([])
+    const encryptEntityPayload = jest.fn().mockImplementation(async (_entityId, payload) => ({
+      ...payload,
+      comments: `enc:${String(payload.comments)}`,
+    }))
+    const getEncryptedFieldNames = jest
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(['comments'])
     const service = { encryptEntityPayload, getEncryptedFieldNames } as unknown as TenantDataEncryptionService
+    const fork1 = { id: 'fork-1' } as unknown as EntityManager
+    const fork2 = { id: 'fork-2' } as unknown as EntityManager
+    const rootEm = {
+      fork: jest.fn().mockReturnValueOnce(fork1).mockReturnValueOnce(fork2),
+    } as unknown as EntityManager
 
-    const rows = [{ id: '1', tenant_id: SCOPE.tenantId, organization_id: SCOPE.organizationId, name: 'Bolt' }]
-    const result = await createRowEncryptor({ service, scope: SCOPE }).encryptRows(
+    const encryptor = createRowEncryptor({ service, em: rootEm, scope: SCOPE })
+    const batch1 = [
+      { id: '1', tenant_id: SCOPE.tenantId, organization_id: SCOPE.organizationId, comments: 'plain-1' },
+      { id: '2', tenant_id: SCOPE.tenantId, organization_id: SCOPE.organizationId, comments: 'plain-2' },
+    ]
+    const result1 = await encryptor.encryptRows('sales:sales_order_line', 'sales_order_lines', batch1)
+    expect(result1).toBe(batch1)
+    expect(rootEm.fork).toHaveBeenCalledTimes(1)
+    expect(getEncryptedFieldNames).toHaveBeenCalledTimes(1)
+    expect(getEncryptedFieldNames).toHaveBeenNthCalledWith(
+      1,
       'sales:sales_order_line',
-      'sales_order_lines',
-      rows,
+      SCOPE.tenantId,
+      SCOPE.organizationId,
+      { ignoreRuntimeHealth: true, em: fork1 },
     )
-    expect(result).toBe(rows)
     expect(encryptEntityPayload).not.toHaveBeenCalled()
+
+    const batch2 = [
+      { id: '3', tenant_id: SCOPE.tenantId, organization_id: SCOPE.organizationId, comments: 'secret-3' },
+      { id: '4', tenant_id: SCOPE.tenantId, organization_id: SCOPE.organizationId, comments: 'secret-4' },
+    ]
+    const result2 = await encryptor.encryptRows('sales:sales_order_line', 'sales_order_lines', batch2)
+    expect(rootEm.fork).toHaveBeenCalledTimes(2)
+    expect(getEncryptedFieldNames).toHaveBeenCalledTimes(2)
+    expect(getEncryptedFieldNames).toHaveBeenNthCalledWith(
+      2,
+      'sales:sales_order_line',
+      SCOPE.tenantId,
+      SCOPE.organizationId,
+      { ignoreRuntimeHealth: true, em: fork2 },
+    )
+    expect(encryptEntityPayload).toHaveBeenCalledTimes(2)
+    expect(encryptEntityPayload).toHaveBeenNthCalledWith(
+      1,
+      'sales:sales_order_line',
+      batch2[0],
+      SCOPE.tenantId,
+      SCOPE.organizationId,
+      { em: fork2 },
+    )
+    expect(encryptEntityPayload).toHaveBeenNthCalledWith(
+      2,
+      'sales:sales_order_line',
+      batch2[1],
+      SCOPE.tenantId,
+      SCOPE.organizationId,
+      { em: fork2 },
+    )
+    expect(result2[0].comments).toBe('enc:secret-3')
+    expect(result2[1].comments).toBe('enc:secret-4')
   })
 
   it('JSON-encodes encrypted jsonb/json columns from schema or fallback without double-encoding plaintext jsonb', async () => {

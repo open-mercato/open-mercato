@@ -1,7 +1,12 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandRuntimeContext,
+} from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import {
@@ -36,10 +41,10 @@ import {
   resendFailedSchema,
   updateDraftSchema,
 } from '../data/validators'
-import { conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildBatchNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import { notificationTypes } from '../notifications'
@@ -85,6 +90,7 @@ import {
   type PlannedExternalParticipant,
 } from '../lib/externalParticipants'
 import { buildForwardBodyFromLegacyInput, buildForwardPreviewFromThreadSlice, buildForwardThreadSlice } from '../lib/forwarding'
+import { assertTenantRecipientUsers, filterTenantRecipientUserIds } from '../lib/recipientValidation'
 import {
   assertOrganizationAccess,
   loadMessageAggregateSnapshot,
@@ -369,6 +375,234 @@ function toIso(value: Date | null | undefined): string | null {
   return value ? value.toISOString() : null
 }
 
+function normalizeOwnerId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+async function createMessageReplayForbiddenError() {
+  const fallback = 'Access denied'
+  let message = fallback
+  try {
+    const { translate } = await resolveTranslations()
+    message = translate('messages.errors.accessDenied', fallback)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'messages',
+      code: 'messages.replay_error_translation_failed',
+    })
+    message = fallback
+  }
+  return forbidden(message)
+}
+
+function asMessageAggregateSnapshot(value: unknown): MessageAggregateSnapshot | null {
+  if (!value || typeof value !== 'object') return null
+  const candidate = value as { message?: unknown }
+  if (!candidate.message || typeof candidate.message !== 'object') return null
+  const msg = candidate.message as { id?: unknown; senderUserId?: unknown; tenantId?: unknown }
+  if (typeof msg.id !== 'string' || typeof msg.senderUserId !== 'string') return null
+  return candidate as MessageAggregateSnapshot
+}
+
+async function authorizeMessageSenderReplay(
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+  options: { snapshotKey: 'after' | 'before_or_after' },
+): Promise<void> {
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeOwnerId(ctx.auth?.sub)
+  const actorTenantId = normalizeOwnerId(ctx.auth?.tenantId)
+  if (!actorUserId || !actorTenantId) {
+    throw await createMessageReplayForbiddenError()
+  }
+  const logTenantId = normalizeOwnerId(logEntry.tenantId)
+  if (logTenantId && logTenantId !== actorTenantId) {
+    throw await createMessageReplayForbiddenError()
+  }
+
+  const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
+  const afterSnapshot = asMessageAggregateSnapshot(undo?.after ?? logEntry.snapshotAfter)
+  const beforeSnapshot = options.snapshotKey === 'before_or_after'
+    ? asMessageAggregateSnapshot(undo?.before ?? logEntry.snapshotBefore)
+    : null
+  const snapshots = [beforeSnapshot, afterSnapshot].filter(
+    (item): item is MessageAggregateSnapshot => item !== null,
+  )
+
+  const ownerIds = new Set<string>()
+  const logActorId = normalizeOwnerId(logEntry.actorUserId)
+  if (logActorId) ownerIds.add(logActorId)
+
+  let messageId: string | null = typeof logEntry.resourceId === 'string' && logEntry.resourceId.trim().length > 0
+    ? logEntry.resourceId.trim()
+    : null
+  let scopeTenantId = logEntry.tenantId ?? ctx.auth!.tenantId!
+  let scopeOrganizationId: string | null = logEntry.organizationId ?? null
+
+  for (const snapshot of snapshots) {
+    const snapshotTenantId = normalizeOwnerId(snapshot.message.tenantId)
+    if (snapshotTenantId && snapshotTenantId !== actorTenantId) {
+      throw await createMessageReplayForbiddenError()
+    }
+    const senderId = normalizeOwnerId(snapshot.message.senderUserId)
+    if (senderId) ownerIds.add(senderId)
+    if (snapshot.message.id) messageId = snapshot.message.id
+    if (snapshot.message.tenantId) scopeTenantId = snapshot.message.tenantId
+    scopeOrganizationId = snapshot.message.organizationId ?? null
+  }
+
+  if (operation === 'redo' && input && typeof input === 'object') {
+    const raw = input as Record<string, unknown>
+    const inputTenantId = normalizeOwnerId(typeof raw.tenantId === 'string' ? raw.tenantId : null)
+    if (inputTenantId && inputTenantId !== actorTenantId) {
+      throw await createMessageReplayForbiddenError()
+    }
+    const inputUserId = normalizeOwnerId(typeof raw.userId === 'string' ? raw.userId : null)
+    if (inputUserId) ownerIds.add(inputUserId)
+    if (
+      options.snapshotKey === 'before_or_after'
+      && !messageId
+      && typeof raw.messageId === 'string'
+      && raw.messageId.trim().length > 0
+    ) {
+      messageId = raw.messageId.trim()
+    }
+  }
+
+  for (const ownerId of ownerIds) {
+    if (ownerId !== actorUserId) {
+      throw await createMessageReplayForbiddenError()
+    }
+  }
+
+  if (messageId) {
+    // Isolated read context when authorizeReplay runs outside an ambient transaction.
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    const liveMessage = await findOneWithDecryption(
+      em,
+      Message,
+      { id: messageId, tenantId: scopeTenantId },
+      undefined,
+      { tenantId: scopeTenantId, organizationId: scopeOrganizationId },
+    )
+    if (liveMessage) {
+      const liveSenderId = normalizeOwnerId(liveMessage.senderUserId)
+      if (!liveSenderId || liveSenderId !== actorUserId) {
+        throw await createMessageReplayForbiddenError()
+      }
+      if (
+        await isTechnicalSenderMessage(
+          ctx.container,
+          em,
+          { tenantId: scopeTenantId, organizationId: liveMessage.organizationId ?? null },
+          liveMessage,
+        )
+      ) {
+        throw await createMessageReplayForbiddenError()
+      }
+      ownerIds.add(liveSenderId)
+    }
+  }
+
+  if (ownerIds.size === 0) {
+    throw await createMessageReplayForbiddenError()
+  }
+}
+
+async function authorizeDeleteForActorReplay(
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeOwnerId(ctx.auth?.sub)
+  const actorTenantId = normalizeOwnerId(ctx.auth?.tenantId)
+  if (!actorUserId || !actorTenantId) {
+    throw await createMessageReplayForbiddenError()
+  }
+  const logTenantId = normalizeOwnerId(logEntry.tenantId)
+  if (logTenantId && logTenantId !== actorTenantId) {
+    throw await createMessageReplayForbiddenError()
+  }
+
+  const undo = extractUndoPayload<UndoPayload<MessageDeleteUndoState>>(logEntry)
+  const before = undo?.before ?? (logEntry.snapshotBefore as MessageDeleteUndoState | null | undefined) ?? null
+  const ownerIds = new Set<string>()
+  const logActorId = normalizeOwnerId(logEntry.actorUserId)
+  if (logActorId) ownerIds.add(logActorId)
+
+  if (before?.channelScope) {
+    const scopeTenantId = normalizeOwnerId(before.channelScope.tenantId)
+    if (scopeTenantId && scopeTenantId !== actorTenantId) {
+      throw await createMessageReplayForbiddenError()
+    }
+    const channelUserId = normalizeOwnerId(before.channelScope.userId)
+    if (channelUserId) ownerIds.add(channelUserId)
+  }
+
+  if (operation === 'redo' && input && typeof input === 'object') {
+    const raw = input as Record<string, unknown>
+    const inputTenantId = normalizeOwnerId(typeof raw.tenantId === 'string' ? raw.tenantId : null)
+    if (inputTenantId && inputTenantId !== actorTenantId) {
+      throw await createMessageReplayForbiddenError()
+    }
+    const inputUserId = normalizeOwnerId(typeof raw.userId === 'string' ? raw.userId : null)
+    if (inputUserId) ownerIds.add(inputUserId)
+  }
+
+  for (const ownerId of ownerIds) {
+    if (ownerId !== actorUserId) {
+      throw await createMessageReplayForbiddenError()
+    }
+  }
+
+  if (before && !before.channelScope) {
+    // Isolated read context when authorizeReplay runs outside an ambient transaction.
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    const scopeTenantId = logEntry.tenantId ?? ctx.auth!.tenantId!
+    const scopeOrganizationId = logEntry.organizationId ?? null
+    if (before.recipientId && before.messageId) {
+      const recipient = await em.findOne(MessageRecipient, {
+        id: before.recipientId,
+        messageId: before.messageId,
+      })
+      if (recipient) {
+        const recipientOwnerId = normalizeOwnerId(recipient.recipientUserId)
+        if (!recipientOwnerId || recipientOwnerId !== actorUserId) {
+          throw await createMessageReplayForbiddenError()
+        }
+        ownerIds.add(recipientOwnerId)
+      }
+    } else if (before.messageId) {
+      const liveMessage = await findOneWithDecryption(
+        em,
+        Message,
+        { id: before.messageId, tenantId: scopeTenantId, organizationId: scopeOrganizationId },
+        undefined,
+        { tenantId: scopeTenantId, organizationId: scopeOrganizationId },
+      )
+      if (liveMessage) {
+        const liveSenderId = normalizeOwnerId(liveMessage.senderUserId)
+        if (!liveSenderId || liveSenderId !== actorUserId) {
+          throw await createMessageReplayForbiddenError()
+        }
+        if (
+          await isTechnicalSenderMessage(
+            ctx.container,
+            em,
+            { tenantId: scopeTenantId, organizationId: liveMessage.organizationId ?? null },
+            liveMessage,
+          )
+        ) {
+          throw await createMessageReplayForbiddenError()
+        }
+        ownerIds.add(liveSenderId)
+      }
+    }
+  }
+
+  if (ownerIds.size === 0) {
+    throw await createMessageReplayForbiddenError()
+  }
+}
+
 function toDate(value: string | null | undefined): Date | null {
   if (!value) return null
   return new Date(value)
@@ -506,6 +740,16 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
 
     const scheduledAt = input.scheduledAt ?? null
     if (scheduledAt) assertSchedulingScope(input.organizationId)
+
+    if (input.recipients.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        input.recipients.map((recipient) => recipient.userId),
+        { allowDeleted: input.inboundFromChannel === true },
+      )
+    }
+
     // A scheduled message stays a draft until the release worker sends it, so every draft-hiding read path hides it too.
     const storesAsDraft = input.isDraft || scheduledAt !== null
     const externalAddressing = planComposeExternalParticipants({ ...input, isDraft: storesAsDraft })
@@ -787,6 +1031,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'after' }),
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
     const after = undo?.after
@@ -981,16 +1226,34 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
     }
 
+    if (input.recipients?.length) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        input.recipients.map((recipient) => recipient.userId),
+      )
+    }
+
     const recipientScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
     const recipientFilter = { messageId: message.id, deletedAt: null }
     if (delivery) {
+      const existingRecipients = !input.recipients
+        ? await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)
+        : undefined
       const recipientCount = input.recipients
         ? input.recipients.length
         : delivery.visibility === 'public'
           ? 0
-          : (await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)).length
+          : (existingRecipients?.length ?? 0)
       if (delivery.visibility !== 'public' && recipientCount === 0) {
         throw new Error('at least one recipient is required')
+      }
+      if (existingRecipients?.length) {
+        await assertTenantRecipientUsers(
+          em,
+          input.tenantId,
+          existingRecipients.map((recipient) => recipient.recipientUserId),
+        )
       }
       const postingToExistingThread = isSending && Boolean(message.threadId)
       if (
@@ -1106,6 +1369,13 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
         : undefined
       if (delivery && delivery.visibility !== 'public' && (input.recipients ?? preloadedRecipients ?? []).length === 0) {
         throw new Error('at least one recipient is required')
+      }
+      if (delivery && !input.recipients && preloadedRecipients?.length) {
+        await assertTenantRecipientUsers(
+          em,
+          input.tenantId,
+          preloadedRecipients.map((recipient) => recipient.recipientUserId),
+        )
       }
 
       if (input.type !== undefined) message.type = input.type
@@ -1265,6 +1535,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'before_or_after' }),
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
     const before = undo?.before
@@ -1348,6 +1619,17 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
     const messageType = getMessageTypeOrDefault(original.type)
     if (messageType.allowReply === false) throw new Error('Reply is not allowed for this message type')
 
+    const explicitRecipientIds = (input.recipients ?? [])
+      .map((recipient) => recipient.userId)
+      .filter((userId) => userId !== SYSTEM_SENDER_USER_ID)
+    if (explicitRecipientIds.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        explicitRecipientIds,
+      )
+    }
+
     const originalSenderIsTechnical = originalHasTechnicalSender
       || (original.sourceEntityType === EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE
         && await isNonHumanSenderUser(em, input.tenantId, original.senderUserId))
@@ -1373,12 +1655,26 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       } else if (!isOriginalAuthor && !originalSenderIsTechnical) {
         if (isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
       } else if (isOriginalAuthor) {
-        const preferredRecipient = originalRecipients.find(
-          (recipient) => recipient.recipientType !== 'bcc' && isReplyRecipient(recipient.recipientUserId),
-        ) ?? originalRecipients.find((recipient) => isReplyRecipient(recipient.recipientUserId))
+        const eligibleRecipients = originalRecipients.filter((recipient) => isReplyRecipient(recipient.recipientUserId))
+        const tenantRecipientSet = new Set(
+          await filterTenantRecipientUserIds(
+            em,
+            input.tenantId,
+            eligibleRecipients.map((recipient) => recipient.recipientUserId),
+          ),
+        )
+        const tenantRecipients = eligibleRecipients.filter((recipient) => tenantRecipientSet.has(recipient.recipientUserId))
+        const preferredRecipient = tenantRecipients.find((recipient) => recipient.recipientType !== 'bcc')
+          ?? tenantRecipients[0]
         if (preferredRecipient) {
           recipientIds.add(preferredRecipient.recipientUserId)
         }
+      }
+
+      if (recipientIds.size > 0 && !(isOriginalAuthor && !input.replyAll)) {
+        const tenantRecipientIds = await filterTenantRecipientUserIds(em, input.tenantId, Array.from(recipientIds))
+        recipientIds.clear()
+        for (const id of tenantRecipientIds) recipientIds.add(id)
       }
 
       if (recipientIds.size === 0 && isOriginalAuthor) {
@@ -1542,6 +1838,7 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'after' }),
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
     const after = undo?.after
@@ -1586,6 +1883,14 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
 
     const messageType = getMessageTypeOrDefault(original.type)
     if (messageType.allowForward === false) throw new Error('Forward is not allowed for this message type')
+
+    if (input.recipients.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        input.recipients.map((recipient) => recipient.userId),
+      )
+    }
 
     const originalObjects = await em.find(MessageObject, { messageId: input.messageId })
     const forwardThreadSlice = await buildForwardThreadSlice(em, {
@@ -1755,6 +2060,7 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'after' }),
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
     const after = undo?.after
@@ -1912,6 +2218,7 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: authorizeDeleteForActorReplay,
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<MessageDeleteUndoState>>(logEntry)
     const before = undo?.before
@@ -2053,6 +2360,7 @@ const resendFailedCommand: CommandHandler<unknown, { id: string; threadId: strin
       snapshotAfter: snapshots.after ?? null,
     }
   },
+  authorizeReplay: (params) => authorizeMessageSenderReplay(params, { snapshotKey: 'after' }),
   // Same undo as compose: the created message is deleted. Mail already handed to a provider cannot be recalled.
   undo: async (args) => composeMessageCommand.undo?.(args),
 }
@@ -2085,11 +2393,21 @@ async function validateScheduledDelivery(
 ): Promise<'ready' | ScheduledSendFailure> {
   if (!message.subject?.trim() || !message.body?.trim()) return 'invalid'
   const messageId = message.id
-  if (message.visibility !== 'public') {
-    const recipients = await findWithDecryption(em.fork(), MessageRecipient, { messageId, deletedAt: null }, { limit: 1 }, scope)
-    if (!recipients.length) return 'invalid'
-    if (!message.sendViaEmail || !message.externalEmail) return 'ready'
+  const recipients = await findWithDecryption(em.fork(), MessageRecipient, { messageId, deletedAt: null }, undefined, scope)
+  if (message.visibility !== 'public' && !recipients.length) return 'invalid'
+  if (recipients.length > 0) {
+    try {
+      await assertTenantRecipientUsers(
+        em.fork(),
+        scope.tenantId,
+        recipients.map((recipient) => recipient.recipientUserId),
+      )
+    } catch (error) {
+      if (isCrudHttpError(error)) return 'invalid'
+      throw error
+    }
   }
+  if (message.visibility !== 'public' && (!message.sendViaEmail || !message.externalEmail)) return 'ready'
   if (!message.externalEmail) {
     return await requiresExternalAddress(container, scope, message) ? 'invalid' : 'ready'
   }

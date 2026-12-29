@@ -31,10 +31,11 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { type WorkflowDefinitionData } from '../../../../data/entities'
 import {
   computeDefinitionContextLedger,
+  loadContextLedgerContracts,
   narrowLedgerToStep,
-  resolveDefinitionDataForLedger,
-  warmContextLedgerResolvers,
+  resolveDefinitionForLedger,
 } from '../../../../lib/definition-context-schema'
+import type { AgentOutcomeContract } from '../../../../lib/activity-types'
 import {
   workflowsTag,
   workflowErrorSchema,
@@ -56,8 +57,12 @@ interface RouteContext {
   }>
 }
 
-function respondWithLedger(definition: WorkflowDefinitionData, stepId: string | null) {
-  const ledger = computeDefinitionContextLedger(definition)
+function respondWithLedger(
+  definition: WorkflowDefinitionData,
+  stepId: string | null,
+  agentOutcomeContracts: ReadonlyMap<string, AgentOutcomeContract>,
+) {
+  const ledger = computeDefinitionContextLedger(definition, { agentOutcomeContracts })
   if (stepId === null) {
     return NextResponse.json({ steps: ledger.steps })
   }
@@ -118,19 +123,23 @@ export async function GET(
 
     const stepId = new URL(request.url).searchParams.get('stepId')
 
-    await warmContextLedgerResolvers(container)
-
     const orgFilter = resolveOrganizationScopeFilter(scope, auth)
-    const definitionData = await resolveDefinitionDataForLedger(em, params.id, {
+    const resolved = await resolveDefinitionForLedger(em, params.id, {
       tenantId,
       organizationWhere: orgFilter.where,
     })
 
-    if (!definitionData) {
+    if (!resolved) {
       return NextResponse.json({ error: 'Workflow definition not found' }, { status: 404 })
     }
 
-    return respondWithLedger(definitionData, stepId)
+    const effectiveOrganizationId = resolved.organizationId ?? organizationId
+    const agentOutcomeContracts = await loadContextLedgerContracts(
+      container,
+      effectiveOrganizationId ? { tenantId, organizationId: effectiveOrganizationId } : undefined,
+    )
+
+    return respondWithLedger(resolved.definition, stepId, agentOutcomeContracts)
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error computing workflow context schema', { err: error })
