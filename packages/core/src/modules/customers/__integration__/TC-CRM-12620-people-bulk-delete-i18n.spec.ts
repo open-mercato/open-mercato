@@ -7,6 +7,7 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning'
 
 /**
  * TC-CRM-12620: People bulk delete uses locale-appropriate plural forms
@@ -17,7 +18,7 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 async function dismissEnterpriseGdprNoticeIfVisible(page: Page) {
   const gdprRegion = page.getByRole('region', { name: /RODO|GDPR/i }).first()
   if (await gdprRegion.isVisible().catch(() => false)) {
-    const dismissButton = gdprRegion.getByRole('button', { name: /Rozumiem|Got it|Zamknij|Close/i }).first()
+    const dismissButton = gdprRegion.getByRole('button', { name: /Rozumiem|Got it|Dismiss|Zamknij|Close/i }).first()
     if (await dismissButton.isVisible().catch(() => false)) {
       await dismissButton.click().catch(() => undefined)
       await expect(gdprRegion).toBeHidden().catch(() => undefined)
@@ -32,11 +33,17 @@ async function selectPeopleAndOpenBulkDelete(
   actionLabel: string,
 ) {
   await page.goto(`/backend/customers/people?search=${encodeURIComponent(marker)}`)
+  // Wait for every expected row to render before dismissing overlays and checking boxes.
+  for (const name of names) {
+    await expect(page.getByRole('row', { name: new RegExp(name) })).toBeVisible()
+  }
   await dismissEnterpriseGdprNoticeIfVisible(page)
   for (const name of names) {
+    await dismissEnterpriseGdprNoticeIfVisible(page)
     const row = page.getByRole('row', { name: new RegExp(name) })
-    await expect(row).toBeVisible()
-    await row.getByRole('checkbox').check()
+    const checkbox = row.getByRole('checkbox')
+    await checkbox.scrollIntoViewIfNeeded()
+    await checkbox.check()
   }
   await page.getByRole('button', { name: actionLabel, exact: true }).click()
 }
@@ -98,6 +105,7 @@ test.describe('TC-CRM-12620: People bulk delete pluralization and localized not-
 
     try {
       await acknowledgeGlobalNotices(page, baseURL)
+      await page.context().addCookies([{ name: ENTERPRISE_GDPR_NOTICE_ACK_COOKIE, value: 'ack', url: baseURL!, sameSite: 'Lax' }])
       await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'pl' })
       await page.goto(`/backend/customers/people?search=${encodeURIComponent(marker)}`)
       if (page.url().includes('/login')) {
@@ -148,6 +156,7 @@ test.describe('TC-CRM-12620: People bulk delete pluralization and localized not-
 
     try {
       await acknowledgeGlobalNotices(page, baseURL)
+      await page.context().addCookies([{ name: ENTERPRISE_GDPR_NOTICE_ACK_COOKIE, value: 'ack', url: baseURL!, sameSite: 'Lax' }])
       await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'pl' })
       await page.goto(`/backend/customers/people?search=${encodeURIComponent(marker)}`)
       if (page.url().includes('/login')) {
@@ -171,6 +180,16 @@ test.describe('TC-CRM-12620: People bulk delete pluralization and localized not-
       const staleDialog = page.locator('dialog[open]')
       await expect(staleDialog).toContainText('Usunąć 2 osoby?')
 
+      // Record programmatic flash events since FlashMessages displays the latest single toast.
+      await page.evaluate(() => {
+        const recorded: Array<{ message: string; type: string }> = []
+        ;(window as unknown as { __tc12620Flashes?: typeof recorded }).__tc12620Flashes = recorded
+        window.addEventListener('flash', (event) => {
+          const detail = (event as CustomEvent<{ message?: string; type?: string }>).detail
+          if (detail?.message) recorded.push({ message: detail.message, type: detail.type ?? 'info' })
+        })
+      })
+
       // Simulate deletion from another tab/session before confirming
       const preDelete = await apiRequest(request, 'DELETE', `/api/customers/people?id=${createdIds[1]}`, { token })
       expect(preDelete.ok()).toBe(true)
@@ -178,7 +197,17 @@ test.describe('TC-CRM-12620: People bulk delete pluralization and localized not-
       await staleDialog.getByRole('button', { name: 'Potwierdź', exact: true }).click()
       await expect(page.getByText('Nie znaleziono osoby', { exact: true })).toBeVisible()
       await expect(page.getByText('Person not found', { exact: true })).toHaveCount(0)
-      await expect(page.getByText('Usunięto 1 z 2 osób; 1 nie powiodło się', { exact: true })).toBeVisible()
+
+      const flashes = await page.evaluate(() => (
+        (window as unknown as { __tc12620Flashes?: Array<{ message: string; type: string }> }).__tc12620Flashes ?? []
+      ))
+      expect(flashes).toEqual(
+        expect.arrayContaining([
+          { message: 'Usunięto 1 z 2 osób; 1 nie powiodło się', type: 'warning' },
+          { message: 'Nie znaleziono osoby', type: 'error' },
+        ]),
+      )
+      await expect(page.getByRole('row', { name: new RegExp(staleNames[0]) })).toHaveCount(0)
     } finally {
       for (const id of createdIds) {
         await deleteEntityIfExists(request, token, '/api/customers/people', id)
@@ -212,6 +241,7 @@ test.describe('TC-CRM-12620: People bulk delete pluralization and localized not-
 
     try {
       await acknowledgeGlobalNotices(page, baseURL)
+      await page.context().addCookies([{ name: ENTERPRISE_GDPR_NOTICE_ACK_COOKIE, value: 'ack', url: baseURL!, sameSite: 'Lax' }])
       await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       await page.goto(`/backend/customers/people?search=${encodeURIComponent(marker)}`)
       if (page.url().includes('/login')) {
