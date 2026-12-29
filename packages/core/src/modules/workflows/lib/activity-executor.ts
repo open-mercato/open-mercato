@@ -1940,7 +1940,9 @@ export async function executeInvokeAgent(
   }
   const { agentId, input, inputFromWorkflowContext, onResult, outputMapping, subject, review, callSettings } = parsed.data
   const agentInput = inputFromWorkflowContext && Object.keys(input).length === 0
-    ? Object.fromEntries(Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__')))
+    ? Object.fromEntries(
+        Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__') || key === '__files'),
+      )
     : input
 
   // The Review section is resolved HERE, against the context the step ran with,

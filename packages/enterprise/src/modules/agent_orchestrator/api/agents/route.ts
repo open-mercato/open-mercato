@@ -49,6 +49,7 @@ const agentItemSchema = z.object({
   source: z.enum(['code', 'file']),
   tools: z.array(z.string()),
   skills: z.array(z.string()),
+  acceptedMediaTypes: z.array(z.enum(['image', 'pdf', 'file'])),
   // Declared invoke features — returned to agents.manage holders only; feature
   // names are never echoed to other callers.
   requiredFeatures: z.array(z.string()).optional(),
@@ -175,6 +176,7 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
       source: resolveAgentDefinitionSource(entry),
       tools: entry.tools,
       skills: entry.skills,
+      acceptedMediaTypes: entry.acceptedMediaTypes ? [...entry.acceptedMediaTypes] : [],
       ...(isManager ? { requiredFeatures: entry.requiredFeatures ? [...entry.requiredFeatures] : [] } : {}),
       ...(principalStates ? { principal: summarizeAgentPrincipal(entry, principalStates.get(entry.id)) } : {}),
       invocable,

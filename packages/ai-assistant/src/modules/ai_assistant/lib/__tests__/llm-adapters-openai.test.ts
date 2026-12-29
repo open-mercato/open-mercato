@@ -399,7 +399,12 @@ describe('Cheaper Inference preset', () => {
     expect(cheaperInferencePreset.envKeys).toEqual(['CHEAPER_INFERENCE_API_KEY'])
     expect(cheaperInferencePreset.defaultModel).toBe('gpt-5.4-mini')
     expect(cheaperInferencePreset.defaultModels).toEqual([
-      { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', contextWindow: 400000 },
+      {
+        id: 'gpt-5.4-mini',
+        name: 'GPT-5.4 Mini',
+        contextWindow: 400000,
+        inputModalities: ['text', 'image'],
+      },
     ])
   })
 
