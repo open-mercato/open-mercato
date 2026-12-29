@@ -841,7 +841,7 @@
   "ai_assistant.settings.connecting": "Verbindet...",
   "ai_assistant.settings.connectionsTitle": "Verbindungen",
   "ai_assistant.settings.currentOverride": "Aktuelle Überschreibung:",
-  "ai_assistant.settings.defaultOverrideDescription": "Legen Sie einen mandantenweiten Standard-Anbieter und ein Modell fest. Agenten mit einer Überschreibung pro Agent oder einem bestimmten defaultModel haben Vorrang.",
+  "ai_assistant.settings.defaultOverrideDescription": "Legen Sie einen Standard-Anbieter und ein Modell für diesen Bereich (aktuelle Organisation oder Mandant) fest. Agenten mit einer agentenspezifischen Überschreibung oder einem expliziten Standard-Anbieter/-Modell haben Vorrang.",
   "ai_assistant.settings.defaultOverrideTitle": "Standard-Modell-Überschreibung",
   "ai_assistant.settings.developerToolsTitle": "Entwicklertools",
   "ai_assistant.settings.disconnected": "Getrennt",

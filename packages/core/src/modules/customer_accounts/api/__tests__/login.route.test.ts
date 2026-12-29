@@ -26,8 +26,10 @@ jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
   runWithDatabaseExecutionContext: (context: DatabaseExecutionContext, callback: () => unknown) => mockRunContext(context, callback),
 }))
 
+const mockIsCustomerTenantActive = jest.fn(async () => true)
+
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', () => ({
-  isCustomerTenantActive: jest.fn(async () => true),
+  isCustomerTenantActive: (...args: unknown[]) => mockIsCustomerTenantActive(...(args as [])),
 }))
 
 const mockCheckAuthRateLimit = jest.fn()
@@ -128,6 +130,7 @@ function baseBody(overrides: Record<string, unknown> = {}) {
 describe('POST /api/customer_accounts/login — account-enumeration hardening (#2694)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockIsCustomerTenantActive.mockResolvedValue(true)
     mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
     mockResolveTenantContext.mockResolvedValue({ tenantId })
     mockBcryptCompare.mockResolvedValue(false)
@@ -225,11 +228,94 @@ describe('POST /api/customer_accounts/login — account-enumeration hardening (#
     }
     expect(first).toEqual({ status: 401, body: { ok: false, error: 'Invalid email or password' } })
   })
+
+  test('every failed branch executes the same tenant check and failed-attempt write count without mutating non-wrong-password users (#13969)', async () => {
+    const sentinelUserId = '00000000-0000-0000-0000-000000000000'
+    const cases: Array<{
+      name: string
+      setup: () => void
+      expectedWriteUserId: string
+    }> = [
+      {
+        name: 'unknown email',
+        setup: () => {
+          mockFindByEmail.mockResolvedValueOnce(null)
+        },
+        expectedWriteUserId: sentinelUserId,
+      },
+      {
+        name: 'missing password hash',
+        setup: () => {
+          mockFindByEmail.mockResolvedValueOnce({ id: 'u1', isActive: true, passwordHash: null })
+        },
+        expectedWriteUserId: sentinelUserId,
+      },
+      {
+        name: 'inactive tenant',
+        setup: () => {
+          mockFindByEmail.mockResolvedValueOnce({ id: 'u1', isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() })
+          mockIsCustomerTenantActive.mockResolvedValueOnce(false)
+        },
+        expectedWriteUserId: sentinelUserId,
+      },
+      {
+        name: 'inactive account',
+        setup: () => {
+          mockFindByEmail.mockResolvedValueOnce({ id: 'u1', isActive: false, passwordHash: 'hash' })
+        },
+        expectedWriteUserId: sentinelUserId,
+      },
+      {
+        name: 'locked account',
+        setup: () => {
+          mockFindByEmail.mockResolvedValueOnce({ id: 'u1', isActive: true, passwordHash: 'hash' })
+          mockCheckLockout.mockReturnValueOnce(true)
+        },
+        expectedWriteUserId: sentinelUserId,
+      },
+      {
+        name: 'wrong password for existing user',
+        setup: () => {
+          mockFindByEmail.mockResolvedValueOnce({ id: 'u1', isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() })
+          mockVerifyPassword.mockResolvedValueOnce(false)
+        },
+        expectedWriteUserId: 'u1',
+      },
+      {
+        name: 'unverified email with correct password',
+        setup: () => {
+          mockFindByEmail.mockResolvedValueOnce({ id: 'u1', isActive: true, passwordHash: 'hash', emailVerifiedAt: null })
+          mockVerifyPassword.mockResolvedValueOnce(true)
+        },
+        expectedWriteUserId: sentinelUserId,
+      },
+    ]
+
+    for (const testCase of cases) {
+      mockFindByEmail.mockClear()
+      mockIsCustomerTenantActive.mockClear()
+      mockIncrementFailedAttempts.mockClear()
+      mockBcryptCompare.mockClear()
+      mockVerifyPassword.mockClear()
+      testCase.setup()
+
+      const res = await POST(makeRequest(baseBody()))
+      expect(res.status).toBe(401)
+      expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+      expect(mockFindByEmail).toHaveBeenCalledTimes(1)
+      expect(mockIsCustomerTenantActive).toHaveBeenCalledTimes(1)
+      expect(mockIsCustomerTenantActive).toHaveBeenCalledWith(null, tenantId)
+      expect(mockIncrementFailedAttempts).toHaveBeenCalledTimes(1)
+      expect(mockIncrementFailedAttempts).toHaveBeenCalledWith(expect.objectContaining({ id: testCase.expectedWriteUserId }))
+      expect(mockCreateSession).not.toHaveBeenCalled()
+    }
+  })
 })
 
 describe('POST /api/customer_accounts/login — lockout under concurrent attempts (#7232)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockIsCustomerTenantActive.mockResolvedValue(true)
     mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
     mockResolveTenantContext.mockResolvedValue({ tenantId })
     mockCheckLockout.mockReturnValue(false)
@@ -384,6 +470,7 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
 describe('POST /api/customer_accounts/login — login event failures are reported', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockIsCustomerTenantActive.mockResolvedValue(true)
     mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
     mockResolveTenantContext.mockResolvedValue({ tenantId })
     mockBcryptCompare.mockResolvedValue(false)
@@ -411,6 +498,7 @@ describe('POST /api/customer_accounts/login — login event failures are reporte
 describe('POST /api/customer_accounts/login — verified tenant continuation', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockIsCustomerTenantActive.mockResolvedValue(true)
     mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
     mockResolveTenantContext.mockResolvedValue({ tenantId })
     mockFindByEmail.mockImplementation(async (_email: string, selectedTenant: string) => {
@@ -482,6 +570,7 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockIsCustomerTenantActive.mockResolvedValue(true)
     mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
     mockResolveTenantContext.mockResolvedValue({ tenantId })
     mockCheckLockout.mockReturnValue(false)

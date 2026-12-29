@@ -93,16 +93,22 @@ describe('Step 5.16 — model factory fallback chain (integration)', () => {
     })
   })
 
-  it('env OM_AI_<MODULE>_MODEL wins over agentDefaultModel + provider default when moduleId is set', () => {
+  it('agentDefaultModel wins over env OM_AI_<MODULE>_MODEL + provider default (Option A)', () => {
     const provider = makeProvider({ defaultModel: 'provider-default' })
     const env = { OM_AI_CATALOG_MODEL: 'catalog-env-model' }
     const factory = createModelFactory(fakeContainer, makeDeps(provider, env))
-    const resolution = factory.resolveModel({
+    const withAgentDefault = factory.resolveModel({
       moduleId: 'catalog',
       agentDefaultModel: 'agent-pinned',
     })
-    expect(resolution.source).toBe('module_env')
-    expect(resolution.modelId).toBe('catalog-env-model')
+    expect(withAgentDefault.source).toBe('agent_default')
+    expect(withAgentDefault.modelId).toBe('agent-pinned')
+
+    const withoutAgentDefault = factory.resolveModel({
+      moduleId: 'catalog',
+    })
+    expect(withoutAgentDefault.source).toBe('module_env')
+    expect(withoutAgentDefault.modelId).toBe('catalog-env-model')
   })
 
   it('agentDefaultModel wins over provider default when callerOverride + env are absent', () => {
@@ -157,17 +163,24 @@ describe('Step 5.16 — model factory fallback chain (integration)', () => {
     expect(resolution.modelId).toBe('agent-pinned')
   })
 
-  it('empty-string callerOverride falls through to env, not treated as override', () => {
+  it('empty-string callerOverride falls through to next tier, not treated as override', () => {
     const provider = makeProvider({ defaultModel: 'provider-default' })
     const env = { OM_AI_INBOX_OPS_MODEL: 'env-pinned' }
     const factory = createModelFactory(fakeContainer, makeDeps(provider, env))
-    const resolution = factory.resolveModel({
+    const withAgentDefault = factory.resolveModel({
       moduleId: 'inbox_ops',
       agentDefaultModel: 'agent-pinned',
       callerOverride: '',
     })
-    expect(resolution.source).toBe('module_env')
-    expect(resolution.modelId).toBe('env-pinned')
+    expect(withAgentDefault.source).toBe('agent_default')
+    expect(withAgentDefault.modelId).toBe('agent-pinned')
+
+    const withoutAgentDefault = factory.resolveModel({
+      moduleId: 'inbox_ops',
+      callerOverride: '',
+    })
+    expect(withoutAgentDefault.source).toBe('module_env')
+    expect(withoutAgentDefault.modelId).toBe('env-pinned')
   })
 
   it('whitespace-only callerOverride is treated the same as empty (falls through)', () => {
@@ -176,13 +189,20 @@ describe('Step 5.16 — model factory fallback chain (integration)', () => {
     const provider = makeProvider({ defaultModel: 'provider-default' })
     const env = { OM_AI_INBOX_OPS_MODEL: 'env-pinned' }
     const factory = createModelFactory(fakeContainer, makeDeps(provider, env))
-    const resolution = factory.resolveModel({
+    const withAgentDefault = factory.resolveModel({
       moduleId: 'inbox_ops',
       agentDefaultModel: 'agent-pinned',
       callerOverride: '   ',
     })
-    expect(resolution.source).toBe('module_env')
-    expect(resolution.modelId).toBe('env-pinned')
+    expect(withAgentDefault.source).toBe('agent_default')
+    expect(withAgentDefault.modelId).toBe('agent-pinned')
+
+    const withoutAgentDefault = factory.resolveModel({
+      moduleId: 'inbox_ops',
+      callerOverride: '   ',
+    })
+    expect(withoutAgentDefault.source).toBe('module_env')
+    expect(withoutAgentDefault.modelId).toBe('env-pinned')
   })
 
   it('OM_AI_PROVIDER + OM_AI_MODEL surfaces the env_default source end-to-end', () => {
