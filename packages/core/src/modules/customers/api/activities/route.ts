@@ -42,6 +42,7 @@ import { buildInteractionOccurredAtOrderBy } from '../../lib/interactionOrderBy'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard, type RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
+import { callerCanViewDealTitles } from '../../lib/relatedRecordAccess'
 import { applyRecordReadOrmScope, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../lib/recordAccess'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
@@ -259,19 +260,22 @@ export async function decorateActivityItems(
   items: ActivityItem[],
   decryptionScope?: { tenantId: string; organizationId: string },
   authorScopesById?: ReadonlyMap<string, { tenantId: string; organizationId: string }>,
+  canViewDealTitles = false,
 ): Promise<ActivityItem[]> {
   if (items.length === 0) return items
 
   const resolveAuthorScope = (itemId: string) => authorScopesById
     ? authorScopesById.get(itemId) ?? {}
     : decryptionScope ?? {}
-  const dealIds = Array.from(
-    new Set(
-      items
-        .map((item) => (typeof item.dealId === 'string' ? item.dealId : null))
-        .filter((value): value is string => !!value),
-    ),
-  )
+  const dealIds = canViewDealTitles
+    ? Array.from(
+      new Set(
+        items
+          .map((item) => (typeof item.dealId === 'string' ? item.dealId : null))
+          .filter((value): value is string => !!value),
+      ),
+    )
+    : []
 
   if (dealIds.length > 0 && (!decryptionScope?.tenantId || !decryptionScope?.organizationId)) {
     const { translate } = await resolveTranslations()
@@ -307,7 +311,7 @@ export async function decorateActivityItems(
       activityTypeLabel: item.activityType,
       authorName: author?.name ?? null,
       authorEmail: author?.email ?? null,
-      dealTitle: item.dealId ? dealMap.get(item.dealId) ?? null : null,
+      dealTitle: canViewDealTitles && item.dealId ? dealMap.get(item.dealId) ?? null : null,
     }
   })
 }
@@ -448,6 +452,7 @@ async function listLegacyActivities(
   options?: { paginate?: boolean },
   selectedOrganizationId?: string | null,
   isUnrestricted?: boolean,
+  canViewDealTitles = false,
 ): Promise<{ items: ActivityItem[]; total: number }> {
   if (organizationIds && organizationIds.length === 0 && !isUnrestricted) {
     return { items: [], total: 0 }
@@ -489,6 +494,7 @@ async function listLegacyActivities(
       rows.map(mapLegacyActivity),
       selectedOrganizationId ? { tenantId, organizationId: selectedOrganizationId } : undefined,
       new Map(rows.map((row) => [row.id, { tenantId: row.tenantId, organizationId: row.organizationId }])),
+      canViewDealTitles,
     ),
     total,
   }
@@ -532,6 +538,11 @@ export async function GET(request: Request): Promise<Response> {
     const sortDir = query.sortDir ?? 'desc'
     const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
     const interactionAccessScope = await recordAccess.ormScope(CUSTOMER_INTERACTION_ENTITY_ID, em, CustomerInteraction)
+    const canViewDealTitles = await callerCanViewDealTitles(
+      container,
+      auth,
+      { tenantId: auth.tenantId ?? null, organizationId: selectedOrganizationId },
+    )
 
     const result = flags.unified
       ? await (async () => {
@@ -570,6 +581,7 @@ export async function GET(request: Request): Promise<Response> {
             { paginate: true },
             selectedOrganizationId,
             isUnrestricted,
+            canViewDealTitles,
           ),
           listCanonicalActivities(
             em,

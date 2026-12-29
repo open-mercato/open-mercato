@@ -87,6 +87,7 @@ import { E } from '#generated/entities.ids.generated'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { deriveDisplayName, isDerivedDisplayName } from '../lib/displayName'
 import { applyRelationshipHealth } from '../lib/relationshipHealth'
+import { callerCanManageCustomerSettings } from '../lib/relatedRecordAccess'
 import { normalizeRelationshipHealth } from '../lib/relationshipHealthConstants'
 import {
   loadPersonCompanyLinks,
@@ -943,6 +944,11 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
         profile = graph.profile
       },
       async () => {
+        const canManageDictionaries = await callerCanManageCustomerSettings(ctx, {
+          tenantId: parsed.tenantId,
+          organizationId: parsed.organizationId,
+        })
+        if (!canManageDictionaries) return
         if (status) {
           await ensureDictionaryEntry(em, {
             tenantId: parsed.tenantId,
@@ -1321,6 +1327,11 @@ const updatePersonCommand = {
         }
       },
       async () => {
+        const canManageDictionaries = await callerCanManageCustomerSettings(ctx, {
+          tenantId: record.tenantId,
+          organizationId: record.organizationId,
+        })
+        if (!canManageDictionaries) return
         if (parsed.status !== undefined) {
           const normalizedStatus = normalizeOptionalString(parsed.status)
           if (normalizedStatus) {
