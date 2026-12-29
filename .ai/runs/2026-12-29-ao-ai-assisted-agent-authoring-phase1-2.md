@@ -51,9 +51,9 @@ Implement Phase 1 (additive OSS seams in `@open-mercato/ai-assistant` and `@open
 
 ### Phase 2: Shared Schema/Catalog Helpers, Patch Tools & Built-In `agent_orchestrator.author`
 
-- [ ] 2.1 Extract pure `outcomeSchemaBuilders.ts` and re-export from authoring components
-- [ ] 2.2 Extract `loadAuthoringCatalog.ts`, refactor catalog route, and add `callerAcl` support to `validateAndCompileAgentDefinition`
-- [ ] 2.3 Create leaf `authoringConstants.ts` and add authoring tools to `INTERNAL_AO_TOOL_IDS`
-- [ ] 2.4 Implement `authoringTools.ts` (`loadAuthoringBaseDraft`, `author_inspect_catalog`, `author_propose_draft`) and export in `ai-tools.ts`
-- [ ] 2.5 Implement `authoringAgent.ts` (`agent_orchestrator.author`) and register in `ai-agents.ts`
-- [ ] 2.6 Run `yarn generate`, create upgrade note, and add Phase 2 unit + runtime tests
+- [x] 2.1 Extract pure `outcomeSchemaBuilders.ts` and re-export from authoring components — 91a10cbef18
+- [x] 2.2 Extract `loadAuthoringCatalog.ts`, refactor catalog route, and add `callerAcl` support to `validateAndCompileAgentDefinition` — 91a10cbef18
+- [x] 2.3 Create leaf `authoringConstants.ts` and add authoring tools to `INTERNAL_AO_TOOL_IDS` — 91a10cbef18
+- [x] 2.4 Implement `authoringTools.ts` (`loadAuthoringBaseDraft`, `author_inspect_catalog`, `author_propose_draft`) and export in `ai-tools.ts` — 91a10cbef18
+- [x] 2.5 Implement `authoringAgent.ts` (`agent_orchestrator.author`) and register in `ai-agents.ts` — 91a10cbef18
+- [x] 2.6 Run `yarn generate`, create upgrade note, and add Phase 2 unit + runtime tests — 91a10cbef18
