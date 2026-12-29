@@ -65,7 +65,7 @@ Add an `AsyncLocalStorage`-backed mock and record-replay seam for `CALL_API` wor
 
 ### Phase 1: Mock & Record-Replay Context
 
-- [ ] 1.1 Implement workflow API mock and record-replay context
+- [x] 1.1 Implement workflow API mock and record-replay context — c34e359e501
 
 ### Phase 2: Executor, Test-Step, and Public Exports
 
