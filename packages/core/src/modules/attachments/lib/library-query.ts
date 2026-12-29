@@ -1,4 +1,4 @@
-import { IsolationLevel, TransactionPropagation } from '@mikro-orm/core'
+import { IsolationLevel, TransactionContext, TransactionPropagation } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { sql, type RawBuilder } from 'kysely'
@@ -357,6 +357,7 @@ function createStatementTimeoutGuard(
 
 type FastPathPhaseOutcome =
   | { kind: 'fallback' }
+  | { kind: 'denied' }
   | { kind: 'done'; records: Attachment[]; total: number; tags: string[] }
 
 type NormalizedPagination = {
@@ -366,7 +367,9 @@ type NormalizedPagination = {
 }
 
 function normalizePagination(input: { offset: number; limit: number }): NormalizedPagination {
-  const limit = Number.isFinite(input.limit) ? Math.max(0, Math.floor(input.limit)) : 0
+  const limit = Number.isFinite(input.limit)
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(input.limit)))
+    : 0
   if (!Number.isFinite(input.offset) || input.offset > Number.MAX_SAFE_INTEGER) {
     return { offset: 0, limit: 0, skipPageRows: true }
   }
@@ -451,7 +454,9 @@ async function executeFastPathPhase(input: {
   }
 
   // 3. Enforce pre-projection baseline scope parity with evaluateAttachmentAccess,
-  //    then project the live subject once (shared with accessContext.subjects).
+  //    then project the live subject once (shared with accessContext.subjects) inside
+  //    a detached TransactionContext so services holding a useContext=true request EM
+  //    cannot bind to `tx` or leave `tx` in aborted 25P02 state on DB/timeout errors.
   const initialBaseline = checkAttachmentAccess(
     auth,
     { tenantId: filter.tenantId, organizationId: filter.organizationId } as Attachment,
@@ -459,20 +464,25 @@ async function executeFastPathPhase(input: {
     { requireAuthForPublic: true },
   )
   if (!initialBaseline.ok) {
-    return { kind: 'done', records: [], total: 0, tags: [] }
+    return { kind: 'denied' }
   }
 
-  const projected = await projectAttachmentAccessSubject(
-    context,
-    auth,
-    { tenantId: filter.tenantId, organizationId: filter.organizationId },
-    { deadline, action: 'metadata' },
+  const projected = await TransactionContext.create(parentLookupEm, () =>
+    projectAttachmentAccessSubject(
+      context,
+      auth,
+      { tenantId: filter.tenantId, organizationId: filter.organizationId },
+      { deadline, action: 'metadata' },
+    ),
   )
-  if (!projected.ok) {
-    if (projected.status === 504) await throwAttachmentAccessError(504)
-    return { kind: 'done', records: [], total: 0, tags: [] }
-  }
   await checkDeadline()
+  if (!projected.ok) {
+    if (projected.status === 504) {
+      onTimeout()
+      await throwAttachmentAccessError(504)
+    }
+    return { kind: 'denied' }
+  }
 
   const liveBaseline = checkAttachmentAccess(
     { ...auth, roles: [], isSuperAdmin: projected.subject.isSuperAdmin },
@@ -481,14 +491,14 @@ async function executeFastPathPhase(input: {
     { requireAuthForPublic: true },
   )
   if (!liveBaseline.ok) {
-    return { kind: 'done', records: [], total: 0, tags: [] }
+    return { kind: 'denied' }
   }
 
   // 4. Evaluate parent-entity authorization per distinct entity_id. Superadmins pass every
   //    parent-entity branch unconditionally; non-superadmin polymorphic owners require
   //    per-record parent lookup and fall back to the live scan. Run custom-entity lookups on
-  //    `parentLookupEm` (detached from TransactionContext ALS and ambient transactions) so
-  //    swallowed DB errors inside `classifyRecordsEntity` cannot abort `tx` (25P02).
+  //    `parentLookupEm` inside its own TransactionContext so neither direct EM calls nor
+  //    container-resolved services holding a useContext=true EM can abort `tx` (25P02).
   const allowedEntityIds: string[] = []
   let hasDeniedEntities = false
   if (projected.subject.isSuperAdmin) {
@@ -500,16 +510,18 @@ async function executeFastPathPhase(input: {
       if (isPolymorphicAttachmentParentEntity(normalized)) {
         return { kind: 'fallback' }
       }
-      const decision = await evaluateAttachmentParentEntityAccess({
-        entityId: normalized,
-        recordId: null,
-        action: 'view',
-        subject: projected.subject,
-        em: parentLookupEm,
-        container,
-        cache: context.parentEntityCache,
-        featureCache: context.parentFeatureCache,
-      })
+      const decision = await TransactionContext.create(parentLookupEm, () =>
+        evaluateAttachmentParentEntityAccess({
+          entityId: normalized,
+          recordId: null,
+          action: 'view',
+          subject: projected.subject,
+          em: parentLookupEm,
+          container,
+          cache: context.parentEntityCache,
+          featureCache: context.parentFeatureCache,
+        }),
+      )
       await checkDeadline()
       if (decision.ok) allowedEntityIds.push(rawEntityId)
       else hasDeniedEntities = true
@@ -627,9 +639,6 @@ async function runSnapshotTransaction<Result>(
   ) => Promise<Result>,
 ): Promise<Result> {
   const timeoutBody = await attachmentAccessErrorBody(504)
-  if (Date.now() >= deadline) throw new CrudHttpError(504, timeoutBody)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let aborted = false
   let timeoutReported = false
   const reportTimeoutOnce = () => {
     if (timeoutReported) return
@@ -639,6 +648,12 @@ async function runSnapshotTransaction<Result>(
       { module: 'attachments', code: 'attachments.library_query_timeout' },
     )
   }
+  if (Date.now() >= deadline) {
+    reportTimeoutOnce()
+    throw new CrudHttpError(504, timeoutBody)
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let aborted = false
   const controller = new AbortController()
   const canFork = typeof (em as Partial<{ fork: unknown }>).fork === 'function'
   // Fork without ambient transaction context so REPEATABLE READ READ ONLY never downgrades to a nested SAVEPOINT.
@@ -720,7 +735,13 @@ export async function listAuthorizedLibraryAttachments(
   input: ListAuthorizedLibraryAttachmentsInput,
 ): Promise<LibraryQueryResult> {
   const deadline = input.deadline ?? Date.now() + DEFAULT_LIBRARY_BUDGET_MS
-  if (Date.now() >= deadline) await throwAttachmentAccessError(504)
+  if (Date.now() >= deadline) {
+    getTelemetryRuntime()?.reportError(
+      new Error('[internal] Attachment library query exceeded its time budget'),
+      { module: 'attachments', code: 'attachments.library_query_timeout' },
+    )
+    await throwAttachmentAccessError(504)
+  }
 
   const trimmedSearch = input.filters.search?.trim() || ''
   const trimmedPartition = input.filters.partition?.trim() || ''
@@ -803,10 +824,11 @@ export async function listAuthorizedLibraryAttachments(
         }
 
         // Skip redundant unfiltered facet fast-path probing when the filtered page probe
-        // already hit a protected candidate or polymorphic parent in the same snapshot.
+        // already fell back (protected candidate / polymorphic parent) or failed whole-scope auth.
         if (
           canTryFacetFastPath
           && pageFast?.kind !== 'fallback'
+          && pageFast?.kind !== 'denied'
           && (facetPlan.mode === 'unprotected' || facetPlan.mode === 'conditional')
         ) {
           facetFast = await executeFastPathPhase({
@@ -838,7 +860,15 @@ export async function listAuthorizedLibraryAttachments(
       },
     )
 
-    if (txResults.pageFast?.kind === 'done') {
+    if (txResults.pageFast?.kind === 'denied') {
+      pageOutcome = {
+        records: [],
+        total: 0,
+        ...(hasActiveFilter ? {} : { tags: [] }),
+        mode: 'fast_path',
+      }
+      facetOutcome = { tags: [], mode: hasActiveFilter ? 'fast_path' : 'reused' }
+    } else if (txResults.pageFast?.kind === 'done') {
       pageOutcome = {
         records: txResults.pageFast.records,
         total: txResults.pageFast.total,
@@ -849,7 +879,9 @@ export async function listAuthorizedLibraryAttachments(
         facetOutcome = { tags: txResults.pageFast.tags, mode: 'reused' }
       }
     }
-    if (txResults.facetFast?.kind === 'done') {
+    if (txResults.facetFast?.kind === 'denied') {
+      facetOutcome = { tags: [], mode: 'fast_path' }
+    } else if (txResults.facetFast?.kind === 'done') {
       facetOutcome = { tags: txResults.facetFast.tags, mode: 'fast_path' }
     }
   }

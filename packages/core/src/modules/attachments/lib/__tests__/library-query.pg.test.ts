@@ -854,4 +854,77 @@ describeWithPostgres('attachment library fast path vs scan parity against Postgr
     expect(fast.tags).toEqual([])
     expect(loadAcl).not.toHaveBeenCalled()
   })
+
+  it('isolates RBAC projection queries from tx ALS and short-circuits scope-denied filtered facets without 25P02 or full-table fallback', async () => {
+    await insertPartition({ code: 'privateAttachments' })
+    await insertPartition({ code: 'productsMedia', isPublic: true })
+
+    const resolveDoc = jest.fn(async () => ({ ok: true as const }))
+    registerAttachmentAccessResolvers([{
+      moduleId: 'documents',
+      resolvers: [{
+        id: 'documents.document-attachments',
+        targetPartition: 'privateAttachments',
+        targetEntity: 'documents:document',
+        resolve: resolveDoc,
+      }],
+    }])
+
+    await insertRow({
+      entityId: 'catalog:catalog_product',
+      partitionCode: 'productsMedia',
+      fileName: 'prod.pdf',
+      storageMetadata: { tags: ['prod-tag'] },
+    })
+    await insertRow({
+      entityId: 'documents:document',
+      partitionCode: 'privateAttachments',
+      fileName: 'secret-doc.pdf',
+      storageMetadata: { tags: ['doc-tag'] },
+    })
+
+    // Simulate DefaultOrganizationHierarchyService holding the production useContext: true
+    // request EM and hitting a DB error during rbacService.loadAcl inside a filtered request.
+    const requestEm = orm.em.fork({ clear: true, useContext: true })
+    const loadAcl = jest.fn(async () => {
+      // Query through the useContext=true requestEm: if bound to tx via ALS, this 42P01
+      // would poison tx into 25P02 and crash subsequent snapshot statements.
+      await requestEm.findOne(CustomEntity, { id: 'not-a-valid-uuid' })
+      return { isSuperAdmin: false, organizations: [orgId] }
+    })
+
+    const denied = await runLibraryQuery(
+      requestEm,
+      makeContainer(requestEm, { loadAclImpl: loadAcl }),
+      { partition: 'productsMedia' },
+    )
+    expect(denied.executionPath).toEqual({ page: 'fast_path', facets: 'fast_path' })
+    expect(denied.ids).toEqual([])
+    expect(denied.total).toBe(0)
+    expect(denied.tags).toEqual([])
+    expect(loadAcl).toHaveBeenCalledTimes(1)
+    expect(resolveDoc).not.toHaveBeenCalled()
+
+    // Also prove that when a service invoked by loadAcl swallows a DB error on the
+    // production useContext: true requestEm and still resolves ACL, tx stays healthy
+    // (never enters 25P02) and finishes page/count/tag queries cleanly.
+    const resilientRequestEm = orm.em.fork({ clear: true, useContext: true })
+    const swallowedDbErrorLoadAcl = jest.fn(async () => {
+      try {
+        await resilientRequestEm.findOne(CustomEntity, { id: 'not-a-valid-uuid' })
+      } catch {
+        // Simulates a service (e.g. hierarchy/cache fallback) swallowing a DB error.
+      }
+      return { isSuperAdmin: false, organizations: [orgId] }
+    })
+    const survived = await runLibraryQuery(
+      resilientRequestEm,
+      makeContainer(resilientRequestEm, { loadAclImpl: swallowedDbErrorLoadAcl }),
+      { partition: 'productsMedia' },
+    )
+    expect(survived.executionPath).toEqual({ page: 'fast_path', facets: 'scan' })
+    expect(survived.total).toBe(1)
+    expect(survived.ids).toHaveLength(1)
+    expect(swallowedDbErrorLoadAcl).toHaveBeenCalledTimes(1)
+  })
 })

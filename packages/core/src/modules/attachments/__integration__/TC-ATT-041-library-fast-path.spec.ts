@@ -31,6 +31,7 @@ test('TC-ATT-041: library fast path and protected scan preserve exact totals, fa
   const { tenantId } = getTokenContext(await getAuthToken(request, 'admin'))
   const suffix = randomUUID().slice(0, 8)
   const cleanups: Array<() => Promise<unknown>> = []
+  let failed = false
 
   try {
     // 1. Fresh isolated organizations with zero protected owner rows (exercises conditional SQL fast path end-to-end)
@@ -198,6 +199,9 @@ test('TC-ATT-041: library fast path and protected scan preserve exact totals, fa
     expect(superAllOrgs.headers['cache-control']).toBe('private, no-store')
     expect(superAllOrgs.body?.total).toBe(4)
     expect(superAllOrgs.body?.availableTags).toEqual(expect.arrayContaining([tagA1, tagA2, tagInvoiceHidden, tagB]))
+  } catch (error) {
+    failed = true
+    throw error
   } finally {
     const cleanupErrors: unknown[] = []
     for (const cleanup of cleanups.reverse()) {
@@ -207,7 +211,9 @@ test('TC-ATT-041: library fast path and protected scan preserve exact totals, fa
         cleanupErrors.push(error)
       }
     }
-    if (cleanupErrors.length > 0) throw cleanupErrors[0]
+    if (cleanupErrors.length > 0 && !failed) {
+      throw new AggregateError(cleanupErrors, 'TC-ATT-041 fixture cleanup failed')
+    }
   }
 
   // 2. Mixed owners + assignment-protected public image + foreign tenant/org isolation on protected scan path
