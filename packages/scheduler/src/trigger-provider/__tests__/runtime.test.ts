@@ -167,6 +167,29 @@ describe('scheduler trigger-provider runtime', () => {
     expect(shouldAutoSpawnSchedulerController({ QUEUE_STRATEGY: 'async' })).toBe(false)
   })
 
+  it('retries an explicit provider after a transient load failure', async () => {
+    const env = { QUEUE_STRATEGY: 'async', OM_SCHEDULER_TRIGGER_PROVIDER: 'open-mercato/bullmq' }
+    const registration = createFakeRegistration()
+    const load = jest.fn(registration.load).mockRejectedValueOnce(new Error('temporary provider outage'))
+    const entry = { ...registration, load }
+    await expect(initializeSchedulerTriggerProviders([entry], { env })).rejects.toMatchObject({ code: 'load_failed' })
+    await initializeSchedulerTriggerProviders([entry], { env })
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(getActiveSchedulerTriggerProvider()?.id).toBe('open-mercato/bullmq')
+  })
+
+  it('drains a pending provider and permits a fresh initialization after close', async () => {
+    const env = { QUEUE_STRATEGY: 'async', OM_SCHEDULER_TRIGGER_PROVIDER: 'open-mercato/bullmq' }
+    const closeSpy = jest.fn(async () => undefined)
+    const registration = createFakeRegistration({ closeSpy })
+    const starting = initializeSchedulerTriggerProviders([registration], { env })
+    await Promise.all([starting, closeSchedulerTriggerProviders()])
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(getActiveSchedulerTriggerProvider()).toBeNull()
+    await initializeSchedulerTriggerProviders([registration], { env })
+    expect(getActiveSchedulerTriggerProvider()?.id).toBe('open-mercato/bullmq')
+  })
+
   it('loads a registered explicit provider by canonical id or package name and checks contract', async () => {
     const closeSpy = jest.fn(async () => undefined)
     const reg = createFakeRegistration({ closeSpy })

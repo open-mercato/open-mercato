@@ -53,7 +53,7 @@ export interface RetentionContinuationQueue<TPayload = RetentionPrunePayload> {
 
 export interface RetentionContinuationConfig<TPayload = RetentionPrunePayload> {
   queue: RetentionContinuationQueue<TPayload>
-  payload: TPayload
+  payload: TPayload | (() => TPayload)
   /**
    * Optional per-enqueue coalescing key override. Prefer declaring `coalesceBy` on the
    * queue itself (for example `retentionPruneCoalesceKey`); when set here, `delayMs` is
@@ -366,6 +366,14 @@ export function createRetentionBudget(
 }
 
 /**
+ * Builds the canonical PostgreSQL advisory lock key serializing tenant retention
+ * policy writes against per-tenant retention prune batches.
+ */
+export function retentionTenantSettingsLockKey(tenantId: string): string {
+  return `privacy_retention_settings:${tenantId.trim().toLowerCase()}`
+}
+
+/**
  * Enqueues a single continuation job on `config.queue`.
  *
  * When `coalesceKey` is provided, passes `{ coalesce: { key } }` and omits `delayMs`
@@ -375,6 +383,9 @@ export function createRetentionBudget(
 export async function enqueueRetentionContinuation<TPayload = RetentionPrunePayload>(
   config: RetentionContinuationConfig<TPayload>,
 ): Promise<boolean> {
+  const payload = typeof config.payload === 'function'
+    ? (config.payload as () => TPayload)()
+    : config.payload
   const coalesceKey = config.coalesceKey?.trim()
   let enqueueOptions: RetentionContinuationEnqueueOptions | undefined
   if (coalesceKey) {
@@ -384,9 +395,9 @@ export async function enqueueRetentionContinuation<TPayload = RetentionPrunePayl
   }
 
   if (enqueueOptions) {
-    await config.queue.enqueue(config.payload, enqueueOptions)
+    await config.queue.enqueue(payload, enqueueOptions)
   } else {
-    await config.queue.enqueue(config.payload)
+    await config.queue.enqueue(payload)
   }
   return true
 }

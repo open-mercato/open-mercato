@@ -57,6 +57,8 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
+  findOneWithDecryption: (em: MockEm, entity: unknown, where: unknown, options: unknown) => em.findOne(entity, where, options),
+  findAndCountWithDecryption: (em: MockEm, entity: unknown, where: unknown, options: unknown) => em.findAndCount(entity, where, options),
 }))
 
 const { GET: listPortalTasks } = require('../portal/tasks/route')
@@ -70,7 +72,7 @@ const CUSTOMER_ENTITY_ID = 'customer-record-1'
 const PERSON_ENTITY_ID = 'person-record-1'
 const TASK_ID = '11111111-2222-4333-8444-555555555555'
 
-type MockEm = { findOne: jest.Mock; findAndCount: jest.Mock }
+type MockEm = { transactional<T>(run: (tx: unknown) => Promise<T>): Promise<T>; findOne: jest.Mock; findAndCount: jest.Mock }
 
 let mockEm: MockEm
 let taskRow: UserTask | null
@@ -138,6 +140,7 @@ beforeEach(() => {
 
   taskRow = null
   mockEm = {
+    transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     findOne: jest.fn(async (entity: unknown) => (entity === UserTask ? taskRow : null)),
     findAndCount: jest.fn(async () => [taskRow ? [taskRow] : [], taskRow ? 1 : 0]),
   }
@@ -338,7 +341,7 @@ describe('the detail route and its refusals', () => {
 
     expect(mockEm.findOne).toHaveBeenCalledWith(
       UserTask,
-      expect.objectContaining({ id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
+      expect.objectContaining({ id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID }), undefined,
     )
   })
 })
@@ -358,10 +361,14 @@ describe('completion', () => {
 
   test('the assignee completes their own task', async () => {
     taskRow = makeTask()
+    completeUserTask.mockImplementationOnce(async () => {
+      taskRow = makeTask({ status: 'COMPLETED', completedBy: PORTAL_SUB })
+    })
 
     const response = await runComplete({ formData: { confirmed: true } })
 
     expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ task: { status: 'COMPLETED', completedBy: PORTAL_SUB } })
     expect(completeUserTask).toHaveBeenCalledWith(
       mockEm,
       expect.anything(),
@@ -372,6 +379,36 @@ describe('completion', () => {
         scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
       }),
     )
+  })
+
+  test('portal rows keep legacy keys with null values for staff activity and internal routing', async () => {
+    taskRow = makeTask()
+    completeUserTask.mockImplementationOnce(async () => {
+      taskRow = makeTask({
+        status: 'COMPLETED',
+        completedBy: 'internal-actor',
+        assignedToRoles: ['internal-role'],
+        comments: 'internal-comment',
+        branchInstanceId: 'internal-branch',
+        escalatedTo: 'internal-actor',
+        reassignReason: 'internal-reason',
+        completion: { surface: 'host', href: '/backend/internal' },
+      })
+    })
+
+    const receipt = await (await runComplete()).json()
+    const detail = await (await runDetail()).json()
+    const list = await (await runList()).json()
+    for (const task of [receipt.task, detail.task, list.tasks[0]]) {
+      expect(task.id).toBe(TASK_ID)
+      expect(task).toMatchObject({
+        branchInstanceId: null, assignedToRoles: null, entityTypes: null, entityBindings: null,
+        claimedBy: null, claimedAt: null, escalatedAt: null, escalatedTo: null, completedBy: null,
+        comments: null, reassignedBy: null, reassignedAt: null, reassignReason: null,
+        proposalId: null, completion: null,
+      })
+      expect(JSON.stringify(task)).not.toContain('internal')
+    }
   })
 
   test('an unbound task cannot be completed and nothing is written', async () => {

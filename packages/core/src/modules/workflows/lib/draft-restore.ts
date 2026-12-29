@@ -8,6 +8,9 @@
  * loaded definition? was it based on an older definition version?).
  */
 
+import { buildMetadataPayload } from './definition-payload'
+import { readEditorAnnotations } from './editor-annotations'
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function isServerDraftEligible(definitionId: string | null | undefined): boolean {
@@ -43,9 +46,30 @@ export type DraftRestoreDecision =
 
 export type DraftRestoreInput = {
   draftDefinition: unknown
+  draftMetadata?: Record<string, unknown> | null
   draftBaseUpdatedAt: string | null
   loadedDefinition: unknown
+  loadedMetadata?: Record<string, unknown> | null
   definitionUpdatedAt: string | null
+}
+
+/**
+ * Legacy graph-only drafts have no metadata. A present object is the editor's
+ * snapshot, including an empty object when the last editable field was cleared.
+ * Preserve server-owned keys that the draft API does not round-trip.
+ */
+export function resolveDraftMetadata(
+  draft: Record<string, unknown> | null | undefined,
+  loaded: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  const source = draft ?? loaded
+  return buildMetadataPayload({
+    loadedMetadata: { ...loaded, editor: source?.editor },
+    category: typeof source?.category === 'string' ? source.category : '',
+    tags: Array.isArray(source?.tags) ? source.tags.filter((tag): tag is string => typeof tag === 'string') : [],
+    icon: typeof source?.icon === 'string' ? source.icon : '',
+    annotations: readEditorAnnotations(source),
+  })
 }
 
 function timestampsDiffer(base: string | null, current: string | null): boolean {
@@ -63,7 +87,11 @@ export function decideDraftRestore(input: DraftRestoreInput): DraftRestoreDecisi
   const draftSerialized = stableSerializeDefinition(input.draftDefinition)
   const loadedSerialized = stableSerializeDefinition(input.loadedDefinition)
   if (draftSerialized === loadedSerialized) {
-    return { offerRestore: false }
+    const loaded = input.loadedMetadata ?? null
+    const draftMetadata = resolveDraftMetadata(input.draftMetadata, loaded)
+    if (stableSerializeDefinition(draftMetadata) === stableSerializeDefinition(resolveDraftMetadata(null, loaded))) {
+      return { offerRestore: false }
+    }
   }
   return {
     offerRestore: true,

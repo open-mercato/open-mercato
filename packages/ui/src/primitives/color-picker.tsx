@@ -6,6 +6,11 @@ import { Pipette, Plus, Trash2 } from 'lucide-react'
 import { cva, type VariantProps } from 'class-variance-authority'
 
 import { cn } from '@open-mercato/shared/lib/utils'
+import {
+  markClosingPopupEscapeEvent,
+  useMergedRef,
+  usePopupLayerRef,
+} from '../hooks/closingPopupEscape'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
 // Local types for the experimental EyeDropper API (no DOM lib coverage yet).
@@ -441,12 +446,19 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
     }, [eyedropperSupported, onChange])
 
     const currentHue = React.useMemo(() => hexToHueDegrees(normalizedValue), [normalizedValue])
+    const triggerRef = React.useRef<HTMLElement | null>(null)
+    const popoverContentRef = React.useRef<HTMLElement | null>(null)
+    const mergedTriggerRef = useMergedRef(ref, triggerRef)
+    const mergedPopoverContentRef = usePopupLayerRef<HTMLDivElement>(undefined, popoverContentRef, triggerRef)
+    const handlePopoverEscapeKeyDown = React.useCallback((event: KeyboardEvent) => {
+      markClosingPopupEscapeEvent(event, popoverContentRef.current, triggerRef.current)
+    }, [])
 
     return (
       <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
         <PopoverPrimitive.Trigger asChild>
           <button
-            ref={ref}
+            ref={mergedTriggerRef}
             type="button"
             disabled={disabled}
             data-slot="color-picker-trigger"
@@ -465,8 +477,10 @@ export const ColorPicker = React.forwardRef<HTMLButtonElement, ColorPickerProps>
 
         <PopoverPrimitive.Portal>
           <PopoverPrimitive.Content
+            ref={mergedPopoverContentRef}
             sideOffset={6}
             align="start"
+            onEscapeKeyDown={handlePopoverEscapeKeyDown}
             data-slot="color-picker-popover"
             className={cn(
               'z-popover w-80 rounded-xl border border-input bg-popover p-0 text-popover-foreground shadow-md outline-none',

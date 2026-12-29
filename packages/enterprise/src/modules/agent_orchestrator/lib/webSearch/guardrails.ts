@@ -1,7 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { SearchDiagnostics } from '@open-mercato/web-research'
-import type { AgentRunSessionStore } from '../runtime/agentRunSessionStore'
 import { getCurrentRunId } from '../runtime/runContext'
 import type { WebSearchGuardrails } from './policy'
 
@@ -14,27 +13,15 @@ export type WebSearchRateScope = {
 export type RateLimitOutcome = { ok: true } | { ok: false; error: string }
 
 /**
- * Resolves the run this call belongs to.
- *
- * `getCurrentRunId()` reads an AsyncLocalStorage that only the in-process runner
- * populates. File agents - the primary path - reach these tools through the
- * separate `mcp:serve-http` process, where it is always empty, so the per-run
- * budget silently never applied. The session store is the cross-process
- * correlation point and is authoritative here.
+ * Resolves the run this call belongs to from the in-process `runContext`
+ * AsyncLocalStorage populated by `NativeAgentRunner`. Returns `null` outside
+ * an active in-process run.
  */
 export async function resolveRunId(
-  container: AwilixContainer,
-  sessionToken: string | null | undefined,
+  _container: AwilixContainer,
+  _sessionToken: string | null | undefined,
 ): Promise<string | null> {
-  const inProcess = getCurrentRunId()
-  if (inProcess) return inProcess
-  if (!sessionToken) return null
-  try {
-    const store = container.resolve('agentRunSessionStore') as AgentRunSessionStore
-    return await store.resolveActiveRunId(sessionToken)
-  } catch {
-    return null
-  }
+  return getCurrentRunId() ?? null
 }
 
 function resolveLimiter(container: AwilixContainer): RateLimiterService | 'absent' | 'broken' {
