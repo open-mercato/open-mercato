@@ -3,7 +3,7 @@ surface: "CommandBus.undo() / CommandBus.execute(..., { redoLogEntry }) replay o
 classification: STABLE
 spec: .ai/specs/2026-12-26-audit-replay-authorization.md
 waiver_by: "@kmrosiek"
-pr: pending
+pr: 14782
 ---
 
 ## Audit replay fail-closed authorization & tenant-wide scope tightening (2026-12-26)
