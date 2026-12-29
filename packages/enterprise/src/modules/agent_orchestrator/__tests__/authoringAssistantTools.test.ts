@@ -211,6 +211,13 @@ describe('authoringAssistantTools', () => {
       })
       const wrongOrg = await authorInspectCatalogTool.handler({}, makeCtx(wrongOrgContainer))
       expect(wrongOrg).toMatchObject({ ok: false, code: 'organization_scope_required' })
+
+      // Fail closed when `acl.organizations` is omitted (`undefined`) for a non-superadmin.
+      const { container: undefinedOrgsContainer } = createMockContainer({
+        acl: { isSuperAdmin: false, features: ['agent_orchestrator.agents.author'] },
+      })
+      const undefinedOrgs = await authorInspectCatalogTool.handler({}, makeCtx(undefinedOrgsContainer))
+      expect(undefinedOrgs).toMatchObject({ ok: false, code: 'organization_scope_required' })
     })
 
     it('returns compact unfiltered catalog capped at 40/20/40 without descriptions, and includes truncated descriptions when filtered', async () => {
@@ -750,6 +757,28 @@ describe('authoringAssistantTools', () => {
         conversationId: 'conv-shared',
       })
       expect(sharedResult).toBeNull()
+
+      // Same owner but different agentId conversation is also ignored.
+      mockGetTranscript.mockResolvedValueOnce({
+        conversation: { ownerUserId: 'user-1', agentId: 'customers.account_assistant' },
+        messages: [
+          {
+            role: 'assistant',
+            createdAt: new Date('2026-12-29T12:00:01.000Z'),
+            uiParts: [{ componentId: AGENT_DRAFT_CARD_COMPONENT_ID, payload: validLongCard }],
+          },
+        ],
+        nextCursor: null,
+      })
+      const wrongAgentResult = await loadAuthoringBaseDraft({
+        container,
+        em: em as never,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        conversationId: 'conv-other-agent',
+      })
+      expect(wrongAgentResult).toBeNull()
     })
 
     it('enforces truncation overwrite guard on instructions, outcomeSchema, and proposalPayloadSchema while allowing allowedActions-only patches', async () => {
@@ -1006,6 +1035,184 @@ describe('authoringAssistantTools', () => {
       expect(fallbackErr.ok).toBe(false)
       expect(fallbackErr.code).toBe('agent_definition_action_vocabulary_unavailable')
       expect(String(fallbackErr.error)).toContain('Action vocabulary temporarily unavailable')
+
+      // Upstream 403 feature ACL escalation (`missingFeatures`) and 422 unknown feature (`fieldErrors`).
+      mockValidateAndCompile.mockRejectedValueOnce(
+        new CrudHttpError(403, {
+          error: 'Caller cannot declare requiredFeatures they do not hold: sales.admin',
+          code: 'agent_definition_feature_acl_escalation',
+          missingFeatures: ['sales.admin'],
+        }),
+      )
+      const featureAclErr = (await authorProposeDraftTool.handler(
+        {
+          summary: 'Unheld requiredFeature',
+          draft: {
+            slug: 'escalate_feature',
+            label: 'Escalate Feature',
+            description: 'Desc',
+            agentType: 'researcher',
+            resultKind: 'research',
+            instructions: 'Do work.',
+            requiredFeatures: ['sales.admin'],
+          },
+        },
+        makeCtx(container),
+      )) as Record<string, unknown>
+      expect(featureAclErr.ok).toBe(false)
+      expect(featureAclErr.code).toBe('agent_definition_feature_acl_escalation')
+      expect(featureAclErr.missingFeatures).toEqual(['sales.admin'])
+      expect(String(featureAclErr.error)).toContain('missingFeatures: sales.admin')
+
+      mockValidateAndCompile.mockRejectedValueOnce(
+        new CrudHttpError(422, {
+          error: 'Unknown ACL feature(s) in requiredFeatures: nonexistent.feature',
+          code: 'agent_definition_unknown_feature',
+          fieldErrors: { requiredFeatures: ['Unknown feature "nonexistent.feature"'] },
+        }),
+      )
+      const unknownFeatureErr = (await authorProposeDraftTool.handler(
+        {
+          summary: 'Unknown requiredFeature',
+          draft: {
+            slug: 'unknown_feature',
+            label: 'Unknown Feature',
+            description: 'Desc',
+            agentType: 'researcher',
+            resultKind: 'research',
+            instructions: 'Do work.',
+            requiredFeatures: ['nonexistent.feature'],
+          },
+        },
+        makeCtx(container),
+      )) as Record<string, unknown>
+      expect(unknownFeatureErr.ok).toBe(false)
+      expect(unknownFeatureErr.code).toBe('agent_definition_unknown_feature')
+      expect(String(unknownFeatureErr.error)).toContain('requiredFeatures')
+
+      // Malformed requiredFeatures item returns structured LLM-readable validation_error instead of throwing.
+      const malformedFeature = (await authorProposeDraftTool.handler(
+        {
+          summary: 'Malformed feature',
+          draft: {
+            slug: 'bad_feature_syntax',
+            label: 'Bad Feature',
+            description: 'Desc',
+            agentType: 'researcher',
+            resultKind: 'research',
+            instructions: 'Do work.',
+            requiredFeatures: ['bad feature with spaces'],
+          },
+        },
+        makeCtx(container),
+      )) as Record<string, unknown>
+      expect(malformedFeature.ok).toBe(false)
+      expect(malformedFeature.code).toBe('validation_error')
+      expect(String(malformedFeature.error)).toContain('resend the complete patch')
+    })
+
+    it('syncs allowedActions null -> [single] (const) and [single] -> null/[] (unrestricted warning) and clears defaultModel on provider switch', async () => {
+      const { container } = createMockContainer()
+      mockFindOneWithDecryption.mockResolvedValue({
+        slug: 'action_sync_agent',
+        label: 'Action Sync',
+        description: 'Desc',
+        agentType: 'decision_maker',
+        resultKind: 'proposal',
+        instructions: 'Propose actions.',
+        tools: [],
+        skills: [],
+        allowedActions: null,
+        facts: null,
+        outcomeSchema: buildManagedProposalSchema(
+          { type: 'object', properties: { stage: { type: 'string' } }, required: ['stage'] },
+          [],
+        ),
+        defaultProvider: 'openai',
+        defaultModel: 'gpt-5-mini',
+        modelSettings: null,
+        maxSteps: null,
+        sampleInput: null,
+        requiredFeatures: ['agent_orchestrator.agents.run'],
+        updatedAt: new Date('2026-12-29T10:00:00.000Z'),
+      })
+
+      // 1. null -> ['set_stage'] adds const: 'set_stage' and clears defaultModel when switching provider
+      const narrowed = (await authorProposeDraftTool.handler(
+        {
+          summary: 'Restrict to set_stage and switch provider',
+          existingAgentId: 'custom.action_sync_agent',
+          draft: {
+            allowedActions: ['set_stage'],
+            defaultProvider: 'anthropic',
+          },
+        },
+        makeCtx(container),
+      )) as {
+        ok: boolean
+        warnings: string[]
+        draft: {
+          allowedActions: string[] | null
+          defaultProvider: string | null
+          defaultModel: string | null
+          outcomeSchema: Record<string, unknown>
+        }
+      }
+      expect(narrowed.ok).toBe(true)
+      expect(narrowed.warnings).toEqual([])
+      expect(narrowed.draft.allowedActions).toEqual(['set_stage'])
+      expect(narrowed.draft.defaultProvider).toBe('anthropic')
+      expect(narrowed.draft.defaultModel).toBeNull()
+      const narrowedTypeNode = (
+        ((((narrowed.draft.outcomeSchema.properties as Record<string, unknown>).options as Record<string, unknown>)
+          .items as Record<string, unknown>).properties as Record<string, unknown>).actions as Record<string, unknown>
+      ).items as { properties: { type: { const?: string; enum?: string[] } } }
+      expect(narrowedTypeNode.properties.type.const).toBe('set_stage')
+      expect(narrowedTypeNode.properties.type.enum).toBeUndefined()
+
+      // 2. ['set_stage'] -> [] normalizes to null, strips const/enum, and emits unrestricted warning
+      mockFindOneWithDecryption.mockResolvedValueOnce({
+        slug: 'action_sync_agent',
+        label: 'Action Sync',
+        description: 'Desc',
+        agentType: 'decision_maker',
+        resultKind: 'proposal',
+        instructions: 'Propose actions.',
+        tools: [],
+        skills: [],
+        allowedActions: ['set_stage'],
+        facts: null,
+        outcomeSchema: narrowed.draft.outcomeSchema,
+        defaultProvider: 'openai',
+        defaultModel: 'gpt-5-mini',
+        modelSettings: null,
+        maxSteps: null,
+        sampleInput: null,
+        requiredFeatures: ['agent_orchestrator.agents.run'],
+        updatedAt: new Date('2026-12-29T10:00:00.000Z'),
+      })
+      const widened = (await authorProposeDraftTool.handler(
+        {
+          summary: 'Make actions unrestricted',
+          existingAgentId: 'custom.action_sync_agent',
+          draft: { allowedActions: [] },
+        },
+        makeCtx(container),
+      )) as {
+        ok: boolean
+        warnings: string[]
+        draft: { allowedActions: string[] | null; outcomeSchema: Record<string, unknown> }
+      }
+      expect(widened.ok).toBe(true)
+      expect(widened.draft.allowedActions).toBeNull()
+      expect(widened.warnings).toEqual([expect.stringContaining('Unrestricted actions')])
+      const widenedTypeNode = (
+        ((((widened.draft.outcomeSchema.properties as Record<string, unknown>).options as Record<string, unknown>)
+          .items as Record<string, unknown>).properties as Record<string, unknown>).actions as Record<string, unknown>
+      ).items as { properties: { type: { type: string; const?: string; enum?: string[] } } }
+      expect(widenedTypeNode.properties.type.type).toBe('string')
+      expect(widenedTypeNode.properties.type.const).toBeUndefined()
+      expect(widenedTypeNode.properties.type.enum).toBeUndefined()
     })
   })
 })

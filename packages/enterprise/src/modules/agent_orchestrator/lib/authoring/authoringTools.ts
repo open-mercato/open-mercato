@@ -2,16 +2,22 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AI_AGENT_HTTP_MAX_OUTPUT_TOKENS } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
-import { createConversationStorage } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/conversation-storage'
+import {
+  AiChatConversationAccessError,
+  createConversationStorage,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/conversation-storage'
 import type { AiToolDefinition, McpToolContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
 import type { AuthoringResultKind } from '../../components/authoring/types'
 import type { AgentFactView } from '../../components/types'
 import { AgentDefinition } from '../../data/entities'
 import {
+  AGENT_REQUIRED_FEATURE_PATTERN,
   agentDefinitionResultKindSchema,
   agentDefinitionSlugSchema,
   agentFactSchema,
@@ -52,6 +58,17 @@ import {
   defaultResearchSchema,
   updateProposalAllowedActions,
 } from './outcomeSchemaBuilders'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'authoring-tools' })
+
+function reportAuthoringFallbackError(error: unknown, code: string): void {
+  logger.warn('Unexpected error in authoring tool helper; failing closed', { code, err: error })
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'agent_orchestrator', code })
+  } catch {
+    // Telemetry failures must not break fail-closed authoring checks.
+  }
+}
 
 export const INSTRUCTIONS_PREVIEW_CAP = 4_000
 export const SAMPLE_INPUT_PREVIEW_CAP = 2_000
@@ -256,8 +273,14 @@ export async function resolveAuthorizedAuthoringCaller(params: {
     if (!acl) return null
     const isSuperAdmin = acl.isSuperAdmin === true
     const features = Array.isArray(acl.features) ? acl.features : []
+    // Fail closed: only an explicit `null` means unrestricted org scope;
+    // omitted/malformed `organizations` defaults to `[]` (no org access).
     const allowedOrganizations =
-      acl.organizations === undefined ? null : acl.organizations
+      acl.organizations === null
+        ? null
+        : Array.isArray(acl.organizations)
+          ? acl.organizations
+          : []
     if (
       !isOrganizationAccessAllowed({
         isSuperAdmin,
@@ -276,7 +299,8 @@ export async function resolveAuthorizedAuthoringCaller(params: {
       return null
     }
     return { isSuperAdmin, features }
-  } catch {
+  } catch (error) {
+    reportAuthoringFallbackError(error, 'agent_orchestrator.authoring_resolve_caller_acl_failed')
     return null
   }
 }
@@ -572,7 +596,15 @@ export async function loadAuthoringBaseDraft(
           userId: params.userId,
           conversationId: params.conversationId.trim(),
           expectedSlug,
-        }).catch(() => null)
+        }).catch((error) => {
+          if (!(error instanceof AiChatConversationAccessError)) {
+            reportAuthoringFallbackError(
+              error,
+              'agent_orchestrator.authoring_load_conversation_card_failed',
+            )
+          }
+          return null
+        })
       : Promise.resolve(null),
   ])
 
@@ -651,7 +683,18 @@ export const authorInspectCatalogTool: AiToolDefinition = {
   isMutation: false,
   tags: ['read', 'agent_orchestrator', 'authoring'],
   async handler(rawInput, ctx: McpToolContext) {
-    const input = authorInspectCatalogInputSchema.parse(rawInput ?? {})
+    const parsedInput = authorInspectCatalogInputSchema.safeParse(rawInput ?? {})
+    if (!parsedInput.success) {
+      const issues = parsedInput.error.issues.map(
+        (issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`,
+      )
+      return {
+        ok: false as const,
+        code: 'validation_error',
+        error: `Invalid catalog filter: ${issues.join('; ')}`,
+      }
+    }
+    const input = parsedInput.data
     if (!ctx.tenantId || !ctx.organizationId || !ctx.userId) {
       return {
         ok: false as const,
@@ -814,7 +857,14 @@ export const authorProposeDraftInputSchema = z.object({
     maxSteps: z.number().int().min(AGENT_DEFINITION_MIN_STEPS).max(AGENT_DEFINITION_MAX_STEPS).nullable().optional(),
     sampleInput: z.unknown().nullable().optional(),
     requiredFeatures: z
-      .array(z.string().trim().min(1).max(160))
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .regex(AGENT_REQUIRED_FEATURE_PATTERN, 'Invalid ACL feature id format'),
+      )
       .max(AGENT_DEFINITION_MAX_REQUIRED_FEATURES)
       .optional(),
   }),
@@ -947,8 +997,12 @@ export function buildDraftCardPayload(params: {
       maxOutputTokens,
       ...(preservedModelSettings ? { preservedModelSettings } : {}),
       maxSteps: params.merged.maxSteps != null ? String(params.merged.maxSteps) : '',
-      sampleInputText:
-        params.merged.sampleInput != null ? JSON.stringify(params.merged.sampleInput, null, 2) : '',
+      sampleInputText: (() => {
+        if (params.merged.sampleInput == null) return ''
+        const pretty = JSON.stringify(params.merged.sampleInput, null, 2)
+        if (pretty.length <= AGENT_DEFINITION_MAX_SAMPLE_INPUT_BYTES * 2) return pretty
+        return JSON.stringify(params.merged.sampleInput)
+      })(),
       requiredFeaturesText: params.merged.requiredFeatures.join(', '),
     },
   }
@@ -1232,10 +1286,12 @@ export const authorProposeDraftTool: AiToolDefinition = {
     // 8. Merge provider/model, modelSettings, maxSteps, requiredFeatures.
     const defaultProvider =
       patch.defaultProvider !== undefined ? patch.defaultProvider : (baseDraft?.defaultProvider ?? null)
+    const providerChanged =
+      patch.defaultProvider !== undefined && patch.defaultProvider !== (baseDraft?.defaultProvider ?? null)
     const defaultModel =
       patch.defaultModel !== undefined
         ? patch.defaultModel
-        : patch.defaultProvider === null
+        : patch.defaultProvider === null || providerChanged
           ? null
           : (baseDraft?.defaultModel ?? null)
 
