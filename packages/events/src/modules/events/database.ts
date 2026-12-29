@@ -13,7 +13,13 @@ export const databaseDeclarations: DatabaseModuleDeclarations = {
         throw new Error('[internal] Persisted event requires its verified options')
       }
       const tenantId = 'tenantId' in options ? options.tenantId : undefined
-      if (input.metadata?.tenantId != null && input.metadata.tenantId !== tenantId) {
+      const normalizedMetaTenantId = typeof input.metadata?.tenantId === 'string'
+        ? input.metadata.tenantId.trim().toLowerCase()
+        : null
+      const normalizedOptionTenantId = typeof tenantId === 'string'
+        ? tenantId.trim().toLowerCase()
+        : null
+      if (input.metadata?.tenantId != null && normalizedMetaTenantId !== normalizedOptionTenantId) {
         throw new Error('[internal] Conflicting persisted event tenant identities')
       }
       if (tenantId == null) {

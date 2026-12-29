@@ -55,6 +55,7 @@ import { stringifyEvalSetFile, type EvalSetTextFormat } from './lib/eval/evalSet
 import { EvalSetUnresolvedError, resolveSnapshotPin } from './lib/eval/manifest'
 import { collectRubricRefs, ensureAgentRubricsLoaded, ensureRubricLibrary } from './lib/eval/rubrics'
 import { buildEvalReport } from './lib/eval/report/buildEvalReport'
+import { tryResolveAgentRegistry } from './lib/sdk/agentRegistry'
 import { buildEvalErrorReport, type BuildEvalErrorReportInput } from './lib/eval/report/errorReport'
 import { renderEvalReportJunit } from './lib/eval/report/renderJunit'
 import { renderEvalReportMarkdown } from './lib/eval/report/renderMarkdown'
@@ -216,7 +217,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'deals.health_check_file',
-    runtime: 'opencode',
+    runtime: 'native',
     model: 'claude-sonnet-4-5',
     kind: 'proposal',
     runCount: 12,
@@ -252,7 +253,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'support.resolution_advisor',
-    runtime: 'opencode',
+    runtime: 'native',
     model: 'claude-sonnet-4-5',
     kind: 'proposal',
     runCount: 14,
@@ -272,7 +273,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'deals.web_researcher',
-    runtime: 'opencode',
+    runtime: 'native',
     model: 'claude-sonnet-4-5',
     kind: 'research',
     runCount: 8,
@@ -695,8 +696,8 @@ function writeEvalErrorReport(dir: string, input: BuildEvalErrorReportInput): vo
  * (`tool_fixture_missing`) unless `--on-fixture-miss live`, which runs the real
  * tool and reports the suite as `mixed`. `--fixtures-from-run <runId>` writes a
  * best-effort `fidelity: 'summary'` fixture from a stored run into `--record`
- * and exits without running the suite. Native agents only: OpenCode agents run
- * live and report `unsupported_runtime`.
+ * and exits without running the suite. Native agents only; external agents
+ * cannot run under offline replay.
  *
  * Cases that declare `fixtures.model` replay the model from that file; without
  * `--offline true` the remaining cases call the live model and the suite reports
@@ -937,7 +938,11 @@ const evalGate: ModuleCli = {
     if (reportDir || (gate && failOnFlaky)) {
       try {
         const em = (container.resolve('em') as EntityManager).fork()
-        report = await buildEvalReport(em, scope, result.suiteRunId, { includePayloads })
+        const agentRegistry = tryResolveAgentRegistry(container)
+        report = await buildEvalReport(em, scope, result.suiteRunId, {
+          includePayloads,
+          ...(agentRegistry ? { agentRegistry } : {}),
+        })
         if (!report) throw new Error(`[internal] eval suite run ${result.suiteRunId} is not in scope`)
       } catch (error) {
         const message = errorMessageOf(error)
@@ -1474,7 +1479,8 @@ const otelExport: ModuleCli = {
           orderBy: { createdAt: 'asc' },
           limit,
         }),
-      loadBundle: (runId) => loadRunExportBundle(em.fork(), runId),
+      loadBundle: (runId) =>
+        loadRunExportBundle(tryResolveAgentRegistry(container) ? container : em.fork(), runId),
       enqueue: (payload, options) =>
         getAgentOrchestratorQueue(AGENT_ORCHESTRATOR_OTEL_EXPORT_QUEUE).enqueue(payload, options),
       writeLine: (line) => {

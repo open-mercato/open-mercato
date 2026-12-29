@@ -65,6 +65,7 @@ type DeviceRow = {
   tenantId: string
   organizationId: string | null
   userId: string
+  pushProvider: string | null
   pushToken: string | null
   pushTokenUpdatedAt?: Date | null
   deletedAt: Date | null
@@ -76,6 +77,7 @@ function makeDevice(overrides: Partial<DeviceRow> = {}): DeviceRow {
     tenantId: TENANT,
     organizationId: 'org-1',
     userId: 'user-1',
+    pushProvider: 'expo',
     pushToken: CURRENT_TOKEN,
     pushTokenUpdatedAt: TOKEN_VERSION,
     deletedAt: null,
@@ -105,11 +107,17 @@ function makeEm(
         const ids = (where.id as { $in: string[] }).$in
         return devices.filter((d) => ids.includes(d.id) && d.tenantId === where.tenantId && d.deletedAt === null)
       }
+      if (where.lastError === 'device_unregistered') {
+        return rows.filter((row) => row.lastError === where.lastError && row.providerResponse?.receiptCleanupPending === true)
+          .slice(0, options?.limit)
+      }
+      const providers = (where.provider as { $in: string[] } | undefined)?.$in
       const window = where.sentAt as { $gte: Date; $lte: Date }
       const matched = rows
         .filter(
           (r) =>
             r.status === where.status &&
+            (!providers || providers.includes(r.provider)) &&
             r.sentAt instanceof Date &&
             r.sentAt >= window.$gte &&
             r.sentAt <= window.$lte &&
@@ -138,10 +146,10 @@ function makeResolve(options: {
   commandBus?: { execute: jest.Mock }
   credentialsService?: unknown
 }) {
-  const adapter = options.checkReceipts ? { checkReceipts: options.checkReceipts } : undefined
+  const adapter = options.checkReceipts ? { providerKey: 'expo', checkReceipts: options.checkReceipts } : undefined
   const registry =
-    options.channelAdapterRegistry ?? (adapter ? { get: () => adapter } : { get: () => undefined })
-  const commandBus = options.commandBus ?? { execute: jest.fn(async () => undefined) }
+    options.channelAdapterRegistry ?? { list: () => adapter ? [adapter] : [], get: () => adapter }
+  const commandBus = options.commandBus ?? { execute: jest.fn(async () => ({ result: { deactivated: true } })) }
   const container = createContainer()
   ownedContainers.push(container)
   container.register({
@@ -180,6 +188,7 @@ describe('checkPushReceipts', () => {
           userId: 'user-1',
           organizationId: 'org-1',
           expectedPushToken: {
+            provider: 'expo',
             hash: createHash('sha256').update(CURRENT_TOKEN).digest('hex'),
             updatedAt: TOKEN_VERSION,
           },
@@ -208,6 +217,7 @@ describe('checkPushReceipts', () => {
         input: expect.objectContaining({
           id: 'dev-versioned',
           expectedPushToken: {
+            provider: 'expo',
             hash: createHash('sha256').update(CURRENT_TOKEN).digest('hex'),
             updatedAt: TOKEN_VERSION,
           },
@@ -309,6 +319,7 @@ describe('checkPushReceipts', () => {
           userId: 'user-1',
           organizationId: 'org-1',
           expectedPushToken: {
+            provider: 'expo',
             hash: createHash('sha256').update(CURRENT_TOKEN).digest('hex'),
             updatedAt: TOKEN_VERSION,
           },
@@ -426,11 +437,80 @@ describe('checkPushReceipts', () => {
     expect((fresh.providerResponse as Record<string, unknown>).receiptChecked).toBe(true)
   })
 
+  it.each([499, 500])('polls an eligible Expo ticket behind %i older FCM messages', async (count) => {
+    const expo = makeRow({ sentAt: new Date(NOW.getTime() - 15 * 60_000) })
+    const backlog = Array.from({ length: count }, (_, index) => makeRow({
+      provider: 'fcm',
+      providerResponse: { externalMessageId: `projects/example/messages/${index}` },
+      sentAt: new Date(expo.sentAt!.getTime() - 10_000),
+    }))
+    const em = makeEm([...backlog, expo], { providerKey: 'expo' })
+    const checkReceipts = jest.fn(async () => [{ ticketId: 'ticket-1', unregistered: false }])
+    const adapters = [{ providerKey: 'fcm' }, { providerKey: 'expo', checkReceipts }]
+    const { resolve, container } = makeResolve({
+      channelAdapterRegistry: { list: () => adapters, get: (key: string) => adapters.find((adapter) => adapter.providerKey === key) },
+    })
+    for (let elapsed = 0; elapsed <= 46; elapsed += 2) {
+      const now = new Date(NOW.getTime() + elapsed * 60_000)
+      const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve, now, container)
+      expect(result.checked).toBe(elapsed === 0 ? 1 : 0)
+    }
+    expect(checkReceipts).toHaveBeenCalledTimes(1)
+    expect(checkReceipts).toHaveBeenCalledWith(['ticket-1'], expect.anything())
+  })
+
+  it.each(['same', 'rotated', 'provider changed'])('retries failed cleanup without another provider poll, device %s', async (state) => {
+    const row = makeRow()
+    const device = makeDevice()
+    const em = makeEm([row], { providerKey: 'expo' }, [device])
+    const checkReceipts = jest.fn(async () => [{ ticketId: 'ticket-1', unregistered: true }])
+    const execute = jest.fn().mockRejectedValueOnce(new Error('temporary error')).mockResolvedValue({ result: { deactivated: true } })
+    const { resolve, container } = makeResolve({ checkReceipts, commandBus: { execute } })
+    const sweep = (minutes: number) => checkPushReceipts(em as never, { tenantId: TENANT }, resolve, new Date(NOW.getTime() + minutes * 60_000), container)
+    expect(await sweep(0)).toEqual({ checked: 1, unregistered: 0 })
+    expect(row.providerResponse).toMatchObject({ receiptChecked: true, receiptCleanupPending: true })
+    if (state === 'rotated') device.pushToken = ROTATED_TOKEN
+    if (state === 'provider changed') device.pushProvider = 'apns'
+    expect(await sweep(62)).toEqual({ checked: 0, unregistered: state === 'same' ? 1 : 0 })
+    expect(row.providerResponse?.receiptCleanupPending).toBe(false)
+    expect(await sweep(64)).toEqual({ checked: 0, unregistered: 0 })
+    expect(execute).toHaveBeenCalledTimes(state === 'same' ? 2 : 1)
+    expect(checkReceipts).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not count a no-op deactivation as a pruned device', async () => {
+    const row = makeRow()
+    const em = makeEm([row], { providerKey: 'expo' })
+    const { resolve, container } = makeResolve({
+      checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
+      commandBus: { execute: jest.fn().mockResolvedValue({ result: { deactivated: false } }) },
+    })
+    expect(await checkPushReceipts(em as never, { tenantId: TENANT }, resolve, NOW, container))
+      .toEqual({ checked: 1, unregistered: 0 })
+    expect(row.providerResponse?.receiptCleanupPending).toBe(false)
+  })
+
+  it('bounds cleanup failures without losing the recorded receipt', async () => {
+    const row = makeRow()
+    const em = makeEm([row], { providerKey: 'expo' })
+    const execute = jest.fn().mockRejectedValue(new Error('command unavailable'))
+    const { resolve, container } = makeResolve({
+      checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
+      commandBus: { execute },
+    })
+    for (let tick = 0; tick < 4; tick++) {
+      const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve, NOW, container)
+      expect(result.unregistered).toBe(0)
+    }
+    expect(execute).toHaveBeenCalledTimes(3)
+    expect(row.providerResponse).toMatchObject({ receiptChecked: true, receiptCleanupPending: false, receiptCleanupFailures: 3 })
+  })
+
   it('never calls a provider whose adapter does not support receipt checking (fcm/apns)', async () => {
     const row = makeRow({ id: 'fcm-1', provider: 'fcm' })
     const em = makeEm([row], { providerKey: 'fcm', organizationId: 'org-1', userId: null, credentialsRef: null })
     // Registry returns a plain send-only adapter (no checkReceipts).
-    const { resolve, container } = makeResolve({ channelAdapterRegistry: { get: () => ({ sendMessage: jest.fn() }) } })
+    const { resolve, container } = makeResolve({ channelAdapterRegistry: { list: () => [{ providerKey: 'fcm', sendMessage: jest.fn() }] } })
 
     const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 

@@ -1,3 +1,6 @@
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Step-through control API (spec section 8.2)
  *
@@ -18,12 +21,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { EntityManager } from '@mikro-orm/core'
 import { WorkflowInstance } from '../../../../data/entities'
-import * as workflowExecutor from '../../../../lib/workflow-executor'
+import type * as WorkflowExecutor from '../../../../lib/workflow-executor'
 import { logWorkflowEvent } from '../../../../lib/event-logger'
 import {
   STEP_THROUGH_RELEASED_EVENT_TYPE,
@@ -56,12 +59,14 @@ interface RouteContext {
   params: Promise<{ id: string }>
 }
 
-export async function POST(request: NextRequest, context: RouteContext) {
+export async function POST(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
-    const em = container.resolve('em') as EntityManager
-    const auth = await getAuthFromRequest(request)
+    const workflowExecutor = container.resolve<typeof WorkflowExecutor>('workflowExecutor')
+    const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth?.sub) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -69,7 +74,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth) ?? null
     const orgFilter = resolveOrganizationScopeFilter(scope, auth)
 
     if (!tenantId) {
@@ -92,7 +97,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
 
-    const body = await request.json()
+    const body = await readJsonSafe(request)
     const validation = stepThroughInputSchema.safeParse(body)
     if (!validation.success) {
       return NextResponse.json(
@@ -101,11 +106,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
     }
 
-    const instance = await em.findOne(WorkflowInstance, {
+    const instance = await findOneWithDecryption(em, WorkflowInstance, {
+      deletedAt: null,
       id: params.id,
       tenantId,
       ...orgFilter.where,
-    })
+    }, undefined, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     if (!instance) {
       return NextResponse.json({ error: 'Workflow instance not found' }, { status: 404 })
@@ -133,6 +139,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
     }
 
+    if (instance.status === 'FORKED' || instance.status === 'WAITING_FOR_ACTIVITIES') {
+      return NextResponse.json(await resolveInstanceNotPausedBody(), { status: 409 })
+    }
     const observedWait = observeInstanceWait(instance)
     const action = validation.data.action
 
@@ -197,6 +206,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error advancing step-through run', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_by_id_step_through.post' })
     return NextResponse.json({ error: 'Failed to advance step-through run' }, { status: 500 })
   }
 }

@@ -1,9 +1,11 @@
+import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { llmProviderRegistry } from '../../../lib/llm-registry'
@@ -72,7 +74,7 @@ export const metadata = {
 }
 
 export async function PUT(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth?.sub) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -149,7 +151,7 @@ export async function PUT(req: NextRequest) {
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const canManage = await rbacService.userHasAllFeatures(
       auth.sub,
@@ -161,13 +163,14 @@ export async function PUT(req: NextRequest) {
     }
 
     const em = container.resolve<EntityManager>('em')
-    const repo = new AiTenantModelAllowlistRepository(em)
+    const repo = new AiTenantModelAllowlistRepository(em, container, req)
     const row = await repo.upsert(
       { allowedProviders, allowedModelsByProvider },
       {
         tenantId: auth.tenantId ?? '',
         organizationId: auth.orgId ?? null,
         userId: auth.sub,
+        ...(readOptimisticLockExpected(req) ? { expectedUpdatedAt: readOptimisticLockExpected(req) } : {}),
       },
     )
     return NextResponse.json({
@@ -179,6 +182,8 @@ export async function PUT(req: NextRequest) {
       updatedAt: row.updatedAt,
     })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    reportAiAssistantError(error, 'ai_assistant.settings_allowlist_put_failed')
     logger.error('AI Settings Allowlist — PUT error', { err: error })
     return NextResponse.json(
       { error: 'Failed to save tenant allowlist.' },
@@ -188,13 +193,13 @@ export async function PUT(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth?.sub) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const canManage = await rbacService.userHasAllFeatures(
       auth.sub,
@@ -206,13 +211,16 @@ export async function DELETE(req: NextRequest) {
     }
 
     const em = container.resolve<EntityManager>('em')
-    const repo = new AiTenantModelAllowlistRepository(em)
+    const repo = new AiTenantModelAllowlistRepository(em, container, req)
     const cleared = await repo.clear({
+      ...(readOptimisticLockExpected(req) ? { expectedUpdatedAt: readOptimisticLockExpected(req) } : {}),
       tenantId: auth.tenantId ?? '',
       organizationId: auth.orgId ?? null,
     })
     return NextResponse.json({ cleared })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    reportAiAssistantError(error, 'ai_assistant.settings_allowlist_delete_failed')
     logger.error('AI Settings Allowlist — DELETE error', { err: error })
     return NextResponse.json(
       { error: 'Failed to clear tenant allowlist.' },

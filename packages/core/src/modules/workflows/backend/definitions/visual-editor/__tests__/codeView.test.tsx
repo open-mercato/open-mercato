@@ -15,6 +15,8 @@ import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { WORKFLOW_SUBGRAPH_CLIPBOARD_KIND } from '../../../../lib/subgraph-clipboard'
 
+jest.mock('../../../../components/useDefinitionWriteAccess', () => ({ useDefinitionWriteAccess: () => true }))
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn(), push: jest.fn(), refresh: jest.fn() }),
   useSearchParams: () => ({ get: () => null, toString: () => '' }),

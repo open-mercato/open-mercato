@@ -14,6 +14,11 @@ import {
 import { GatewayPaymentOperation, GatewayTransaction } from '../../data/entities'
 import { createPaymentGatewayService } from '../gateway-service'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 const manualDatabaseUrl = process.env.OM_PAYMENT_GATEWAYS_MANUAL_DATABASE_URL
 const runPostgresRegression = Boolean(manualDatabaseUrl) || process.env.OM_PG_INTEGRATION === '1' || process.env.CI === 'true'
 const describeWithPostgres = runPostgresRegression ? describe : describe.skip
@@ -95,7 +100,7 @@ describeWithPostgres('manual cancel/capture exclusion against PostgreSQL (#8224)
     const deadline = Date.now() + 5_000
     while (!signal.aborted && Date.now() < deadline) {
       const rows = await observer.getConnection().execute<Array<{ blocked: boolean }>>(
-        "select exists (select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like 'update %gateway_transactions%captured_amount%') as blocked",
+        "select exists (select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query ilike 'select %gateway_transactions%for update%') as blocked",
       )
       if (rows[0]?.blocked) return 'blocked'
       await new Promise((resolve) => setTimeout(resolve, 10))

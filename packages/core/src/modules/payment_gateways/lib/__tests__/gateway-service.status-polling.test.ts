@@ -11,6 +11,11 @@ import type { GatewayTransaction } from '../../data/entities'
 import { createPaymentGatewayService } from '../gateway-service'
 import handleStatusPoll from '../../workers/status-poller'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),
@@ -215,7 +220,7 @@ describe('payment gateway service — status polling rotation', () => {
 
     expect(store[0].unifiedStatus).toBe('authorized')
     expect(store[0].lastPolledAt).toEqual(new Date('2026-02-01T00:00:00.000Z'))
-    expect(flush).toHaveBeenCalledTimes(1)
+    expect(flush).toHaveBeenCalledTimes(2)
     expect(nativeUpdate).not.toHaveBeenCalled()
     expect(emit).toHaveBeenCalledTimes(1)
     expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.authorized')

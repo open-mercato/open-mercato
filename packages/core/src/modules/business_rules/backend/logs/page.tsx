@@ -5,8 +5,9 @@ import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useQuery } from '@tanstack/react-query'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
@@ -47,16 +48,16 @@ type LogsResponse = {
 export default function ExecutionLogsPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(50)
-  const [total, setTotal] = React.useState(0)
-  const [totalPages, setTotalPages] = React.useState(1)
-  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const t = useT()
   const locale = useLocale()
+  const orgScopeVersion = useOrganizationScopeVersion()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
 
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['business-rules', 'logs', filterValues, page],
-    queryFn: async () => {
+  React.useEffect(() => { setPage(1) }, [orgScopeVersion])
+
+  const { data: collection, isLoading, error } = useQuery({
+    queryKey: ['business-rules', 'logs', orgScopeVersion, filterValues, page],
+    queryFn: async ({ signal }) => {
       const params = new URLSearchParams()
       params.set('page', page.toString())
       params.set('pageSize', pageSize.toString())
@@ -67,27 +68,24 @@ export default function ExecutionLogsPage() {
       if (filterValues.entityType) params.set('entityType', filterValues.entityType as string)
       if (filterValues.executionResult) params.set('executionResult', filterValues.executionResult as string)
       if (filterValues.executedBy) params.set('executedBy', filterValues.executedBy as string)
-      if (filterValues.executedAtFrom) params.set('executedAtFrom', filterValues.executedAtFrom as string)
-      if (filterValues.executedAtTo) params.set('executedAtTo', filterValues.executedAtTo as string)
+      const range = filterValues.executedAt
+      if (typeof range?.from === 'string' && range.from) params.set('executedAtFrom', range.from)
+      if (typeof range?.to === 'string' && range.to) {
+        const to = /^\d{4}-\d{2}-\d{2}$/.test(range.to) ? range.to + 'T23:59:59.999Z' : range.to
+        params.set('executedAtTo', to)
+      }
 
-      const result = await apiCall<LogsResponse>(
-        `/api/business_rules/logs?${params.toString()}`
+      return readApiResultOrThrow<LogsResponse>(
+        '/api/business_rules/logs?' + params.toString(),
+        { signal },
+        { errorMessage: t('business_rules.logs.messages.loadFailed') },
       )
-
-      if (!result.ok) {
-        throw new Error('Failed to fetch execution logs')
-      }
-
-      const response = result.result
-      if (response) {
-        setTotal(response.total || 0)
-        setTotalPages(response.totalPages || 1)
-        setTotalIsCapped(response?.totalIsCapped === true)
-      }
-
-      return response?.items || []
     },
   })
+  const data = collection?.items ?? []
+  const total = collection?.total ?? 0
+  const totalPages = collection?.totalPages || 1
+  const totalIsCapped = collection?.totalIsCapped === true
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
     const next: FilterValues = {}
@@ -128,25 +126,20 @@ export default function ExecutionLogsPage() {
       placeholder: t('business_rules.logs.filters.executedByPlaceholder'),
     },
     {
-      id: 'executedAtFrom',
+      id: 'executedAt',
       type: 'dateRange',
-      label: t('business_rules.logs.filters.dateFrom'),
-    },
-    {
-      id: 'executedAtTo',
-      type: 'dateRange',
-      label: t('business_rules.logs.filters.dateTo'),
+      label: t('business_rules.logs.columns.timestamp'),
     },
   ]
 
   const getResultBadgeClass = (result: string) => {
     switch (result) {
       case 'SUCCESS':
-        return 'bg-green-100 text-green-800'
+        return 'bg-status-success-bg text-status-success-text'
       case 'FAILURE':
-        return 'bg-yellow-100 text-yellow-800'
+        return 'bg-status-warning-bg text-status-warning-text'
       case 'ERROR':
-        return 'bg-red-100 text-red-800'
+        return 'bg-status-error-bg text-status-error-text'
       default:
         return 'bg-muted text-foreground'
     }
@@ -186,7 +179,7 @@ export default function ExecutionLogsPage() {
             {rule ? (
               <Link
                 href={`/backend/rules/${rule.id}`}
-                className="text-blue-600 hover:text-blue-800 hover:underline font-medium"
+                className="text-primary hover:underline font-medium"
               >
                 {rule.ruleName}
               </Link>
@@ -248,7 +241,7 @@ export default function ExecutionLogsPage() {
       cell: ({ row }) => (
         <Link
           href={`/backend/logs/${row.original.id}`}
-          className="text-sm text-blue-600 hover:text-blue-800 hover:underline"
+          className="text-sm text-primary hover:underline"
         >
           {t('common.details')}
         </Link>
@@ -263,7 +256,7 @@ export default function ExecutionLogsPage() {
         title={t('business_rules.logs.list.title')}
         titleHeadingLevel={1}
           columns={columns}
-          data={data || []}
+          data={data}
           filters={filters}
           filterValues={filterValues}
           onFiltersApply={handleFiltersApply}

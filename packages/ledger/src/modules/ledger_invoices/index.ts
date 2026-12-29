@@ -4,7 +4,7 @@ export const metadata: ModuleInfo = {
   name: 'ledger_invoices',
   title: 'Sales Invoice GL Posting',
   version: '0.1.0',
-  description: 'Posts finalized sales invoices to the General Ledger as balanced journal entries.',
+  description: 'Configures accounts for future sales invoice posting to the General Ledger.',
   author: 'Open Mercato Team',
   license: 'MIT',
   requires: ['ledger', 'sales', 'currencies'],

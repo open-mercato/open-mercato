@@ -1,13 +1,16 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RuleSet, RuleSetMember } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  resolveBusinessRulesDetailScope,
+  resolveRequestAuth,
+  type BusinessRulesRouteContext,
+} from '../../scope'
 
 const paramsSchema = z.object({
   id: z.string().uuid('Invalid rule set id'),
@@ -45,8 +48,8 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
-  const auth = await getAuthFromRequest(_req)
+export async function GET(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  const auth = await resolveRequestAuth(req, ctx)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -57,25 +60,27 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   }
 
   const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-
-  const tenantScope = resolveDetailTenantScope(
-    {
+  const resolvedScope = await resolveBusinessRulesDetailScope({
+    container,
+    auth,
+    request: req,
+    baseWhere: {
       id: parse.data.id,
-      organizationId: auth.orgId,
       deletedAt: null,
     },
-    auth,
-  )
-  if (!tenantScope.allowed) {
-    const { translate } = await resolveTranslations()
-    return NextResponse.json(
-      { error: translate('business_rules.errors.setNotFound', 'Rule set not found') },
-      { status: 404 },
-    )
-  }
+    notFoundKey: 'business_rules.errors.setNotFound',
+    notFoundFallback: 'Rule set not found',
+  })
+  if (!resolvedScope.ok) return resolvedScope.response
 
-  const ruleSet = await em.findOne(RuleSet, tenantScope.where)
+  const em = container.resolve('em') as EntityManager
+  const ruleSet = await findOneWithDecryption(
+    em,
+    RuleSet,
+    resolvedScope.where,
+    undefined,
+    { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.decryptOrganizationId },
+  )
 
   if (!ruleSet) {
     const { translate } = await resolveTranslations()
@@ -85,22 +90,25 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     )
   }
 
-  // Fetch members of this rule set
-  const membersTenantId = tenantScope.tenantId ?? ruleSet.tenantId ?? null
-  const members = await findWithDecryption(
+  // Fetch active (non-deleted) rule members scoped to the loaded rule set's tenant and organization
+  const membersTenantId = resolvedScope.tenantId ?? ruleSet.tenantId ?? null
+  const membersOrganizationId = ruleSet.organizationId ?? resolvedScope.decryptOrganizationId
+  const rawMembers = await findWithDecryption(
     em,
     RuleSetMember,
     {
       ruleSet: ruleSet.id,
       ...(membersTenantId ? { tenantId: membersTenantId } : {}),
-      organizationId: auth.orgId,
+      ...(membersOrganizationId ? { organizationId: membersOrganizationId } : {}),
+      rule: { deletedAt: null },
     },
     {
       orderBy: { sequence: 'asc', id: 'asc' },
       populate: ['rule'],
     },
-    { tenantId: membersTenantId, organizationId: auth.orgId ?? null },
+    { tenantId: membersTenantId, organizationId: membersOrganizationId ?? null },
   )
+  const members = rawMembers.filter((member) => member.rule && !member.rule.deletedAt)
 
   const response = {
     id: ruleSet.id,

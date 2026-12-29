@@ -44,7 +44,7 @@ jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionEngine', () =>
   tryRejectProposal: jest.fn((...args: unknown[]) => mockRejectProposal(...args)),
 }))
 
-function makeRequest(proposalId = 'proposal-1') {
+function makeRequest(proposalId = '11111111-1111-4111-8111-111111111111') {
   return new Request(`http://localhost/api/inbox_ops/proposals/${proposalId}/reject`, {
     method: 'POST',
   })
@@ -59,7 +59,7 @@ describe('POST /api/inbox_ops/proposals/[id]/reject', () => {
 
   it('rejects proposal and returns ok', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
       status: 'pending',
     } as unknown as InboxProposal
@@ -72,7 +72,7 @@ describe('POST /api/inbox_ops/proposals/[id]/reject', () => {
     expect(response.status).toBe(200)
     expect(payload.ok).toBe(true)
     expect(mockRejectProposal).toHaveBeenCalledWith(
-      'proposal-1',
+      '11111111-1111-4111-8111-111111111111',
       expect.objectContaining({
         userId: 'user-1',
         tenantId: 'tenant-1',

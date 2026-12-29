@@ -217,6 +217,7 @@ export class GraphApiError extends Error {
   readonly detail: string
   /** Parsed `Retry-After` in ms, when the server sent one. */
   readonly retryAfterMs: number | undefined
+  readonly retryAt?: Date
   /**
    * Read by the hub's `classifyOutboundError` (explicit hint wins over
    * heuristics): 429/5xx/timeouts retry with backoff, everything else is
@@ -231,6 +232,10 @@ export class GraphApiError extends Error {
     this.code = options.code
     this.detail = detail
     this.retryAfterMs = options.retryAfterMs
+    if (options.retryAfterMs != null && options.retryAfterMs >= 0) {
+      const retryAt = new Date(Date.now() + options.retryAfterMs)
+      if (Number.isFinite(retryAt.getTime())) this.retryAt = retryAt
+    }
     this.transient = status === 429 || status === 599 || (status >= 500 && status < 600)
   }
 }
@@ -461,7 +466,7 @@ class FetchGraphMailClient implements GraphMailClient {
         throw apiError
       }
       lastError = apiError
-      await sleep(retryAfterMs ?? computeBackoff(attempt))
+      await sleep(Math.min(retryAfterMs ?? computeBackoff(attempt), GRAPH_RETRY_AFTER_CAP_MS))
       attempt += 1
     }
     throw lastError ?? new GraphApiError(`Microsoft Graph ${options.method} ${url.pathname} exhausted retries`, 599, 'retries exhausted')
@@ -572,12 +577,12 @@ function parseRetryAfter(value: string | null): number | undefined {
   if (!value) return undefined
   const asNumber = Number(value)
   if (Number.isFinite(asNumber) && asNumber >= 0) {
-    return Math.min(asNumber * 1000, GRAPH_RETRY_AFTER_CAP_MS)
+    return asNumber * 1000
   }
   const asDate = Date.parse(value)
   if (Number.isFinite(asDate)) {
     const delta = asDate - Date.now()
-    if (delta > 0) return Math.min(delta, GRAPH_RETRY_AFTER_CAP_MS)
+    if (delta > 0) return delta
   }
   return undefined
 }

@@ -201,6 +201,7 @@
     "postedError": "Do rozliczenia potrzebna jest zaksięgowana faktura.",
     "settledError": "Kwota rozliczenia musi być dodatnia i nie może przekraczać salda faktury.",
     "rateError": "Podaj dodatni kurs historyczny wyrażony w walucie rachunku.",
+    "allocationError": "Jeśli cała wpłata jest nadpłatą, wpisz 0 jako kwotę rozliczenia. W przeciwnym razie podaj dodatnią kwotę rozliczenia.",
     "overpaymentError": "Nadpłata wymaga osobnego konta zobowiązań wobec klienta.",
     "typeError": "Rodzaj i dokument muszą odpowiadać wybranej pozycji.",
     "batchNote": "Paczka była zaksięgowana przy oznaczeniu jako wysłana. Dopasowanie nie tworzy drugiego dekretu.",

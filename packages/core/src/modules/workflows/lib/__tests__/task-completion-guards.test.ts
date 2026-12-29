@@ -101,6 +101,7 @@ function makeEm(task: Row) {
     workflowId: 'contract-approval',
     definitionId: 'def-1',
     status: 'PAUSED',
+    deletedAt: null,
     currentStepId: 'review',
     context: {},
     tenantId: TENANT,
@@ -110,6 +111,9 @@ function makeEm(task: Row) {
     id: STEP_INSTANCE_ID,
     stepId: 'review',
     status: 'ACTIVE',
+    stepType: 'USER_TASK',
+    workflowInstanceId: INSTANCE_ID,
+    branchInstanceId: null,
     tenantId: TENANT,
     organizationId: ORG,
   }
@@ -133,6 +137,7 @@ function makeEm(task: Row) {
   const nativeUpdate = jest.fn(async () => 1)
   const forkEm = { findOne, flush: forkFlush, persist, create, nativeUpdate }
   const em = {
+    transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     findOne,
     flush,
     persist,

@@ -1,3 +1,6 @@
+import { resolveMcpExposureConfig, isToolExposed } from './mcp-exposure'
+import { resolveCorrelationId, isMutationTool, recordMcpToolCall, mapToolResultToAuditOutcome, resolveAuditActorUserId } from './mcp-audit'
+import { createMcpRequestScope } from './mcp-request-scope'
 import type { AwilixContainer } from 'awilix'
 import type { z } from 'zod'
 import { toolInputJsonSchema } from './tool-input-schema'
@@ -61,15 +64,15 @@ export class InProcessMcpClient implements McpClientInterface {
   private toolContext: McpToolContext
   private toolsLoaded = false
 
-  private constructor(auth: McpAuthSuccess, container: AwilixContainer, keyAuthenticated = false) {
+  private constructor(auth: McpAuthSuccess, container: AwilixContainer, private readonly keySecret?: string) {
     this.auth = auth
     this.container = container
     this.toolContext = {
       tenantId: auth.tenantId,
       organizationId: auth.organizationId,
       userId: auth.userId,
-      ...(keyAuthenticated ? { principalApiKeyId: auth.keyId } : {}),
-      ...(keyAuthenticated && auth.apiKeyUserId ? { apiKeyUserId: auth.apiKeyUserId } : {}),
+      ...(keySecret ? { principalApiKeyId: auth.keyId } : {}),
+      ...(keySecret && auth.apiKeyUserId ? { apiKeyUserId: auth.apiKeyUserId } : {}),
       container,
       userFeatures: auth.features,
       isSuperAdmin: auth.isSuperAdmin,
@@ -87,7 +90,7 @@ export class InProcessMcpClient implements McpClientInterface {
       throw new Error(`Authentication failed: ${authResult.error}`)
     }
 
-    return new InProcessMcpClient(authResult, container, true)
+    return new InProcessMcpClient(authResult, container, apiKeySecret)
   }
 
   /**
@@ -126,17 +129,35 @@ export class InProcessMcpClient implements McpClientInterface {
    * List available tools filtered by API key's permissions.
    * Returns JSON Schema format (for MCP protocol compatibility).
    */
-  async listTools(): Promise<ToolInfo[]> {
+  private async currentAuth(container: AwilixContainer): Promise<McpAuthSuccess> {
+    if (this.keySecret) {
+      const result = await authenticateMcpRequest(this.keySecret, container)
+      if (!result.success || result.keyId !== this.auth.keyId || result.tenantId !== this.auth.tenantId ||
+        result.organizationId !== this.auth.organizationId) throw new Error('MCP authorization expired')
+      return result
+    }
+    const { userId, tenantId, organizationId } = this.auth
+    const acl = await container.resolve<RbacService>('rbacService').loadAcl(userId, { tenantId, organizationId })
+    return { ...this.auth, features: acl.features, isSuperAdmin: acl.isSuperAdmin }
+  }
+
+  private async exposedTools() {
     await this.ensureToolsLoaded()
+    const scope = createMcpRequestScope(this.container)
+    try {
+      const auth = await this.currentAuth(scope)
+      const exposure = resolveMcpExposureConfig(process.env)
+      const rbac = scope.resolve<RbacService>('rbacService')
+      return Array.from(getToolRegistry().getTools().values()).filter(tool =>
+        isToolExposed(tool, exposure) && hasRequiredFeatures(tool.requiredFeatures, auth.features, auth.isSuperAdmin, rbac),
+      )
+    } finally {
+      await scope.dispose()
+    }
+  }
 
-    const registry = getToolRegistry()
-    const tools = Array.from(registry.getTools().values())
-
-    const rbacService = this.container.resolve<RbacService>('rbacService')
-    const accessibleTools = tools.filter((tool) =>
-      hasRequiredFeatures(tool.requiredFeatures, this.auth.features, this.auth.isSuperAdmin, rbacService)
-    )
-
+  async listTools(): Promise<ToolInfo[]> {
+    const accessibleTools = await this.exposedTools()
     return accessibleTools.map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -150,16 +171,7 @@ export class InProcessMcpClient implements McpClientInterface {
    * Use this for AI SDK integration which requires Zod schemas.
    */
   async listToolsWithSchemas(): Promise<ToolInfoWithSchema[]> {
-    await this.ensureToolsLoaded()
-
-    const registry = getToolRegistry()
-    const tools = Array.from(registry.getTools().values())
-
-    const rbacService = this.container.resolve<RbacService>('rbacService')
-    const accessibleTools = tools.filter((tool) =>
-      hasRequiredFeatures(tool.requiredFeatures, this.auth.features, this.auth.isSuperAdmin, rbacService)
-    )
-
+    const accessibleTools = await this.exposedTools()
     return accessibleTools.map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -173,12 +185,50 @@ export class InProcessMcpClient implements McpClientInterface {
   async callTool(name: string, args: unknown): Promise<ToolResult> {
     await this.ensureToolsLoaded()
 
-    const result = await executeTool(name, args ?? {}, this.toolContext)
-
-    return {
-      success: result.success,
-      result: result.result,
-      error: result.error,
+    const container = createMcpRequestScope(this.container)
+    const exposure = resolveMcpExposureConfig(process.env)
+    const startedAt = Date.now()
+    const correlationId = resolveCorrelationId(null)
+    const tool = getToolRegistry().getTool(name)
+    const identity = {
+      apiKeyId: this.keySecret ? this.auth.keyId : null,
+      apiKeySessionUserId: this.auth.keySessionUserId ?? null,
+      apiKeyCreatedBy: this.auth.keyCreatedBy ?? null,
+      sessionUserId: this.keySecret ? null : this.auth.userId,
+    }
+    let outcome: ReturnType<typeof mapToolResultToAuditOutcome> = 'error'
+    let errorCode: string | null = null
+    let pendingActionIds: string[] | null = null
+    try {
+      const auth = await this.currentAuth(container)
+      if (!tool || !isToolExposed(tool, exposure)) {
+        outcome = 'denied'
+        errorCode = 'NOT_FOUND'
+        return { success: false, error: 'Tool not found' }
+      }
+      const context = { ...this.toolContext, container, userFeatures: auth.features, isSuperAdmin: auth.isSuperAdmin }
+      if (auth.apiKeyUserId) context.apiKeyUserId = auth.apiKeyUserId
+      else delete context.apiKeyUserId
+      const result = await executeTool(name, args ?? {}, context, {
+        channel: 'mcp', mutationMode: exposure.mutationMode, explicitDirectMode: exposure.explicitDirectMode,
+        requester: { userId: resolveAuditActorUserId(identity), apiKeyId: identity.apiKeyId },
+        correlationId,
+      })
+      outcome = mapToolResultToAuditOutcome(result)
+      errorCode = result.errorCode ?? null
+      if (result.pendingApproval) pendingActionIds = [result.pendingApproval.pendingActionId]
+      return { success: result.success, result: result.pendingApproval ?? result.result, error: result.error }
+    } finally {
+      try {
+        await recordMcpToolCall(container, {
+          ...identity, toolName: name, tenantId: this.auth.tenantId, organizationId: this.auth.organizationId,
+          channel: 'mcp', mcpServer: null, principal: this.keySecret ? 'api_key' : 'session',
+          durationMs: Date.now() - startedAt, isMutation: isMutationTool(tool), args, correlationId,
+          outcome, errorCode, pendingActionIds,
+        })
+      } finally {
+        await container.dispose()
+      }
     }
   }
 

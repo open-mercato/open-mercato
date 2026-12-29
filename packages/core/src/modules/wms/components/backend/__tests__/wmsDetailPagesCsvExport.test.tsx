@@ -28,7 +28,18 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageHeader: ({ actions }: { actions?: React.ReactNode }) => <div>{actions}</div>,
 }))
 
-jest.mock('@open-mercato/ui/backend/DataTable', () => ({ DataTable: () => null }))
+jest.mock('@open-mercato/ui/backend/DataTable', () => ({
+  DataTable: ({ data, pagination }: {
+    data: Array<{ id: string }>
+    pagination?: { total: number; totalPages: number; onPageChange: (page: number) => void }
+  }) => pagination ? (
+    <div>
+      <button type="button" onClick={() => pagination.onPageChange(pagination.totalPages)}>Last page</button>
+      <span data-testid="row-count">{pagination.total}</span>
+      {data.map((row) => <span key={row.id}>{row.id}</span>)}
+    </div>
+  ) : null,
+}))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: (url: string) => apiCallMock(url) }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: (message: string, kind: string) => flashMock(message, kind) }))
 
@@ -97,7 +108,7 @@ function routeApi(balances: ReturnType<typeof buildBalances>, failBalancePage?: 
       return paged(balances.slice((page - 1) * pageSize, page * pageSize), balances.length)
     }
     if (parsed.pathname === '/api/wms/locations') {
-      return paged([{ id: LOCATION_ID, code: 'BIN-A', type: 'bin', warehouse_id: WAREHOUSE_ID, is_active: true }])
+      return paged([{ id: LOCATION_ID, code: 'BIN-A', type: 'bin', capacity_units: 200, warehouse_id: WAREHOUSE_ID, is_active: true }])
     }
     if (parsed.pathname === '/api/wms/lots' && params.get('ids') === LOT_ID) {
       return paged([{ id: LOT_ID, lot_number: 'LOT-1', catalog_variant_id: VARIANT_ID, status: 'available' }])
@@ -139,10 +150,57 @@ describe('WMS detail page CSV export', () => {
     flashMock.mockReset()
   })
 
+  describe.each(pages)('$name balance totals', ({ name, render, scopeParam, scopeValue }) => {
+    it.each([99, 100, 101, 150])('shows and exports every row for a count of %i', async (count) => {
+      const balances = buildBalances(count)
+      routeApi(balances)
+      const exportButton = await renderPage(render)
+      const title = name === 'location' ? 'Capacity used' : name === 'lot' ? 'Total on hand' : 'On hand'
+      const value = screen.getByText(title).closest('section')?.querySelector('.text-3xl')?.textContent
+      expect(value).toBe(name === 'location' ? Math.round(count / 2) + '%' : String(count))
+      expect(screen.getByTestId('row-count').textContent).toBe(String(count))
+      const reads = exportBalanceUrls()
+      expect(reads).toHaveLength(Math.floor(count / 100) + 1)
+      for (const url of reads) {
+        expect(url.searchParams.get(scopeParam)).toBe(scopeValue)
+        expect(url.searchParams.get('pageSize')).toBe('100')
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Last page' }))
+      const last = balances.map((row) => row.id).sort((left, right) => left.localeCompare(right)).at(-1)!
+      expect(screen.getByText(last)).toBeTruthy()
+      fireEvent.click(exportButton)
+      await waitFor(() => expect(downloadInventoryCsvMock).toHaveBeenCalledTimes(1))
+      expect(downloadInventoryCsvMock.mock.calls[0][1]).toHaveLength(count + 1)
+    })
+
+    it('never displays partial totals after a failed second balance page', async () => {
+      routeApi(buildBalances(101), 2)
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      renderWithProviders(render(), { queryClient })
+      await screen.findByText('Failed to load ' + name + ' view.')
+      expect(screen.queryByTestId('row-count')).toBeNull()
+      expect(screen.queryByRole('button', { name: /Export CSV/ })).toBeNull()
+    })
+
+    it('uses the same sellable stock on screen and in the CSV', async () => {
+      const rows = buildBalances(101)
+      rows[0].quantity_available = 0
+      routeApi(rows)
+      await renderPage(render)
+      fireEvent.click(screen.getByRole('button', { name: 'Sellable' }))
+      expect(screen.getByTestId('row-count').textContent).toBe('50')
+      fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }))
+      await waitFor(() => expect(downloadInventoryCsvMock).toHaveBeenCalledTimes(1))
+      expect(downloadInventoryCsvMock.mock.calls[0][1]).toHaveLength(51)
+    })
+  })
+
   it.each(pages)('$name export contains every balance row, not only the first 100', async ({ render, scopeParam, scopeValue }) => {
     routeApi(buildBalances(250))
 
-    fireEvent.click(await renderPage(render))
+    const exportButton = await renderPage(render)
+    apiCallMock.mockClear()
+    fireEvent.click(exportButton)
 
     await waitFor(() => expect(downloadInventoryCsvMock).toHaveBeenCalledTimes(1))
     expect(downloadInventoryCsvMock.mock.calls[0][1]).toHaveLength(251)
@@ -155,6 +213,7 @@ describe('WMS detail page CSV export', () => {
     await renderPage(render)
     if (warehouseFilter) fireEvent.click(await screen.findByRole('button', { name: 'Main warehouse' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Picking' }))
+    apiCallMock.mockClear()
     fireEvent.click(await screen.findByRole('button', { name: /Export CSV/ }))
 
     await waitFor(() => expect(downloadInventoryCsvMock).toHaveBeenCalledTimes(1))
@@ -163,9 +222,10 @@ describe('WMS detail page CSV export', () => {
   })
 
   it.each(pages)('$name export flashes an error instead of downloading a partial file when a page fails', async ({ render }) => {
+    routeApi(buildBalances(250))
+    const exportButton = await renderPage(render)
     routeApi(buildBalances(250), 2)
-
-    fireEvent.click(await renderPage(render))
+    fireEvent.click(exportButton)
 
     await waitFor(() => expect(flashMock).toHaveBeenCalledWith(expect.any(String), 'error'))
     expect(downloadInventoryCsvMock).not.toHaveBeenCalled()

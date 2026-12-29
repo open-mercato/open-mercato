@@ -66,7 +66,9 @@ const userAclUpdateResponseSchema = z.object({
 
 const userAclErrorSchema = z.object({ error: z.string() })
 
-type TenantResolution = { tenantId: string | null } | { error: NextResponse }
+type TenantResolution =
+  | { tenantId: string | null; targetUser?: User | null; targetUserLoaded?: boolean }
+  | { error: NextResponse }
 
 /**
  * The single tenant scope both handlers work in. GET and PUT MUST resolve it the
@@ -107,11 +109,15 @@ async function resolveAclTenantId(args: {
   const targetUser = await findOneWithDecryption(
     args.em,
     User,
-    { id: args.userId } as FilterQuery<User>,
+    { id: args.userId, deletedAt: null } as FilterQuery<User>,
     {},
     { tenantId: null, organizationId: args.auth.orgId ?? null },
   )
-  return { tenantId: targetUser?.tenantId ? String(targetUser.tenantId) : null }
+  return {
+    tenantId: targetUser?.tenantId ? String(targetUser.tenantId) : null,
+    targetUser,
+    targetUserLoaded: true,
+  }
 }
 
 export async function GET(req: Request) {
@@ -153,15 +159,6 @@ export async function GET(req: Request) {
 
   if (!actorIsSuperAdmin && auth.sub) {
     try {
-      await assertActorCanModifySuperAdminUserTarget({
-        em: em as EntityManager,
-        rbacService: rbacService as RbacService,
-        actorUserId: auth.sub,
-        tenantId: actorTenantId,
-        organizationId: auth.orgId ?? null,
-        targetUserId: parsed.data.userId,
-        actorIsSuperAdmin: false,
-      })
       await assertActorCanAccessUserTarget({
         em: em as EntityManager,
         rbacService: rbacService as RbacService,
@@ -176,6 +173,15 @@ export async function GET(req: Request) {
           request: req,
           tenantId: actorTenantId,
         }),
+      })
+      await assertActorCanModifySuperAdminUserTarget({
+        em: em as EntityManager,
+        rbacService: rbacService as RbacService,
+        actorUserId: auth.sub,
+        tenantId: actorTenantId,
+        organizationId: auth.orgId ?? null,
+        targetUserId: parsed.data.userId,
+        actorIsSuperAdmin: false,
       })
     } catch (err) {
       if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
@@ -252,20 +258,32 @@ export async function PUT(req: Request) {
     requestedTenantId: parsed.data.tenantId,
   })
   if ('error' in resolution) return resolution.error
+  if (resolution.targetUserLoaded && !resolution.targetUser) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('auth.users.errors.notFound', 'User not found') }, { status: 404 })
+  }
   const tenantId = resolution.tenantId
   if (!tenantId) return NextResponse.json({ error: 'Tenant required' }, { status: 400 })
 
+  const targetUser = resolution.targetUserLoaded
+    ? resolution.targetUser
+    : await findOneWithDecryption(
+        em as EntityManager,
+        User,
+        (actorIsSuperAdmin
+          ? { id: parsed.data.userId, deletedAt: null }
+          : { id: parsed.data.userId, tenantId: actorTenantId, deletedAt: null }) as FilterQuery<User>,
+        {},
+        { tenantId: actorIsSuperAdmin ? null : actorTenantId, organizationId: null },
+      )
+  const targetTenantId = targetUser?.tenantId ? String(targetUser.tenantId) : null
+  if (!targetUser || targetUser.deletedAt != null || (!actorIsSuperAdmin && (!targetTenantId || targetTenantId !== actorTenantId))) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('auth.users.errors.notFound', 'User not found') }, { status: 404 })
+  }
+
   if (!actorIsSuperAdmin && auth.sub) {
     try {
-      await assertActorCanModifySuperAdminUserTarget({
-        em: em as EntityManager,
-        rbacService: rbacService as RbacService,
-        actorUserId: auth.sub,
-        tenantId: actorTenantId,
-        organizationId: auth.orgId ?? null,
-        targetUserId: parsed.data.userId,
-        actorIsSuperAdmin: false,
-      })
       await assertActorCanAccessUserTarget({
         em: em as EntityManager,
         rbacService: rbacService as RbacService,
@@ -280,6 +298,15 @@ export async function PUT(req: Request) {
           request: req,
           tenantId: actorTenantId,
         }),
+      })
+      await assertActorCanModifySuperAdminUserTarget({
+        em: em as EntityManager,
+        rbacService: rbacService as RbacService,
+        actorUserId: auth.sub,
+        tenantId: actorTenantId,
+        organizationId: auth.orgId ?? null,
+        targetUserId: parsed.data.userId,
+        actorIsSuperAdmin: false,
       })
     } catch (err) {
       if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
@@ -517,6 +544,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload or unresolved tenant scope', schema: userAclErrorSchema },
         { status: 401, description: 'Unauthorized', schema: userAclErrorSchema },
         { status: 403, description: 'Insufficient privileges to modify ACL', schema: userAclErrorSchema },
+        { status: 404, description: 'User not found', schema: userAclErrorSchema },
       ],
     },
   },

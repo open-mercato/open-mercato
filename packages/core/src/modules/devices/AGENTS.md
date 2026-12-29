@@ -31,8 +31,8 @@ delivery logic** (sender, providers, delivery rows, workers live in the `push_no
   remove the alias spread from those two functions and the deprecated keys from `deviceListItemSchema`
   / `deviceDetailItemSchema`. Adding a column means adding it to `deviceListFields`, the transform, and
   the schemas. See `.ai/specs/2026-08-24-devices-api-camelcase-responses.md` (#5513).
-- Honor the `pushToken` tri-state on `PUT`: absent key = leave unchanged; explicit `null` = clear
-  (revoked OS permission) and bump `push_token_updated_at`. The command uses own-property presence.
+- Omitted `pushToken` keeps the token unless the provider changes. Retire the prior provider's
+  token and timestamp on a switch. Explicit `PUT` null clears the token and bumps the timestamp.
 - Keep the list route's CRUD cache tag aligned with the command's `resourceKind`. The list reads
   through `makeCrudRoute` (org-nullable, custom POST/PUT/DELETE + command bus), so it passes
   `events: { module: 'devices', entity: 'user_device' }` purely to set the cache resource tag to

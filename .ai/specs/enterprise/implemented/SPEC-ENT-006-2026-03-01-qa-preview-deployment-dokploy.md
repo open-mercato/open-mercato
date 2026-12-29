@@ -17,7 +17,7 @@
 - `docker-compose.preview.yaml` — local single-service compose for running the preview image on a developer machine (port 5000→5001)
 - `.github/QA-DEPLOYMENT.md` — QA engineer runbook covering remote slot deploys and local preview usage
 - Dokploy application configuration (Docker provider, not GitHub source)
-- GitHub repository secrets and variables for GHCR + Dokploy API
+- `dokploy-qa` GitHub environment secrets and repository variables for GHCR + Dokploy API
 
 **Concerns:**
 - docker.sock mount gives the Dokploy container access to the host Docker daemon — acceptable for internal QA; must not be used in production.
@@ -72,13 +72,17 @@ Steps:
 
 ### Stop-on-close workflow (`qa-stop-on-merge.yml`)
 
-Triggered automatically on `pull_request` closed events (both merged and abandoned; gate: `action == 'closed'`).
+Triggered automatically on `pull_request_target` `closed` events (both merged and abandoned). The workflow always runs from the default branch, whatever the PR's base branch, so a PR cannot change the steps that read the Dokploy key. No job checks out or executes PR code.
+
+Two jobs:
+- `detect-slot` (steps 1–2) has no environment and reads no secrets. It is skipped in forks of the repository.
+- `stop-qa` (steps 3–8) needs `detect-slot`, runs only when a slot was found, and runs in the `dokploy-qa` environment.
 
 Steps:
-1. List labels on the merged PR; detect `qa:qa1`, `qa:qa2`, `qa:qa3`, or `qa:qa4`.
+1. List labels on the closed PR; detect `qa:qa1`, `qa:qa2`, `qa:qa3`, or `qa:qa4`.
 2. Skip silently if no QA label is present.
 3. Resolve Dokploy `applicationId` from repository variables.
-4. Paginate PR comments in reverse order; find the most recent comment containing `<!-- dokploy-qa slot=<slot> image=<image> -->` and extract the expected image tag.
+4. Paginate PR comments in reverse order; find the most recent comment by `github-actions[bot]` (user type `Bot`) containing `<!-- dokploy-qa slot=<slot> image=<image> -->` and extract the expected image tag. Markers from any other author are ignored.
 5. Fail (do not stop) if no marker comment is found — prevents accidental stops for slots that were not deployed via the workflow.
 6. Call `GET /api/application.one?applicationId=<id>` and extract `dockerImage` from the response.
 7. Compare current image with expected: if they differ (another PR redeployed the slot after this PR was last deployed), skip the stop and log a message.
@@ -92,7 +96,10 @@ Steps:
 | PR number as optional input, not inferred from branch | The workflow can be used for slot-only deploys (no associated PR). Explicit input avoids ambiguity. |
 | Machine-readable marker comment (`<!-- dokploy-qa ... -->`) | Embeds the expected image in the PR itself without external state storage. The stop workflow can reconstruct what was deployed without querying GHCR or a database. |
 | Image comparison safety check in stop workflow | A slot may have been redeployed for a different PR since this one last deployed. Comparing the live Dokploy image prevents stopping a slot that another team member is actively using. |
-| `action == 'closed'` gate in stop workflow | Fires on any PR close — merged or abandoned. Ensures slots are reclaimed regardless of how the PR was resolved. |
+| `closed` activity type in stop workflow | Fires on any PR close — merged or abandoned. Ensures slots are reclaimed regardless of how the PR was resolved. |
+| `pull_request_target` for the stop workflow | Runs the trusted default-branch version, so the `dokploy-qa` environment can allow only `main`. Safe because no job checks out PR code. |
+| Marker accepted only from `github-actions[bot]` | Anyone can comment on a public PR; without the author check a forged marker could stop another PR's slot or block cleanup. |
+| Secrets in the `dokploy-qa` environment | A repository secret is readable by a workflow pushed to any branch. An environment limited to `main` is not. |
 | Pre-build image in CI, push to GHCR, then tell Dokploy | Decouples build from deployment. CI has build cache (`type=gha`); Dokploy does not need GitHub App access. Cleaner separation of concerns. |
 | Named slots (`qa1`, `qa2`, `qa3`, `qa4`) instead of per-PR ephemeral URLs | Predictable URLs, predictable resource usage, easier to share with stakeholders. |
 | `cancel-in-progress: false` concurrency per slot | Queues concurrent deploys to the same slot rather than cancelling in-flight builds; prevents partial deployments. |
@@ -182,11 +189,13 @@ PR #123 closed (carries label "qa:qa1") — merged or abandoned
     ▼
 [GitHub Actions: .github/workflows/qa-stop-on-merge.yml]
     │
-    ├── List PR labels → detect "qa:qa1" → slot=qa1
+    ├── [detect-slot] List PR labels → detect "qa:qa1" → slot=qa1
+    │
+    ├── [stop-qa, environment: dokploy-qa]
     │
     ├── Resolve DOKPLOY_APP_ID_QA1 → applicationId
     │
-    ├── Paginate PR comments (reverse) →
+    ├── Paginate PR comments by github-actions[bot] (reverse) →
     │       find last "<!-- dokploy-qa slot=qa1 image=<img> -->"
     │       → expected_image = "ghcr.io/...:<tag>"
     │       (fail if not found)
@@ -259,13 +268,15 @@ Written by `qa-deploy.yml`; parsed by `qa-stop-on-merge.yml`. **Do not change th
 <!-- dokploy-qa slot=<slot> image=<image_full> -->
 ```
 
-The stop workflow scans comments in reverse chronological order and uses the **most recent** matching marker, so multiple deployments to the same slot on the same PR are handled correctly.
+The stop workflow scans comments in reverse chronological order and uses the **most recent** matching marker posted by `github-actions[bot]`, so multiple deployments to the same slot on the same PR are handled correctly.
 
 ---
 
 ## Configuration
 
-### GitHub Repository Secrets
+### GitHub Environment Secrets (`dokploy-qa`)
+
+Both workflows read these from the `dokploy-qa` environment. Do not store them as repository or organization secrets. Restrict the environment to branch `main` and dispatch `qa-deploy.yml` from `main`; the `branch` input selects what to build. See [CONTRIBUTING.md](../../../../CONTRIBUTING.md#one-time-setup-maintainers).
 
 | Secret | Description |
 |--------|-------------|
@@ -285,7 +296,7 @@ The stop workflow scans comments in reverse chronological order and uses the **m
 
 ### GitHub Actions Permissions
 
-**`qa-deploy.yml`**
+**`qa-deploy.yml`** (on the `deploy` job; the workflow default is `contents: read`)
 ```yaml
 permissions:
   contents: read
@@ -381,10 +392,11 @@ permissions:
    - Steps: checkout → QEMU → Buildx → GHCR login → compute `slot-sha7` tag → build+push → resolve app ID → `saveDockerProvider` → `deploy` → (if pr_number) add label → (if pr_number) post marker comment
 
 2. **Create `.github/workflows/qa-stop-on-merge.yml`** with:
-   - Trigger: `pull_request` `closed`, gate: `action == 'closed'` (fires on merge and abandon)
-   - Steps: detect `qa:qa1`/`qa:qa2`/`qa:qa3`/`qa:qa4` label → resolve app ID → find marker comment → fetch current Dokploy image → compare → stop if match
+   - Trigger: `pull_request_target` `closed` (fires on merge and abandon, runs from the default branch)
+   - Jobs: `detect-slot` (no secrets) → `stop-qa` (`environment: dokploy-qa`)
+   - Steps: detect `qa:qa1`/`qa:qa2`/`qa:qa3`/`qa:qa4` label → resolve app ID → find the `github-actions[bot]` marker comment → fetch current Dokploy image → compare → stop if match
 
-3. **Add required secrets** to the GitHub repository: `DOKPLOY_URL`, `DOKPLOY_API_KEY`, `GHCR_USERNAME`, `GHCR_TOKEN`.
+3. **Create the `dokploy-qa` GitHub environment**, allow only branch `main`, and add the required secrets to it: `DOKPLOY_URL`, `DOKPLOY_API_KEY`, `GHCR_USERNAME`, `GHCR_TOKEN`.
 
 4. **Add required variables** to the GitHub repository: `DOKPLOY_APP_ID_QA1`, `DOKPLOY_APP_ID_QA2`, `DOKPLOY_APP_ID_QA3`, `DOKPLOY_APP_ID_QA4`.
 
@@ -455,7 +467,7 @@ The QA environment is fully ephemeral and self-contained. No production data is 
 - **GHCR push failure**: `build-push-action` step fails; downstream Dokploy steps are skipped. Re-trigger the workflow.
 - **Dokploy API unavailable**: `saveDockerProvider`, `deploy`, or `stop` curl call fails (`-fsS` flags cause non-zero exit). Workflow fails with a clear error. Re-trigger after resolving Dokploy connectivity.
 - **docker.sock mount failure**: If the host Docker daemon is unavailable, `yarn test:integration:ephemeral:start` fails at the PostgreSQL startup step. The container exits with a non-zero code. Dokploy marks the deployment as failed. Re-trigger the workflow.
-- **No marker comment found**: If a PR with a `qa:qa*` label is closed but no marker comment exists (e.g. PR was labelled manually without a workflow deploy), `qa-stop-on-merge.yml` fails with `core.setFailed`. The slot must be stopped manually via Dokploy UI.
+- **No marker comment found**: If a PR with a `qa:qa*` label is closed but no marker comment exists (e.g. PR was labelled manually without a workflow deploy), `qa-stop-on-merge.yml` fails with `core.setFailed`. The same happens when the only markers come from other authors. The slot must be stopped manually via Dokploy UI.
 
 ### Migration & Deployment Risks
 
@@ -464,3 +476,12 @@ The QA environment is fully ephemeral and self-contained. No production data is 
 - No database migrations in Open Mercato's production database are involved.
 - `qa-deploy.yml` has minimal permissions (`contents: read`, `packages: write`, `pull-requests: write`, `issues: write`, `actions: read`) — it cannot modify repository settings, branch protection, or secrets.
 - `qa-stop-on-merge.yml` is read-only on GitHub (`contents: read`, `pull-requests: read`, `issues: read`) — it only calls the external Dokploy API.
+
+---
+
+## Changelog
+
+### 2026-12-27
+- `qa-stop-on-merge.yml` runs on `pull_request_target` from the default branch, split into a secretless `detect-slot` job and a `stop-qa` job.
+- Deployment markers count only when `github-actions[bot]` posted them.
+- Dokploy and GHCR secrets move from the repository to the `dokploy-qa` environment.

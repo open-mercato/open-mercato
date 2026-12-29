@@ -115,7 +115,7 @@ for (const decision of ['accept', 'reject']) {
       mockPermission.mockResolvedValue(true)
       const live = { id: requestId, tenantId, organizationId, status: 'pending', [field]: requestId }
       mockFindOne.mockResolvedValue(live)
-      await expect(execute()).rejects.toMatchObject({ status: 403 })
+      await expect(execute()).rejects.toMatchObject({ status: field === 'tenantId' ? 404 : 403 })
       expect(live.status).toBe('pending')
       expect(mockFlush).not.toHaveBeenCalled()
       expect(mockEmit).not.toHaveBeenCalled()

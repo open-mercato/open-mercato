@@ -25,10 +25,12 @@ import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
 } from '@open-mercato/shared/lib/retention/windows'
+import { resolveWebhookSecretRotationGraceMs } from './secret-rotation'
 
 export const WEBHOOKS_MODULE_ID = 'webhooks'
 export const WEBHOOK_DELIVERIES_TABLE = 'webhook_deliveries'
 export const WEBHOOK_INGESTIONS_TABLE = 'webhook_ingestions'
+export const WEBHOOKS_TABLE = 'webhooks'
 export const WEBHOOKS_RETENTION_WORKER_ID = 'webhooks:retention-prune'
 export const WEBHOOKS_RETENTION_SCHEDULE_KEY = 'webhooks:retention-prune'
 
@@ -125,10 +127,10 @@ export async function deleteTerminalWebhookDeliveriesBatch(
  * Deletes one bounded batch of terminal inbound webhook ingestions (`processed`,
  * `failed`, `duplicate`) whose `updated_at` timestamp is strictly older than `cutoff`.
  *
- * In-flight `received` and `processing` ingestions are always preserved, and
- * `webhook_inbound_receipts` is intentionally never pruned because it serves as
- * replay defence for senders without a timestamp header. The full eligibility
- * predicate is repeated on the outer DELETE so any row whose state changed
+ * Retain webhook_inbound_receipts independently. There is no verified expiry on
+ * those deduplication keys, and a delivery can have no signed timestamp.
+ * In-flight `received` and `processing` ingestions are always preserved. The full
+ * eligibility predicate is repeated on the outer DELETE so any row whose state changed
  * concurrently after selection is left alone.
  */
 export async function deleteTerminalWebhookIngestionsBatch(
@@ -150,6 +152,38 @@ export async function deleteTerminalWebhookIngestionsBatch(
        and status in ('processed', 'failed', 'duplicate')
        and updated_at < ?`,
     [cutoff, batchSize, cutoff],
+    'run',
+  )
+  return extractAffectedRowCount(result as RetentionMutationResult)
+}
+
+/**
+ * Clears one bounded batch of expired `previous_secret` values on `webhooks` once the
+ * configured secret-rotation grace window has elapsed.
+ */
+export async function clearExpiredWebhookPreviousSecretsBatch(
+  em: EntityManager,
+  options: {
+    cutoff: Date
+    now: Date
+    batchSize: number
+  },
+): Promise<number> {
+  const { cutoff, now, batchSize } = options
+  const result = await em.execute(
+    `update webhooks
+     set previous_secret = null,
+         previous_secret_set_at = null,
+         updated_at = ?
+     where id in (
+       select id from webhooks
+       where previous_secret is not null
+         and (previous_secret_set_at is null or previous_secret_set_at < ?)
+       limit ?
+     )
+       and previous_secret is not null
+       and (previous_secret_set_at is null or previous_secret_set_at < ?)`,
+    [now, cutoff, batchSize, cutoff],
     'run',
   )
   return extractAffectedRowCount(result as RetentionMutationResult)
@@ -183,6 +217,8 @@ export async function pruneWebhooksOperationalData(
     env: options.env,
     logger: activeLogger,
   })
+  const rotationGraceMs = resolveWebhookSecretRotationGraceMs({ env: options.env })
+  const expiredSecretCutoff = new Date(now.getTime() - rotationGraceMs)
 
   const continuation = options.continuationQueue
     ? {
@@ -222,6 +258,17 @@ export async function pruneWebhooksOperationalData(
         runBatch: async ({ em: txEm, batchSize: limit, cutoff }) => {
           if (!cutoff) return 0
           return deleteTerminalWebhookIngestionsBatch(txEm, { cutoff, batchSize: limit })
+        },
+      },
+      {
+        table: WEBHOOKS_TABLE,
+        action: 'clear',
+        cutoff: expiredSecretCutoff,
+        batchSize,
+        maxBatches: options.maxBatches,
+        runBatch: async ({ em: txEm, batchSize: limit, cutoff }) => {
+          if (!cutoff) return 0
+          return clearExpiredWebhookPreviousSecretsBatch(txEm, { cutoff, now, batchSize: limit })
         },
       },
     ],

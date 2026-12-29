@@ -181,6 +181,30 @@ describe('GET /api/customer-groups/explain-terms', () => {
     expect(resolveTerms).not.toHaveBeenCalled()
   })
 
+  it('never widens to home org A when role is limited to org B and nothing is selected (#13898)', async () => {
+    const allowedOrgId = '99999999-9999-4999-8999-999999999999'
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: [allowedOrgId],
+      tenantId: TENANT_ID,
+    } as never)
+    findCustomerInScopeMock.mockResolvedValueOnce(null)
+    const resolveGroups = jest.fn()
+    const resolveTerms = jest.fn()
+    setupContainer({ findOne: jest.fn(), resolveGroups, resolveTerms })
+
+    const res = await GET(request(CUSTOMER_ID))
+
+    expect(res.status).toBe(404)
+    expect(findCustomerInScopeMock).toHaveBeenCalledWith(expect.anything(), CUSTOMER_ID, {
+      tenantId: TENANT_ID,
+      organizationIds: [allowedOrgId],
+    })
+    expect(resolveGroups).not.toHaveBeenCalled()
+    expect(resolveTerms).not.toHaveBeenCalled()
+  })
+
   it('labels a field as "tenant default" (sourceGroupId null) with an empty path', async () => {
     const findOne = jest.fn(async () => null)
     const resolveGroups = jest.fn().mockResolvedValue({ groupIds: [], groups: [] })

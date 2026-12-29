@@ -11,6 +11,7 @@ type CapturedProps = {
     fields: Array<{
       id: string
       type: string
+      description?: React.ReactNode
       required?: boolean
       allowCustomValues?: boolean
       loadOptions?: (query?: string) => Promise<unknown>
@@ -117,6 +118,8 @@ it('loads the settings into the form with the version and saves the four fields 
     updatedAt: VERSION,
   })
   await waitFor(() => expect(captured.props!.optimisticLockUpdatedAt).toBe(NEXT_VERSION))
+  const toggle = captured.props!.groups.flatMap((group) => group.fields).find((field) => field.id === 'postingEnabled')
+  expect(toggle?.description).toContain('Saving these settings does not create journal entries.')
   expect(mockFlash).toHaveBeenCalledWith('Settings saved', 'success')
 })
 

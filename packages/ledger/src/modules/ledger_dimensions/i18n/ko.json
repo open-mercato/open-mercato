@@ -1,5 +1,6 @@
 {
   "ledger_dimensions.audit.set": "전표 라인 차원 설정됨",
+  "ledger_dimensions.errors.assignmentChanged": "이 작업 이후에 할당이 변경되었습니다. 먼저 최근 변경 사항을 실행 취소하세요.",
   "ledger_dimensions.errors.duplicateDimensionIds": "같은 차원을 두 번 이상 지정할 수 없습니다.",
   "ledger_dimensions.errors.fiscalPeriodLocked": "이 전표가 속한 회계 기간이 잠겨 있습니다. 대신 자체 차원이 포함된 수정 전표를 기록하세요.",
   "ledger_dimensions.errors.lineNotFound": "전표 라인을 찾을 수 없습니다.",

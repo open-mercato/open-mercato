@@ -301,6 +301,9 @@ export class MessageRecipient {
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
 
+  @Property({ name: 'email_claimed_at', type: Date, nullable: true })
+  emailClaimedAt?: Date | null
+
   @Property({ name: 'email_sent_at', type: Date, nullable: true })
   emailSentAt?: Date | null
 

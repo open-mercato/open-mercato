@@ -132,10 +132,12 @@ export async function withIdempotencyKey(
     }
     if (decision === 'replay') return replayResponse(receipt)
     if (decision === 'expired') {
-      return errorJson(409, 'idempotency_key_expired', translate(
-        'ledger.idempotency.errors.keyExpired',
-        'The replay window of this Idempotency-Key has passed. Use the outcome reference to reconcile.',
-      ), { outcome: { status: receipt.response_status, reference: receipt.outcome_ref } })
+      const status = receipt.response_status
+      const rejected = status !== null && status >= 400 && status < 500 && receipt.outcome_ref
+      const message = rejected
+        ? translate('ledger.idempotency.errors.requestRejected', 'The previous request was rejected. You can start a new one.')
+        : translate('ledger.idempotency.errors.keyExpired', 'The replay window of this Idempotency-Key has passed. Use the outcome reference to reconcile.')
+      return errorJson(409, 'idempotency_key_expired', message, { outcome: { status, reference: receipt.outcome_ref } })
     }
     return errorJson(503, 'idempotency_outcome_unknown', translate(
       'ledger.idempotency.errors.outcomeUnknown',

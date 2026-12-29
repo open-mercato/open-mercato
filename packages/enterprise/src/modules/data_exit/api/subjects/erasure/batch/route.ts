@@ -7,6 +7,7 @@ import { localizeErasureFieldErrors } from '../../../../lib/erasureFieldErrors'
 import {
   apiError,
   authorizeErasureScope,
+  handleErasureTargetAuthError,
   isApiKeyAuth,
   resolveApiKeyOwnerUserId,
   resolveDataExitRequest,
@@ -61,6 +62,9 @@ export async function POST(req: Request) {
         actorUserId: ctx.auth.sub,
         isApiKey: apiKeyCaller,
         ...(apiKeyOwnerUserId ? { apiKeyOwnerUserId } : {}),
+        actorTenantId: ctx.auth.tenantId ?? null,
+        actorOrganizationId: ctx.auth.orgId ?? null,
+        allowedOrganizationIds: ctx.access.allowedOrganizationIds,
         tenantId: authorized.scope.tenantId,
         organizationId: authorized.scope.organizationId,
         via: 'api',
@@ -78,6 +82,8 @@ export async function POST(req: Request) {
     await guarded.afterSuccess()
     return NextResponse.json(result, { status: 202 })
   } catch (error) {
+    const authErrorResponse = await handleErasureTargetAuthError(error)
+    if (authErrorResponse) return authErrorResponse
     if (error instanceof ErasureBlockedError) {
       return apiError('blocked', 422, {
         errorCode: 'data_exit.erasure.blocked',
@@ -114,6 +120,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
         { status: 403, description: 'Missing erasure mode feature or scope access', schema: dataExitErrorSchema },
+        { status: 404, description: 'Target user not found in actor tenant', schema: dataExitErrorSchema },
         { status: 409, description: 'plan_stale', schema: dataExitErrorSchema },
         { status: 422, description: 'Confirmation mismatch', schema: dataExitErrorSchema },
       ],

@@ -34,6 +34,7 @@ const stockRegistration = defineFulltextProviderRegistration({
     apiKey: env.MEILISEARCH_API_KEY?.trim() || undefined,
     indexPrefix: env.MEILISEARCH_INDEX_PREFIX?.trim() || undefined,
     timeoutMs: parseTimeoutMs(env.MEILISEARCH_REQUEST_TIMEOUT_MS),
+    taskTimeoutMs: parseTimeoutMs(env.MEILISEARCH_TASK_TIMEOUT_MS),
   }),
 })
 

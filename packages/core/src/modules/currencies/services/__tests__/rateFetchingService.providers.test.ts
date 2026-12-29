@@ -105,6 +105,7 @@ describe('RateFetchingService - Provider Management', () => {
       
       // Assert
       expect(result.errors).toContain('Unknown provider: UNKNOWN')
+      expect(result.byProvider.UNKNOWN).toEqual({ count: 0, errors: ['Unknown provider: UNKNOWN'] })
       expect(result.totalFetched).toBe(0)
       expect(provider.fetchRates).not.toHaveBeenCalled()
     })
@@ -183,6 +184,7 @@ describe('RateFetchingService - Provider Management', () => {
       
       // Assert
       expect(result.errors).toContain('Provider not available: OFFLINE')
+      expect(result.byProvider.OFFLINE).toEqual({ count: 0, errors: ['Provider not available: OFFLINE'] })
     })
 
     it('processes available providers when some are unavailable', async () => {

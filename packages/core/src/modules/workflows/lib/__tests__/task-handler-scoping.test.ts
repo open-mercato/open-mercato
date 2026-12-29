@@ -78,7 +78,7 @@ function makeEm(rows: TaskRow[]) {
     },
   )
   return {
-    em: { findOne, flush, nativeUpdate } as unknown as EntityManager,
+    em: { transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) }, findOne, flush, nativeUpdate } as unknown as EntityManager,
     findOne,
     flush,
     nativeUpdate,
@@ -108,7 +108,7 @@ describe('claimUserTask tenant scoping', () => {
 
     expect(findOne).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ id: TASK_ID, tenantId: TENANT_A, organizationId: ORG_A }),
+      expect.objectContaining({ id: TASK_ID, tenantId: TENANT_A, organizationId: ORG_A }), undefined,
     )
   })
 

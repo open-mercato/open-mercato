@@ -24,6 +24,7 @@
  * (id, label, description) is missing.
  */
 import type { FileAgentFilesConfig } from './defineAgent'
+import { assertNotReservedCustomAgentId } from './agentDefinitionSource'
 
 const FRONTMATTER_RE = /^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/
 
@@ -142,6 +143,7 @@ export function parseAgentMarkdown(raw: string): AgentMarkdown | null {
   const [, frontmatterBlock, body] = match
   const meta = parseFrontmatter(frontmatterBlock)
   if (!meta.id || !meta.label || !meta.description) return null
+  assertNotReservedCustomAgentId(meta.id)
   return {
     id: meta.id,
     label: meta.label,

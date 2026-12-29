@@ -1,5 +1,7 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { clearNavBadge } from '@open-mercato/ui/backend/nav/navBadges'
@@ -17,21 +19,27 @@ const REFRESH_INTERVAL_MS = 60_000
  */
 export default function PendingActionsNavBadgeWidget() {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const pendingRequest = React.useRef<AbortController | null>(null)
   const translateRef = React.useRef(t)
   translateRef.current = t
 
   const refresh = React.useCallback(() => {
-    void refreshPendingActionsNavBadge(translateRef.current)
+    pendingRequest.current?.abort()
+    const request = new AbortController()
+    pendingRequest.current = request
+    void refreshPendingActionsNavBadge(translateRef.current, request.signal)
   }, [])
 
   React.useEffect(() => {
     refresh()
     const timer = setInterval(refresh, REFRESH_INTERVAL_MS)
     return () => {
+      pendingRequest.current?.abort()
       clearInterval(timer)
       clearNavBadge(PENDING_ACTIONS_HREF)
     }
-  }, [refresh])
+  }, [refresh, scopeVersion])
 
   useNotificationEffect(AWAITING_APPROVAL_NOTIFICATION_TYPE, refresh, [refresh])
 

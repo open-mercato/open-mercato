@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 221 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 223 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -18,6 +18,8 @@ This catalog indexes 221 focused lessons. Route the task first, then read only r
 
 ## Catalog
 
+- [Opt into local 403 handling before formatting API refusals](lessons/local-403-handling-before-formatting.md) — area:backend-ui,testing; module:workflows,ui; topic:validation-errors,authenticated-api,browser-regressions
+
 - [Exclude deleted rows from aggregate eligibility decisions](lessons/exclude-deleted-rows-from-aggregate-eligibility.md) — area:module-data,testing; module:sales; topic:soft-delete,aggregate-validation,workflow-guards,testing
 
 - [Latest-per-parent lookups use a lateral top-1 probe](lessons/latest-per-parent-lookups-use-a-lateral-top-1-probe.md) — area:module-data,architecture; module:customers,core; topic:performance,postgres-jit,query-plans,partial-indexes,read-models
@@ -34,6 +36,8 @@ This catalog indexes 221 focused lessons. Route the task first, then read only r
 - [Shared send budgets must disable per-process insurance fallback](lessons/shared-rate-limits-must-disable-insurance-fallback.md) — area:architecture,testing; module:checkout,shared; topic:rate-limiting,network-security,failure-states
 
 - [Semantic validators must not coerce structured JSON](lessons/semantic-validators-must-not-coerce-structured-json.md) — area:module-data,testing; module:checkout; topic:validation-errors,api-contracts,untrusted-input
+
+- [Keep task-form client validation aligned with the canonical validator](lessons/task-form-client-validation-parity.md) — area:backend-ui,testing; module:workflows; topic:validation-errors,backward-compatibility,portal
 
 - [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,completion,baseline-freshness,approval,dependent-tests,feature-routing
 

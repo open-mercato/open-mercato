@@ -79,6 +79,40 @@ beforeEach(() => {
 })
 
 describe('GET /api/workflows/task-settings', () => {
+  test('pairs the fresh tenant boolean with its exact version and skips the cache', async () => {
+    const row = { value: false, updatedAt: '2026-07-29T14:00:00.000Z' }
+    const getScopedRecordFresh = jest.fn(async () => row)
+    Object.assign(moduleConfigService, { getScopedRecordFresh })
+    const response = await getTaskSettings(new Request('http://localhost/api/workflows/task-settings'))
+    await expect(response.json()).resolves.toEqual({ taskPermissionsBusinessContext: false, updatedAt: row.updatedAt })
+    expect(getScopedRecordFresh).toHaveBeenCalledTimes(1)
+    expect(getScopedRecordFresh).toHaveBeenCalledWith(WORKFLOWS_CONFIG_MODULE, TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY, { tenantId: TENANT_ID })
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+  })
+
+  test('inherits the instance value but does not use its timestamp for the first tenant write', async () => {
+    const getScopedRecordFresh = jest.fn(async (_moduleId: string, _key: string, scope?: { tenantId: string }) =>
+      scope ? null : { value: false, updatedAt: '2026-07-29T14:00:00.000Z' })
+    Object.assign(moduleConfigService, { getScopedRecordFresh })
+    const response = await getTaskSettings(new Request('http://localhost/api/workflows/task-settings'))
+    await expect(response.json()).resolves.toEqual({
+      taskPermissionsBusinessContext: false, updatedAt: '1970-01-01T00:00:00.000Z',
+    })
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+  })
+
+  test('rejects a stale settings version before a tenant write', async () => {
+    Object.assign(moduleConfigService, {
+      mutateScopedRecord: jest.fn(async (_module, _name, _scope, mutate) =>
+        mutate({ updatedAt: '2026-07-29T14:00:00.000Z', value: true })),
+    })
+    const request = jsonRequest({ taskPermissionsBusinessContext: false })
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', '2026-07-29T13:00:00.000Z')
+    const response = await putTaskSettings(request)
+    expect(response.status).toBe(409)
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
   test('reads the tenant-scoped value', async () => {
     moduleConfigService.getValue.mockResolvedValue(false)
     const response = await getTaskSettings(

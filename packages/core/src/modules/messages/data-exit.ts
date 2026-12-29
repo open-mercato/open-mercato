@@ -10,6 +10,7 @@ export const dataExit: DataExitModuleDeclaration = {
   },
   denyFields: {
     'messages:message': ['external_email_hash'],
+    'messages:message_recipient': ['email_claimed_at'],
     'messages:message_external_recipient_day': ['recipient_hash'],
     'messages:message_external_participant': ['email_hash'],
   },

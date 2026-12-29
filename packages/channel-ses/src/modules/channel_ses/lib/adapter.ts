@@ -1,3 +1,4 @@
+import { outboundStatusHints } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
 import { resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2'
 import nodemailer from 'nodemailer'
@@ -11,6 +12,8 @@ import type {
   NormalizedInboundMessage,
   SendMessageInput,
   SendMessageResult,
+  ValidateCredentialsInput,
+  ValidateCredentialsResult,
   VerifyWebhookInput,
 } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import {
@@ -20,7 +23,12 @@ import {
   toAddressList,
 } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import { sesCapabilities } from '../capabilities'
-import { sesCredentialsSchema } from './credentials'
+import {
+  SES_SERVER_IDENTITY_DISABLED_MESSAGE,
+  isSesServerIdentityAllowed,
+  sesCredentialsSchema,
+} from './credentials'
+import { validateSesCredentials } from './validate-credentials'
 
 type SesAttachment = {
   filename: string
@@ -74,10 +82,33 @@ function attachmentsFromMeta(value: unknown): SesAttachment[] | undefined {
 class SesChannelAdapter implements ChannelAdapter {
   readonly providerKey = 'ses'
   readonly channelType = 'email'
+  readonly channelScope = 'tenant' as const
   readonly capabilities = sesCapabilities
 
+  async validateCredentials(input: ValidateCredentialsInput): Promise<ValidateCredentialsResult> {
+    return validateSesCredentials(input.credentials)
+  }
+
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
-    const credentials = sesCredentialsSchema.parse(input.credentials)
+    if (!isSesServerIdentityAllowed()) {
+      return {
+        externalMessageId: '',
+        status: 'failed',
+        error: `[internal] ${SES_SERVER_IDENTITY_DISABLED_MESSAGE}`,
+        transient: false,
+      }
+    }
+
+    const parsedCredentials = sesCredentialsSchema.safeParse(input.credentials ?? {})
+    if (!parsedCredentials.success) {
+      return {
+        externalMessageId: '',
+        status: 'failed',
+        error: `[internal] Amazon SES credentials invalid: ${parsedCredentials.error.issues[0]?.message ?? 'unknown validation error'}`,
+        transient: false,
+      }
+    }
+    const credentials = parsedCredentials.data
     const meta = (input.metadata ?? {}) as Record<string, unknown>
     const to = toAddressList(meta.to).map(sanitizeHeaderValue)
     if (to.length === 0) {
@@ -121,7 +152,9 @@ class SesChannelAdapter implements ChannelAdapter {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
-      return { externalMessageId: '', status: 'failed', error: `SES_SEND_FAILED: ${message}` }
+      const metadata = error && typeof error === 'object' && '$metadata' in error ? error.$metadata : undefined
+      const status = metadata && typeof metadata === 'object' && 'httpStatusCode' in metadata ? metadata.httpStatusCode : undefined
+      return { externalMessageId: '', status: 'failed', error: `SES_SEND_FAILED: ${message}`, ...outboundStatusHints(status) }
     }
   }
 

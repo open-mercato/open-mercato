@@ -88,7 +88,7 @@ export interface LlmProvider {
    * Stable identifier used in configuration, env vars, and the registry.
    * MUST be lowercase snake_case or kebab-case (e.g. `anthropic`, `deepinfra`,
    * `openai`, `internal-litellm`). The `OM_AI_PROVIDER` env var resolves to
-   * this value; the legacy `OPENCODE_PROVIDER` env var is a BC fallback.
+   * this value.
    */
   readonly id: string
   /** Human-readable display name for UI dropdowns. */
@@ -152,8 +152,7 @@ export interface LlmProvider {
    * etc.) and threading them through the port interface would either (a)
    * infect every caller with generic parameters, or (b) force `shared` to
    * depend on every SDK simultaneously. Call sites cast to the concrete
-   * type expected by `generateObject` / `streamText`, mirroring the
-   * behavior at `packages/ai-assistant/src/modules/ai_assistant/api/route/route.ts`.
+   * type expected by `generateObject` / `streamText`.
    */
   createModel(options: LlmCreateModelOptions): unknown
 

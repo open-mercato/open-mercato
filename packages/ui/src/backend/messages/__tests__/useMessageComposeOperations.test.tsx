@@ -140,6 +140,34 @@ describe('draft operations external addresses', () => {
     expect(request.payload).not.toHaveProperty('isDraft')
   })
 
+  it('sends an explicit clear when switching a saved mailbox draft to the platform sender', () => {
+    const { result } = renderHook(() => useSendDraftOperation({
+      ...buildParams({ ...publicDraft, defaultValues: { senderChannelId: 'mailbox-1' } }),
+      messageId: 'draft-1',
+    }))
+    expect(result.current.buildRequest({ attachmentIds: [] }).payload).toMatchObject({ isDraft: false, senderChannelId: null })
+  })
+
+  it.each([
+    ['save', useUpdateDraftOperation],
+    ['send or schedule', useSendDraftOperation],
+  ] as const)('clears the public audience and mailbox when switching to internal before %s', (_action, useOperation) => {
+    const { result } = renderHook(() => useOperation({
+      ...buildParams({
+        visibility: 'internal',
+        externalEmails: publicDraft.externalEmails,
+        defaultValues: { visibility: 'public', senderChannelId: 'mailbox-1' },
+        recipientIds: ['internal-user'],
+        sendViaEmail: true,
+      }),
+      messageId: 'draft-1',
+    }))
+    expect(result.current.buildRequest({ attachmentIds: [] }).payload).toMatchObject({
+      visibility: 'internal', externalEmails: [], senderChannelId: null, sendViaEmail: true,
+      recipients: [{ userId: 'internal-user', type: 'to' }],
+    })
+  })
+
   it('sends a saved draft with every address and validates the whole list', () => {
     const { result } = renderHook(() => useSendDraftOperation({ ...buildParams(publicDraft), messageId: 'draft-1' }))
 

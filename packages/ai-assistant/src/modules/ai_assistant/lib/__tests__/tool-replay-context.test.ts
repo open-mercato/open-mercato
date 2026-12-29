@@ -434,7 +434,7 @@ describe('tool replay seam', () => {
       const misses: ToolReplayMiss[] = []
       const result = await resolveWithTools(
         [makeTool({ name: 'customers.update_person', isMutation: true, handler })],
-        { mutationPolicy: 'confirm-required' },
+        { mutationPolicy: 'confirm-required', withContainer: true },
       )
       await withToolReplayContext(
         {
@@ -574,8 +574,8 @@ describe('tool replay seam', () => {
       const lookup = jest.fn((call: ToolReplayCall) => mockFixture(call, 'mocked'))
       const handler = jest.fn(async () => ({ ok: true }))
       const result = await resolveWithTools(
-        [makeTool({ name: 'customers.update_person', isMutation: true, handler })],
-        { mutationPolicy: 'confirm-required' },
+        [makeTool({ name: 'customers.update_person', isMutation: true, isDestructive: false, handler })],
+        { mutationPolicy: 'destructive-confirm-required', withContainer: true },
       )
       await withToolReplayContext({ mode: 'replay', fixtures: [], match: 'strict', onMiss: 'live', lookup }, async () => {
         await expect(executable(result.tools, 'customers__update_person').execute({})).rejects.toMatchObject({
@@ -587,6 +587,7 @@ describe('tool replay seam', () => {
         await executable(result.tools, 'customers__update_person').execute({})
       })
       expect(lookup).not.toHaveBeenCalled()
+      expect(prepareMutationMock).not.toHaveBeenCalled()
       expect(handler).toHaveBeenCalledTimes(1)
       expect(recorded).toEqual([expect.objectContaining({ toolName: 'customers.update_person' })])
     })
