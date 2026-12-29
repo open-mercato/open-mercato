@@ -1,4 +1,5 @@
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { type CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -94,7 +95,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid agent id, malformed body, or reserved policy key.' },
         { status: 401, description: 'Unauthenticated caller.' },
-        { status: 403, description: 'Caller lacks `ai_assistant.settings.manage`.' },
+        { status: 403, description: 'Caller lacks tenant-wide all-organization `ai_assistant.settings.manage` access.' },
         { status: 404, description: 'Unknown agent id.' },
       ],
     },
@@ -130,10 +131,24 @@ interface ResolvedAuth {
   rbacService: RbacService
 }
 
+function crudErrorResponse(error: CrudHttpError): NextResponse {
+  return NextResponse.json(error.body, {
+    status: error.status,
+    ...(error.headers ? { headers: error.headers } : {}),
+  })
+}
+
 async function resolveAuthOrRespond(
   req: NextRequest,
+  options?: { requireTenantWideWrite?: boolean },
 ): Promise<ResolvedAuth | NextResponse> {
-  const auth = await getAiRequestAuth(req)
+  let auth: Awaited<ReturnType<typeof getAiRequestAuth>>
+  try {
+    auth = await getAiRequestAuth(req)
+  } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    throw error
+  }
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -145,6 +160,19 @@ async function resolveAuthOrRespond(
   })
   if (!hasRequiredFeatures([REQUIRED_FEATURE], acl.features, acl.isSuperAdmin, rbacService)) {
     return jsonError(403, `Caller lacks required feature "${REQUIRED_FEATURE}".`, 'forbidden')
+  }
+  if (options?.requireTenantWideWrite && auth.tenantId) {
+    try {
+      await requireTenantWideWriteAccess({
+        container,
+        userId: auth.sub,
+        tenantId: auth.tenantId,
+        features: [REQUIRED_FEATURE],
+      })
+    } catch (error) {
+      if (isCrudHttpError(error)) return crudErrorResponse(error)
+      throw error
+    }
   }
   return {
     tenantId: auth.tenantId ?? null,
@@ -227,7 +255,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
 }
 
 export async function POST(req: NextRequest, context: RouteContext): Promise<Response> {
-  const authResult = await resolveAuthOrRespond(req)
+  const authResult = await resolveAuthOrRespond(req, { requireTenantWideWrite: true })
   if (authResult instanceof NextResponse) return authResult
 
   const rawParams = await context.params
@@ -301,7 +329,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
       updatedAt: saved.updatedAt?.toISOString?.() ?? new Date().toISOString(),
     })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
     logger.error('AI Prompt Override POST — Failure', { err: error })
     reportAiAssistantError(error, 'ai_assistant.prompt_override_save_failed')
     return jsonError(500, 'Failed to save prompt override.', 'internal_error')

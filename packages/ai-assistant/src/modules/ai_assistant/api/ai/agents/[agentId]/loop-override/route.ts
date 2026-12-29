@@ -1,4 +1,5 @@
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { type CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -94,7 +95,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid agent id or validation error.' },
         { status: 401, description: 'Unauthenticated caller.' },
-        { status: 403, description: 'Caller lacks `ai_assistant.settings.manage`.' },
+        { status: 403, description: 'Caller lacks tenant-wide all-organization `ai_assistant.settings.manage` access.' },
         { status: 404, description: 'Unknown agent id.' },
       ],
     },
@@ -115,7 +116,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid agent id.' },
         { status: 401, description: 'Unauthenticated caller.' },
-        { status: 403, description: 'Caller lacks `ai_assistant.settings.manage`.' },
+        { status: 403, description: 'Caller lacks tenant-wide all-organization `ai_assistant.settings.manage` access.' },
         { status: 404, description: 'Unknown agent id.' },
       ],
     },
@@ -150,11 +151,25 @@ interface ResolvedAuth {
   container: Awaited<ReturnType<typeof getAiRequestContainer>>
 }
 
+function crudErrorResponse(error: CrudHttpError): NextResponse {
+  return NextResponse.json(error.body, {
+    status: error.status,
+    ...(error.headers ? { headers: error.headers } : {}),
+  })
+}
+
 async function resolveAuthOrRespond(
   req: NextRequest,
   requiredFeature: string,
+  options?: { requireTenantWideWrite?: boolean },
 ): Promise<ResolvedAuth | NextResponse> {
-  const auth = await getAiRequestAuth(req)
+  let auth: Awaited<ReturnType<typeof getAiRequestAuth>>
+  try {
+    auth = await getAiRequestAuth(req)
+  } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    throw error
+  }
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -166,6 +181,19 @@ async function resolveAuthOrRespond(
   })
   if (!hasRequiredFeatures([requiredFeature], acl.features, acl.isSuperAdmin, rbacService)) {
     return jsonError(403, `Caller lacks required feature "${requiredFeature}".`, 'forbidden')
+  }
+  if (options?.requireTenantWideWrite && auth.tenantId) {
+    try {
+      await requireTenantWideWriteAccess({
+        container,
+        userId: auth.sub,
+        tenantId: auth.tenantId,
+        features: [requiredFeature],
+      })
+    } catch (error) {
+      if (isCrudHttpError(error)) return crudErrorResponse(error)
+      throw error
+    }
   }
   return {
     tenantId: auth.tenantId ?? null,
@@ -245,7 +273,9 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
 }
 
 export async function PUT(req: NextRequest, context: RouteContext): Promise<Response> {
-  const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE)
+  const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE, {
+    requireTenantWideWrite: true,
+  })
   if (authResult instanceof NextResponse) return authResult
 
   const rawParams = await context.params
@@ -313,7 +343,7 @@ export async function PUT(req: NextRequest, context: RouteContext): Promise<Resp
       override: serializeLoopOverride(row),
     })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
     if (error instanceof AiAgentRuntimeOverrideValidationError) {
       return jsonError(400, error.message, error.code)
     }
@@ -324,7 +354,9 @@ export async function PUT(req: NextRequest, context: RouteContext): Promise<Resp
 }
 
 export async function DELETE(req: NextRequest, context: RouteContext): Promise<Response> {
-  const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE)
+  const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE, {
+    requireTenantWideWrite: true,
+  })
   if (authResult instanceof NextResponse) return authResult
 
   const rawParams = await context.params
@@ -380,7 +412,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
 
     return NextResponse.json({ ok: true, agentId: agent.id, cleared: true })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
     logger.error('AI Loop Override DELETE — Failure', { err: error })
     reportAiAssistantError(error, 'ai_assistant.loop_override_clear_failed')
     return jsonError(500, 'Failed to clear loop override.', 'internal_error')
