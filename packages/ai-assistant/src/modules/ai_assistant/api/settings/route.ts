@@ -263,7 +263,12 @@ export async function GET(req: NextRequest) {
       if (tenantId) {
         const em = container.resolve<EntityManager>('em')
         const repo = new AiAgentRuntimeOverrideRepository(em)
-        const overrideRow = await repo.getDefault({ tenantId, organizationId, agentId: null })
+        const [overrideRow, exactDefaultRow] = organizationId !== null && typeof repo.getExact === 'function'
+          ? await Promise.all([
+              repo.getDefault({ tenantId, organizationId, agentId: null }),
+              repo.getExact({ tenantId, organizationId, agentId: null }),
+            ])
+          : [await repo.getDefault({ tenantId, organizationId, agentId: null }), null]
         const tenantWideInputModeration = overrideRow?.inputModeration ?? null
         const effectiveDefaultOverride = overrideRow
           ? {
@@ -272,21 +277,18 @@ export async function GET(req: NextRequest) {
               baseURL: overrideRow.baseUrl ?? null,
             }
           : undefined
-        // Only expose `tenantOverride` (and its optimistic-lock `updatedAt`) for
-        // the exact current scope; an inherited tenant-wide fallback row must not
+        // Only expose `tenantOverride` (and its optimistic-lock `updatedAt`) from
+        // the exact current scope row; inherited tenant-wide fallback fields merged
+        // by `getDefault` must never appear as the org's own editable override or
         // send a foreign `updatedAt` into org-scoped PUT/DELETE mutations.
-        const isExactScopeDefaultRow = Boolean(
-          overrideRow
-          && (overrideRow.organizationId === undefined
-            || (overrideRow.organizationId ?? null) === (organizationId ?? null)),
-        )
-        if (overrideRow && isExactScopeDefaultRow) {
+        const ownDefaultRow = organizationId !== null ? exactDefaultRow : overrideRow
+        if (ownDefaultRow) {
           tenantOverride = {
-            providerId: overrideRow.providerId ?? null,
-            modelId: overrideRow.modelId ?? null,
-            baseURL: overrideRow.baseUrl ?? null,
-            agentId: overrideRow.agentId ?? null,
-            updatedAt: overrideRow.updatedAt.toISOString(),
+            providerId: ownDefaultRow.providerId ?? null,
+            modelId: ownDefaultRow.modelId ?? null,
+            baseURL: ownDefaultRow.baseUrl ?? null,
+            agentId: ownDefaultRow.agentId ?? null,
+            updatedAt: ownDefaultRow.updatedAt.toISOString(),
           }
         }
 

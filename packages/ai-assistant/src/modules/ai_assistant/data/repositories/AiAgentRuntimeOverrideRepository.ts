@@ -107,9 +107,10 @@ export class AiAgentRuntimeOverrideRepository {
    *   4. `(tenantId, null, null)` — tenant-wide default
    *
    * When multiple active rows match, individual axes (`providerId`, `modelId`,
-   * `baseUrl`) inherit from lower-precedence rows onto a detached copy without
-   * mutating managed ORM entities, while never mixing `modelId`/`baseUrl` from
-   * a row pinned to a different `providerId`. Returns null when none exists.
+   * `baseUrl`, `inputModeration`, and persisted `loop*` columns) inherit from
+   * lower-precedence rows onto a detached copy without mutating managed ORM
+   * entities, while never mixing `modelId`/`baseUrl` from a row pinned to a
+   * different `providerId`. Returns null when none exists.
    *
    * Never returns a row with `deleted_at IS NOT NULL`.
    */
@@ -147,13 +148,21 @@ export class AiAgentRuntimeOverrideRepository {
     const candidates: AiAgentRuntimeOverride[] = await findScopeRows(orgFilter)
 
     // When scoped to an organization, fall back to tenant-wide (organizationId: null)
-    // rows if no org-scoped row exists or if model axes remain unset on policy-only rows.
+    // rows if no org-scoped row exists or if any inheritable axis remains unset.
     if (orgFilter !== null) {
-      const hasAllModelAxes =
+      const hasAllInheritableAxes =
         candidates.some((row) => row.providerId != null) &&
         candidates.some((row) => row.modelId != null) &&
-        candidates.some((row) => row.baseUrl != null)
-      if (!hasAllModelAxes) {
+        candidates.some((row) => row.baseUrl != null) &&
+        candidates.some((row) => row.inputModeration != null) &&
+        candidates.some((row) => row.loopDisabled != null) &&
+        candidates.some((row) => row.loopMaxSteps != null) &&
+        candidates.some((row) => row.loopMaxToolCalls != null) &&
+        candidates.some((row) => row.loopMaxWallClockMs != null) &&
+        candidates.some((row) => row.loopMaxTokens != null) &&
+        candidates.some((row) => row.loopStopWhenJson != null) &&
+        candidates.some((row) => row.loopActiveToolsJson != null)
+      if (!hasAllInheritableAxes) {
         const tenantFallbackRows = await findScopeRows(null)
         candidates.push(...tenantFallbackRows)
       }
@@ -178,6 +187,14 @@ export class AiAgentRuntimeOverrideRepository {
       providerId: resolvedProviderId,
       modelId: resolvedModelId,
       baseUrl: resolvedBaseUrl,
+      inputModeration: candidates.find((row) => row.inputModeration != null)?.inputModeration ?? null,
+      loopDisabled: candidates.find((row) => row.loopDisabled != null)?.loopDisabled ?? null,
+      loopMaxSteps: candidates.find((row) => row.loopMaxSteps != null)?.loopMaxSteps ?? null,
+      loopMaxToolCalls: candidates.find((row) => row.loopMaxToolCalls != null)?.loopMaxToolCalls ?? null,
+      loopMaxWallClockMs: candidates.find((row) => row.loopMaxWallClockMs != null)?.loopMaxWallClockMs ?? null,
+      loopMaxTokens: candidates.find((row) => row.loopMaxTokens != null)?.loopMaxTokens ?? null,
+      loopStopWhenJson: candidates.find((row) => row.loopStopWhenJson != null)?.loopStopWhenJson ?? null,
+      loopActiveToolsJson: candidates.find((row) => row.loopActiveToolsJson != null)?.loopActiveToolsJson ?? null,
     })
   }
 

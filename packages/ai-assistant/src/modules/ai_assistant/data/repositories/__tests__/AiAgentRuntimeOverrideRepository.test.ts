@@ -360,6 +360,50 @@ describe('AiAgentRuntimeOverrideRepository', () => {
         expect(await repo.getDefault({ tenantId: 'tenant-B', organizationId: 'org-1' })).toBeNull()
         expect(await repo.getDefault({ tenantId: '', organizationId: 'org-1' })).toBeNull()
       })
+
+      it('inherits tenant-wide inputModeration and loop overrides when org row sets all model axes', async () => {
+        const em = mockEm()
+        const repo = new AiAgentRuntimeOverrideRepository(em)
+
+        await repo.upsertDefault(
+          {
+            agentId: null,
+            providerId: 'anthropic',
+            modelId: 'claude-haiku',
+            inputModeration: true,
+            loopMaxSteps: 6,
+            loopMaxTokens: 4000,
+          },
+          { tenantId: 't1', organizationId: null, userId: 'u1' },
+        )
+        await repo.upsertDefault(
+          {
+            agentId: null,
+            providerId: 'openai',
+            modelId: 'gpt-5-mini',
+            baseURL: 'https://org-proxy.example.invalid/v1',
+          },
+          { tenantId: 't1', organizationId: 'org-1', userId: 'u1' },
+        )
+
+        const resolved = await repo.getDefault({ tenantId: 't1', organizationId: 'org-1' })
+        expect(resolved?.providerId).toBe('openai')
+        expect(resolved?.modelId).toBe('gpt-5-mini')
+        expect(resolved?.baseUrl).toBe('https://org-proxy.example.invalid/v1')
+        expect(resolved?.inputModeration).toBe(true)
+        expect(resolved?.loopMaxSteps).toBe(6)
+        expect(resolved?.loopMaxTokens).toBe(4000)
+
+        // Explicit org-level false overrides tenant-wide true
+        await repo.upsertDefault(
+          { agentId: null, inputModeration: false, loopMaxSteps: 3 },
+          { tenantId: 't1', organizationId: 'org-1', userId: 'u1' },
+        )
+        const overridden = await repo.getDefault({ tenantId: 't1', organizationId: 'org-1' })
+        expect(overridden?.inputModeration).toBe(false)
+        expect(overridden?.loopMaxSteps).toBe(3)
+        expect(overridden?.loopMaxTokens).toBe(4000)
+      })
     })
   })
 
