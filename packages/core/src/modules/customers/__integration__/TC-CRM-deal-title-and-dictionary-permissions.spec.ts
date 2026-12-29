@@ -78,7 +78,6 @@ test('interaction deal titles and person dictionary writes respect related featu
         'customers.interactions.view',
         'customers.activities.view',
         'customers.people.view',
-        'dashboards.view',
       ],
     })
     actors.push(interactionsOnly)
@@ -120,7 +119,6 @@ test('interaction deal titles and person dictionary writes respect related featu
         'customers.activities.view',
         'customers.people.view',
         'customers.deals.view',
-        'dashboards.view',
       ],
     })
     actors.push(dealsViewer)
@@ -139,7 +137,7 @@ test('interaction deal titles and person dictionary writes respect related featu
 
     const peopleManager = await createMinimalRoleUser(request, adminToken, {
       label: `crm-ppl-${marker.slice(0, 8)}`,
-      features: ['customers.people.view', 'customers.people.manage', 'dashboards.view'],
+      features: ['customers.people.view', 'customers.people.manage'],
     })
     actors.push(peopleManager)
 
@@ -180,7 +178,6 @@ test('interaction deal titles and person dictionary writes respect related featu
         'customers.people.view',
         'customers.people.manage',
         'customers.settings.manage',
-        'dashboards.view',
       ],
     })
     actors.push(settingsManager)
