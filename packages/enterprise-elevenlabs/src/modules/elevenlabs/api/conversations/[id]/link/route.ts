@@ -4,7 +4,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { ElevenLabsConversation } from '../../../../data/entities'
-import { ELEVENLABS_RATE_LIMITS, enforceElevenLabsRateLimits } from '../../../../lib/rate-limit'
+import { ELEVENLABS_RATE_LIMITS, enforceElevenLabsExplicitRateLimit } from '../../../../lib/rate-limit'
 import { reissueLink, type ServiceResolver } from '../../../../lib/conversation-service'
 import {
   handleElevenLabsRouteError,
@@ -27,11 +27,13 @@ export async function POST(req: Request, routeCtx: RouteParams) {
   const gate = await resolveElevenLabsRouteContext(req)
   if (!gate.ok) return gate.response
   const { ctx } = gate
-  const limited = await enforceElevenLabsRateLimits(
+  const limited = await enforceElevenLabsExplicitRateLimit(
     ctx.container as unknown as ServiceResolver,
     req,
-    [{ config: ELEVENLABS_RATE_LIMITS.inviteePerIp, key: 'ip' }],
+    ELEVENLABS_RATE_LIMITS.conversationLinkPerUser,
+    `${ctx.scope.tenantId}:${ctx.auth.sub}`,
     ctx.translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+    'elevenlabs.conversation_link_rate_limit_failed',
   )
   if (limited) return limited
   const id = await readRouteParam(routeCtx, 'id')

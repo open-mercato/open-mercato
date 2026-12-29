@@ -3,15 +3,27 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY, type RateLimiterContainer } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
+import {
+  acquireUntrustedAdmission,
+  buildPublicRequestFingerprint,
+  chargeUnverifiedFailure,
+  rewardUntrustedAdmission,
+} from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 import type { ElevenLabsConversation } from '../data/entities'
 import { ELEVENLABS_INTEGRATION_ID } from './constants'
 import { isElevenLabsEnterpriseEnabled } from './enterprise'
-import { checkInvitee } from './invitee'
+import { checkInvitee, isValidLinkTokenShape } from './invitee'
 import { loadConversation, type ServiceResolver } from './conversation-service'
-import { ELEVENLABS_RATE_LIMITS, enforceElevenLabsRateLimits } from './rate-limit'
+import {
+  buildElevenLabsScopedBucketKey,
+  ELEVENLABS_INVITEE_ADMISSION_SCOPE,
+  ELEVENLABS_RATE_LIMITS,
+  enforceElevenLabsTrustedIpRateLimit,
+  enforceElevenLabsVerifiedRateLimit,
+} from './rate-limit'
 import { jsonError, readRouteParam, type RouteParams } from './route-context'
 
 export const CONVERSATION_LINK_HEADER = 'x-om-conversation-link'
@@ -76,11 +88,14 @@ export async function resolveInviteeRoute(
     return { ok: false, response: jsonError(400, 'invalid_id', translate('elevenlabs.errors.invalidConversationId', 'Invalid conversation id.')) }
   }
   const container = (await createRequestContainer()) as unknown as ServiceResolver
-  const limited = await enforceElevenLabsRateLimits(
+  const rateLimitContainer = container as unknown as RateLimiterContainer
+  const rateLimitMessage = translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
+  const limited = await enforceElevenLabsTrustedIpRateLimit(
     container,
     req,
-    [{ config: ELEVENLABS_RATE_LIMITS.inviteePerIp, key: 'ip' }],
-    translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+    ELEVENLABS_RATE_LIMITS.inviteePerIp,
+    rateLimitMessage,
+    'elevenlabs.invitee_rate_limit_failed',
   )
   if (limited) return { ok: false, response: limited }
 
@@ -96,25 +111,84 @@ export async function resolveInviteeRoute(
   const body = inviteeRequestBodySchema.safeParse(rawBody ?? {})
   const headerToken = req.headers.get(CONVERSATION_LINK_HEADER)
   const linkToken = headerToken?.trim() || (body.success ? body.data.token ?? null : null)
-
-  const em = container.resolve<EntityManager>('em').fork()
-  const conversation = await loadConversation(em, id)
   const notFound = () => jsonError(404, 'conversation_not_found', translate('elevenlabs.errors.conversationNotFound', 'Conversation not found.'))
-  if (!conversation) return { ok: false, response: notFound() }
 
   const auth = await getAuthFromRequest(req)
-  const check = checkInvitee(conversation, {
-    auth: auth
-      ? {
-          sub: auth.sub,
-          tenantId: auth.tenantId ?? null,
-          isApiKey: auth.isApiKey === true,
-          keyId: typeof auth.keyId === 'string' ? auth.keyId : undefined,
-        }
-      : null,
-    linkToken,
-  })
-  if (!check.ok) return { ok: false, response: notFound() }
+  if (!auth && !isValidLinkTokenShape(linkToken)) {
+    const unverifiedLimited = await chargeUnverifiedFailure(
+      rateLimitContainer,
+      req,
+      ELEVENLABS_INVITEE_ADMISSION_SCOPE,
+      null,
+    )
+    if (unverifiedLimited) return { ok: false, response: unverifiedLimited }
+    return { ok: false, response: notFound() }
+  }
+
+  const requestFingerprint = buildPublicRequestFingerprint('elevenlabs:invitee', [
+    id,
+    linkToken ?? '',
+    auth?.tenantId ?? '',
+    auth?.sub ?? '',
+    typeof auth?.keyId === 'string' ? auth.keyId : '',
+    req.headers.get('authorization') ?? '',
+    req.headers.get('x-api-key') ?? '',
+    req.headers.get('cookie') ?? '',
+  ])
+  const admission = await acquireUntrustedAdmission(
+    rateLimitContainer,
+    req,
+    ELEVENLABS_INVITEE_ADMISSION_SCOPE,
+    requestFingerprint,
+  )
+  if (!admission.allowed) return { ok: false, response: admission.response }
+
+  // Forked EntityManager isolates unauthenticated conversation resolution from ambient identity state.
+  const em = container.resolve<EntityManager>('em').fork()
+  let conversation: ElevenLabsConversation | null = null
+  let authorized = false
+  try {
+    conversation = await loadConversation(em, id)
+    if (conversation) {
+      const check = checkInvitee(conversation, {
+        auth: auth
+          ? {
+              sub: auth.sub,
+              tenantId: auth.tenantId ?? null,
+              isApiKey: auth.isApiKey === true,
+              keyId: typeof auth.keyId === 'string' ? auth.keyId : undefined,
+            }
+          : null,
+        linkToken,
+      })
+      authorized = check.ok
+    }
+  } finally {
+    admission.release()
+  }
+
+  if (!conversation || !authorized) {
+    const unverifiedLimited = await chargeUnverifiedFailure(
+      rateLimitContainer,
+      req,
+      ELEVENLABS_INVITEE_ADMISSION_SCOPE,
+      requestFingerprint,
+    )
+    if (unverifiedLimited) return { ok: false, response: unverifiedLimited }
+    return { ok: false, response: notFound() }
+  }
+
+  await rewardUntrustedAdmission(rateLimitContainer, ELEVENLABS_INVITEE_ADMISSION_SCOPE, admission)
+
+  const verifiedLimited = await enforceElevenLabsVerifiedRateLimit(
+    container,
+    req,
+    ELEVENLABS_RATE_LIMITS.inviteeVerified,
+    buildElevenLabsScopedBucketKey([conversation.tenantId, conversation.organizationId, conversation.id]),
+    rateLimitMessage,
+    'elevenlabs.invitee_rate_limit_failed',
+  )
+  if (verifiedLimited) return { ok: false, response: verifiedLimited }
 
   const stateService = container.resolve<IntegrationStateServiceLike>('integrationStateService')
   const enabled = await stateService.isEnabled(ELEVENLABS_INTEGRATION_ID, {

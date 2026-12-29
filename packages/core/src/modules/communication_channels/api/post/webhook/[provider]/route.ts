@@ -1,7 +1,16 @@
+import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { enforceIpRateLimit, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  acquireUntrustedAdmission,
+  buildWebhookVerificationFingerprint,
+  chargeUnverifiedFailure,
+  rewardUntrustedAdmission,
+  type UntrustedAdmissionScope,
+} from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 import { CommunicationChannel } from '../../../../data/entities'
 import { getChannelAdapterRegistry } from '../../../../lib/adapter-registry-singleton'
 import {
@@ -41,14 +50,86 @@ const logger = createLogger('communication_channels').child({ component: 'inboun
  */
 export const metadata = {
   path: '/communication_channels/webhook/[provider]',
+  // Rate limiting is enforced inside the handler (not in the dispatcher) so
+  // unknown providers return 404 without touching limiter budgets and at
+  // RATE_LIMIT_TRUST_PROXY_DEPTH=0 unverified floods cannot exhaust a shared
+  // `global` bucket across providers or tenants.
   POST: {
     requireAuth: false,
-    // Unauthenticated by design (signature verification IS the auth), but the
-    // handler fans out an O(N) cross-tenant candidate scan, so bound per-IP
-    // request volume to limit abuse. Generous enough for real provider traffic;
-    // the dedicated gmail route carries its own matching limits.
-    rateLimit: { points: 120, duration: 60, keyPrefix: 'cc_webhook_inbound' },
   },
+}
+
+const hubWebhookIpRateLimitConfig = {
+  points: 120,
+  duration: 60,
+  keyPrefix: 'cc_webhook_inbound',
+}
+
+const hubWebhookUnverifiedRateLimitConfig = {
+  points: 120,
+  duration: 60,
+  keyPrefix: 'cc_webhook_inbound:unverified',
+}
+
+const hubWebhookUntrustedAdmissionRateLimitConfig = {
+  points: 10,
+  duration: 10,
+  keyPrefix: 'cc_webhook_inbound:admission',
+}
+
+const hubWebhookVerifiedRateLimitConfig = {
+  points: 120,
+  duration: 60,
+  keyPrefix: 'cc_webhook_inbound:verified',
+}
+
+function buildHubWebhookAdmissionScope(providerKey: string): UntrustedAdmissionScope {
+  return {
+    namespace: 'communication_channels',
+    scopeKey: providerKey,
+    unverifiedConfig: hubWebhookUnverifiedRateLimitConfig,
+    admissionConfig: hubWebhookUntrustedAdmissionRateLimitConfig,
+    telemetryModule: 'communication_channels',
+    telemetryCode: 'communication_channels.webhook_rate_limit_failed',
+  }
+}
+
+function buildVerifiedHubWebhookBucketKey(
+  providerKey: string,
+  channel: Pick<CommunicationChannel, 'id' | 'tenantId' | 'organizationId'>,
+): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([channel.tenantId, channel.organizationId ?? '', channel.id]))
+    .digest('hex')
+  return `${providerKey}:${digest}`
+}
+
+async function checkHubWebhookIpRateLimit(
+  container: { resolve: (name: string) => unknown },
+  req: Request,
+  providerKey: string,
+): Promise<NextResponse | null> {
+  return enforceIpRateLimit(req, hubWebhookIpRateLimitConfig, {
+    container,
+    key: (clientIp) => (clientIp ? `${providerKey}:${clientIp}` : null),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'communication_channels',
+    telemetryCode: 'communication_channels.webhook_rate_limit_failed',
+  })
+}
+
+async function checkVerifiedHubWebhookRateLimit(
+  container: { resolve: (name: string) => unknown },
+  req: Request,
+  bucketKey: string,
+): Promise<NextResponse | null> {
+  return enforceIpRateLimit(req, hubWebhookVerifiedRateLimitConfig, {
+    container,
+    key: (clientIp) => (clientIp ? null : bucketKey),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'communication_channels',
+    telemetryCode: 'communication_channels.webhook_rate_limit_failed',
+  })
 }
 
 type RouteContext = {
@@ -68,6 +149,10 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
     )
   }
 
+  const container = await createRequestContainer()
+  const ipRateLimitResponse = await checkHubWebhookIpRateLimit(container, req, providerKey)
+  if (ipRateLimitResponse) return ipRateLimitResponse
+
   let rawBody: string
   try {
     rawBody = await readBoundedRequestBody(req)
@@ -81,8 +166,18 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
   req.headers.forEach((value, key) => {
     headers[key] = value
   })
+  const requestFingerprint = buildWebhookVerificationFingerprint(providerKey, rawBody, headers)
+  const admissionScope = buildHubWebhookAdmissionScope(providerKey)
 
-  const container = await createRequestContainer()
+  const admission = await acquireUntrustedAdmission(
+    container,
+    req,
+    admissionScope,
+    requestFingerprint,
+  )
+  if (!admission.allowed) return admission.response
+
+  // Forked EntityManager isolates cross-tenant candidate lookup from request-level identity map state.
   const em = (container.resolve('em') as EntityManager).fork()
 
   type CredentialsServiceLike = {
@@ -97,6 +192,12 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
   } catch {
     credentialsService = null
   }
+
+  let matchedChannel: CommunicationChannel | null = null
+  let matchedScope: { tenantId: string; organizationId: string } | null = null
+  let event: InboundMessage | null = null
+  let ambiguousDeliveryStatus = false
+  let shouldChargeUnverified = false
 
   try {
     // The webhook is unauthenticated. The TENANT MUST be derived from a channel whose
@@ -113,10 +214,7 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
       { orderBy: { createdAt: 'desc' } },
     )
 
-    let matchedChannel: CommunicationChannel | null = null
-    let matchedScope: { tenantId: string; organizationId: string } | null = null
     let matchedIndex = -1
-    let event: InboundMessage | null = null
     let lastVerificationError: unknown = null
 
     const verifyAgainst = async (
@@ -168,16 +266,12 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
     }
 
     if (!event || !matchedChannel || !matchedScope) {
+      shouldChargeUnverified = true
       throw (
         lastVerificationError ?? new Error('Webhook verification failed: no matching channel')
       )
     }
 
-    // Dispatch by event type:
-    //   - 'message' (default) → inbound-processor (slice 2b)
-    //   - 'reaction'           → reaction-processor (slice 2d)
-    //   - 'status_update' with `deliveryStatus` → `communication_channels.message.delivery_status`
-    //   - other 'status_update' / 'other' → 202 not handled
     if (event.eventType === 'status_update' && event.deliveryStatus) {
       // A delivery status carries a tenant- and organization-scoped fact, and scopes may share
       // one provider signing secret (one provider account and webhook per instance). When the
@@ -187,18 +281,65 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
       // because a provider retry would be just as ambiguous.
       const matchedTenantId = matchedScope.tenantId
       const matchedOrganizationId = matchedChannel.organizationId ?? null
-      let ambiguous = false
       for (const other of channels.slice(matchedIndex + 1)) {
         if (other.tenantId === matchedTenantId && (other.organizationId ?? null) === matchedOrganizationId) continue
         try {
           await verifyAgainst(other)
-          ambiguous = true
+          ambiguousDeliveryStatus = true
           break
         } catch {
           // Does not verify for this scope: not a competing owner.
         }
       }
-      if (ambiguous) {
+    }
+  } catch (error: unknown) {
+    // Do not echo adapter/verification internals to an unauthenticated caller;
+    // log the detail server-side and return a fixed, minimal message.
+    logger.warn(
+      'inbound webhook verification failed',
+      { err: error },
+    )
+    if (!shouldChargeUnverified) {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.webhook_lookup_failed',
+      })
+    }
+    admission.release()
+    if (shouldChargeUnverified) {
+      const unverifiedRateLimitResponse = await chargeUnverifiedFailure(
+        container,
+        req,
+        admissionScope,
+        requestFingerprint,
+      )
+      if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
+    }
+    return NextResponse.json({ error: 'verification_failed' }, { status: 401 })
+  } finally {
+    admission.release()
+  }
+
+  await rewardUntrustedAdmission(container, admissionScope, admission)
+
+  const verifiedBucketKey = ambiguousDeliveryStatus
+    ? `${providerKey}:ambiguous`
+    : buildVerifiedHubWebhookBucketKey(providerKey, matchedChannel)
+  const verifiedRateLimitResponse = await checkVerifiedHubWebhookRateLimit(
+    container,
+    req,
+    verifiedBucketKey,
+  )
+  if (verifiedRateLimitResponse) return verifiedRateLimitResponse
+
+  try {
+    // Dispatch by event type:
+    //   - 'message' (default) → inbound-processor (slice 2b)
+    //   - 'reaction'           → reaction-processor (slice 2d)
+    //   - 'status_update' with `deliveryStatus` → `communication_channels.message.delivery_status`
+    //   - other 'status_update' / 'other' → 202 not handled
+    if (event.eventType === 'status_update' && event.deliveryStatus) {
+      if (ambiguousDeliveryStatus) {
         logger.warn('delivery status verified for channels of several scopes; not recorded', { providerKey })
         return NextResponse.json(
           { received: true, queued: false, kind: 'delivery_status', reason: 'ambiguous_scope' },
@@ -297,12 +438,14 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
 
     return NextResponse.json({ received: true, queued: true, kind: 'message' }, { status: 202 })
   } catch (error: unknown) {
-    // Do not echo adapter/verification internals to an unauthenticated caller;
-    // log the detail server-side and return a fixed, minimal message.
     logger.warn(
-      'inbound webhook verification failed',
+      'inbound webhook dispatch failed',
       { err: error },
     )
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'communication_channels',
+      code: 'communication_channels.webhook_dispatch_failed',
+    })
     return NextResponse.json({ error: 'verification_failed' }, { status: 401 })
   }
 }
@@ -320,6 +463,7 @@ export const openApi = {
         { status: 401, description: 'Signature verification failed against every candidate channel' },
         { status: 413, description: 'Webhook payload too large' },
         { status: 404, description: 'Unknown provider' },
+        { status: 429, description: 'Too many webhook requests' },
       ],
     },
   },
