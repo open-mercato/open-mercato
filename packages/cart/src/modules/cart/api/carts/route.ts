@@ -116,9 +116,8 @@ async function assertProposalsViewGranted(ctx: CrudCtx): Promise<void> {
     return await throwProposalsViewForbidden()
   }
 
-  const scopedEm = typeof em.fork === 'function' ? em.fork() : em
   const approvedOrganizationIds = await resolveFeatureScopedOrganizationIds({
-    em: scopedEm,
+    em,
     rbac,
     subject: auth.sub,
     tenantId,

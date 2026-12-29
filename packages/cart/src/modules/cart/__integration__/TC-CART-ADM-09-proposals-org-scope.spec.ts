@@ -142,7 +142,16 @@ test('TC-CART-ADM-09: per-organization cart.proposals.view isolation under All-o
     const proposalsViewARole = await createRoleFixture(request, superadminToken, { name: `QA Proposals View A ${stamp}`, tenantId })
     const proposalsViewBRole = await createRoleFixture(request, superadminToken, { name: `QA Proposals View B ${stamp}`, tenantId })
     const proposalsViewCRole = await createRoleFixture(request, superadminToken, { name: `QA Proposals View C ${stamp}`, tenantId })
-    roleIds.push(cartsViewAllRole, cartsViewABRole, cartsViewBCRole, proposalsViewARole, proposalsViewBRole, proposalsViewCRole)
+    const proposalsViewAllRole = await createRoleFixture(request, superadminToken, { name: `QA Proposals View All ${stamp}`, tenantId })
+    roleIds.push(
+      cartsViewAllRole,
+      cartsViewABRole,
+      cartsViewBCRole,
+      proposalsViewARole,
+      proposalsViewBRole,
+      proposalsViewCRole,
+      proposalsViewAllRole,
+    )
 
     await setRoleAclFeatures(request, superadminToken, {
       roleId: cartsViewAllRole,
@@ -173,6 +182,11 @@ test('TC-CART-ADM-09: per-organization cart.proposals.view isolation under All-o
       roleId: proposalsViewCRole,
       features: ['cart.proposals.view'],
       organizations: [orgCId],
+    })
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: proposalsViewAllRole,
+      features: ['cart.proposals.view'],
+      organizations: null,
     })
 
     const password = 'QaValid1!Pass'
@@ -215,6 +229,16 @@ test('TC-CART-ADM-09: per-organization cart.proposals.view isolation under All-o
     })
     userIds.push(userDisjointC)
     const tokenDisjointC = await getAuthToken(request, emailDisjointC, password)
+
+    const emailUnrestricted = `qa-cart-prop-all-${stamp}@test.invalid`
+    const userUnrestricted = await createUserFixture(request, superadminToken, {
+      email: emailUnrestricted,
+      password,
+      organizationId: orgA,
+      roles: [cartsViewAllRole, proposalsViewAllRole],
+    })
+    userIds.push(userUnrestricted)
+    const tokenUnrestricted = await getAuthToken(request, emailUnrestricted, password)
 
     await test.step('All-organizations proposal list does not leak org B/C proposals when cart.proposals.view is only in home org A', async () => {
       const basketsAll = await callWithOrgCookie(request, `${CARTS_PATH}?pageSize=100`, tokenHomeA, ALL_ORGANIZATIONS_COOKIE_VALUE)
@@ -306,6 +330,20 @@ test('TC-CART-ADM-09: per-organization cart.proposals.view isolation under All-o
 
       const detailC = await callWithOrgCookie(request, `${CARTS_PATH}/${proposalC.cartId}`, tokenDisjointC, ALL_ORGANIZATIONS_COOKIE_VALUE)
       expect(detailC.status, detailC.text).toBe(404)
+    })
+
+    await test.step('Unrestricted tenant-wide cart.proposals.view sees proposals across all organizations under All-organizations scope', async () => {
+      const proposalsAll = await callWithOrgCookie(
+        request,
+        `${CARTS_PATH}?kind=proposal&pageSize=100`,
+        tokenUnrestricted,
+        ALL_ORGANIZATIONS_COOKIE_VALUE,
+      )
+      expect(proposalsAll.status, proposalsAll.text).toBe(200)
+      const proposalIds = (proposalsAll.body.items as Json[]).map((row) => row.id)
+      expect(proposalIds).toContain(proposalA.cartId)
+      expect(proposalIds).toContain(proposalB.cartId)
+      expect(proposalIds).toContain(proposalC.cartId)
     })
 
     await test.step('Rejected organization selection on detail route does not fall back to home org A', async () => {
