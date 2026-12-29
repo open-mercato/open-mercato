@@ -66,17 +66,20 @@ test('QA dispatch passes inputs as data and keeps PR association optional', () =
     contents: 'read', packages: 'write', 'pull-requests': 'write', issues: 'write', actions: 'read',
   })
   const dokployEnv = {
-    DOKPLOY_URL: '${{ secrets.DOKPLOY_URL }}',
-    DOKPLOY_API_KEY: '${{ secrets.DOKPLOY_API_KEY }}',
+    DOKPLOY_URL: '${{ steps.credentials.outputs.DOKPLOY_URL }}',
+    DOKPLOY_API_KEY: '${{ steps.credentials.outputs.DOKPLOY_API_KEY }}',
     APP_ID: '${{ steps.app.outputs.application_id }}',
   }
   assert.deepEqual(getStep('Trigger Dokploy deploy').env, dokployEnv)
   assert.deepEqual(getStep('Update image in Dokploy').env, {
     ...dokployEnv,
     DOCKER_IMAGE: imageOutput,
-    GHCR_USERNAME: '${{ secrets.GHCR_USERNAME }}',
-    GHCR_TOKEN: '${{ secrets.GHCR_TOKEN }}',
+    GHCR_USERNAME: '${{ steps.credentials.outputs.GHCR_USERNAME }}',
+    GHCR_TOKEN: '${{ steps.credentials.outputs.GHCR_TOKEN }}',
   })
+  const credentials = steps.indexOf(getStep('Load the deployment credentials'))
+  assert.ok(steps.indexOf(getStep('Build and push Docker image')) < credentials, 'the image build runs before any credential is loaded')
+  assert.ok(credentials < steps.indexOf(getStep('Update image in Dokploy')))
 })
 
 test('QA validates and normalizes positive safe-integer PR numbers', (t) => {

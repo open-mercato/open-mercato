@@ -161,20 +161,34 @@ jobs:
 
           echo "application_id=$APP_ID" >> "$GITHUB_OUTPUT"
 
+      # Loaded after the image build, which runs the selected branch's Dockerfile.
+      - name: Load the deployment credentials
+        id: credentials
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+          version: 2.44.0
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          DOKPLOY_URL: op://open-mercato-preview/dokploy-qa/url
+          DOKPLOY_API_KEY: op://open-mercato-preview/dokploy-qa/api-key
+          GHCR_USERNAME: op://open-mercato-preview/ghcr/username
+          GHCR_TOKEN: op://open-mercato-preview/ghcr/token
+
       - name: Update image in Dokploy
         shell: bash
         env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          DOKPLOY_URL: ${{ steps.credentials.outputs.DOKPLOY_URL }}
+          DOKPLOY_API_KEY: ${{ steps.credentials.outputs.DOKPLOY_API_KEY }}
           APP_ID: ${{ steps.app.outputs.application_id }}
           DOCKER_IMAGE: ${{ steps.meta.outputs.image_full }}
-          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
-          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GHCR_USERNAME: ${{ steps.credentials.outputs.GHCR_USERNAME }}
+          GHCR_TOKEN: ${{ steps.credentials.outputs.GHCR_TOKEN }}
         run: |
           set -euo pipefail
 
           if [[ -z "$GHCR_USERNAME" || -z "$GHCR_TOKEN" ]]; then
-            echo "Missing GHCR_USERNAME or GHCR_TOKEN secret"
+            echo "Missing GHCR_USERNAME or GHCR_TOKEN in 1Password"
             exit 1
           fi
 
@@ -198,8 +212,8 @@ jobs:
       - name: Trigger Dokploy deploy
         shell: bash
         env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          DOKPLOY_URL: ${{ steps.credentials.outputs.DOKPLOY_URL }}
+          DOKPLOY_API_KEY: ${{ steps.credentials.outputs.DOKPLOY_API_KEY }}
           APP_ID: ${{ steps.app.outputs.application_id }}
         run: |
           set -euo pipefail

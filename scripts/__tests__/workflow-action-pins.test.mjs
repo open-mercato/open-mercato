@@ -115,3 +115,54 @@ test('CONTRIBUTING.md lists every environment and the secrets its jobs read', ()
     sorted([...secretsByEnvironment]),
   )
 })
+
+const vaultTable = [...readFileSync('CONTRIBUTING.md', 'utf8')
+  .split('| Vault | Environments | Items and fields |')[1]
+  .split('\n\n')[0]
+  .matchAll(/^ *\| `([^`]+)` \| ([^|]+) \| ([^|]+) \|/gm)]
+  .map(([, vault, environments, fields]) => {
+    const names = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map(([, name]) => name)
+    return { vault, environments: names(environments), fields: names(fields) }
+  })
+
+test('1Password service account tokens are the only secrets and reach only the load step', () => {
+  for (const { file, workflow } of workflows) {
+    for (const [jobName, job] of Object.entries(workflow.jobs)) {
+      const { steps = [], ...jobSettings } = job
+      assert.doesNotMatch(JSON.stringify(jobSettings), secretExpression, `${file}:${jobName} must not read secrets at job level`)
+      for (const step of steps) {
+        const source = `${file}:${jobName}:${step.name}`
+        const secrets = [...JSON.stringify(step).matchAll(/\bsecrets\.(\w+)/g)].map(([, name]) => name)
+        const loadsSecrets = step.uses?.startsWith('1password/load-secrets-action@') ?? false
+        assert.deepEqual(secrets.filter((name) => name !== 'GITHUB_TOKEN'), loadsSecrets ? ['OP_SERVICE_ACCOUNT_TOKEN'] : [], source)
+        if (loadsSecrets) assert.equal(step.with['export-env'], false, `${source} must return step outputs only`)
+      }
+    }
+  }
+})
+
+test('each environment loads exactly the 1Password fields CONTRIBUTING.md lists for its vault', () => {
+  const loaded = new Map()
+  for (const { file, jobName, job, environment } of environmentJobs) {
+    for (const [, vault, field] of JSON.stringify(job).matchAll(/"op:\/\/([^/"]+)\/([^"]+)"/g)) {
+      const entry = vaultTable.find((candidate) => candidate.vault === vault)
+      assert.ok(entry?.environments.includes(environment), `${file}:${jobName} must not read vault ${vault} from ${environment}`)
+      loaded.set(vault, new Set([...(loaded.get(vault) ?? []), field]))
+    }
+  }
+
+  assert.deepEqual(
+    [...loaded].map(([vault, fields]) => [vault, [...fields].sort()]).sort(),
+    vaultTable.map(({ vault, fields }) => [vault, [...fields].sort()]).sort(),
+  )
+})
+
+test('pull_request_target workflows check out only the default branch', () => {
+  for (const { file, workflow } of workflows.filter(({ workflow: { on } }) => 'pull_request_target' in on)) {
+    for (const [jobName, job] of Object.entries(workflow.jobs)) {
+      for (const step of (job.steps ?? []).filter(({ uses }) => uses?.startsWith('actions/checkout@'))) {
+        assert.equal(step.with?.ref, '${{ github.event.repository.default_branch }}', `${file}:${jobName}`)
+      }
+    }
+  }
+})

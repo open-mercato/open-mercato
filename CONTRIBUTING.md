@@ -352,21 +352,21 @@ Patches usually ship with the generated notes, so **every PR needs a category la
 
 ### One-time setup (maintainers)
 
-1. **Release GitHub App** (required) — **Open Mercato Assistant**, owned by the `open-mercato` org and installed on this repository only, with repository permissions **Contents, Pull requests, Issues and Workflows: read & write** (webhook off). Store its **Client ID** as the repository variable `RELEASE_APP_CLIENT_ID`. Store its generated **private key** as `RELEASE_ENV_APP_PRIVATE_KEY` only in the `release-automation` and `production` environment secrets — never as a repository or organization secret. The workflows mint a one-hour installation token so their PRs and tags trigger CI and the app can bypass the release-line ruleset.
+1. **Release GitHub App** (required) — **Open Mercato Assistant**, owned by the `open-mercato` org and installed on this repository only, with repository permissions **Contents, Pull requests, Issues and Workflows: read & write** (webhook off). Store its **Client ID** as the repository variable `RELEASE_APP_CLIENT_ID`. Store its generated **private key** only in 1Password, as `release-app/private-key` in the `open-mercato-release` vault (step 4) — never as a GitHub secret. The workflows mint a one-hour installation token so their PRs and tags trigger CI and the app can bypass the release-line ruleset.
 2. **Ruleset `release lines`** (Settings → Rules → New branch ruleset), target `release/v*`: bypass list = the **Open Mercato Assistant** app (and admins), mode *Always*; Restrict creations ✅, Restrict deletions ✅, Block force pushes ✅, Restrict updates ❌; Require a pull request ✅ (1 approval); Require status checks ✅ with the CI jobs, "Do not require status checks on creation" ✅; Require signed commits ❌.
 3. **Tag ruleset** (required; Settings → Rules → New tag ruleset), target `v*`: Restrict creations, updates and deletions ✅, bypass list = the **Open Mercato Assistant** app, mode *Always*. This protects the refs admitted to `production`.
 4. **Deployment environments** (Settings → Environments). Set *Deployment branches and tags* to **Selected branches and tags** for each environment. Keep `main` and `release/v*` protected by their branch rulesets.
 
    | Environment | Allowed refs | Required reviewers | Environment secrets | Jobs |
    |---|---|---|---|---|
-   | `release-automation` | Branches `main` and `release/v*` | None | `RELEASE_ENV_APP_PRIVATE_KEY` | Release cut, Release, Backport, Merge queue guard |
+   | `release-automation` | Branches `main` and `release/v*` | None | `OP_SERVICE_ACCOUNT_TOKEN` | Release cut, Release, Backport, Merge queue guard |
    | `npm-snapshot` | Branch `main` | None | None | Main Snapshot Release |
-   | `production` | Tags `v*` | Yes | `RELEASE_ENV_APP_PRIVATE_KEY` | Release publish |
+   | `production` | Tags `v*` | Yes | `OP_SERVICE_ACCOUNT_TOKEN` | Release publish |
    | `npm-preview` | Branch `main` | Yes | None | NPM Snapshot Preview ([setup](#npm-snapshot-preview-security-setup)) |
-   | `docs-production` | Branch `main` | None | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Docs Deploy |
-   | `dokploy-dev` | Branch `main` | Optional | `DOKPLOY_API_KEY_DEV_DEPLOY`, `DOKPLOY_DEV_COMPOSE_ID`, `DOKPLOY_URL` | Deploy to Dokploy Dev |
-   | `dokploy-qa` | Branch `main` | None | `DOKPLOY_API_KEY`, `DOKPLOY_URL`, `GHCR_USERNAME`, `GHCR_TOKEN` | Deploy to Dokploy QA, Stop QA slot on merge |
-   | `preview-sandbox` | Branch `main` | Optional | `MERCATO_API_TOKEN` | Deploy Preview Environment |
+   | `docs-production` | Branch `main` | None | `OP_SERVICE_ACCOUNT_TOKEN` | Docs Deploy |
+   | `dokploy-dev` | Branch `main` | Optional | `OP_SERVICE_ACCOUNT_TOKEN` | Deploy to Dokploy Dev |
+   | `dokploy-qa` | Branch `main` | None | `OP_SERVICE_ACCOUNT_TOKEN` | Deploy to Dokploy QA, Stop QA slot on merge |
+   | `preview-sandbox` | Branch `main` | Optional | `OP_SERVICE_ACCOUNT_TOKEN` | Deploy Preview Environment |
 
    Disable **Allow administrators to bypass configured protection rules** on every environment. Where reviewers are required, also enable **Prevent self-review**. Environments marked *None* run unattended, so a reviewer would hold every backport, snapshot, docs deploy or slot cleanup.
 
@@ -377,7 +377,25 @@ Patches usually ship with the generated notes, so **every PR needs a category la
    gh api repos/open-mercato/open-mercato/environments/<name>/deployment-branch-policies --jq '.branch_policies[] | {type, name}'
    ```
 
-   Store each workflow's secrets in its environment, never at repository or organization level: a repository secret is readable by any workflow pushed to any branch. Dispatch the deploy workflows from `main` and pick the branch to deploy with the `branch` input.
+   Credentials live in 1Password. `OP_SERVICE_ACCOUNT_TOKEN` is the only GitHub secret: the token of a service account that can read one vault. Each environment holds the token for its own vault, and jobs load the values with `1password/load-secrets-action` as step outputs.
+
+   | Vault | Environments | Items and fields |
+   |---|---|---|
+   | `open-mercato-release` | `release-automation`, `production` | `release-app/private-key` |
+   | `open-mercato-docs` | `docs-production` | `cloudflare/api-token`, `cloudflare/account-id` |
+   | `open-mercato-preview` | `dokploy-dev`, `dokploy-qa`, `preview-sandbox` | `dokploy-dev/url`, `dokploy-dev/api-key`, `dokploy-dev/compose-id`, `dokploy-qa/url`, `dokploy-qa/api-key`, `ghcr/username`, `ghcr/token`, `mercato-sandbox/api-token` |
+
+   Name each service account after its vault, give it `read_items` on that vault only, and let it expire after 90 days. To renew a token, create a new service account, store its token in every environment of the vault, then delete the old account:
+
+   ```bash
+   TOKEN=$(op service-account create open-mercato-release --vault open-mercato-release:read_items --expires-in 90d --raw)
+   for environment in release-automation production; do
+     printf '%s' "$TOKEN" | gh secret set OP_SERVICE_ACCOUNT_TOKEN --env "$environment" --repo open-mercato/open-mercato
+   done
+   unset TOKEN
+   ```
+
+   Never store a token at repository or organization level: a repository secret is readable by any workflow pushed to any branch. To rotate a credential, replace the field in 1Password; GitHub needs no change. Dispatch the deploy workflows from `main` and pick the branch to deploy with the `branch` input.
 
    Release publish needs approval for each tag. For two-person control across Release and Release publish, choose production reviewers who cannot dispatch Release. GitHub checks self-review against the publish run's initiator, which is the release app for automated tag pushes. Branch policies allow snapshots, backports, and merge-queue guard runs automatically from the allowed refs.
 
@@ -397,7 +415,7 @@ Patches usually ship with the generated notes, so **every PR needs a category la
 
 ### Migrating existing release credentials
 
-1. Finish any in-flight stable publish before cutover. Configure the environments (`release-automation`, `npm-snapshot`, `production`) and install a new release-app key as `RELEASE_ENV_APP_PRIVATE_KEY` in both `release-automation` and `production` environment secrets. Register the main snapshot publishers immediately before merging the workflow changes to `main` so that the merge can publish the snapshot.
+1. Finish any in-flight stable publish before cutover. Configure the environments (`release-automation`, `npm-snapshot`, `production`) and store a new release-app key in the `open-mercato-release` vault, with its service account token in both `release-automation` and `production`. Workflows on `release/v0.11.x` still read the environment secret `RELEASE_ENV_APP_PRIVATE_KEY`: keep the same key there in both environments until that line loads it from 1Password. Register the main snapshot publishers immediately before merging the workflow changes to `main` so that the merge can publish the snapshot.
 2. Backport the workflow changes to every release line that can still publish before its next release. Register the production publishers just before the first planned stable publish with the updated workflow. Older tags keep their original workflow definition, so coordinate the cutover around any tagged release that still needs a retry.
 3. During cutover, revoke the legacy `NPM_TOKEN` and any `NPM_PREVIEW_TOKEN` on npmjs.com, delete their repository, environment and organization secret entries, and remove the old `RELEASE_APP_PRIVATE_KEY` secret entries at both levels. Revoke the old private key in the GitHub App settings.
 
