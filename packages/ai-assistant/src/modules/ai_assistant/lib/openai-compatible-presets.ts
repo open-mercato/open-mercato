@@ -36,23 +36,27 @@ const OPENAI_PRESET: OpenAICompatiblePreset = {
       name: 'GPT-5 Mini',
       contextWindow: 128000,
       tags: ['budget'],
+      inputModalities: ['text', 'image', 'pdf'],
     },
     {
       id: 'gpt-5',
       name: 'GPT-5',
       contextWindow: 128000,
       tags: ['flagship'],
+      inputModalities: ['text', 'image', 'pdf'],
     },
     {
       id: 'gpt-4o-mini',
       name: 'GPT-4o Mini',
       contextWindow: 128000,
       tags: ['budget'],
+      inputModalities: ['text', 'image', 'pdf'],
     },
     {
       id: 'gpt-4o',
       name: 'GPT-4o',
       contextWindow: 128000,
+      inputModalities: ['text', 'image', 'pdf'],
     },
   ],
 }
@@ -75,35 +79,41 @@ const DEEPINFRA_PRESET: OpenAICompatiblePreset = {
       name: 'GLM-5.1 (Zhipu)',
       contextWindow: 202752,
       tags: ['flagship'],
+      inputModalities: ['text'],
     },
     {
       id: 'zai-org/GLM-4.7-Flash',
       name: 'GLM-4.7 Flash',
       contextWindow: 202752,
       tags: ['budget'],
+      inputModalities: ['text'],
     },
     {
       id: 'Qwen/Qwen3-235B-A22B-Instruct-2507',
       name: 'Qwen3 235B (MoE)',
       contextWindow: 262144,
       tags: ['flagship'],
+      inputModalities: ['text'],
     },
     {
       id: 'meta-llama/Llama-4-Scout-17B-16E-Instruct',
       name: 'Llama 4 Scout',
       contextWindow: 327680,
+      inputModalities: ['text', 'image'],
     },
     {
       id: 'deepseek-ai/DeepSeek-V3.2-Exp',
       name: 'DeepSeek V3.2',
       contextWindow: 163840,
       tags: ['reasoning'],
+      inputModalities: ['text'],
     },
     {
       id: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
       name: 'Qwen3 Coder 30B',
       contextWindow: 262144,
       tags: ['coding'],
+      inputModalities: ['text'],
     },
   ],
 }
@@ -124,6 +134,7 @@ const ATLAS_CLOUD_PRESET: OpenAICompatiblePreset = {
       name: 'Qwen3.7 Plus',
       contextWindow: 1000000,
       tags: ['flagship'],
+      inputModalities: ['text'],
     },
   ],
 }
@@ -144,16 +155,19 @@ const GROQ_PRESET: OpenAICompatiblePreset = {
       id: 'llama-3.3-70b-versatile',
       name: 'Llama 3.3 70B Versatile',
       contextWindow: 131072,
+      inputModalities: ['text'],
     },
     {
       id: 'llama-4-scout-17b',
       name: 'Llama 4 Scout 17B',
       contextWindow: 131072,
+      inputModalities: ['text', 'image'],
     },
     {
       id: 'mixtral-8x22b-32768',
       name: 'Mixtral 8x22B',
       contextWindow: 32768,
+      inputModalities: ['text'],
     },
   ],
 }
@@ -173,11 +187,13 @@ const TOGETHER_PRESET: OpenAICompatiblePreset = {
       id: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
       name: 'Llama 3.3 70B Turbo',
       contextWindow: 131072,
+      inputModalities: ['text'],
     },
     {
       id: 'Qwen/Qwen2.5-72B-Instruct-Turbo',
       name: 'Qwen 2.5 72B Turbo',
       contextWindow: 32768,
+      inputModalities: ['text'],
     },
   ],
 }
@@ -197,6 +213,7 @@ const FIREWORKS_PRESET: OpenAICompatiblePreset = {
       id: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
       name: 'Llama 3.3 70B',
       contextWindow: 131072,
+      inputModalities: ['text'],
     },
   ],
 }
@@ -221,6 +238,7 @@ const LITELLM_PRESET: OpenAICompatiblePreset = {
       id: 'gpt-4o-mini',
       name: 'GPT-4o Mini (via LiteLLM)',
       contextWindow: 128000,
+      inputModalities: ['text', 'image'],
     },
   ],
 }
@@ -241,12 +259,14 @@ const OLLAMA_PRESET: OpenAICompatiblePreset = {
       id: 'llama3.3',
       name: 'Llama 3.3 (local)',
       contextWindow: 131072,
+      inputModalities: ['text'],
     },
     {
       id: 'qwen2.5-coder',
       name: 'Qwen 2.5 Coder (local)',
       contextWindow: 131072,
       tags: ['coding'],
+      inputModalities: ['text'],
     },
   ],
 }
@@ -271,6 +291,7 @@ const OPENROUTER_PRESET: OpenAICompatiblePreset = {
       id: 'meta-llama/llama-3.3-70b-instruct',
       name: 'Llama 3.3 70B Instruct',
       contextWindow: 131072,
+      inputModalities: ['text'],
     },
   ],
 }
@@ -294,6 +315,7 @@ const REQUESTY_PRESET: OpenAICompatiblePreset = {
       id: 'openai/gpt-4o-mini',
       name: 'GPT-4o mini',
       contextWindow: 128000,
+      inputModalities: ['text', 'image'],
     },
   ],
 }
@@ -315,6 +337,7 @@ const CHEAPER_INFERENCE_PRESET: OpenAICompatiblePreset = {
       id: 'gpt-5.4-mini',
       name: 'GPT-5.4 Mini',
       contextWindow: 400000,
+      inputModalities: ['text', 'image'],
     },
   ],
 }

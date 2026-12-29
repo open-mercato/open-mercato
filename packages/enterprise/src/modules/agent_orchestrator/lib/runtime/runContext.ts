@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import type { AgentRunSource } from '../../data/entities'
 import type { IntegrityToolCall } from '../guardrails/integrity/types'
 import type { AgentInvoker } from './persistence'
 
@@ -19,7 +20,7 @@ export type RunToolCallSink = (toolCall: IntegrityToolCall) => void
 type RunContext = {
   runId: string
   agentId?: string
-  source?: 'runtime' | 'eval'
+  source?: AgentRunSource
   invoker?: AgentInvoker
   toolCallSink?: RunToolCallSink
   abortSignal?: AbortSignal
@@ -48,7 +49,7 @@ const runIdStorage = new AsyncLocalStorage<RunContext>()
 export function withRunContext<T>(
   runId: string,
   fn: () => Promise<T>,
-  source?: 'runtime' | 'eval',
+  source?: AgentRunSource,
   invoker?: AgentInvoker,
   toolCallSink?: RunToolCallSink,
   agentId?: string,
@@ -77,8 +78,8 @@ export function getCurrentRunId(): string | undefined {
   return runIdStorage.getStore()?.runId
 }
 
-/** The current run's origin, so nested delegations can inherit the eval tag. */
-export function getCurrentRunSource(): 'runtime' | 'eval' | undefined {
+/** The current run's origin, so nested delegations can inherit the eval/draft tag. */
+export function getCurrentRunSource(): AgentRunSource | undefined {
   return runIdStorage.getStore()?.source
 }
 

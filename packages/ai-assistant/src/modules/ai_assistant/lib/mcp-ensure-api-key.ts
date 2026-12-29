@@ -52,9 +52,9 @@ async function readSecretFile(filePath: string): Promise<string | null> {
 async function writeSecretFile(filePath: string, secret: string): Promise<void> {
   await fs.mkdir(dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.${randomUUID()}.tmp`
-  // Owner-only 0600: both `app` and `mcp` run as matching UIDs (user: "0" in
-  // shipped compose.fullapp*.yml; custom non-root deployments should run them
-  // under matching UIDs). Only the `app` and `mcp` processes read this file.
+  // Owner-only 0600: `app` and `mcp` run as matching UIDs in the shipped Compose
+  // files (1001 in production, 0 in dev); custom deployments should match them too.
+  // mcp-entrypoint.sh then grants group 54817 read access (0640).
   const handle = await fs.open(tmpPath, 'wx', 0o600)
   try {
     try {

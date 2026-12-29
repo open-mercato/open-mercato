@@ -276,7 +276,7 @@ export async function createApiKey(
     em.persist(record)
   }], { transaction: true, label: 'api_keys.create' })
   if (opts.rbac) {
-    await opts.rbac.invalidateUserCache(`api_key:${record.id}`)
+    await opts.rbac.invalidateUserCache(`api_key:${record.id}`, record.tenantId ?? null)
   }
   return { record, secret }
 }
@@ -287,6 +287,7 @@ export async function deleteApiKey(
   opts: { rbac?: RbacService; authorize?: (record: ApiKey) => Promise<void> | void } = {},
 ): Promise<boolean> {
   let deletedId: string | null = null
+  let deletedTenantId: string | null = null
   await withAtomicFlush(em, [async () => {
     const records = await lockAuthorizationApiKeyRows(em, [id])
     const record = records.find((candidate) => String(candidate.id) === id)
@@ -295,11 +296,12 @@ export async function deleteApiKey(
     record.deletedAt = new Date()
     await em.persist(record).flush()
     deletedId = String(record.id)
+    deletedTenantId = record.tenantId ? String(record.tenantId) : null
   }], { transaction: true, label: 'api_keys.delete' })
   if (!deletedId) return false
   getSharedApiKeyAuthCache().invalidateByKeyId(deletedId)
   if (opts.rbac) {
-    await opts.rbac.invalidateUserCache(`api_key:${deletedId}`)
+    await opts.rbac.invalidateUserCache(`api_key:${deletedId}`, deletedTenantId)
   }
   return true
 }
