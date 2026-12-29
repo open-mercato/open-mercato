@@ -43,7 +43,10 @@ export async function resolveStaffApprovalContext(req: Request, translate: Trans
     throw new CrudHttpError(400, { error: translate('customer_groups.errors.tenant_required', 'Tenant context is required') })
   }
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationIds = approvalOrganizationIdsFromScope(organizationScope, organizationScope?.selectedId ?? auth.orgId ?? null)
+  const organizationIds = approvalOrganizationIdsFromScope(
+    organizationScope,
+    organizationScope ? (organizationScope.selectedId ?? null) : (auth.orgId ?? null),
+  )
   const em = container.resolve('em') as EntityManager
   const approvalService = container.resolve('customerPurchaseApprovalService') as CustomerPurchaseApprovalService
   return { auth, tenantId, organizationIds, organizationScope, em, approvalService, container }

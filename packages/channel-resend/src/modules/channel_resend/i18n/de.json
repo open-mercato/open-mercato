@@ -3,5 +3,8 @@
   "channel_resend.credentials.apiKey.label": "API-Schlüssel",
   "channel_resend.credentials.fromAddress.helpText": "In Resend verifizierte Absenderadresse oder Domäne.",
   "channel_resend.credentials.fromAddress.label": "Absenderadresse",
-  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com"
+  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_resend.credentials.webhookSecret.helpText": "Optional. Signaturgeheimnis eines Resend-Webhooks, der auf /api/communication_channels/webhook/resend zeigt, damit zugestellte, unzustellbare und als Spam gemeldete E-Mails zurückgemeldet werden.",
+  "channel_resend.credentials.webhookSecret.label": "Webhook-Signaturgeheimnis",
+  "channel_resend.credentials.webhookSecret.placeholder": "whsec_..."
 }

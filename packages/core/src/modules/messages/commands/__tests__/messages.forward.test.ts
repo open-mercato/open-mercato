@@ -1,5 +1,6 @@
 import '@open-mercato/core/modules/messages/commands/messages'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message, MessageObject, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
 
 const emitMessagesEventMock = jest.fn(async () => {})
@@ -85,8 +86,12 @@ describe('messages.messages.forward command', () => {
         if (entity === MessageRecipient) return null
         return null
       }),
-      find: jest.fn(async (entity: unknown) => {
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
         if (entity === MessageObject) return []
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: where?.tenantId }))
+        }
         return []
       }),
       transactional: jest.fn(async (callback: (em: typeof trx) => Promise<void>) => callback(trx)),
@@ -189,8 +194,12 @@ describe('messages.messages.forward command', () => {
         if (entity === MessageRecipient) return null
         return null
       }),
-      find: jest.fn(async (entity: unknown) => {
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
         if (entity === MessageObject) return []
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: where?.tenantId }))
+        }
         return []
       }),
       transactional: jest.fn(async (callback: (em: typeof trx) => Promise<void>) => callback(trx)),
@@ -300,8 +309,12 @@ describe('messages.messages.forward command', () => {
         if (entity === MessageRecipient) return null
         return null
       }),
-      find: jest.fn(async (entity: unknown) => {
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
         if (entity === MessageObject) return []
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: where?.tenantId }))
+        }
         return []
       }),
       transactional: jest.fn(async (callback: (em: typeof trx) => Promise<void>) => callback(trx)),

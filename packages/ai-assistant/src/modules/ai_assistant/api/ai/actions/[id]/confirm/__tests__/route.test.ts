@@ -216,7 +216,7 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
               required.every((feature) => granted.includes(feature)),
           }
         }
-        if (name === 'em') return {}
+        if (name === 'em') return { find: async () => [] }
         if (name === 'eventBus') return { emitEvent: jest.fn().mockResolvedValue(undefined) }
         return null
       },

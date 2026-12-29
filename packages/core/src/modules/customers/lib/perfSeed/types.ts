@@ -1,12 +1,15 @@
-import type { InteractionBucket, PerfProfile, PerfTier } from './profile'
+import type {
+  CustomFieldDraft,
+  PerfSeedDatabase,
+  PerfSeedDb,
+  PerfTier,
+  SeedScope,
+  SqlRow,
+  SqlValue,
+} from '@open-mercato/shared/lib/perfSeed'
+import type { InteractionBucket, PerfProfile } from './profile'
 
-export type SqlValue = string | number | boolean | Date | null
-export type SqlRow = Record<string, SqlValue>
-
-export type SeedScope = {
-  tenantId: string
-  organizationId: string
-}
+export type { CustomFieldDraft, PerfSeedDatabase, PerfSeedDb, PerfTier, SeedScope, SqlRow, SqlValue }
 
 export type PipelineStageRef = {
   id: string
@@ -46,6 +49,7 @@ export type GeneratorContext = {
   tier: PerfTier
   seed: number
   anchor: Date
+  scale: number
   scope: SeedScope
   entityCount: number
   refs: SeedRefs
@@ -78,13 +82,6 @@ export type DealPlan = {
   id: string
   pipelineIndex: number
   stageIndex: number
-}
-
-export type CustomFieldDraft = {
-  entityId: string
-  recordId: string
-  fieldKey: string
-  value: string | number | boolean
 }
 
 export const SEED_TABLES = [

@@ -4,6 +4,7 @@ import type { RunObservationSnapshot } from '@open-mercato/shared/lib/ai/run-obs
 import { captureTelemetryTrace } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { TraceSpanIngest } from '../../data/validators'
 import { DELEGATE_TOOL_ID, type AgentRegistryEntry } from '../sdk/defineAgent'
+import { resolveAgentDefinitionSource } from '../sdk/agentDefinitionSource'
 import { getSkillEntry } from '../sdk/defineSkill'
 import { getAgentSkill } from '../runtime/fileAgentSkills'
 import {
@@ -36,7 +37,7 @@ function compareCodePoints(left: string, right: string): number {
 }
 
 export function resolveManifestAgentSource(entry: AgentRegistryEntry): RunManifestAgentSource {
-  return entry.sourceFiles ? 'file' : 'code'
+  return resolveAgentDefinitionSource(entry)
 }
 
 export function resolveManifestToolNames(entry: AgentRegistryEntry): string[] {

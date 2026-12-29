@@ -85,4 +85,20 @@ describe('HybridQueryEngine.indexAnyRows', () => {
       environment.restore()
     }
   })
+
+  it('treats a default-excluded entity as having no index rows without querying when env is unset', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: '',
+    })
+    try {
+      const getKysely = jest.fn()
+      const engine = new HybridQueryEngine({ getKysely } as unknown as EntityManager, {} as never)
+
+      await expect(engine['indexAnyRows']('customers:customer_interaction')).resolves.toBe(false)
+      expect(getKysely).not.toHaveBeenCalled()
+    } finally {
+      environment.restore()
+    }
+  })
 })

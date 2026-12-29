@@ -12,7 +12,8 @@
     "watch": "node watch.mjs",
     "mcp:dev": "mercato ai_assistant mcp:dev",
     "mcp:serve": "mercato ai_assistant mcp:serve-http",
-    "test": "jest --config jest.config.cjs --forceExit"
+    "test": "jest --config jest.config.cjs --forceExit",
+    "test:pg-integration": "node ../../node_modules/cross-env/dist/bin/cross-env.js OM_PG_INTEGRATION=1 node ../../node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand 'src/modules/ai_assistant/.+\\.pg\\.test\\.ts$'"
   },
   "exports": {
     ".": {
@@ -34,10 +35,6 @@
     "./ai-sdk": {
       "types": "./src/modules/ai_assistant/lib/ai-sdk.ts",
       "default": "./dist/modules/ai_assistant/lib/ai-sdk.js"
-    },
-    "./frontend": {
-      "types": "./src/frontend/index.ts",
-      "default": "./dist/frontend/index.js"
     },
     "./*.ts": {
       "types": "./src/*.ts",
@@ -95,12 +92,7 @@
     "@ai-sdk/openai": "^4.0.50",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "ai": "^7.0.83",
-    "cmdk": "^1.0.0",
-    "framer-motion": "^13.1.1",
-    "isolated-vm": "^7.0.1",
-    "react-json-view-lite": "^2.5.0",
-    "react-markdown": "^10.1.0",
-    "zod-to-json-schema": "^3.25.2"
+    "isolated-vm": "^7.0.1"
   },
   "peerDependencies": {
     "@open-mercato/shared": "workspace:*",

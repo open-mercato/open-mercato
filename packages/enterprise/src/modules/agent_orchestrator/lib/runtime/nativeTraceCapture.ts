@@ -520,7 +520,7 @@ export async function captureNativeRunTrace(
       { id: result.runId, tenantId: scope.tenantId, organizationId: scope.organizationId },
       'agent_orchestrator.trace.capture',
     )
-    // Parity with the `trace.ingest` command (used by the OpenCode/HMAC path):
+    // Parity with the `trace.ingest` command (used by the external/HMAC path):
     // score the run online (deterministic assertions + the golden-match plane) on
     // the same EM, then enqueue the sampled async `llm_judge` tier when enabled
     // (eval replays are skipped inside the helper). Best-effort: wrapped by the

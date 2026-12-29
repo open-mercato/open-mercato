@@ -20,6 +20,7 @@ import {
   listTimeTrackingRecalculations,
   resolveTimeTrackingRecalculations,
 } from './lib/time-tracking/recalculations'
+import { runStaffPerfSeed } from './lib/perfSeed/run'
 
 const TIMESHEETS_DASHBOARD_WIDGET_IDS = [
   'staff.timesheets.timeReporting',
@@ -354,6 +355,22 @@ const recalculateCommand: ModuleCli = {
   },
 }
 
+const seedPerfCommand: ModuleCli = {
+  command: 'seed-perf',
+  databaseAccess: 'tenant-or-maintenance' as const,
+  async run(rest) {
+    process.exitCode = await runStaffPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      writeLine: (line) => {
+        process.stdout.write(`${line}\n`)
+      },
+      writeError: (line) => {
+        process.stderr.write(`${line}\n`)
+      },
+    })
+  },
+}
+
 export default [
   seedActivityTypesCommand,
   seedAddressTypesCommand,
@@ -363,4 +380,5 @@ export default [
   seedSupportDefaultsCommand,
   migrateProjectCodesCommand,
   recalculateCommand,
+  seedPerfCommand,
 ]

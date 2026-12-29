@@ -1362,6 +1362,7 @@ function ScopedDealsTimelineBoard({
                         showWon={showWonAmounts}
                         scopeLabel={columnLabel(column, bucket)}
                         capped={data.amountsCapped === true}
+                        highContrast={column.isCurrent}
                       />
                     ) : null}
                   </div>
@@ -1441,7 +1442,7 @@ function ScopedDealsTimelineBoard({
                                 variant="ghost"
                                 size="sm"
                                 data-more-trigger={`${moreLane.key}:${cell.column}`}
-                                className="justify-start text-muted-foreground"
+                                className={`justify-start ${column?.isCurrent ? 'text-foreground' : 'text-muted-foreground'}`}
                               >
                                 {formatTimelineMoreLabel(t, hiddenCount, cell.partial)}
                               </Button>

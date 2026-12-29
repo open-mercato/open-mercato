@@ -14,10 +14,11 @@ QA is not a merge gate for PRs into `main`. A PR merges when required CI is gree
 
 ## Overview
 
-There are two ways to get a QA environment:
+There are three ways to get a QA environment:
 
 1. **Dynamic preview deployments** — automatic, per-PR environments for core contributors (described below).
-2. **Slot-based deployments** — manual, shared `qa1`/`qa2`/`qa3`/`qa4` environments available to anyone (described further down).
+2. **On-demand sandbox previews** — disposable sandboxes a maintainer starts for one branch (described below).
+3. **Slot-based deployments** — manual, shared `qa1`/`qa2`/`qa3`/`qa4` environments available to anyone (described further down).
 
 ---
 
@@ -54,6 +55,30 @@ The URL is posted as a comment on the PR once the environment is ready.
 
 ---
 
+## On-Demand Sandbox Previews
+
+The **Deploy Preview Environment** workflow (`.github/workflows/preview-deploy.yml`) builds one branch in a disposable sandbox. The sandbox is deleted after 24 hours by default and after 168 hours (7 days) at most.
+
+Workflow logs and summaries are public, so the run shows only the sandbox name. The share link contains an access token, and it is treated as a credential together with the superadmin login.
+
+### Get the address and sign-in details
+
+A maintainer with access to the sandbox reads them on their own machine. Sign in with `npx --yes mercato-sandbox@0.1.7 login`, or load a `MERCATO_API_TOKEN` with the `sandbox:read` and `sandbox:write` scopes from your secret store. Take the sandbox name from the run summary:
+
+```bash
+npx --yes mercato-sandbox@0.1.7 sandbox exec "<sandbox name>" -- cat /workspace/.preview-access
+```
+
+The output has the share link, the superadmin email and the password. Pass them to a reviewer in a private channel. Never paste them into an issue, a pull request, a commit or a workflow, and do not run this command in a workflow.
+
+If a login or share link becomes public, delete the sandbox and start a new preview. Every preview gets its own password, link and signing secrets:
+
+```bash
+npx --yes mercato-sandbox@0.1.7 sandbox delete "<sandbox name>" --yes
+```
+
+---
+
 ## Slot-Based Deployments
 
 There are four named QA slots: **qa1**, **qa2**, **qa3**, and **qa4**. Each slot is a long-lived environment with a fixed URL. A slot runs one deployment at a time — deploying to a slot replaces whatever was there before.
@@ -73,7 +98,7 @@ Each deployment spins up a **fresh database** seeded with demo data. There is no
 
 1. Go to the repository on GitHub → **Actions** tab.
 2. Select **Deploy to Dokploy QA** from the workflow list on the left.
-3. Click **Run workflow** (top right of the workflow runs table).
+3. Click **Run workflow** (top right of the workflow runs table). Leave **Use workflow from** on `main`: runs from any other branch are skipped.
 4. Fill in the inputs:
 
    | Field | Required | What to enter |

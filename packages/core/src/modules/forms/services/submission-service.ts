@@ -33,6 +33,10 @@ import {
   type CompiledFormVersion,
 } from './form-version-compiler'
 import type { EncryptionService } from './encryption-service'
+import {
+  readDeclaredRoles,
+  resolveInitialActorRole,
+} from '../lib/form-definition-slicing'
 import { RolePolicyService } from './role-policy-service'
 import {
   resolveVisibleFieldKeys,
@@ -419,10 +423,7 @@ export class SubmissionService {
           formKey: args.formKey,
         })
     const declaredRoles = readDeclaredRoles(formVersion)
-    const role = args.initialRole
-      ?? readDefaultActorRole(formVersion)
-      ?? declaredRoles[0]
-      ?? null
+    const role = resolveInitialActorRole(formVersion, args.initialRole)
     if (!role) {
       throw new SubmissionServiceError('INVALID_ROLE', 'Form version does not declare any roles.', 422)
     }
@@ -1220,28 +1221,6 @@ function ensureBuffer(value: Buffer | Uint8Array | string): Buffer {
   if (value instanceof Uint8Array) return Buffer.from(value)
   if (typeof value === 'string') return Buffer.from(value, 'binary')
   return Buffer.alloc(0)
-}
-
-function readDeclaredRoles(formVersion: FormVersion): string[] {
-  // Union the persisted `roles` column with the schema's `x-om-roles`. Both are
-  // authoritative declarations; the column can lag the schema if a publish
-  // predates the roles-sync, so a role declared in the published schema must
-  // never be rejected at runtime.
-  const declared = new Set<string>()
-  const roles = formVersion.roles
-  if (Array.isArray(roles)) {
-    for (const entry of roles) if (typeof entry === 'string') declared.add(entry)
-  }
-  const fromSchema = (formVersion.schema as Record<string, unknown> | null | undefined)?.['x-om-roles']
-  if (Array.isArray(fromSchema)) {
-    for (const entry of fromSchema) if (typeof entry === 'string') declared.add(entry)
-  }
-  return Array.from(declared)
-}
-
-function readDefaultActorRole(formVersion: FormVersion): string | null {
-  const value = (formVersion.schema as Record<string, unknown> | null | undefined)?.['x-om-default-actor-role']
-  return typeof value === 'string' && value.length > 0 ? value : null
 }
 
 function computeChangedFieldKeys(

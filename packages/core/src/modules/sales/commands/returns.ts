@@ -993,7 +993,8 @@ const updateReturnCommand: CommandHandler<ReturnUpdateInput, { returnId: string 
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadReturnHeaderSnapshot(em, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      const { translate } = await resolveTranslations()
+      ensureTenantScope(ctx, snapshot.tenantId, translate('sales.returns.notFound', 'Return not found.'))
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1119,7 +1120,8 @@ const deleteReturnCommand: CommandHandler<ReturnDeleteInput, { returnId: string 
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadReturnSnapshot(em, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      const { translate } = await resolveTranslations()
+      ensureTenantScope(ctx, snapshot.tenantId, translate('sales.returns.notFound', 'Return not found.'))
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
