@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { EnforcementAudience } from '../../../../data/constants'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
 import { mapMfaError } from '../../../mfa/_shared'
-import { loadPortalPendingChallenge, mapPortalChallengeError, resolvePortalMfaEnrollmentContext } from '../_pending'
+import { loadPortalPendingEnrollment, mapPortalChallengeError, resolvePortalMfaEnrollmentContext } from '../_pending'
 
 const providersResponseSchema = z.object({
   providers: z.array(z.object({
@@ -25,6 +25,10 @@ const providersResponseSchema = z.object({
   }),
 })
 
+const pendingErrorSchema = securityErrorSchema.extend({
+  ok: z.literal(false).optional(),
+})
+
 export const metadata = {
   GET: { requireAuth: false },
 }
@@ -40,15 +44,18 @@ export async function GET(req: Request) {
   const organizationId = context.organizationId ?? undefined
 
   try {
+    let policy
     if (enrollment.mode === 'pending') {
-      const challenge = await loadPortalPendingChallenge(enrollment.context)
-      if (challenge instanceof NextResponse) return challenge
+      const pendingEnrollment = await loadPortalPendingEnrollment(enrollment.context)
+      if (pendingEnrollment instanceof NextResponse) return pendingEnrollment
+      policy = pendingEnrollment.policy
+    } else {
+      policy = await context.mfaEnforcementService.resolveEffectivePolicy(
+        context.tenantId,
+        organizationId,
+        EnforcementAudience.PORTAL,
+      )
     }
-    const policy = await context.mfaEnforcementService.resolveEffectivePolicy(
-      context.tenantId,
-      organizationId,
-      EnforcementAudience.PORTAL,
-    )
     const enforced = policy?.isEnforced === true
     const allowedMethods = enforced && policy?.allowedMethods?.length ? policy.allowedMethods : null
     const providers = context.mfaService.getProviderDisplays(EnforcementAudience.PORTAL, allowedMethods)
@@ -76,7 +83,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 401, description: 'Customer authentication or an enrolment-step pending sign-in required', schema: securityErrorSchema },
         { status: 403, description: 'Missing portal.security.mfa.manage', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },
-        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
+        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: pendingErrorSchema },
       ],
     },
   },
