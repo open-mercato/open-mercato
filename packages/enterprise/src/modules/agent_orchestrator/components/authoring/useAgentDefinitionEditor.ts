@@ -206,15 +206,10 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         setReloadKey((k) => k + 1)
       }
     } catch (err) {
-      if (surfaceRecordConflict(err, t)) {
-        setReloadKey((k) => k + 1)
-        return
-      }
-      const errObj = err as { message?: string; body?: { error?: string; fieldErrors?: Record<string, string[]> } }
-      showError(errObj?.body?.error ?? errObj?.message ?? t('agent_orchestrator.authoring.errors.saveFailed', 'Save failed'), errObj?.body?.fieldErrors)
-    } finally {
-      setBusy(false)
-    }
+      if (surfaceRecordConflict(err, t)) { setReloadKey((k) => k + 1); return }
+      const errObj = err as { message?: string; fieldErrors?: Record<string, string[]>; body?: { error?: string; fieldErrors?: Record<string, string[]> } }
+      showError(errObj?.body?.error ?? errObj?.message ?? t('agent_orchestrator.authoring.errors.saveFailed', 'Save failed'), errObj?.fieldErrors ?? errObj?.body?.fieldErrors)
+    } finally { setBusy(false) }
   }
 
   const handleConfirmAction = async (opts: { includeDraft: boolean }) => {
@@ -259,7 +254,8 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         })
         flash(t('agent_orchestrator.authoring.flash.discarded', 'Draft discarded'), 'success')
         setConfirmKind(null)
-        if (!detail?.published && !detail?.latestArchived) router.push('/backend/agents')
+        const noVersionsLeft = !detail?.published && (!detail?.draft || !detail?.latestArchived)
+        if (noVersionsLeft) router.push('/backend/agents')
         else setReloadKey((k) => k + 1)
       }
     } catch (err) {
