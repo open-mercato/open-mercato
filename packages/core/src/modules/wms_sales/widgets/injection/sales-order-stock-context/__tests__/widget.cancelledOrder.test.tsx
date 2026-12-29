@@ -8,6 +8,7 @@ import * as React from 'react'
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { loadWarehouseOptions } from '@open-mercato/core/modules/wms/components/backend/wmsLookupLoaders'
 import { emitSalesDocumentDataRefresh } from '@open-mercato/core/modules/sales/lib/frontend/documentDataEvents'
 import SalesOrderStockContextWidget, { type SalesOrderRecord } from '../widget.client'
@@ -99,6 +100,46 @@ describe('SalesOrderStockContextWidget on a cancelled order (issue #4521)', () =
   it('keeps "Re-run reservation" for an active order', () => {
     renderWidget('confirmed')
     expect(screen.getByRole('button', { name: /Re-run reservation/ })).toBeInTheDocument()
+  })
+
+  it.each([{ fulfillmentStatus: 'fulfilled' }, { fulfillment_status: 'cancelled' }, { status: 'fulfilled' }])(
+    'hides the retry for a terminal order %p',
+    (status) => {
+      renderWidget('confirmed', { organizationId: 'parent-org', tenantId: 'tenant-1', ...status })
+      expect(screen.queryByRole('button', { name: /Re-run reservation/ })).not.toBeInTheDocument()
+    },
+  )
+
+  it('distinguishes excess holds from missing conversions and reports the result of a manual retry', async () => {
+    jest.mocked(apiCall).mockResolvedValueOnce({
+      ok: true, status: 200, result: { ok: true, status: 'partially_reserved', unitMismatch: true },
+    } as never)
+    renderWidget('on_hold', {
+      organizationId: 'parent-org',
+      tenantId: 'tenant-1',
+      _wms: {
+        reservationSummary: { status: 'partially_reserved' },
+        stockSummary: [
+          { catalogVariantId: 'A', excess: '2' },
+          { catalogVariantId: 'B', unitMismatch: true },
+        ],
+      },
+    })
+    expect(screen.getByText('Excess held for this order 2')).toBeInTheDocument()
+    expect(screen.getByText('Check the conversion to the warehouse stock unit.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Re-run reservation/ }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Check the conversion to the warehouse stock unit.', 'warning'))
+  })
+
+  it.each([
+    ['fully_reserved', 'success'],
+    ['partially_reserved', 'warning'],
+    ['unreserved', 'warning'],
+  ])('reports %s after the retry', async (status, kind) => {
+    jest.mocked(apiCall).mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true, status } } as never)
+    renderWidget('confirmed')
+    fireEvent.click(screen.getByRole('button', { name: /Re-run reservation/ }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(status, kind))
   })
 
   it('refreshes the open sales order document after re-running a reservation (#11526)', async () => {

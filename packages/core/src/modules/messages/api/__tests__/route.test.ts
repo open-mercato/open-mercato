@@ -426,6 +426,73 @@ describe('messages /api/messages POST', () => {
     })
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
+
+  describe('mailbox send with attachments', () => {
+    const senderChannelId = '22222222-2222-4222-8222-222222222222'
+    const attachmentId = '33333333-3333-4333-8333-333333333333'
+
+    function withMailbox(supportsAttachments: boolean) {
+      const validateSenderChannel = jest.fn(async () => ({ ok: true, supportsAttachments }))
+      resolveMessageContextMock.mockResolvedValue({
+        ctx: {
+          auth: { orgId: organizationId },
+          container: {
+            resolve: (name: string) => {
+              if (name === 'commandBus') return commandBus
+              if (name === 'communicationChannelsValidateSenderChannel') return validateSenderChannel
+              return null
+            },
+          },
+        },
+        scope: { tenantId, organizationId, userId },
+      })
+    }
+
+    function composeWithAttachment() {
+      return POST(new Request('http://localhost', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'default',
+          visibility: 'public',
+          externalEmail: 'client@example.com',
+          subject: 'Quote',
+          body: 'Attached',
+          senderChannelId,
+          attachmentIds: [attachmentId],
+        }),
+      }))
+    }
+
+    it('composes a draft that owns the files, then sends it through the mailbox', async () => {
+      withMailbox(true)
+
+      const response = await composeWithAttachment()
+
+      expect(response.status).toBe(201)
+      expect(delegateComposeToSenderMock).not.toHaveBeenCalled()
+      expect(commandBus.execute).toHaveBeenCalledTimes(2)
+      expect(commandBus.execute.mock.calls[0][0]).toBe('messages.messages.compose')
+      expect((commandBus.execute.mock.calls[0] as unknown[])[1]).toMatchObject({
+        input: { isDraft: true, senderChannelId, attachmentIds: [attachmentId] },
+      })
+      expect(commandBus.execute.mock.calls[1][0]).toBe('messages.messages.update_draft')
+      expect((commandBus.execute.mock.calls[1] as unknown[])[1]).toMatchObject({
+        input: { messageId, isDraft: false, tenantId, organizationId, userId },
+      })
+    })
+
+    it('refuses attachments the selected mailbox cannot send as a field error', async () => {
+      withMailbox(false)
+
+      const response = await composeWithAttachment()
+
+      expect(response.status).toBe(422)
+      const body = await response.json()
+      expect(body.fieldErrors?.senderChannelId).toEqual(expect.any(String))
+      expect(commandBus.execute).not.toHaveBeenCalled()
+      expect(delegateComposeToSenderMock).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('messages /api/messages GET hasActions', () => {
@@ -682,5 +749,70 @@ describe('messages /api/messages POST reply parent', () => {
 
     expect(response.status).toBe(201)
     expect(resolveReplyParentMessageMock).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a 400 CrudHttpError from messages.messages.compose for invalid recipients (#14638)', async () => {
+    const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+    commandBus.execute.mockRejectedValueOnce(
+      new CrudHttpError(400, {
+        error: 'One or more recipients are invalid.',
+        fieldErrors: { recipients: 'One or more recipients are invalid.' },
+      }),
+    )
+
+    const response = await POST(composeRequest({ parentMessageId: undefined }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      error: 'One or more recipients are invalid.',
+      fieldErrors: { recipients: 'One or more recipients are invalid.' },
+    })
+  })
+})
+
+describe('messages /api/messages GET — tenant-scoped sender User lookup (#14638)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    isCrudCacheEnabledMock.mockReturnValue(false)
+  })
+
+  it('filters sender User lookup by tenantId without deletedAt and omits foreign-tenant sender metadata', async () => {
+    mockListContext()
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity?.name === 'Message') {
+        return [{
+          id: messageId,
+          body: 'Message body',
+          type: 'default',
+          visibility: 'internal',
+          sourceEntityType: null,
+          sourceEntityId: null,
+          externalEmail: null,
+          externalName: null,
+          subject: 'Subject',
+          senderUserId: userId,
+          priority: 'normal',
+          actionData: null,
+          actionTaken: null,
+          sentAt: new Date('2026-06-18T06:00:00.000Z'),
+          threadId: messageId,
+        }]
+      }
+      if (entity?.name === 'User') {
+        // Deliberately return a foreign-tenant row to verify defensive filtering too.
+        return [{ id: userId, tenantId: 'other-tenant', name: 'Foreign Sender', email: 'foreign@other.test' }]
+      }
+      return []
+    })
+
+    const response = await GET(new Request('http://localhost/api/messages?folder=inbox'))
+    expect(response.status).toBe(200)
+    const body = await response.json() as { items: Array<{ senderName: string | null; senderEmail: string | null }> }
+    expect(body.items[0]).toMatchObject({ senderName: null, senderEmail: null })
+
+    const userLookup = findWithDecryptionMock.mock.calls.find(([, entity]) => entity?.name === 'User')
+    expect(userLookup).toBeDefined()
+    expect(userLookup![2]).toEqual({ id: { $in: [userId] }, tenantId })
+    expect(userLookup![2]).not.toHaveProperty('deletedAt')
   })
 })

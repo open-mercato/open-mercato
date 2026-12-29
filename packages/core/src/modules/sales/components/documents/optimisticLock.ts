@@ -50,9 +50,12 @@ export function handleSectionMutationError(
   err: unknown,
   t: Translate,
   refresh: () => void,
+  options?: { eagerRefresh?: boolean },
 ): boolean {
   if (surfaceRecordConflict(err, t, { onRefresh: refresh })) {
-    refresh()
+    if (options?.eagerRefresh !== false) {
+      refresh()
+    }
     return true
   }
   return false

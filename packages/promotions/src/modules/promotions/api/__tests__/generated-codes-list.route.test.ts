@@ -74,4 +74,34 @@ describe('GET /api/promotions/codes/[id]/generated', () => {
       expect.objectContaining({ orderBy: { createdAt: 'desc', id: 'desc' }, limit: 10, offset: 10 }),
     )
   })
+
+  it('filters by normalized, ILIKE-escaped search within the parent code scope', async () => {
+    const response = await listGenerated(
+      new Request(`http://localhost/api/promotions/codes/${CODE_ID}/generated?page=1&pageSize=10&search=%20h-5s_m%25%20`),
+      { params: Promise.resolve({ id: CODE_ID }) },
+    )
+
+    expect(response.status).toBe(200)
+    expect(mockEm.find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        codeId: CODE_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        code: { $ilike: '%H-5S\\_M\\%%' },
+      }),
+      expect.objectContaining({ orderBy: { createdAt: 'desc', id: 'desc' }, limit: 10, offset: 0 }),
+    )
+  })
+
+  it('ignores whitespace-only search queries', async () => {
+    const response = await listGenerated(
+      new Request(`http://localhost/api/promotions/codes/${CODE_ID}/generated?search=%20%20%20`),
+      { params: Promise.resolve({ id: CODE_ID }) },
+    )
+
+    expect(response.status).toBe(200)
+    const whereArg = mockEm.find.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(whereArg).not.toHaveProperty('code')
+  })
 })

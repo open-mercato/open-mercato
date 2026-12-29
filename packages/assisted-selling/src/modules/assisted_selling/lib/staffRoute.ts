@@ -46,16 +46,35 @@ export async function parseThreadIdParam(routeCtx: StaffRouteContext | undefined
   return parsed.data
 }
 
+const MESSAGE_LENGTH_FIELDS = new Set(['body', 'message'])
+
+function findMessageTooLongMax(issues: z.ZodError['issues']): number | null {
+  for (const issue of issues) {
+    if (
+      issue.code === 'too_big' &&
+      issue.origin === 'string' &&
+      issue.path.length === 1 &&
+      typeof issue.path[0] === 'string' &&
+      MESSAGE_LENGTH_FIELDS.has(issue.path[0])
+    ) {
+      const max = Number(issue.maximum)
+      if (Number.isFinite(max) && max > 0) return max
+    }
+  }
+  return null
+}
+
 export async function respondWithStaffRouteError(err: unknown, fallbackKey: string, code: string) {
   const { translate } = await resolveTranslations()
   if (isCrudHttpError(err)) {
     return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
   }
   if (err instanceof z.ZodError) {
-    return NextResponse.json(
-      { error: translate('assisted_selling.errors.invalidInput', 'Invalid input'), issues: err.issues },
-      { status: 400 },
-    )
+    const maxLength = findMessageTooLongMax(err.issues)
+    const error = maxLength !== null
+      ? translate('assisted_selling.errors.message_too_long', 'Message cannot exceed {max} characters.', { max: maxLength })
+      : translate('assisted_selling.errors.invalidInput', 'Invalid input')
+    return NextResponse.json({ error, issues: err.issues }, { status: 400 })
   }
   logger.error(`${code} failed`, { err })
   getTelemetryRuntime()?.reportError(err, { module: 'assisted_selling', code })

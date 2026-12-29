@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { classifyReplicaReadFailure, type ReplicaReadFailure } from './pg-errors'
+import { READ_ROUTING_STATE_KEY, hasRoutedReadsInScope } from './read-routing-state'
 import { currentDatabaseExecutionContext, type DatabaseExecutionSource } from './runtime'
+
+export { hasRoutedReadsInScope }
 
 /**
  * Request-scoped read-replica routing.
@@ -55,13 +58,12 @@ type ReadRoutingState = {
   router?: ReadReplicaRouter
 }
 
-const stateKey = Symbol.for('@open-mercato/shared.readRouting.v1')
 const replicaFailureKey = Symbol.for('@open-mercato/shared.readReplicaFailure.v1')
 
 function state(): ReadRoutingState {
-  const globals = globalThis as typeof globalThis & { [stateKey]?: ReadRoutingState }
-  globals[stateKey] ??= { storage: new AsyncLocalStorage<Frame>() }
-  return globals[stateKey]
+  const globals = globalThis as typeof globalThis & { [READ_ROUTING_STATE_KEY]?: ReadRoutingState }
+  globals[READ_ROUTING_STATE_KEY] ??= { storage: new AsyncLocalStorage<Frame>() }
+  return globals[READ_ROUTING_STATE_KEY]
 }
 
 /**
@@ -110,15 +112,6 @@ export function isReadReplicaEligible(): boolean {
 export function noteRoutedRead(): void {
   const frame = state().storage.getStore()
   if (frame) frame.root.routedReads += 1
-}
-
-/**
- * True when the current scope has served at least one read from a replica.
- * A caller that caches what it read (e.g. the CRUD list cache) must not store a
- * result that may be stale.
- */
-export function hasRoutedReadsInScope(): boolean {
-  return (state().storage.getStore()?.root.routedReads ?? 0) > 0
 }
 
 /** @internal */

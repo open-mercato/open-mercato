@@ -16,6 +16,7 @@ import {
   seedCatalogUnits,
   type CatalogSeedScope,
 } from './lib/seeds'
+import { runPerfSeed } from './lib/perfSeed/run'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest, { flagValue: undefined })
@@ -225,4 +226,28 @@ const omnibusBackfillCommand: ModuleCli = {
   },
 }
 
-export default [seedUnitsCommand, seedPriceKindsCommand, seedExamplesCommand, installExamplesBundle, omnibusBackfillCommand]
+const seedPerfCommand: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'seed-perf',
+  async run(rest) {
+    process.exitCode = await runPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      seedUnits: async (em, scope) => {
+        await seedCatalogUnits(em, scope)
+      },
+      writeLine: (line) => console.log(line),
+      writeError: (line) => console.error(line),
+    })
+  },
+}
+
+const catalogCliCommands: ModuleCli[] = [
+  seedUnitsCommand,
+  seedPriceKindsCommand,
+  seedExamplesCommand,
+  installExamplesBundle,
+  seedPerfCommand,
+  omnibusBackfillCommand,
+]
+
+export default catalogCliCommands

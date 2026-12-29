@@ -1,4 +1,5 @@
 import { normalizeEnvString, resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
+import { smtpRecipientFailure } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
 import type {
   ChannelAdapter,
   ChannelNativeContent,
@@ -100,6 +101,7 @@ class SmtpChannelAdapter implements ChannelAdapter {
         ...(info.response ? { response: info.response } : {}),
         ...(info.accepted ? { accepted } : {}),
         ...(rejected.length ? { rejected } : {}),
+        ...(info.rejectedTransient?.length ? { rejectedTransient: info.rejectedTransient } : {}),
       }
       // The relay resolves the send once it accepts *any* recipient, so a
       // partial rejection would otherwise be reported as an unqualified
@@ -122,6 +124,8 @@ class SmtpChannelAdapter implements ChannelAdapter {
         metadata: Object.keys(metadata).length ? metadata : undefined,
       }
     } catch (error) {
+      const refusal = smtpRecipientFailure(error)
+      if (refusal) return refusal
       const message = error instanceof Error ? error.message : 'Unknown error'
       return { externalMessageId: '', status: 'failed', error: `SMTP_SEND_FAILED: ${message}` }
     }

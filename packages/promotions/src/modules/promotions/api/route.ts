@@ -8,6 +8,7 @@ import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/promotion'
 import { Promotion } from '../data/entities'
+import { normalizePromotionTimestamp } from '../lib/timestamps'
 import { promotionCreateSchema, promotionUpdateSchema, promotionDeleteSchema } from '../data/validators'
 import { createPromotionsCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from './openapi'
 
@@ -70,8 +71,38 @@ function buildPromotionListFilters(query: PromotionListQuery): Record<string, un
   return filters
 }
 
+function toListAuditTimestamp(value: unknown): string | null {
+  const iso = normalizePromotionTimestamp(value)
+  if (iso) return iso
+  return typeof value === 'string' && value.trim().length > 0 ? value : null
+}
+
 // §API Contracts "Optimistic locking": list/detail responses carry `updatedAt` so
 // `CrudForm` can auto-derive its conflict header from `initialValues.updatedAt`.
+export function serializePromotionListItem(item: Record<string, unknown>) {
+  return {
+    id: item.id,
+    organizationId: item.organization_id ?? null,
+    tenantId: item.tenant_id ?? null,
+    name: item.name,
+    description: item.description ?? null,
+    order: item.order,
+    active: item.active,
+    startsAt: normalizePromotionTimestamp(item.starts_at),
+    endsAt: normalizePromotionTimestamp(item.ends_at),
+    cumulative: item.cumulative,
+    tags: item.tags ?? [],
+    excludedTags: item.excluded_tags ?? [],
+    excludeFlags: item.exclude_flags ?? {},
+    eligibleCurrencies: item.eligible_currencies ?? [],
+    maxBudget: item.max_budget ?? null,
+    budgetCurrency: item.budget_currency ?? null,
+    ruleGroupId: item.rule_group_id ?? null,
+    createdAt: toListAuditTimestamp(item.created_at),
+    updatedAt: toListAuditTimestamp(item.updated_at),
+  }
+}
+
 const promotionListItemSchema = z.object({
   id: z.string().uuid(),
   organizationId: z.string().uuid().nullable().optional(),
@@ -140,27 +171,7 @@ const crud = makeCrudRoute<unknown, unknown, PromotionListQuery>({
       updatedAt: F.updated_at,
     },
     buildFilters: async (query) => buildPromotionListFilters(query),
-    transformItem: (item: any) => ({
-      id: item.id,
-      organizationId: item.organization_id ?? null,
-      tenantId: item.tenant_id ?? null,
-      name: item.name,
-      description: item.description ?? null,
-      order: item.order,
-      active: item.active,
-      startsAt: item.starts_at ?? null,
-      endsAt: item.ends_at ?? null,
-      cumulative: item.cumulative,
-      tags: item.tags ?? [],
-      excludedTags: item.excluded_tags ?? [],
-      excludeFlags: item.exclude_flags ?? {},
-      eligibleCurrencies: item.eligible_currencies ?? [],
-      maxBudget: item.max_budget ?? null,
-      budgetCurrency: item.budget_currency ?? null,
-      ruleGroupId: item.rule_group_id ?? null,
-      createdAt: item.created_at,
-      updatedAt: item.updated_at,
-    }),
+    transformItem: serializePromotionListItem,
   },
   // Command-driven writes (per `packages/core/AGENTS.md` → "### CRUD Routes" /
   // "Command Side Effects"): create/update/delete all delegate to the Step 1.3 commands

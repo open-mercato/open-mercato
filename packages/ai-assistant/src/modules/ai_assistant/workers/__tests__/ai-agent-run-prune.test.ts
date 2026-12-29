@@ -54,7 +54,7 @@ describe('runAgentRunPrune', () => {
         { deletedAt: { $ne: null } },
       ],
     })
-    expect(options).toEqual({ fields: ['id'], limit: 1000 })
+    expect(options).toEqual({ fields: ['id'], limit: 1000, disableIdentityMap: true })
   })
 
   it('deletes tool calls and steps before their runs', async () => {

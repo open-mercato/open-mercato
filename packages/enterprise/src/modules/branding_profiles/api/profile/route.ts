@@ -6,6 +6,7 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import {
   enforceCommandOptimisticLockWithGuards,
   enforceRecordGoneIsConflict,
@@ -266,6 +267,18 @@ export async function PUT(req: Request) {
   const resolved = await resolveAuthenticatedTenant(req)
   if ('response' in resolved) return resolved.response
 
+  try {
+    await requireTenantWideWriteAccess({
+      container: resolved.container,
+      userId: resolved.auth.sub,
+      tenantId: resolved.tenantId,
+      features: ['branding_profiles.manage'],
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
+
   const bodyResult = await readBoundedJsonBody(req)
   if (!bodyResult.ok) {
     const error = bodyResult.status === 413
@@ -385,6 +398,12 @@ export async function DELETE(req: Request) {
   if ('response' in resolved) return resolved.response
 
   try {
+    await requireTenantWideWriteAccess({
+      container: resolved.container,
+      userId: resolved.auth.sub,
+      tenantId: resolved.tenantId,
+      features: ['branding_profiles.manage'],
+    })
     const em = resolved.container.resolve('em') as EntityManager
     const existing = await findOneWithDecryption(
       em,

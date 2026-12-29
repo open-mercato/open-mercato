@@ -67,7 +67,10 @@ import {
 } from '../../../components/CredentialsReadStateBanner'
 import { translateCredentialFields } from '../credential-translations'
 import { localizeIntegrationHealthMessage, resolveIntegrationHealthDiagnostic } from '../detail-page-health'
-import { isValidCredentialUrl } from '../../../lib/credentials-field-validation'
+import {
+  collectCredentialFieldValidationErrors,
+  createCredentialValidationMessageBuilder,
+} from '../../../lib/credentials-field-validation'
 import { useIntegrationCredentialsFeatureAccess } from '../useIntegrationCredentialsFeatureAccess'
 import { OAuthGrantReauthBanner, resolveOAuthGrantReconnectHref } from '../../../components/OAuthGrantReauthBanner'
 
@@ -874,89 +877,23 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const credentialSchema = React.useMemo(() => (
     z.object({}).passthrough().superRefine((rawValues, ctx) => {
       const values = rawValues as Record<string, unknown>
-
-      editableCredentialFields.forEach((field) => {
-        if (field.visibleWhen) {
-          const targetValue = values[field.visibleWhen.field]
-          if (targetValue !== field.visibleWhen.equals) return
-        }
-        const value = values[field.key]
-        const fieldLabel = field.label
-
-        if (field.type === 'boolean') {
-          if (value !== undefined && value !== null && typeof value !== 'boolean') {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              path: [field.key],
-              message: t('integrations.detail.credentials.validation.boolean', 'Select a valid value.'),
-            })
-          }
-          if (field.required && typeof value !== 'boolean') {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              path: [field.key],
-              message: t('integrations.detail.credentials.validation.required', '{field} is required.', { field: fieldLabel }),
-            })
-          }
-          return
-        }
-
-        if (value !== undefined && value !== null && typeof value !== 'string') {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.text', 'Enter a valid value.'),
-          })
-          return
-        }
-
-        const normalizedValue = typeof value === 'string' ? value : ''
-
-        if (
-          field.required
-          && normalizedValue.trim().length === 0
-          && !(field.type === 'secret' && secretFieldsConfigured[field.key])
-        ) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.required', '{field} is required.', { field: fieldLabel }),
-          })
-        }
-
-        if (normalizedValue.length > 20_000) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.tooLong', 'Value is too long.'),
-          })
-        }
-
-        if (
-          field.type === 'url'
-          && normalizedValue.trim().length > 0
-          && !isValidCredentialUrl(normalizedValue.trim())
-        ) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.url', '{field} must be a valid http(s) URL.', { field: fieldLabel }),
-          })
-        }
-
-        if (
-          field.type === 'select'
-          && normalizedValue
-          && field.options
-          && !field.options.some((option) => option.value === normalizedValue)
-        ) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.option', 'Select one of the available options.'),
-          })
-        }
-      })
+      const buildMessage = createCredentialValidationMessageBuilder(t)
+      const fieldErrors = collectCredentialFieldValidationErrors(
+        { fields: editableCredentialFields },
+        values,
+        {
+          requireAllVisibleFields: true,
+          preservedSecretFields: secretFieldsConfigured,
+          buildMessage,
+        },
+      )
+      for (const [key, message] of Object.entries(fieldErrors)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message,
+        })
+      }
     })
   ) as z.ZodType<Record<string, unknown>>, [editableCredentialFields, secretFieldsConfigured, t])
   const latestHealthLog = React.useMemo(() => logs.find(isHealthLog) ?? null, [logs])

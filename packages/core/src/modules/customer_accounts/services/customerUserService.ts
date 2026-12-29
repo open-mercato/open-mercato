@@ -18,6 +18,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { CustomerSessionService } from './customerSessionService'
 import { CustomerTokenService } from './customerTokenService'
+import { DELETION_CLEANUP_LEASE_MS, erasedEmailForCustomerUser } from '../lib/deletionCleanup'
 import { lockCustomerForPasswordChange } from '../lib/lockCustomerForPasswordChange'
 
 const MAX_FAILED_ATTEMPTS = 5
@@ -200,18 +201,32 @@ export class CustomerUserService {
   }
 
   async incrementFailedAttempts(user: CustomerUser): Promise<void> {
-    const lockedUntil = new Date(Date.now() + LOCKOUT_DURATION_MS)
+    const now = new Date()
+    const lockedUntil = new Date(now.getTime() + LOCKOUT_DURATION_MS)
     await this.em.getKysely<CustomerUserLockoutDatabase>()
       .updateTable('customer_users')
-      .set((eb) => ({
-        failed_login_attempts: eb('failed_login_attempts', '+', 1),
-        locked_until: eb
-          .case()
-          .when('failed_login_attempts', '>=', MAX_FAILED_ATTEMPTS - 1)
-          .then(eb.fn<Date>('greatest', [eb.ref('locked_until'), eb.val(lockedUntil)]))
-          .else(eb.ref('locked_until'))
-          .end(),
-      }))
+      .set((eb) => {
+        const lockExpired = eb.and([
+          eb('locked_until', 'is not', null),
+          eb('locked_until', '<=', now),
+        ])
+        return {
+          failed_login_attempts: eb
+            .case()
+            .when(lockExpired)
+            .then(1)
+            .else(eb('failed_login_attempts', '+', 1))
+            .end(),
+          locked_until: eb
+            .case()
+            .when(lockExpired)
+            .then(eb.val<Date | null>(null))
+            .when('failed_login_attempts', '>=', MAX_FAILED_ATTEMPTS - 1)
+            .then(eb.fn<Date>('greatest', [eb.ref('locked_until'), eb.val(lockedUntil)]))
+            .else(eb.ref('locked_until'))
+            .end(),
+        }
+      })
       .where('id', '=', user.id)
       .execute()
   }
@@ -389,27 +404,35 @@ export class CustomerUserService {
   async softDelete(
     userId: string,
     scope?: { tenantId: string; organizationId: string | null },
+    options?: { deletedBy?: string | null; ownerTx?: EntityManager },
   ): Promise<void> {
+    const deletionCleanup = { deletedBy: options?.deletedBy ?? null }
     if (scope) {
-      await this.anonymize(userId, scope)
+      await this.anonymize(userId, scope, options?.ownerTx, { deletionCleanup })
       return
     }
-    const existing = await this.em.findOne(
+    const existing = await (options?.ownerTx ?? this.em).findOne(
       CustomerUser,
       { id: userId },
       { fields: ['id', 'tenantId', 'organizationId'] },
     )
     if (!existing) return
-    await this.anonymize(userId, {
-      tenantId: existing.tenantId,
-      organizationId: existing.organizationId,
-    })
+    await this.anonymize(
+      userId,
+      {
+        tenantId: existing.tenantId,
+        organizationId: existing.organizationId,
+      },
+      options?.ownerTx,
+      { deletionCleanup },
+    )
   }
 
   async anonymize(
     userId: string,
     scope: { tenantId: string; organizationId?: string | null },
     ownerTx?: EntityManager,
+    options?: { deletionCleanup?: { deletedBy?: string | null } },
   ): Promise<boolean> {
     const baseWhere: FilterQuery<CustomerUser> = { id: userId, tenantId: scope.tenantId }
     if (scope.organizationId) baseWhere.organizationId = scope.organizationId
@@ -420,7 +443,7 @@ export class CustomerUserService {
         tx,
         CustomerUser,
         baseWhere,
-        undefined,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
       )
       if (!user) return false
@@ -443,7 +466,7 @@ export class CustomerUserService {
         await tx.nativeDelete(CustomerUserInvitation, invWhere)
       }
 
-      const placeholderEmail = `erased+${user.id}@erased.invalid`
+      const placeholderEmail = erasedEmailForCustomerUser(user.id)
       user.email = placeholderEmail
       user.emailHash = hashForLookup(placeholderEmail)
       user.passwordHash = null
@@ -455,6 +478,12 @@ export class CustomerUserService {
       user.anonymizedAt = now
       user.failedLoginAttempts = 0
       user.lockedUntil = null
+      if (options?.deletionCleanup) {
+        user.deletionCleanupPendingAt = user.deletionCleanupPendingAt ?? now
+        user.deletionCleanupDeletedBy = options.deletionCleanup.deletedBy ?? user.deletionCleanupDeletedBy ?? null
+        user.deletionCleanupNextAttemptAt = new Date(now.getTime() + DELETION_CLEANUP_LEASE_MS)
+        user.deletionCleanupAttempts = 0
+      }
       await tx.flush()
       return true
     }
@@ -474,7 +503,7 @@ export class CustomerUserService {
         tx,
         CustomerUser,
         baseWhere,
-        undefined,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
       )
       if (!user) return false

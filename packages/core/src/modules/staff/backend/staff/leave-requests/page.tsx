@@ -14,6 +14,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { localizeUnavailabilityReasonLabel } from '@open-mercato/core/modules/planner/lib/unavailabilityReasons'
 import { formatDateLabel, formatDateRange } from '../../../lib/leaveRequestHelpers'
 
 const PAGE_SIZE = 50
@@ -95,7 +96,7 @@ export default function StaffLeaveRequestsPage() {
       accessorKey: 'reason',
       header: labels.table.reason,
       meta: { priority: 4, truncate: true, maxWidth: '240px' },
-      cell: ({ row }) => row.original.reason ?? '-',
+      cell: ({ row }) => (row.original.reason ? localizeUnavailabilityReasonLabel(t, row.original.reason) : '-'),
     },
     {
       accessorKey: 'updatedAt',

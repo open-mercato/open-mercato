@@ -31,7 +31,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: (name: string) => mockResolve(name) }),
 }))
-jest.mock('next/headers', () => ({ cookies: () => mockCookies() }))
+jest.mock('next/headers', () => ({ cookies: () => mockCookies(), headers: async () => new Headers() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))
@@ -113,6 +113,7 @@ const emMock = {
 const em = emMock as unknown as EntityManager
 const mockCreateSession = jest.fn()
 const mockUpdateLastLoginAt = jest.fn()
+const mockIncrementFailedAttempts = jest.fn(async () => undefined)
 const mockGetEffectiveFeatures = jest.fn(async () => ['portal.account.view'])
 
 function customerToken(): string {
@@ -158,6 +159,7 @@ beforeEach(() => {
     if (name === 'customerUserService') return {
       findByEmail: async () => user,
       findById: async () => user,
+      incrementFailedAttempts: mockIncrementFailedAttempts,
       resetFailedAttempts: async () => undefined,
       checkLockout: () => false,
       verifyPassword: async () => true,
@@ -285,6 +287,11 @@ describe('portal tenant suspension authentication (#7813)', () => {
     expect(response.status).toBe(401)
     await expect(response.json()).resolves.toEqual({ ok: false, error: 'Invalid email or password' })
     expect(mockBcryptCompare).toHaveBeenCalledTimes(1)
+    expect(mockIncrementFailedAttempts).toHaveBeenCalledTimes(1)
+    expect(mockIncrementFailedAttempts).toHaveBeenCalledWith(expect.objectContaining({
+      id: '00000000-0000-0000-0000-000000000000',
+    }))
+    expect(mockIncrementFailedAttempts).not.toHaveBeenCalledWith(expect.objectContaining({ id: userId }))
     expect(mockCreateSession).not.toHaveBeenCalled()
     expect(mockUpdateLastLoginAt).not.toHaveBeenCalled()
   })

@@ -9,6 +9,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import * as salesEntities from '../../data/entities'
 import { SalesOrder, SalesOrderLine, SalesShipment, SalesShipmentItem } from '../../data/entities'
+import { CustomFieldValue } from '../../../entities/data/entities'
 import type { ShipmentSnapshot } from '../shipments'
 import { resolveDictionaryEntryValue } from '../../lib/dictionaries'
 
@@ -76,9 +77,12 @@ async function settle(promise: Promise<unknown>): Promise<Outcome> {
 }
 
 function entityClasses(): Array<new (...args: never[]) => object> {
-  return Object.values(salesEntities).filter(
-    (value): value is new (...args: never[]) => object => typeof value === 'function' && /^Sales[A-Z]/.test(value.name),
-  )
+  return [
+    ...Object.values(salesEntities).filter(
+      (value): value is new (...args: never[]) => object => typeof value === 'function' && /^Sales[A-Z]/.test(value.name),
+    ),
+    CustomFieldValue,
+  ]
 }
 
 describeWithPostgres('sales.shipments quantity and refund guards against concurrent writes on real PostgreSQL', () => {
@@ -401,5 +405,216 @@ describeWithPostgres('sales.shipments quantity and refund guards against concurr
     } finally {
       jest.mocked(resolveDictionaryEntryValue).mockResolvedValue(null)
     }
+  })
+
+  it('serializes two parallel shipment updates so total shipped quantity never exceeds ordered quantity (issue #13977)', async () => {
+    const seed = await seedPaidOrder()
+    const scope = { tenantId: seed.tenantId, organizationId: seed.organizationId }
+    const em = rootEm()
+    await em.nativeUpdate(SalesOrder, seed.orderId, { paidTotalAmount: '0' })
+    await em.nativeUpdate(SalesOrderLine, seed.lineId, { quantity: '10' })
+
+    const create = commandRegistry.get('sales.shipments.create')
+    const update = commandRegistry.get('sales.shipments.update')
+    if (!create || !update) throw new Error('[internal] shipment commands unavailable')
+
+    const { shipmentId: shipmentA } = await create.execute(
+      { ...scope, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 2 }] },
+      commandCtx(seed),
+    )
+    const { shipmentId: shipmentB } = await create.execute(
+      { ...scope, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 2 }] },
+      commandCtx(seed),
+    )
+
+    const [outcomeA, outcomeB] = await Promise.all([
+      settle(update.execute(
+        { ...scope, id: shipmentA, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 8 }] },
+        commandCtx(seed),
+      )),
+      settle(update.execute(
+        { ...scope, id: shipmentB, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 8 }] },
+        commandCtx(seed),
+      )),
+    ])
+
+    const outcomes = [outcomeA, outcomeB]
+    expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(1)
+    expect(outcomes.filter((outcome) => !outcome.ok)).toEqual([
+      expect.objectContaining({
+        ok: false,
+        error: expect.objectContaining({ status: 400 }),
+      }),
+    ])
+    const [active] = await rootEm().execute<Array<{ quantity: string }>>(
+      `select sum(item.quantity)::text as quantity from sales_shipment_items item
+       join sales_shipments shipment on shipment.id = item.shipment_id
+       where shipment.order_id = ? and shipment.deleted_at is null`,
+      [seed.orderId],
+    )
+    expect(Number(active.quantity)).toBe(10)
+    expect((await readState(seed)).fulfilled).toBe(10)
+  })
+
+  it('refuses delete.undo when racing against a concurrent shipment create on real PostgreSQL (issue #13977)', async () => {
+    const seed = await seedPaidOrder()
+    const scope = { tenantId: seed.tenantId, organizationId: seed.organizationId }
+    const em = rootEm()
+    await em.nativeUpdate(SalesOrder, seed.orderId, { paidTotalAmount: '0' })
+    await em.nativeUpdate(SalesOrderLine, seed.lineId, { quantity: '10' })
+
+    const deleteCmd = commandRegistry.get('sales.shipments.delete')
+    if (!deleteCmd?.undo) throw new Error('[internal] sales.shipments.delete undo unavailable')
+
+    const deletedSnapshot: ShipmentSnapshot = {
+      id: randomUUID(),
+      orderId: seed.orderId,
+      organizationId: seed.organizationId,
+      tenantId: seed.tenantId,
+      shipmentNumber: 'SHIP-DELETED',
+      shippingMethodId: null,
+      statusEntryId: null,
+      status: null,
+      carrierName: null,
+      trackingNumbers: null,
+      shippedAt: null,
+      deliveredAt: null,
+      weightValue: null,
+      weightUnit: null,
+      declaredValueNet: null,
+      declaredValueGross: null,
+      currencyCode: 'USD',
+      notesText: null,
+      metadata: null,
+      items: [{ id: randomUUID(), orderLineId: seed.lineId, orderLineName: 'Desk', orderLineNumber: 1, quantity: 10, metadata: null }],
+    }
+
+    const writerHoldsLock = createDeferred()
+    const commitWriter = createDeferred()
+    const writer = rootEm().transactional(async (tx) => {
+      await tx.execute('select id from sales_orders where id = ? for update', [seed.orderId])
+      const replacement = tx.create(SalesShipment, {
+        ...scope,
+        order: tx.getReference(SalesOrder, seed.orderId),
+        status: null,
+      })
+      tx.create(SalesShipmentItem, {
+        ...scope,
+        shipment: replacement,
+        orderLine: tx.getReference(SalesOrderLine, seed.lineId),
+        quantity: '10',
+      })
+      await tx.flush()
+      writerHoldsLock.resolve()
+      await commitWriter.promise
+    })
+    await writerHoldsLock.promise
+
+    const undoPending = settle(
+      deleteCmd.undo({
+        logEntry: { payload: { undo: { before: deletedSnapshot } } } as unknown as CommandUndoLogEntry,
+        ctx: commandCtx(seed),
+      }),
+    )
+    try {
+      await waitForLockWaiter()
+    } finally {
+      commitWriter.resolve()
+      await writer
+    }
+
+    expect(await undoPending).toMatchObject({
+      ok: false,
+      error: {
+        status: 409,
+        body: { error: 'sales.shipments.undo_quantity_exceeded' },
+      },
+    })
+    const [active] = await rootEm().execute<Array<{ quantity: string }>>(
+      `select sum(item.quantity)::text as quantity from sales_shipment_items item
+       join sales_shipments shipment on shipment.id = item.shipment_id
+       where shipment.order_id = ? and shipment.deleted_at is null`,
+      [seed.orderId],
+    )
+    expect(Number(active.quantity)).toBe(10)
+  })
+
+  it('commits valid delete.undo and update.undo on real PostgreSQL and persists itemsSnapshot and fulfilled_quantity', async () => {
+    const seed = await seedPaidOrder()
+    const scope = { tenantId: seed.tenantId, organizationId: seed.organizationId }
+    const em = rootEm()
+    await em.nativeUpdate(SalesOrder, seed.orderId, { paidTotalAmount: '0' })
+    await em.nativeUpdate(SalesOrderLine, seed.lineId, { quantity: '10' })
+
+    const create = commandRegistry.get('sales.shipments.create')!
+    const update = commandRegistry.get('sales.shipments.update')!
+    const del = commandRegistry.get('sales.shipments.delete')!
+    const { loadShipmentSnapshot } = await import('../shipments')
+
+    const { shipmentId } = await create.execute(
+      { ...scope, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 6 }] },
+      commandCtx(seed),
+    )
+    const beforeUpdate = await loadShipmentSnapshot(rootEm(), shipmentId)
+    expect(beforeUpdate).not.toBeNull()
+
+    await update.execute(
+      { ...scope, id: shipmentId, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 2 }] },
+      commandCtx(seed),
+    )
+    expect((await readState(seed)).fulfilled).toBe(2)
+
+    await update.undo!({
+      logEntry: { payload: { undo: { before: beforeUpdate } } } as unknown as CommandUndoLogEntry,
+      ctx: commandCtx(seed),
+    })
+    expect((await readState(seed)).fulfilled).toBe(6)
+    const afterUpdateUndo = await rootEm().findOneOrFail(SalesShipment, shipmentId)
+    expect(afterUpdateUndo.itemsSnapshot).toEqual(
+      expect.arrayContaining([expect.objectContaining({ orderLineId: seed.lineId, quantity: 6 })]),
+    )
+
+    const beforeDelete = await loadShipmentSnapshot(rootEm(), shipmentId)
+    await del.execute({ ...scope, id: shipmentId, orderId: seed.orderId }, commandCtx(seed))
+    expect(await readState(seed)).toEqual({ shipments: 0, fulfilled: 0 })
+
+    await del.undo!({
+      logEntry: { payload: { undo: { before: beforeDelete } } } as unknown as CommandUndoLogEntry,
+      ctx: commandCtx(seed),
+    })
+    expect(await readState(seed)).toEqual({ shipments: 1, fulfilled: 6 })
+  })
+
+  it('serializes concurrent shipment update and delete without AB-BA deadlock on real PostgreSQL', async () => {
+    const seed = await seedPaidOrder()
+    const scope = { tenantId: seed.tenantId, organizationId: seed.organizationId }
+    const em = rootEm()
+    await em.nativeUpdate(SalesOrder, seed.orderId, { paidTotalAmount: '0' })
+    await em.nativeUpdate(SalesOrderLine, seed.lineId, { quantity: '10' })
+
+    const create = commandRegistry.get('sales.shipments.create')!
+    const update = commandRegistry.get('sales.shipments.update')!
+    const del = commandRegistry.get('sales.shipments.delete')!
+
+    const { shipmentId } = await create.execute(
+      { ...scope, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 4 }] },
+      commandCtx(seed),
+    )
+
+    const [updateOutcome, deleteOutcome] = await Promise.all([
+      settle(update.execute(
+        { ...scope, id: shipmentId, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 7 }] },
+        commandCtx(seed),
+      )),
+      settle(del.execute({ ...scope, id: shipmentId, orderId: seed.orderId }, commandCtx(seed))),
+    ])
+
+    // Regardless of commit order, delete succeeds and neither errors with a PostgreSQL deadlock (40P01).
+    expect(deleteOutcome).toEqual({ ok: true })
+    if (!updateOutcome.ok) {
+      expect(updateOutcome.error).toBeInstanceOf(CrudHttpError)
+      expect((updateOutcome.error as CrudHttpError).status).toBe(404)
+    }
+    expect(await readState(seed)).toEqual({ shipments: 0, fulfilled: 0 })
   })
 })

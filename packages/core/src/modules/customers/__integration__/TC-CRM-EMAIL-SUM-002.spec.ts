@@ -4,6 +4,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { isChannelSeedingAvailable } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import {
   MAILBOX_OWNER_FEATURES,
   SEEDING_SKIP_REASON,
@@ -34,6 +35,7 @@ export const integrationMeta = { dependsOnModules: ['communication_channels', 'm
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-002: email thread summary privacy between two users', () => {
+  useRaisedExternalEmailBudget()
   bootstrapSummaryRuntimeBeforeAll()
 
   test('a teammate who cannot read the private email gets a summary built without it', async ({ request }) => {

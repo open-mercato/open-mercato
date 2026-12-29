@@ -274,6 +274,16 @@ describe('customers deals list filters', () => {
     })
   })
 
+  it('uses inclusive timestamp bounds independently of forecast dates and rejects invalid timestamps', async () => {
+    const instant = '2026-03-31T23:59:59.000Z'
+    const parsed = dealListQuerySchema.parse({ closedAtFrom: instant, closedAtTo: instant })
+    const filters = await buildDealListFilters(parsed)
+    expect(filters.closed_at).toEqual({ $gte: new Date(instant), $lte: new Date(instant) })
+    expect(filters.expected_close_at).toBeUndefined()
+    expect(dealListQuerySchema.safeParse({ closedAtFrom: 'yesterday' }).success).toBe(false)
+    expect(dealListQuerySchema.safeParse({ closedAtTo: '2026-04-31T01:00:00Z' }).success).toBe(false)
+  })
+
   it('isOverdue=true narrows to open status with expected_close_at < today', async () => {
     const parsed = dealListQuerySchema.parse({ isOverdue: 'true' })
     const filters = await buildDealListFilters(parsed)
@@ -582,6 +592,21 @@ describe('customers deals list contradiction check', () => {
     const response = await GET(new Request('https://example.test/api/customers/deals?hasExpectedCloseAt=false&isOverdue=true'))
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toMatchObject({ code: 'undated_with_overdue', error: expect.any(String) })
+  })
+
+  it('expands date-only created_at between ranges to full inclusive UTC day bounds', async () => {
+    const { makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
+    const { serializeTree } = await import('@open-mercato/shared/lib/query/advanced-filter')
+    const tree = makeRuleTree({ field: 'created_at', operator: 'between', value: ['2026-12-23', '2026-12-23'] })
+    const query = dealListQuerySchema.parse(serializeTree(tree))
+    const { ctx } = createDealFilterContext([])
+    const filters = await buildDealListFilters(query, ctx)
+
+    const treeWhere = extractTreeWhere(filters)
+    expect(treeWhere.created_at).toEqual({
+      $gte: '2026-12-23T00:00:00.000Z',
+      $lte: '2026-12-23T23:59:59.999Z',
+    })
   })
 })
 

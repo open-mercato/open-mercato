@@ -25,7 +25,9 @@ import {
   type CredentialsService,
 } from '../../../lib/credentials-service'
 import {
+  collectCredentialFieldValidationErrors,
   collectCredentialUrlValidationErrors,
+  createCredentialValidationMessageBuilder,
   integrationCredentialsValidatorKey,
   type EffectiveCredentialsValidator,
 } from '../../../lib/credentials-field-validation'
@@ -388,8 +390,15 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     payloadData.credentials,
   )
   if (Object.keys(credentialFieldErrors).length > 0) {
+    const { translate } = await resolveTranslations()
+    const buildMessage = createCredentialValidationMessageBuilder(translate)
+    const localizedUrlErrors = collectCredentialUrlValidationErrors(
+      schema,
+      payloadData.credentials,
+      (field) => buildMessage(field, 'url'),
+    )
     return NextResponse.json(
-      { error: 'Invalid credentials payload', details: { fieldErrors: credentialFieldErrors } },
+      { error: 'Invalid credentials payload', details: { fieldErrors: localizedUrlErrors } },
       { status: 422 },
     )
   }
@@ -416,6 +425,34 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       } else {
         throw error
       }
+    }
+    const preservedSecretFields: Record<string, boolean> = Object.create(null)
+    for (const fieldKey of payloadData.unchangedSecretFields ?? []) {
+      preservedSecretFields[fieldKey] = true
+    }
+    const schemaFieldErrors = collectCredentialFieldValidationErrors(
+      schema,
+      payloadData.credentials,
+      {
+        rejectExplicitEmptyRequired: true,
+        preservedSecretFields,
+      },
+    )
+    if (Object.keys(schemaFieldErrors).length > 0) {
+      const { translate } = await resolveTranslations()
+      const localizedFieldErrors = collectCredentialFieldValidationErrors(
+        schema,
+        payloadData.credentials,
+        {
+          rejectExplicitEmptyRequired: true,
+          preservedSecretFields,
+          buildMessage: createCredentialValidationMessageBuilder(translate),
+        },
+      )
+      return NextResponse.json(
+        { error: 'Invalid credentials payload', details: { fieldErrors: localizedFieldErrors } },
+        { status: 422 },
+      )
     }
     const credentialsToSave = mergeMaskedSecretCredentials(
       schema,

@@ -33,13 +33,17 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../data/entities.js'
-import { resolveScheduleAccess } from '../lib/scheduleAccess.js'
+import { resolveScheduleAccess, resolveScopedSchedulerOrganizationId } from '../lib/scheduleAccess.js'
 import {
   assertSchedulerSafeCommandAuthorized,
   SchedulerCommandAuthorizationError,
   type SchedulerCommandRbacService,
 } from '../lib/scheduler-safe-commands.js'
-import { resolveScheduledCommandActorUserId } from '../lib/commandContext.js'
+import {
+  assertSchedulerQueueTargetAuthorized,
+  getSchedulerQueueRequiredFeatures,
+  type SchedulerTargetRbacService,
+} from '../lib/safeQueueTargets.js'
 import { reserveManualOccurrenceInEm } from '../lib/postgresTriggerStore.js'
 import { resolveSchedulerTriggerProviderForOperations } from '../../../trigger-provider/runtime.js'
 import { resolveCommandActorUserId } from './jobs.js'
@@ -91,6 +95,14 @@ function refusedTrigger(
   }
 }
 
+type TenantWideTriggerRbacService = {
+  resolveFeatureOrganizationAccess?: (
+    userId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ unrestricted: boolean }>
+}
+
 const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerScheduleResult> = {
   id: 'scheduler.jobs.trigger',
   isUndoable: false,
@@ -103,11 +115,73 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
     const schedule = await em.findOne(ScheduledJob, { id: input.id, deletedAt: null })
     if (!schedule) return refusedTrigger(input.id, 'not_found')
 
-    // Single source of truth for schedule visibility, shared with update, delete,
-    // list and executions. Its `not_found` vs `forbidden` split is deliberate.
-    const access = resolveScheduleAccess(schedule, ctx.auth)
+    // Single source of truth for schedule visibility, shared with executions and
+    // queue-jobs. Its `not_found` vs `forbidden` split is deliberate; manual runs
+    // of tenant-wide schedules additionally require access to all organizations (#13945).
+    const actor = ctx.auth
+      ? {
+          ...ctx.auth,
+          orgId: resolveScopedSchedulerOrganizationId(ctx),
+        }
+      : ctx.auth
+    const access = resolveScheduleAccess(schedule, actor, ctx.organizationScope, {
+      requireAllOrganizationsForTenantScope: true,
+      organizationIds: ctx.organizationIds,
+    })
     if (access === 'not_found') return refusedTrigger(input.id, 'not_found')
     if (access === 'forbidden') return refusedTrigger(input.id, 'forbidden')
+
+    // Defense in depth for multi-role or direct command-bus callers whose
+    // organizationScope was not narrowed by the HTTP route's feature check.
+    if (
+      schedule.scopeType === 'tenant'
+      && schedule.organizationId == null
+      && schedule.tenantId != null
+      && ctx.auth
+      && ctx.auth.isSuperAdmin !== true
+    ) {
+      const subject = typeof ctx.auth.sub === 'string' && ctx.auth.sub.trim().length > 0
+        ? ctx.auth.sub.trim()
+        : null
+      if (subject) {
+        let rbacService: TenantWideTriggerRbacService | null = null
+        try {
+          rbacService = ctx.container.resolve<TenantWideTriggerRbacService>('rbacService')
+        } catch {
+          rbacService = null
+        }
+        if (rbacService && typeof rbacService.resolveFeatureOrganizationAccess === 'function') {
+          try {
+            const featureAccess = await rbacService.resolveFeatureOrganizationAccess(
+              subject,
+              ['scheduler.jobs.trigger'],
+              { tenantId: schedule.tenantId },
+            )
+            if (!featureAccess.unrestricted) {
+              return refusedTrigger(input.id, 'forbidden')
+            }
+          } catch {
+            const message = 'Tenant-wide trigger organization scope check failed'
+            const code = 'scheduler.tenant_wide_trigger_scope_check_failed'
+            logger.error(message, {
+              code,
+              scheduleId: schedule.id,
+            })
+            reportTelemetryError(new Error(message), { module: 'scheduler', code })
+            return {
+              scheduleId: schedule.id,
+              scheduleName: schedule.name ?? null,
+              targetType: schedule.targetType ?? null,
+              target:
+                (schedule.targetType === 'command' ? schedule.targetCommand : schedule.targetQueue) ?? null,
+              outcome: 'failed',
+              queueJobId: null,
+              error: message,
+            }
+          }
+        }
+      }
+    }
 
     const details = {
       scheduleId: schedule.id,
@@ -151,32 +225,18 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
 
     // `resolveCommandActorUserId` resolves the bound user whenever the auth
     // context carries one — including an API key issued on a user's behalf — and
-    // yields null only for a key-only context. That matters now that the worker
-    // authorizes and runs a manual command schedule as this identity: a bare key
-    // id is not a user id, so it falls back to the schedule's creator rather than
-    // failing an RBAC lookup that could never succeed.
+    // yields null for a key-only API key. Never fall back to `schedule.createdByUserId`
+    // or `schedule.updatedByUserId` for key-only API keys: a manual trigger must
+    // authorize the caller's own bound principal or fail closed (SCH-01).
     const triggeredByUserId = resolveCommandActorUserId(ctx)
 
-    // Decide a command schedule's authorization here, where the audit row is
+    // Decide command and queue target authorization here, where the audit row is
     // written, rather than leaving it to the worker.
-    //
-    // The worker gates the run with the same assertion and throws when it refuses,
-    // and a throw inside a retrying queue is invisible: the caller has already been
-    // told the run was enqueued, the audit row already says `enqueued`, and BullMQ
-    // keeps retrying a refusal that no attempt can turn into a success. Answering
-    // `forbidden` now makes the refusal the caller's HTTP response and the audit
-    // row's outcome. The worker keeps its own gate as the authority — this decision
-    // can go stale between enqueue and execution — but the common case is decided
-    // where it can be seen.
-    //
-    // Unlike `refusedTrigger`, this refusal carries the schedule's details: access
-    // to the row has already been granted, so naming it discloses nothing new.
     if (schedule.targetType === 'command') {
-      const actorUserId = resolveScheduledCommandActorUserId(schedule, { triggeredByUserId })
       try {
         await assertSchedulerSafeCommandAuthorized({
           commandId: schedule.targetCommand,
-          actorUserId,
+          actorUserId: triggeredByUserId,
           tenantId: schedule.tenantId,
           organizationId: schedule.organizationId,
           rbacService: ctx.container.resolve<SchedulerCommandRbacService>('rbacService'),
@@ -202,10 +262,64 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
             scheduleId: schedule.id,
             commandId: schedule.targetCommand,
           })
+          reportTelemetryError(error, {
+            module: 'scheduler',
+            code: 'scheduler.manual_trigger_auth_failed',
+            attributes: { scheduleId: schedule.id },
+          })
         }
         return {
           ...details,
           outcome: refused ? 'forbidden' : 'failed',
+          queueJobId: null,
+          error: message,
+        }
+      }
+    }
+
+    if (
+      schedule.targetType === 'queue'
+      && schedule.targetQueue
+      && getSchedulerQueueRequiredFeatures(schedule.targetQueue).length > 0
+    ) {
+      try {
+        const rbacService = ctx.container.resolve<SchedulerTargetRbacService>('rbacService')
+        const reason = await assertSchedulerQueueTargetAuthorized({
+          queue: schedule.targetQueue,
+          actorUserId: triggeredByUserId,
+          tenantId: schedule.tenantId ?? null,
+          organizationId: schedule.organizationId ?? null,
+          isSuperAdmin: ctx.auth?.isSuperAdmin === true,
+          rbacService,
+        })
+        if (reason) {
+          logger.info('Manual trigger refused by scheduled-queue authorization', {
+            scheduleId: schedule.id,
+            targetQueue: schedule.targetQueue,
+            reason,
+          })
+          return {
+            ...details,
+            outcome: 'forbidden',
+            queueJobId: null,
+            error: reason,
+          }
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : null
+        logger.error('Scheduled-queue authorization check failed', {
+          err: error,
+          scheduleId: schedule.id,
+          targetQueue: schedule.targetQueue,
+        })
+        reportTelemetryError(error, {
+          module: 'scheduler',
+          code: 'scheduler.manual_trigger_auth_failed',
+          attributes: { scheduleId: schedule.id },
+        })
+        return {
+          ...details,
+          outcome: 'failed',
           queueJobId: null,
           error: message,
         }
@@ -266,6 +380,11 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
       return { ...details, outcome: 'enqueued', queueJobId, error: null }
     } catch (error) {
       logger.error('Manual trigger failed', { err: error, scheduleId: schedule.id })
+      reportTelemetryError(error, {
+        module: 'scheduler',
+        code: 'scheduler.manual_trigger_enqueue_failed',
+        attributes: { scheduleId: schedule.id },
+      })
       return {
         ...details,
         outcome: 'failed',
@@ -301,7 +420,7 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
       // because the action-log reader filters organization_id by strict equality,
       // file the row where the caller's own auditors could never read it.
       tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      organizationId: resolveScopedSchedulerOrganizationId(ctx),
       payload: {
         scheduleName: result.scheduleName,
         targetType: result.targetType,

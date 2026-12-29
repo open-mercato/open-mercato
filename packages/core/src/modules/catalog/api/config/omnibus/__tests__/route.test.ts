@@ -32,7 +32,13 @@ const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'moduleConfigService' && configsEnabled) return { getValue: getValueMock, setValue: setValueMock }
     if (name === 'cache') return cache
-    if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock, getGrantedFeatures: getGrantedFeaturesMock }
+    if (name === 'rbacService') {
+      return {
+        userHasAllFeatures: userHasAllFeaturesMock,
+        getGrantedFeatures: getGrantedFeaturesMock,
+        resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+      }
+    }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }

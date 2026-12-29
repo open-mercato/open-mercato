@@ -24,6 +24,7 @@ import {
   MessageListComponent,
   MessageHeader,
   MessageDetailMetaSection,
+  MessageDetailScheduledAlert,
   MessageDetailObjectsSection,
 } from './message-detail/detail-panels'
 import type { MessageDetailDeletion } from './message-detail/types'
@@ -113,7 +114,15 @@ function MessageConversationDetailItem({
             data={state.detail}
           />
 
-          <MessageDetailMetaSection detail={state.detail} />
+          {state.detail.status === 'scheduled' ? (
+            <MessageDetailScheduledAlert
+              detail={state.detail}
+              onEdit={() => state.setEditOpen(true)}
+              onChanged={() => state.refreshDetailWithoutAutoMarkRead()}
+            />
+          ) : null}
+
+          <MessageDetailMetaSection detail={state.detail} onResent={() => state.refreshDetailWithoutAutoMarkRead()} />
 
           {/* UMES — channel sidebar widgets (channel info panel, contact preview, delivery status).
               `userFeatures` lets feature-gated widgets (e.g. the channel reassignment editor,
@@ -154,7 +163,6 @@ function MessageConversationDetailItem({
         attachments={state.attachments}
         editOpen={canCompose && state.editOpen}
         setEditOpen={state.setEditOpen}
-        onRefresh={state.refetchDetail}
       />
 
       <MessageDetailDialogs
@@ -245,6 +253,7 @@ export function MessageDetailPageClient({ id }: { id: string }) {
   return (
     <div className="space-y-3">
       <MainMessageHeader
+        backHref={state.listHref}
         subject={detail.subject}
         priority={(detail.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal'}
         canCompose={canCompose}

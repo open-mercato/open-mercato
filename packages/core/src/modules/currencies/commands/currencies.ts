@@ -23,6 +23,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { buildCurrencyCommandWhere, ensureCurrencyCommandScope } from './scope'
 import {
   enforceBaseCurrencyFence,
+  enforceCurrencyReferenceFence,
   lockBaseCurrencyScope,
   readLiveBaseCurrencyIds,
   type BaseCurrencyChangeOperation,
@@ -410,6 +411,7 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
           if (current.isBase) {
             restoredBaseId = await resolvePredecessorOrRefuse(em, scope, promoted ? predecessorIds : [])
           }
+          await enforceCurrencyReferenceFence(em, current)
           record = current
         },
         () => {
@@ -571,6 +573,7 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
           if (promoted && !record.isActive && parsed.isActive !== true) {
             throw await inactiveBaseCurrencyError()
           }
+          if (changes.code || changes.decimalPlaces) await enforceCurrencyReferenceFence(em, current)
           if (changes.isActive?.to === false && (record.isBase || promoted)) {
             logger.warn('[deprecated] Deactivating the base currency will be rejected in a future minor release', {
               currencyId: record.id,
@@ -677,6 +680,9 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
           if (demotedByLegacyLog && !current.isBase && !current.deletedAt) {
             repromote = (await findLiveBaseCurrencyIds(em, scope)).length === 0
           }
+          if (!current.deletedAt && (current.code !== before.code || current.decimalPlaces !== before.decimalPlaces)) {
+            await enforceCurrencyReferenceFence(em, current)
+          }
           record = current
         },
         () => {
@@ -752,6 +758,7 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
               error: `Cannot delete currency ${current.code} because it has ${activeRatesCount} active exchange rate(s). Please delete or deactivate the exchange rates first.`,
             })
           }
+          await enforceCurrencyReferenceFence(em, current)
           record = current
         },
         () => {

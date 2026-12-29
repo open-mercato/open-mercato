@@ -66,7 +66,6 @@ function buildResourcePresenter(
     title: String(title),
     subtitle: formatSubtitle(description, capacityLabel),
     icon: 'box',
-    badge: t('resources.search.badge.resource', 'Resource'),
   }
 }
 
@@ -84,7 +83,6 @@ function buildResourceTypePresenter(
     title: String(title),
     subtitle: formatSubtitle(description),
     icon: 'shapes',
-    badge: t('resources.search.badge.resourceType', 'Resource type'),
   }
 }
 

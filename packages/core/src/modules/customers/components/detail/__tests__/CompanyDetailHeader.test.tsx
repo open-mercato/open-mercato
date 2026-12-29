@@ -317,8 +317,8 @@ describe('CompanyDetailHeader', () => {
       />,
     )
 
-    expect(screen.getByRole('button', { name: 'Delete company' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Delete company' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Edit tags' })).not.toBeInTheDocument()
   })
 })

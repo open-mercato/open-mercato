@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestText,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -93,7 +98,7 @@ export async function POST(req: Request) {
     })
     if (limited) return limited
 
-    const body = checkoutSessionCreateSchema.parse(await readJsonSafe<unknown>(req, {}))
+    const body = checkoutSessionCreateSchema.parse(await readJsonSafe<unknown>(await readPublicRequestText(req), {}))
     if (!cartToken) return checkoutSessionNotFoundResponse()
     const cart = await readCheckoutCartRef(container, cartToken)
     if (!cart) return checkoutSessionNotFoundResponse()
@@ -124,6 +129,7 @@ export async function POST(req: Request) {
       { status: 201 },
     )
   } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     return toCheckoutSessionErrorResponse(error)
   }
 }
@@ -156,6 +162,7 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: buyerWriteErrorDocs([
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
         { status: 422, description: 'No sales channel resolves for the cart (sales_channel_unresolved)' },
         { status: 423, description: 'The cart is locked by another checkout (cart_locked)' },
       ]),

@@ -3,6 +3,8 @@ import {
   assertExactCustomAmountRange,
   checkoutSessionCancelSchema,
   checkoutSessionCreateSchema,
+  checkoutSessionDeliverySelectSchema,
+  checkoutSessionPaymentSelectSchema,
   checkoutSessionStepSchema,
   checkoutSessionUpdateSchema,
   createLinkSchema,
@@ -328,5 +330,16 @@ describe('checkout session request limits', () => {
     expect(checkoutSessionStepSchema.parse({ to: 'addresses' })).toEqual({ to: 'addresses' })
     expect(checkoutSessionStepSchema.safeParse({ to: 'submit' }).success).toBe(false)
     expect(checkoutSessionStepSchema.safeParse({ to: 'contact', force: true }).success).toBe(false)
+  })
+
+  it('accepts only a method code in the strict delivery and payment bodies, never a price or a window', () => {
+    expect(checkoutSessionDeliverySelectSchema.parse({ deliveryMethodCode: ' flat_rate ' })).toEqual({ deliveryMethodCode: 'flat_rate' })
+    expect(checkoutSessionDeliverySelectSchema.safeParse({ deliveryMethodCode: '' }).success).toBe(false)
+    expect(checkoutSessionDeliverySelectSchema.safeParse({ deliveryMethodCode: 'x'.repeat(201) }).success).toBe(false)
+    expect(checkoutSessionDeliverySelectSchema.safeParse({ deliveryMethodCode: 'flat_rate', cost: '0' }).success).toBe(false)
+    expect(checkoutSessionDeliverySelectSchema.safeParse({ deliveryMethodCode: 'flat_rate', deliveryWindowId: '00000000-0000-4000-8000-000000000000' }).success).toBe(false)
+    expect(checkoutSessionPaymentSelectSchema.parse({ paymentMethodCode: 'stripe' })).toEqual({ paymentMethodCode: 'stripe' })
+    expect(checkoutSessionPaymentSelectSchema.safeParse({ paymentMethodCode: 'x'.repeat(101) }).success).toBe(false)
+    expect(checkoutSessionPaymentSelectSchema.safeParse({ paymentMethodCode: 'stripe', purchaseOrderNumber: 'PO-1' }).success).toBe(false)
   })
 })

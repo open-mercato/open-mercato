@@ -27,6 +27,7 @@ const PROJECT_ID = 'project-1'
 const portfolioEnricher = enrichers.find((enricher) => enricher.id === 'staff.timesheets-projects-portfolio')!
 
 type PortfolioMoney = {
+  budget?: { kind: string; value: number | null; warnAtPercent: number | null }
   hourlyRate?: number | null
   hourlyRateExact?: string | null
   cost?: number | null
@@ -34,7 +35,15 @@ type PortfolioMoney = {
 }
 
 function context(canSeeRates: boolean): EnricherContext {
-  const project = { id: PROJECT_ID, hourlyRate: '1234567890123456789.1200', currencyCode: 'KWD', customerSnapshot: null }
+  const project = {
+    id: PROJECT_ID,
+    hourlyRate: '1234567890123456789.1200',
+    currencyCode: 'KWD',
+    budgetKind: 'amount',
+    budgetValue: '4242.0000',
+    budgetWarnAtPercent: 85,
+    customerSnapshot: null,
+  }
   return {
     organizationId: 'org-1',
     tenantId: 'tenant-1',
@@ -73,6 +82,7 @@ describe('staff.timesheets-projects-portfolio money', () => {
     const money = (row as { _staff: PortfolioMoney })._staff
 
     expect(money).toMatchObject({
+      budget: { kind: 'amount', value: 4242, warnAtPercent: 85 },
       hourlyRate: 1234567890123456789.12,
       hourlyRateExact: '1234567890123456789.12',
       cost: 1234567890123456789.12,
@@ -84,13 +94,14 @@ describe('staff.timesheets-projects-portfolio money', () => {
     )
   })
 
-  it('omits every money field, exact ones included, and skips the currency lookup without the rates feature', async () => {
+  it('omits every money field, exact ones and budget included, and skips the currency lookup without the rates feature', async () => {
     const [row] = await portfolioEnricher.enrichMany!([{ id: PROJECT_ID }], context(false))
     const money = (row as { _staff: PortfolioMoney })._staff
 
-    for (const key of ['hourlyRate', 'hourlyRateExact', 'cost', 'costExact']) {
+    for (const key of ['budget', 'hourlyRate', 'hourlyRateExact', 'cost', 'costExact']) {
       expect(money).not.toHaveProperty(key)
     }
+    expect(portfolioEnricher.cacheableOnListHit).toBe(false)
     expect(mockResolveProjectAmountDecimalPlaces).not.toHaveBeenCalled()
     expect(mockComputeProjectFinancials).toHaveBeenCalledWith(
       expect.objectContaining({ amountDecimalPlacesByProjectId: {} }),

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { MailboxComposeTransaction } from '@open-mercato/shared/modules/messages/compose-payload'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import type { sendAsUser } from '../lib/send-as-user'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
@@ -46,6 +47,8 @@ export const integrationMeta = { dependsOnModules: ['attachments', 'customers', 
  * fixture, so the suite skips when `OM_ENABLE_TEST_CHANNEL_SEEDING` is off.
  */
 test.describe('TC-CHANNEL-EMAIL-HUB-004: compose from a connected mailbox', () => {
+  useRaisedExternalEmailBudget()
+
   test('sends a resumed draft through the selected mailbox and keeps its message ID', async ({ page, request }) => {
     test.slow()
     const stamp = randomUUID()

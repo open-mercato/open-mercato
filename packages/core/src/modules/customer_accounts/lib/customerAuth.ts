@@ -2,6 +2,10 @@ import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/run
 import { NextResponse } from 'next/server.js'
 import { isCustomerPortalAccessError, requireCustomerPortalEnabled } from './portalAccess'
 import { verifyAudienceJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
+import {
+  CUSTOMER_AUTH_COOKIE_NAME,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CUSTOMER_JWT_AUDIENCE } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
@@ -146,14 +150,10 @@ async function readCustomerAuthFromRequest(req: Request): Promise<CustomerAuthCo
     token = authHeader.slice(7).trim()
   }
   if (!token) {
-    const cookieValue = readCookieFromHeader(cookieHeader, 'customer_auth_token')
-    if (cookieValue) {
-      try {
-        token = decodeURIComponent(cookieValue)
-      } catch {
-        // Malformed percent-encoding; use raw value
-        token = cookieValue
-      }
+    const cookieRead = readUniqueSessionCookieFromHeader(cookieHeader, CUSTOMER_AUTH_COOKIE_NAME)
+    if (cookieRead.status === 'duplicate') return null
+    if (cookieRead.status === 'present') {
+      token = cookieRead.value
     }
   }
   if (!token) return null

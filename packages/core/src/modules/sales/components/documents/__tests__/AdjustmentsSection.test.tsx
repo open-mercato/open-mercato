@@ -14,6 +14,7 @@ const mockApiCall = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
+  readScopedApiRequestHeaders: () => ({}),
   withScopedApiRequestHeaders: (_headers: unknown, operation: () => unknown) => operation(),
 }))
 
@@ -201,7 +202,9 @@ describe('SalesDocumentAdjustmentsSection totals-refresh self-reload (#8263)', (
     await waitFor(() => expect(countQuoteAdjustmentsGetCalls()).toBe(1))
     await waitFor(() => expect(dialogProps.length).toBeGreaterThan(0))
 
-    const onSubmit = dialogProps[dialogProps.length - 1].onSubmit as (payload: unknown) => Promise<void>
+    const latestDialog = dialogProps[dialogProps.length - 1]
+    const onSubmit = latestDialog.onSubmit as (payload: unknown) => Promise<void>
+    const onSubmitSuccess = latestDialog.onSubmitSuccess as (() => Promise<void>) | undefined
     await act(async () => {
       await onSubmit({
         label: 'QA surcharge',
@@ -212,6 +215,7 @@ describe('SalesDocumentAdjustmentsSection totals-refresh self-reload (#8263)', (
         amountGross: 5,
         currencyCode: 'USD',
       })
+      await onSubmitSuccess?.()
     })
 
     expect(mockCreateCrud).toHaveBeenCalledTimes(1)
@@ -224,8 +228,13 @@ describe('SalesDocumentAdjustmentsSection totals-refresh self-reload (#8263)', (
     )
     await waitFor(() => expect(countQuoteAdjustmentsGetCalls()).toBe(1))
     await waitFor(() => expect(dialogProps.length).toBeGreaterThan(0))
-    const onSubmit = dialogProps[dialogProps.length - 1].onSubmit as (payload: unknown) => Promise<void>
-    await act(async () => onSubmit({ label: 'QA surcharge', amountNet: 5, amountGross: 5, currencyCode: 'USD' }))
+    const latestDialog = dialogProps[dialogProps.length - 1]
+    const onSubmit = latestDialog.onSubmit as (payload: unknown) => Promise<void>
+    const onSubmitSuccess = latestDialog.onSubmitSuccess as (() => Promise<void>) | undefined
+    await act(async () => {
+      await onSubmit({ label: 'QA surcharge', amountNet: 5, amountGross: 5, currencyCode: 'USD' })
+      await onSubmitSuccess?.()
+    })
     expect(countQuoteAdjustmentsGetCalls()).toBe(2)
     await act(async () => emitSalesDocumentTotalsRefresh({ documentId: 'other-quote', kind: 'quote' }))
     await act(async () => emitSalesDocumentTotalsRefresh({ documentId: 'quote-1', kind: 'order' }))

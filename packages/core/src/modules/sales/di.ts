@@ -9,6 +9,8 @@ import type { EventBus } from '@open-mercato/events'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createGenericOptimisticLockReader, type OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { registerActionLogRedactor } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { salesProviderSecretActionLogRedactor } from './lib/providers/sanitization'
 import { DefaultSalesCalculationService } from './services/salesCalculationService'
 import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 import { DefaultTaxCalculationService } from './services/taxCalculationService'
@@ -17,6 +19,7 @@ import { DefaultSalesOrderService } from './services/salesOrderService'
 import { registerCatalogCommerceLookup } from '@open-mercato/core/modules/catalog/services/catalogCommerceLookup'
 import { salesCatalogCommerceLookup } from './services/salesCatalogCommerceLookup'
 import { createSalesPaymentOrderTotalResolver } from './services/paymentOrderTotalResolver'
+import { createSalesDocumentWorkflowPolicy } from './lib/documentWorkflowPolicy'
 import { createSalesDocumentLookupService } from './services/salesDocumentLookupService'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
@@ -157,7 +160,9 @@ registerOptimisticLockReaders({
 
 export function register(container: AppContainer) {
   registerCatalogCommerceLookup(container, salesCatalogCommerceLookup)
+  registerActionLogRedactor(container, salesProviderSecretActionLogRedactor)
   container.register({
+    salesDocumentWorkflowPolicy: asFunction(createSalesDocumentWorkflowPolicy).scoped(),
     'attachmentParentFeature.sales': asValue(readAttachmentParentFeature),
     salesCalculationService: asFunction((cradle: AppCradle) => {
       const precisionContainer = { resolve: <T,>(name: string) => (cradle as unknown as Record<string, T>)[name] }

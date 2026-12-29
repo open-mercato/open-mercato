@@ -162,7 +162,7 @@ test('progressive module references pin search, i18n, and intentional extension 
   assert.match(moduleSurfaces, /text: string\[\]/)
   assert.match(moduleSurfaces, /exact `entityId` key/)
   assert.match(moduleSurfaces, /ctx\.record\.id/)
-  assert.match(moduleSurfaces, /SearchResultPresenter.*`title`\/`subtitle`\/`icon`\/`badge`/)
+  assert.match(moduleSurfaces, /SearchResultPresenter.*`title`\/`subtitle`\/`icon`/)
   assert.match(moduleSurfaces, /has no `metadata`/)
   assert.match(moduleSurfaces, /enabledModules\.push/)
   assert.match(moduleSurfaces, /<module>\.<resources>\.view/)

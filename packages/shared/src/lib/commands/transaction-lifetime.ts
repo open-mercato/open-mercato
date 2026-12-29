@@ -14,6 +14,7 @@ export type TransactionLifetime = {
 }
 
 type ActiveTransactionLifetime = TransactionLifetime & {
+  allowCompletionCallbacks: boolean
   completionCallbacks: Set<(outcome: TransactionOutcome) => void | Promise<void>>
 }
 
@@ -23,7 +24,7 @@ const registry = globalThis as typeof globalThis & {
 }
 const activeTransactionLifetimes = (registry[transactionStorageKey] ??= new AsyncLocalStorage())
 
-export function beginTransactionLifetime(em: EntityManager): TransactionLifetime {
+export function beginTransactionLifetime(em: EntityManager, options?: { allowCompletionCallbacks?: boolean }): TransactionLifetime {
   const key = em as object
   const currentLifetimes = activeTransactionLifetimes.getStore()
   if (currentLifetimes?.has(key)) {
@@ -31,6 +32,7 @@ export function beginTransactionLifetime(em: EntityManager): TransactionLifetime
   }
   const lifetime: ActiveTransactionLifetime = {
     [transactionLifetimeBrand]: true,
+    allowCompletionCallbacks: options?.allowCompletionCallbacks !== false,
     completionCallbacks: new Set(),
   }
   const scopedLifetimes = new Map(currentLifetimes)
@@ -58,6 +60,7 @@ export function onTransactionLifetimeComplete(
   if (!lifetime) {
     throw new Error('[internal] Transaction-owned state requires an active transaction lifetime')
   }
+  if (!lifetime.allowCompletionCallbacks) throw new Error('[internal] Safe recovery requires materialized completion stages')
   lifetime.completionCallbacks.add(callback)
 }
 
@@ -93,4 +96,11 @@ export async function completeTransactionLifetime(
       })
     } catch {}
   }
+}
+
+export function discardUnknownTransactionLifetime(em: EntityManager, token: TransactionLifetime): void {
+  const lifetimes = activeTransactionLifetimes.getStore()
+  const lifetime = lifetimes?.get(em as object)
+  if (!lifetime || lifetime !== token || lifetime.completionCallbacks.size) throw new Error('[internal] Unknown recovery transaction has live callbacks')
+  lifetimes?.delete(em as object)
 }

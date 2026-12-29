@@ -62,25 +62,34 @@ function makeRow(overrides: Partial<DeliveryRow> = {}): DeliveryRow {
   }
 }
 
-function makeJob(): QueuedJob<SystemEmailDeliveryJob> {
+function makeJob(attempt = 1): QueuedJob<SystemEmailDeliveryJob> {
   return {
     id: 'job-1',
     createdAt: new Date().toISOString(),
     payload: {
       deliveryId: DELIVERY_ID,
       scope: { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
-      attempt: 1,
+      attempt,
     },
   }
 }
 
-function makeCtx(flush: jest.Mock = jest.fn(async () => undefined)) {
+function makeCtx(
+  flush: jest.Mock = jest.fn(async () => undefined),
+  claim = jest.fn(async () => 1),
+  settled = 1,
+) {
+  const nativeUpdate = async (_entity: unknown, _where: unknown, changes: { status?: string }) => {
+    if (!changes.status) return claim()
+    await flush()
+    return settled
+  }
   return {
     jobId: 'job-1',
     attemptNumber: 1,
     queueName: 'communication-channels-system-email',
     resolve: ((name: string) => {
-      if (name === 'em') return { fork: () => ({ flush }) }
+      if (name === 'em') return { fork: () => ({ nativeUpdate, fork: () => ({ nativeUpdate }) }) }
       return null
     }) as <T>(name: string) => T,
   }
@@ -127,7 +136,7 @@ describe('system-email-delivery worker', () => {
     expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
-      { id: DELIVERY_ID, tenantId: TENANT_ID },
+      { id: DELIVERY_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
       undefined,
       { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
     )
@@ -167,6 +176,73 @@ describe('system-email-delivery worker', () => {
     expectContentPurged(row)
     expect(flush).toHaveBeenCalledTimes(1)
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('emits the sent event with the provider message id so the caller can link delivery statuses', async () => {
+    findOneWithDecryptionMock.mockResolvedValue(makeRow())
+    deliverSystemEmailMock.mockResolvedValue({ providerKey: 'resend', externalMessageId: 'em_1' })
+
+    await handler(makeJob(), makeCtx())
+
+    expect(emitMock).toHaveBeenCalledWith(
+      'communication_channels.system_email.sent',
+      {
+        deliveryId: DELIVERY_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        providerKey: 'resend',
+        externalMessageId: 'em_1',
+        attempts: 1,
+      },
+      { persistent: true },
+    )
+  })
+
+  it('keeps the row sent and reports it when the sent event cannot be emitted', async () => {
+    const row = makeRow()
+    findOneWithDecryptionMock.mockResolvedValue(row)
+    deliverSystemEmailMock.mockResolvedValue({ providerKey: 'resend' })
+    emitMock.mockRejectedValueOnce(new Error('bus down'))
+
+    await expect(handler(makeJob(), makeCtx())).resolves.toBeUndefined()
+
+    expect(row.status).toBe('sent')
+    expect(reportErrorMock).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      code: 'communication_channels.system_email_sent_event_failed',
+    }))
+  })
+
+  it('does not emit the sent event when settlement fails because the lease was lost', async () => {
+    findOneWithDecryptionMock.mockResolvedValue(makeRow())
+    deliverSystemEmailMock.mockResolvedValue({ providerKey: 'resend', externalMessageId: 'em_1' })
+
+    await handler(makeJob(), makeCtx(jest.fn(async () => undefined), jest.fn(async () => 1), 0))
+
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+  it('renews ownership during a slow send and stops after settlement', async () => {
+    jest.useFakeTimers()
+    try {
+      const row = makeRow()
+      const claim = jest.fn(async () => 1)
+      const flush = jest.fn(async () => undefined)
+      findOneWithDecryptionMock.mockResolvedValue(row)
+      deliverSystemEmailMock.mockImplementationOnce(() =>
+        new Promise((resolve) => setTimeout(() => resolve({ providerKey: 'smtp' }), 365_000)),
+      )
+
+      const send = handler(makeJob(), makeCtx(flush, claim))
+      await jest.advanceTimersByTimeAsync(365_000)
+      await send
+      expect(claim).toHaveBeenCalledTimes(7)
+      expect(flush).toHaveBeenCalledTimes(1)
+      expect(row.status).toBe('sent')
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(claim).toHaveBeenCalledTimes(7)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('re-enqueues a transient failure with backoff and keeps the content', async () => {
@@ -226,7 +302,7 @@ describe('system-email-delivery worker', () => {
     findOneWithDecryptionMock.mockResolvedValue(row)
     deliverSystemEmailMock.mockRejectedValue(new Error('ETIMEDOUT'))
 
-    await handler(makeJob(), makeCtx())
+    await handler(makeJob(3), makeCtx())
 
     expect(row.status).toBe('failed')
     expect(row.attempts).toBe(3)
@@ -251,7 +327,7 @@ describe('system-email-delivery worker', () => {
     const persisted: DeliveryRow[] = []
     const flush = jest.fn(async () => { persisted.push({ ...row }) })
 
-    await handler(makeJob(), makeCtx(flush))
+    await handler(makeJob(attempts + 1), makeCtx(flush))
 
     const diagnostics = [persisted.map((entry) => entry.lastError),
       warnMock.mock.calls, errorLogMock.mock.calls, emitMock.mock.calls,
@@ -274,6 +350,25 @@ describe('system-email-delivery worker', () => {
       expect(row.lastError).toBe('[internal] transient system email delivery failure')
       expect(enqueueMock).toHaveBeenCalledTimes(1)
     }
+  })
+
+  it('requires an exclusive attempt claim when two jobs read the same pending row', async () => {
+    findOneWithDecryptionMock.mockImplementation(async () => makeRow())
+    deliverSystemEmailMock.mockResolvedValue({ providerKey: 'resend' })
+    const claim = jest.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0)
+    const context = makeCtx(undefined, claim)
+    await Promise.all([handler(makeJob(), context), handler(makeJob(), context)])
+    expect(claim).toHaveBeenCalledTimes(2)
+    expect(deliverSystemEmailMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not send an obsolete attempt or run the next attempt before its deadline', async () => {
+    const nextAttemptAt = new Date(Date.now() + 60_000)
+    findOneWithDecryptionMock.mockResolvedValue(makeRow({ attempts: 1, nextAttemptAt }))
+    await handler(makeJob(1), makeCtx())
+    await handler(makeJob(2), makeCtx())
+    expect(deliverSystemEmailMock).not.toHaveBeenCalled()
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), expect.objectContaining({ delayMs: expect.any(Number) }))
   })
 
   it('rethrows when the outcome cannot be recorded', async () => {

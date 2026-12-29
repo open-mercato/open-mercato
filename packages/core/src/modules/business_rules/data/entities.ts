@@ -11,7 +11,10 @@ export type ExecutionResult = 'SUCCESS' | 'FAILURE' | 'ERROR'
  * and trigger actions based on conditions.
  */
 @Entity({ tableName: 'business_rules' })
-@Unique({ properties: ['ruleId', 'tenantId'] })
+@Index({
+  name: 'business_rules_rule_id_tenant_id_unique',
+  expression: 'create unique index "business_rules_rule_id_tenant_id_unique" on "business_rules" ("tenant_id", "organization_id", "rule_id") where "deleted_at" is null',
+})
 @Index({ name: 'business_rules_entity_event_idx', properties: ['entityType', 'eventType', 'enabled'] })
 @Index({ name: 'business_rules_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'business_rules_type_enabled_idx', properties: ['ruleType', 'enabled', 'priority'] })
@@ -150,7 +153,10 @@ export class RuleExecutionLog {
  * Rules can belong to multiple sets via the junction table.
  */
 @Entity({ tableName: 'rule_sets' })
-@Unique({ properties: ['setId', 'tenantId'] })
+@Index({
+  name: 'rule_sets_set_id_tenant_id_unique',
+  expression: 'create unique index "rule_sets_set_id_tenant_id_unique" on "rule_sets" ("tenant_id", "organization_id", "set_id") where "deleted_at" is null',
+})
 @Index({ name: 'rule_sets_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'rule_sets_enabled_idx', properties: ['enabled'] })
 export class RuleSet {

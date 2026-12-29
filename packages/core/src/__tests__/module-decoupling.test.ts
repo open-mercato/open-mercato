@@ -411,30 +411,13 @@ describe('Module Decoupling', () => {
   })
 
   describe('5. configs/upgrade-actions.ts loads without crashing', () => {
-    it('imports and exposes upgradeActions array and compareVersions function', async () => {
+    it('imports and exposes compareVersions without pulling in optional modules', async () => {
       const mod = await import(
         '@open-mercato/core/modules/configs/lib/upgrade-actions'
       )
 
-      expect(Array.isArray(mod.upgradeActions)).toBe(true)
       expect(typeof mod.compareVersions).toBe('function')
-    })
-
-    it('upgradeActions array is defined and non-empty', async () => {
-      const mod = await import(
-        '@open-mercato/core/modules/configs/lib/upgrade-actions'
-      )
-
-      expect(Array.isArray(mod.upgradeActions)).toBe(true)
-    })
-
-    it('actionsUpToVersion returns actions without crashing', async () => {
-      const mod = await import(
-        '@open-mercato/core/modules/configs/lib/upgrade-actions'
-      )
-
-      const actions = mod.actionsUpToVersion('99.99.99')
-      expect(Array.isArray(actions)).toBe(true)
+      expect(mod.compareVersions('0.11.0', '0.12.0')).toBeLessThan(0)
     })
   })
 
@@ -563,8 +546,9 @@ describe('Module Decoupling', () => {
       await handleMessageSent(sentPayload, { resolve: <T,>() => em as T })
 
       expect(mockCreateBatch).toHaveBeenCalledWith(
-        expect.objectContaining({ recipientUserIds: ['recipient-1'], sourceEntityId: 'message-1' }),
+        expect.objectContaining({ recipientUserIds: ['recipient-1'], sourceEntityId: 'message-1', groupKey: 'messages.new:message-1' }),
         { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { skipExistingGroup: true },
       )
       expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'recipient-1' }))
     })

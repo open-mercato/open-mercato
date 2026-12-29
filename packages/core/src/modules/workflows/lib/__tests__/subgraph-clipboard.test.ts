@@ -91,6 +91,24 @@ describe('workflow subgraph clipboard (spec section 4.5)', () => {
     ).toEqual({ ok: false, code: 'empty' })
   })
 
+  test('rejects malformed entries before accessing their IDs', () => {
+    const payload = serializeWorkflowSubgraph(nodes, edges, ['task_1', 'task_2'])!
+    for (const invalid of [{ steps: [null] }, { transitions: [null] }, { steps: [payload.steps[0], payload.steps[0]] }]) {
+      expect(parseWorkflowSubgraph(JSON.stringify({ ...payload, ...invalid })).ok).toBe(false)
+    }
+  })
+
+  test('rebinds user decisions to the copied transitions without changing their source', () => {
+    const payload = serializeWorkflowSubgraph(nodes, edges, ['task_1', 'task_2'])!
+    payload.steps[0].userTaskConfig = { decisions: [{ id: 'approve', transitionId: 't_internal' }] }
+    const result = pasteWorkflowSubgraph(nodes, edges, payload)
+    const pasted = result.nodes.find((entry) => entry.id === result.pastedNodeIds[0])
+    const route = result.edges.find((edge) => edge.source === pasted?.id)
+    expect(route?.id).toBeDefined()
+    expect(pasted?.data.userTaskConfig).toMatchObject({ decisions: [{ transitionId: route?.id }] })
+    expect(payload.steps[0].userTaskConfig.decisions[0].transitionId).toBe('t_internal')
+  })
+
   test('paste re-IDs every step and transition, so nothing collides with the original', () => {
     const payload = serializeWorkflowSubgraph(nodes, edges, ['task_1', 'task_2'])!
     const result = pasteWorkflowSubgraph(nodes, edges, payload)

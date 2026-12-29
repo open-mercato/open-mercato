@@ -345,6 +345,23 @@ describe('CRUD Factory', () => {
     expect(resolveContainerValue).not.toHaveBeenCalled()
   })
 
+  it.each(['GET', ...scopeWriteMethods] as const)('returns 503 DATABASE_UNAVAILABLE for %s when request scope resolution fails with a transient DB error (#14325)', async (method) => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockRejectedValueOnce(
+      new Error('timeout exceeded when trying to connect'),
+    )
+    const request = createScopeRequest(method)
+
+    const response = await route[method](request)
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('2')
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'DATABASE_UNAVAILABLE',
+    })
+    expect(resolveOrganizationScopeForRequest).toHaveBeenCalledWith(expect.objectContaining({ request }))
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
   it('stops a list when scope resolution fails for an actor without a home organization', async () => {
     mockActorOrganizationId = null
     jest.mocked(resolveOrganizationScopeForRequest).mockRejectedValueOnce(new Error('Mock scope lookup failure'))

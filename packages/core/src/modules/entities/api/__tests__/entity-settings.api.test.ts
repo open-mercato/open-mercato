@@ -16,6 +16,9 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     const { asFunction, asValue, createContainer } = jest.requireActual<typeof import('awilix')>('awilix')
     const container = createContainer()
     container.register('commandOptimisticLockGuardService', asValue(null))
+    container.register('rbacService', asValue({
+      resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+    }))
     if (mockConfigsEnabled) container.register('moduleConfigService', asFunction(() => mockResolveConfig()))
     return container
   },

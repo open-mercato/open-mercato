@@ -1,3 +1,7 @@
 {
-  "wms_sales.optionalRequires.notifications": "Notify warehouse users of sales order reservation shortfalls"
+  "wms_sales.errors.ineligibleOrder": "This order is not eligible for a reservation retry.",
+  "wms_sales.errors.reservationBusy": "Inventory is busy. Please retry the reservation.",
+  "wms_sales.optionalRequires.notifications": "Notify warehouse users of sales order reservation shortfalls",
+  "wms_sales.stock.excess": "Excess held for this order",
+  "wms_sales.stock.unitMismatch": "Check the conversion to the warehouse stock unit."
 }

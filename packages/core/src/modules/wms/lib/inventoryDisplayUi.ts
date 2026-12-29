@@ -81,7 +81,7 @@ const RELEASE_REASON_FALLBACKS: Record<string, string> = {
 const STABLE_REASON_CODE_PATTERN = /^[a-z][a-z0-9_]*$/
 
 export function createInventoryQuantityFormatter(locale: string): Intl.NumberFormat {
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 })
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 4 })
 }
 
 export function formatInventoryQuantity(

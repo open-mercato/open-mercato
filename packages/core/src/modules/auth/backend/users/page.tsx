@@ -19,6 +19,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { buildOrganizationTreeOptions, formatOrganizationTreeLabel, type OrganizationTreeNode, type OrganizationTreeOption } from '@open-mercato/core/modules/directory/lib/tree'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
@@ -136,6 +138,9 @@ export default function UsersListPage() {
   const scopeVersion = useOrganizationScopeVersion()
   const queryClient = useQueryClient()
   const t = useT()
+  const { payload: chrome, isReady: chromeReady } = useBackendChrome()
+  const canListRoles = hasFeature(chrome?.grantedFeatures, 'auth.roles.list')
+  const roleFilterUnavailable = chromeReady && !canListRoles
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'email', desc: false }])
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = useUrlSearchState()
@@ -174,15 +179,16 @@ export default function UsersListPage() {
   }, [scopeVersion])
 
   React.useEffect(() => {
+    if (!canListRoles) return
     let cancelled = false
     fetchRoleFilterOptions().then((opts) => {
       if (!cancelled) applyRoleOptions(opts)
     })
     return () => { cancelled = true }
-  }, [applyRoleOptions])
+  }, [applyRoleOptions, canListRoles])
 
   React.useEffect(() => {
-    if (roleFilterDirty) return
+    if (roleFilterDirty || !canListRoles) return
     if (roleIdsFromUrl.length === 0) {
       setFilterValues((prev) => {
         if (!Array.isArray(prev.roles) || prev.roles.length === 0) return prev
@@ -213,7 +219,7 @@ export default function UsersListPage() {
       })
     })()
     return () => { cancelled = true }
-  }, [roleFilterDirty, roleIdsFromUrlKey, roleIdsFromUrl, roleIdToLabel, applyRoleOptions])
+  }, [roleFilterDirty, canListRoles, roleIdsFromUrlKey, roleIdsFromUrl, roleIdToLabel, applyRoleOptions])
 
   React.useEffect(() => {
     setRoleFilterDirty(false)
@@ -238,16 +244,16 @@ export default function UsersListPage() {
       type: 'select',
       options: organizationOptions,
     },
-    {
+    ...(canListRoles ? [{
       id: 'roles',
       label: t('auth.users.list.filters.roles', 'Roles'),
-      type: 'tags',
+      type: 'tags' as const,
       placeholder: t('auth.users.list.filters.rolesPlaceholder', 'Filter by roles'),
       options: roleOptions,
       loadOptions: loadRoleOptions,
       formatValue: (val: string) => roleIdToLabel[val] ?? val,
-    },
-  ], [organizationOptions, roleOptions, loadRoleOptions, roleIdToLabel, t])
+    }] : []),
+  ], [canListRoles, organizationOptions, roleOptions, loadRoleOptions, roleIdToLabel, t])
 
   const roleIdsFromFilter = React.useMemo(() => {
     const raw = Array.isArray(filterValues.roles) ? filterValues.roles as string[] : []
@@ -255,10 +261,11 @@ export default function UsersListPage() {
   }, [filterValues.roles])
 
   const effectiveRoleIds = React.useMemo(() => {
+    if (roleFilterUnavailable) return [] as string[]
     if (roleFilterDirty) return roleIdsFromFilter
     if (roleIdsFromFilter.length > 0) return roleIdsFromFilter
     return roleIdsFromUrl
-  }, [roleFilterDirty, roleIdsFromFilter, roleIdsFromUrl])
+  }, [roleFilterUnavailable, roleFilterDirty, roleIdsFromFilter, roleIdsFromUrl])
 
   const normalizedRoleIds = React.useMemo(() => {
     if (!effectiveRoleIds.length) return [] as string[]

@@ -196,6 +196,7 @@ describe('Business Rules API - Individual Set Operations', () => {
           organizationId: validOrgId,
           deletedAt: null,
         }),
+        undefined,
       )
     })
   })

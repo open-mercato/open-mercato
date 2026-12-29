@@ -381,7 +381,7 @@ export function verifyCheckoutAccessToken(
 
 export function mapGatewayStatusToCheckoutStatus(status: string | null | undefined): CheckoutTransaction['status'] {
   if (status === 'captured' || status === 'authorized') return 'completed'
-  if (status === 'cancelled') return 'cancelled'
+  if (status === 'cancelled' || status === 'refunded') return 'cancelled'
   if (status === 'expired') return 'expired'
   if (status === 'failed') return 'failed'
   return 'processing'

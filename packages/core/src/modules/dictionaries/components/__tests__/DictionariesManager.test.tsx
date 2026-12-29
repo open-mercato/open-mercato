@@ -6,6 +6,8 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { DictionariesManager } from '../DictionariesManager'
 
 const apiCall = jest.fn()
+const flash = jest.fn()
+const surfaceRecordConflict = jest.fn(() => false)
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
@@ -22,11 +24,11 @@ jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
-  surfaceRecordConflict: () => false,
+  surfaceRecordConflict: (...args: unknown[]) => surfaceRecordConflict(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
-  flash: jest.fn(),
+  flash: (...args: unknown[]) => flash(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
@@ -111,11 +113,14 @@ function listFetchCount() {
 describe('DictionariesManager', () => {
   beforeEach(() => {
     apiCall.mockReset()
+    flash.mockReset()
+    surfaceRecordConflict.mockReset()
+    surfaceRecordConflict.mockReturnValue(false)
     apiCall.mockImplementation(async (url: string) => {
       if (url === '/api/dictionaries') {
-        return { ok: true, result: { items: dictionaries } }
+        return { ok: true, status: 200, result: { items: dictionaries } }
       }
-      return { ok: true, result: {} }
+      return { ok: true, status: 200, result: {} }
     })
   })
 
@@ -169,5 +174,134 @@ describe('DictionariesManager', () => {
     fireEvent.keyDown(nameInput, { key: 'Enter' })
 
     expect(createRequests()).toHaveLength(0)
+  })
+
+  it('shows the server duplicate-key 409 error under the Key field, focuses Key, and clears it on edit', async () => {
+    apiCall.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/dictionaries' && init?.method === 'POST') {
+        return {
+          ok: false,
+          status: 409,
+          result: { error: 'Słownik o tym kluczu już istnieje' },
+        }
+      }
+      if (url === '/api/dictionaries') {
+        return { ok: true, status: 200, result: { items: dictionaries } }
+      }
+      return { ok: true, status: 200, result: {} }
+    })
+
+    await openCreateDialogWithValues()
+    const keyInput = screen.getByPlaceholderText('slug_name')
+
+    fireEvent.click(screen.getByText('Save'))
+
+    await waitFor(() => expect(keyInput).toHaveAttribute('aria-invalid', 'true'))
+    expect(screen.getByText('Słownik o tym kluczu już istnieje')).toHaveClass('text-destructive')
+    expect(document.activeElement).toBe(keyInput)
+    expect(flash).toHaveBeenCalledWith('Słownik o tym kluczu już istnieje', 'error')
+    expect(flash).not.toHaveBeenCalledWith('Failed to save dictionary.', 'error')
+    expect(keyInput).toHaveValue('qa.test.dictionary')
+    expect(screen.getByPlaceholderText('Display name')).toHaveValue('QA test')
+
+    fireEvent.change(keyInput, { target: { value: 'qa.test.dictionary.2' } })
+    expect(keyInput).toHaveAttribute('aria-invalid', 'false')
+    expect(screen.queryByText('Słownik o tym kluczu już istnieje')).not.toBeInTheDocument()
+  })
+
+  it('falls back to the localized duplicate-key message when a 409 response has no error text', async () => {
+    apiCall.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/dictionaries' && init?.method === 'POST') {
+        return { ok: false, status: 409, result: {} }
+      }
+      if (url === '/api/dictionaries') {
+        return { ok: true, status: 200, result: { items: dictionaries } }
+      }
+      return { ok: true, status: 200, result: {} }
+    })
+
+    await openCreateDialogWithValues()
+    fireEvent.click(screen.getByText('Save'))
+
+    const keyInput = screen.getByPlaceholderText('slug_name')
+    await waitFor(() => expect(keyInput).toHaveAttribute('aria-invalid', 'true'))
+    expect(screen.getByText('A dictionary with this key already exists')).toHaveClass('text-destructive')
+    expect(flash).toHaveBeenCalledWith('A dictionary with this key already exists', 'error')
+  })
+
+  it('routes an optimistic-lock 409 on edit to surfaceRecordConflict without flagging the Key field', async () => {
+    surfaceRecordConflict.mockReturnValue(true)
+    apiCall.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/dictionaries/dict-colors' && init?.method === 'PATCH') {
+        return {
+          ok: false,
+          status: 409,
+          result: {
+            error: 'record_modified',
+            code: 'optimistic_lock_conflict',
+            currentUpdatedAt: '2026-06-19T00:00:00.000Z',
+            expectedUpdatedAt: '2026-06-18T00:00:00.000Z',
+          },
+        }
+      }
+      if (url === '/api/dictionaries') {
+        return { ok: true, status: 200, result: { items: dictionaries } }
+      }
+      return { ok: true, status: 200, result: {} }
+    })
+
+    render(<DictionariesManager />)
+    await waitFor(() => expect(screen.getByTestId('entries-editor')).toHaveTextContent('dict-colors'))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit {{name}}' })[0])
+    fireEvent.click(screen.getByText('Save'))
+
+    await waitFor(() => expect(surfaceRecordConflict).toHaveBeenCalled())
+    expect(surfaceRecordConflict.mock.calls[0][0]).toMatchObject({
+      status: 409,
+      code: 'optimistic_lock_conflict',
+    })
+    expect(screen.getByPlaceholderText('slug_name')).toHaveAttribute('aria-invalid', 'false')
+    expect(flash).not.toHaveBeenCalled()
+  })
+
+  it('does not treat a coded 409 conflict as a duplicate-key error even if surfaceRecordConflict declines it', async () => {
+    surfaceRecordConflict.mockReturnValue(false)
+    apiCall.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/dictionaries' && init?.method === 'POST') {
+        return {
+          ok: false,
+          status: 409,
+          result: { error: 'record_modified', code: 'optimistic_lock_conflict' },
+        }
+      }
+      if (url === '/api/dictionaries') {
+        return { ok: true, status: 200, result: { items: dictionaries } }
+      }
+      return { ok: true, status: 200, result: {} }
+    })
+
+    await openCreateDialogWithValues()
+    fireEvent.click(screen.getByText('Save'))
+
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Failed to save dictionary.', 'error'))
+    expect(screen.getByPlaceholderText('slug_name')).toHaveAttribute('aria-invalid', 'false')
+  })
+
+  it('keeps the generic save error flash without marking Key invalid on a 500 failure', async () => {
+    apiCall.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/dictionaries' && init?.method === 'POST') {
+        return { ok: false, status: 500, result: { error: 'Failed to create dictionary' } }
+      }
+      if (url === '/api/dictionaries') {
+        return { ok: true, status: 200, result: { items: dictionaries } }
+      }
+      return { ok: true, status: 200, result: {} }
+    })
+
+    await openCreateDialogWithValues()
+    fireEvent.click(screen.getByText('Save'))
+
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Failed to save dictionary.', 'error'))
+    expect(screen.getByPlaceholderText('slug_name')).toHaveAttribute('aria-invalid', 'false')
   })
 })

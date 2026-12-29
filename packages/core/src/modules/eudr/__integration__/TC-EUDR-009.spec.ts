@@ -64,12 +64,8 @@ async function waitForBackendTable(page: Page): Promise<void> {
 }
 
 async function expectActionVisible(page: Page, name: RegExp): Promise<void> {
-  const link = page.getByRole('link', { name }).first()
-  if (await link.isVisible().catch(() => false)) {
-    await expect(link).toBeVisible()
-    return
-  }
-  await expect(page.getByRole('button', { name }).first()).toBeVisible()
+  const action = page.getByRole('link', { name }).or(page.getByRole('button', { name })).first()
+  await expect(action).toBeVisible()
 }
 
 async function createStatement(

@@ -34,8 +34,11 @@ export type DealDetailPayload = {
     pipelineStageId: string | null
     valueAmount: string | null
     valueCurrency: string | null
+    valueMode?: 'manual' | 'line_items'
+    calculatedValue?: { amount: string; currencyCode: string } | null
     probability: number | null
     expectedCloseAt: string | null
+    closedAt?: string | null
     lastContactedAt?: string | null
     ownerUserId: string | null
     createdByUserId?: string | null
@@ -75,7 +78,9 @@ export type DealStatsPayload = {
   dealValue: number | null
   dealCurrency: string | null
   closureOutcome: 'won' | 'lost'
+  /** @deprecated Use actualClosedAt when present. earliest-removal=0.14.0 */
   closedAt: string
+  actualClosedAt?: string | null
   pipelineName: string | null
   dealsClosedThisPeriod: number
   salesCycleDays: number | null

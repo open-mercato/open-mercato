@@ -72,10 +72,10 @@ test('a refused stale Sales inline save retains its draft and preserves the othe
     const route = `/backend/sales/documents/${quoteId}?kind=quote`
     for (const actorPage of [page, secondPage]) {
       await actorPage.goto(route, { waitUntil: 'domcontentloaded' })
-      await expect(actorPage.getByRole('button', { name: 'Comment Original comment', exact: true })).toBeVisible()
+      await expect(actorPage.getByRole('button', { name: 'Document note Original comment', exact: true })).toBeVisible()
     }
-    await page.getByRole('button', { name: 'Comment Original comment', exact: true }).click()
-    const draft = page.getByRole('textbox', { name: 'Add comment', exact: true })
+    await page.getByRole('button', { name: 'Document note Original comment', exact: true }).click()
+    const draft = page.getByRole('textbox', { name: 'Add document note', exact: true })
     await draft.fill('Retained first actor draft')
     await secondPage.getByRole('button', { name: 'External reference Not set', exact: true }).click()
     await secondPage.getByRole('textbox', { name: 'Add external reference', exact: true }).fill('Second actor reference')
@@ -100,7 +100,7 @@ test('a refused stale Sales inline save retains its draft and preserves the othe
     await expect(draft).toHaveCount(0)
     await page.reload({ waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('button', { name: 'External reference Second actor reference', exact: true })).toBeVisible()
-    await page.getByRole('button', { name: 'Comment Original comment', exact: true }).click()
+    await page.getByRole('button', { name: 'Document note Original comment', exact: true }).click()
     await draft.fill('Recovered first actor comment')
     const recovered = page.waitForResponse((response) => response.url().endsWith('/api/sales/quotes') && response.request().method() === 'PUT')
     await draft.press('Control+Enter')

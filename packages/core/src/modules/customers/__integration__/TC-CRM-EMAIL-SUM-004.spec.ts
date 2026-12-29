@@ -4,6 +4,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { isChannelSeedingAvailable } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import { drainEventsQueue } from './helpers/inboundEmail'
 import {
   MAILBOX_OWNER_FEATURES,
@@ -48,6 +49,7 @@ async function expectSummaryRowsAfterCleanup(personId: string, expected: number,
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-004: email thread summary lifecycle cleanup', () => {
+  useRaisedExternalEmailBudget()
   bootstrapSummaryRuntimeBeforeAll()
 
   test('deleting an email and then the person removes the stored summaries', async ({ request }) => {

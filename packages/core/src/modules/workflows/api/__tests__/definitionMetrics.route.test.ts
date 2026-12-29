@@ -16,9 +16,9 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
-const computeDefinitionMetrics = jest.fn()
+const computeDefinitionMetricsBatch = jest.fn()
 jest.mock('../../lib/metrics/rollup-service', () => ({
-  computeDefinitionMetrics: (...args: unknown[]) => computeDefinitionMetrics(...args),
+  computeDefinitionMetricsBatch: (...args: unknown[]) => computeDefinitionMetricsBatch(...args),
 }))
 
 import {
@@ -56,7 +56,9 @@ beforeEach(() => {
   jest.clearAllMocks()
 
   mockEm = { find: jest.fn().mockResolvedValue([]) }
-  computeDefinitionMetrics.mockResolvedValue(liveMetrics)
+  computeDefinitionMetricsBatch.mockImplementation(async (_em, _scope, args: { workflowIds: string[] }) =>
+    new Map(args.workflowIds.map(id => [id, liveMetrics])),
+  )
 
   const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
   createRequestContainer.mockResolvedValue({
@@ -85,7 +87,7 @@ describe('GET /api/workflows/metrics/definitions', () => {
 
     expect(response.status).toBe(401)
     expect(mockEm.find).not.toHaveBeenCalled()
-    expect(computeDefinitionMetrics).not.toHaveBeenCalled()
+    expect(computeDefinitionMetricsBatch).not.toHaveBeenCalled()
   })
 
   test('400s a caller with no tenant context rather than reading across tenants', async () => {
@@ -95,7 +97,7 @@ describe('GET /api/workflows/metrics/definitions', () => {
     const response = await readDefinitionMetrics(request('?workflowIds=checkout'))
 
     expect(response.status).toBe(400)
-    expect(computeDefinitionMetrics).not.toHaveBeenCalled()
+    expect(computeDefinitionMetricsBatch).not.toHaveBeenCalled()
   })
 
   test('scopes the rollup lookup by tenant AND organization', async () => {
@@ -117,7 +119,7 @@ describe('GET /api/workflows/metrics/definitions', () => {
     expect(body.data).toHaveLength(1)
     expect(body.data[0].source).toBe('rollup')
     expect(body.data[0].metrics.runsStarted).toBe(3)
-    expect(computeDefinitionMetrics).not.toHaveBeenCalled()
+    expect(computeDefinitionMetricsBatch).not.toHaveBeenCalled()
   })
 
   test('recomputes live when the stored rollup is stale', async () => {
@@ -153,10 +155,10 @@ describe('GET /api/workflows/metrics/definitions', () => {
 
     expect(mockEm.find).not.toHaveBeenCalled()
     expect(body.data[0].source).toBe('live')
-    expect(computeDefinitionMetrics).toHaveBeenCalledWith(
+    expect(computeDefinitionMetricsBatch).toHaveBeenCalledWith(
       expect.anything(),
       { tenantId, organizationIds: [orgId, 'org-2'] },
-      expect.objectContaining({ workflowId: 'checkout' }),
+      expect.objectContaining({ workflowIds: ['checkout'] }),
     )
   })
 
@@ -166,7 +168,7 @@ describe('GET /api/workflows/metrics/definitions', () => {
 
     await readDefinitionMetrics(request('?workflowIds=checkout'))
 
-    expect(computeDefinitionMetrics).toHaveBeenCalledWith(
+    expect(computeDefinitionMetricsBatch).toHaveBeenCalledWith(
       expect.anything(),
       { tenantId, organizationIds: undefined },
       expect.anything(),
@@ -177,19 +179,33 @@ describe('GET /api/workflows/metrics/definitions', () => {
     await readDefinitionMetrics(request('?workflowIds=checkout,checkout,refund'))
 
     expect(mockEm.find.mock.calls[0][1].workflowId).toEqual({ $in: ['checkout', 'refund'] })
-    expect(computeDefinitionMetrics).toHaveBeenCalledTimes(2)
+    expect(computeDefinitionMetricsBatch).toHaveBeenCalledTimes(1)
+    expect(computeDefinitionMetricsBatch.mock.calls[0][2].workflowIds).toEqual(['checkout', 'refund'])
+  })
+
+  test('groups only missing definitions and preserves order across live and stored rows', async () => {
+    mockEm.find.mockResolvedValue([storedRow()])
+    const response = await readDefinitionMetrics(request('?workflowIds=return,checkout,refund'))
+    const body = await response.json()
+    expect(computeDefinitionMetricsBatch).toHaveBeenCalledTimes(1)
+    expect(computeDefinitionMetricsBatch.mock.calls[0][2].workflowIds).toEqual(['return', 'refund'])
+    expect(body.data).toMatchObject([
+      { workflowId: 'return', source: 'live', metrics: liveMetrics },
+      { workflowId: 'checkout', source: 'rollup', metrics: storedMetrics },
+      { workflowId: 'refund', source: 'live', metrics: liveMetrics },
+    ])
   })
 
   test('400s an unknown window rather than silently defaulting', async () => {
     const response = await readDefinitionMetrics(request('?workflowIds=checkout&window=90d'))
     expect(response.status).toBe(400)
-    expect(computeDefinitionMetrics).not.toHaveBeenCalled()
+    expect(computeDefinitionMetricsBatch).not.toHaveBeenCalled()
   })
 
   test('400s a missing or empty id list', async () => {
     expect((await readDefinitionMetrics(request(''))).status).toBe(400)
     expect((await readDefinitionMetrics(request('?workflowIds=' + encodeURIComponent(' , ')))).status).toBe(400)
-    expect(computeDefinitionMetrics).not.toHaveBeenCalled()
+    expect(computeDefinitionMetricsBatch).not.toHaveBeenCalled()
   })
 
   test('refuses a batch larger than the cap instead of scanning it', async () => {
@@ -199,7 +215,7 @@ describe('GET /api/workflows/metrics/definitions', () => {
 
     expect(response.status).toBe(400)
     expect(WORKFLOW_METRICS_MAX_IDS).toBeLessThanOrEqual(100)
-    expect(computeDefinitionMetrics).not.toHaveBeenCalled()
+    expect(computeDefinitionMetricsBatch).not.toHaveBeenCalled()
   })
 
   test('exports an openApi contract naming the query and the 200 shape', () => {

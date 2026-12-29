@@ -3,7 +3,6 @@ import {
   getDealStatusAliases,
   CLOSED_DEAL_STATUS_LIST,
   DEAL_STATUS_CLOSED,
-  DEAL_STATUS_LOSE,
   DEAL_STATUS_LOST,
   DEAL_STATUS_WIN,
   LOST_DEAL_STATUS_LIST,
@@ -78,11 +77,6 @@ describe('deal status semantics', () => {
     expect(DEAL_STATUS_WIN).toBe('win')
     expect(DEAL_STATUS_LOST).toBe('lost')
     expect(DEAL_STATUS_CLOSED).toBe('closed')
-  })
-
-  it('keeps the deprecated loose spelling exported for unmigrated rows', () => {
-    expect(DEAL_STATUS_LOSE).toBe('loose')
-    expect(isLostDealStatus(DEAL_STATUS_LOSE)).toBe(true)
   })
 
   it('covers both spellings every writer persists', () => {

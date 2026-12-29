@@ -4,6 +4,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -93,6 +94,12 @@ export async function PATCH(req: Request) {
     }
 
     const container = await createRequestContainer()
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId,
+      features: ['catalog.settings.manage'],
+    })
     const service = tryResolve<ModuleConfigService>(container, 'moduleConfigService')
     if (!service) {
       const { translate } = await resolveTranslations()

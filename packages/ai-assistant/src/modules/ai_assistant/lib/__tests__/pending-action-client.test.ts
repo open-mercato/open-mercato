@@ -78,6 +78,68 @@ describe('serializePendingActionForClient (Step 5.7)', () => {
     expect(out).not.toHaveProperty('organizationId')
   })
 
+  it('keeps only safe repair context and inert input and stack placeholders from legacy failures', () => {
+    const row = makeRow({
+      status: 'failed',
+      executionResult: {
+        error: {
+          code: 'validation_error',
+          message: 'private error text',
+          name: 'ZodError',
+          details: {
+            issues: [{
+              code: 'invalid_type', path: ['items', 1, 'quantity'], expected: 'number',
+              received: 'private value', message: 'private diagnostic',
+            }],
+            fieldErrors: { title: ['private detail'] },
+            cause: { message: 'private cause' },
+            debug: 'private diagnostic',
+          },
+          input: { title: 'private input' },
+          stack: 'private stack',
+        },
+      },
+    })
+    const { executionResult } = serializePendingActionForClient(row)
+    expect(executionResult?.error).toEqual({
+      code: 'validation_error',
+      name: 'ZodError',
+      message: 'Tool input validation failed.',
+      details: {
+        issues: [{ code: 'invalid_type', path: ['items', 1, 'quantity'], expected: 'number', message: 'invalid_type' }],
+        fieldErrors: { 'items.1.quantity': ['invalid_type'], title: ['validation_error'] },
+      },
+      input: {},
+      stack: '',
+    })
+    expect(JSON.stringify(executionResult)).not.toContain('private')
+    expect(row.executionResult?.error?.stack).toBe('private stack')
+  })
+
+  it('bounds validation lists and discards untrusted names, paths, codes and type hints', () => {
+    const { executionResult } = serializePendingActionForClient(makeRow({
+      executionResult: {
+        error: {
+          code: 'private error', name: 'private class', message: 'private error',
+          details: {
+            issues: Array.from({ length: 60 }, () => ({
+              path: ['items', 'private@example.test'], code: 'private code',
+              expected: 'private text', received: 'private value', message: 'private message',
+            })),
+            fieldErrors: { apiKey: ['private field'], 'values.constructor': ['private name'] },
+          },
+        },
+      },
+    }))
+    expect(executionResult?.error).toMatchObject({ name: 'Error', code: 'handler_error' })
+    expect(executionResult?.error?.details?.issues).toHaveLength(12)
+    expect(executionResult?.error?.details?.issues?.[0]).toEqual({
+      code: 'validation_error', message: 'validation_error', path: [],
+    })
+    expect(executionResult?.error?.details?.fieldErrors).toBeUndefined()
+    expect(JSON.stringify(executionResult)).not.toContain('private')
+  })
+
   it('keeps the exact whitelist of keys', () => {
     const row = makeRow()
     const out = serializePendingActionForClient(row)

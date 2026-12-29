@@ -16,7 +16,10 @@ import { readAttachmentMetadata } from '../../lib/metadata'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { applyAssignmentEnrichments, resolveAssignmentEnrichments } from '../../lib/assignmentDetails'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../lib/audit'
 import { ensureDefaultPartitions } from '../../lib/partitions'
+import { resolveLibraryExcludedEntities } from '../../lib/access-protection'
 import {
   attachmentsTag,
   attachmentListQuerySchema as openApiListQuerySchema,
@@ -95,10 +98,19 @@ async function listAttachments(req: Request) {
   } catch {
     queryEngine = null
   }
+  const scope = { tenantId: auth.tenantId, organizationId }
+  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !organizationId), { orderBy: { title: 'asc' } })
+  // Owners declared `listInLibrary: false` (in the registry or durably on a partition) never
+  // enter the candidate queries, so their rows cost neither a fetch nor an owner-access
+  // resolver call in the records, count and facet passes below.
+  const excludedEntityIds = resolveLibraryExcludedEntities(partitions)
   const qb = em.createQueryBuilder(Attachment, 'a')
   const baseFilter: Record<string, unknown> = { tenantId: auth.tenantId }
   if (organizationId) {
     baseFilter.organizationId = organizationId
+  }
+  if (excludedEntityIds.length > 0) {
+    baseFilter.entityId = { $nin: excludedEntityIds }
   }
   qb.where(baseFilter)
   if (search && search.trim().length > 0) {
@@ -119,8 +131,6 @@ async function listAttachments(req: Request) {
   qb.orderBy({ [orderColumn]: sortDir === 'asc' ? 'asc' : 'desc', 'a.id': 'asc' })
   qb.limit(pageSize).offset(offset)
 
-  const scope = { tenantId: auth.tenantId, organizationId }
-  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !organizationId), { orderBy: { title: 'asc' } })
   const accessContext = createAttachmentAccessContext(container)
   const deadline = Date.now() + 15_000
   const scanned = await scanAuthorizedAttachments({
@@ -179,6 +189,20 @@ async function listAttachments(req: Request) {
 
   const totalPages = Math.max(1, Math.ceil(Number(total) / pageSize))
   const availableTags = authorizedTags ?? []
+
+  await logCrudAccess({
+    container,
+    auth: scopedAuth,
+    request: req,
+    items: enrichedItems,
+    idField: 'id',
+    resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
+    organizationId: organizationId ?? null,
+    tenantId: auth.tenantId,
+    query: parsed.data,
+    accessType: 'read:list',
+    fields: ['id', 'fileName', 'fileSize', 'mimeType', 'partitionCode', 'tags', 'assignments', 'content'],
+  })
 
   return NextResponse.json({
     items: enrichedItems,

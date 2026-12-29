@@ -460,6 +460,18 @@ const manageDealCommentInput = z
 
 type ManageDealCommentInput = z.infer<typeof manageDealCommentInput>
 
+/**
+ * Shared predicate for multi-operation customer comment/activity tools.
+ * Under `confirm-required` every branch gates; under `destructive-confirm-required`
+ * only `delete` (or malformed/unrecognized inputs, fail-safe) gates through the
+ * approval card while explicit `create`/`update` branches run directly.
+ */
+function isDeleteOperation(input: unknown): boolean {
+  if (!input || typeof input !== 'object') return true
+  const operation = (input as { operation?: unknown }).operation
+  return operation !== 'create' && operation !== 'update'
+}
+
 const manageDealCommentTool: CustomersAiToolDefinition = {
   name: 'customers.manage_deal_comment',
   displayName: 'Manage deal comment',
@@ -469,15 +481,7 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
   requiredFeatures: ['customers.activities.manage'],
   tags: ['write', 'customers'],
   isMutation: true,
-  // Predicate `isDestructive`: only the `delete` branch counts as
-  // destructive. Under `confirm-required` policy every branch still
-  // gates (the framework ignores this flag); under
-  // `destructive-confirm-required` only deletes go through the approval
-  // card while creates/updates run directly.
-  isDestructive: (input: unknown) => {
-    if (!input || typeof input !== 'object') return false
-    return (input as { operation?: unknown }).operation === 'delete'
-  },
+  isDestructive: isDeleteOperation,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
     const scope = await resolveAiToolScope(ctx)
     if (scope.denyAll) return null
@@ -639,11 +643,12 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
   name: 'customers.manage_deal_activity',
   displayName: 'Manage deal activity',
   description:
-    'Create, update, or delete a deal activity (call, email, meeting, note, etc.). Mutation tool — every call routes through the AI pending-action approval gate. Use `operation` to pick the action.',
+    'Create, update, or delete a deal activity (call, email, meeting, note, etc.). Use `operation` to pick the action. Under `confirm-required` every call gates through approval; under `destructive-confirm-required` the `delete` branch gates while `create` and `update` execute directly.',
   inputSchema: manageDealActivityInput as z.ZodType<unknown>,
   requiredFeatures: ['customers.activities.manage'],
   tags: ['write', 'customers'],
   isMutation: true,
+  isDestructive: isDeleteOperation,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
     const scope = await resolveAiToolScope(ctx)
     if (scope.denyAll) return null
@@ -917,11 +922,12 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
   name: 'customers.manage_record_comment',
   displayName: 'Manage record comment',
   description:
-    'Create, update, or delete a comment on a person, company, or deal record. Mutation tool — every call routes through the AI pending-action approval gate. Use `operation` to pick the action; for `create` provide `personId` OR `companyId` (and optionally `dealId`).',
+    'Create, update, or delete a comment on a person, company, or deal record. Use `operation` to pick the action; for `create` provide `personId` OR `companyId` (and optionally `dealId`). Under `confirm-required` every call gates through approval; under `destructive-confirm-required` the `delete` branch gates while `create` and `update` execute directly.',
   inputSchema: manageRecordCommentInput as z.ZodType<unknown>,
   requiredFeatures: ['customers.activities.manage'],
   tags: ['write', 'customers'],
   isMutation: true,
+  isDestructive: isDeleteOperation,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
     const scope = await resolveAiToolScope(ctx)
     if (scope.denyAll) return null
@@ -1118,11 +1124,12 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
   name: 'customers.manage_record_activity',
   displayName: 'Manage record activity',
   description:
-    'Create, update, or delete an activity (call, email, meeting, note) on a person, company, or deal record. Mutation tool — every call routes through the AI pending-action approval gate. For `create` provide `personId` OR `companyId` (and optionally `dealId`).',
+    'Create, update, or delete an activity (call, email, meeting, note) on a person, company, or deal record. For `create` provide `personId` OR `companyId` (and optionally `dealId`). Under `confirm-required` every call gates through approval; under `destructive-confirm-required` the `delete` branch gates while `create` and `update` execute directly.',
   inputSchema: manageRecordActivityInput as z.ZodType<unknown>,
   requiredFeatures: ['customers.activities.manage'],
   tags: ['write', 'customers'],
   isMutation: true,
+  isDestructive: isDeleteOperation,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
     const scope = await resolveAiToolScope(ctx)
     if (scope.denyAll) return null

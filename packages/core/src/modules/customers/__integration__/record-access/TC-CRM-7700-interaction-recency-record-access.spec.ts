@@ -55,14 +55,15 @@ for (const collection of ['people', 'companies', 'deals'] as const) {
       await expectInteractionRecency(request, { token: admin }, collection, { [parentId]: newer })
       await expectInteractionRecency(request, { token }, collection, { [parentId]: older }, { repeatList: true })
 
+      const superadminHeaders = { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}` }
       const reassigned = await apiRequest(request, 'PUT', interactions, {
-        token: admin, data: { id: ownCall, authorUserId: adminId },
+        token: superadmin, headers: superadminHeaders, data: { id: ownCall, authorUserId: adminId },
       })
       expect(reassigned.status()).toBe(200)
       await expectInteractionRecency(request, { token }, collection, { [parentId]: null })
 
       const unassigned = await apiRequest(request, 'PUT', interactions, {
-        token: admin, data: { id: ownCall, authorUserId: null },
+        token: superadmin, headers: superadminHeaders, data: { id: ownCall, authorUserId: null },
       })
       expect(unassigned.status()).toBe(200)
       await expectInteractionRecency(request, { token }, collection, { [parentId]: older })

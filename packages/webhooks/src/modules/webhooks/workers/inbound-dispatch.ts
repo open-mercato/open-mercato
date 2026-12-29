@@ -1,7 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { processInboundDispatchJob, type InboundDispatchJob } from '../lib/inbound-dispatch'
+import {
+  maybeReclaimStaleInboundIngestions,
+  processInboundDispatchJob,
+  type InboundDispatchJob,
+} from '../lib/inbound-dispatch'
 
 const logger = createLogger('webhooks')
 
@@ -24,6 +28,14 @@ export default async function handler(
     await processInboundDispatchJob(em, job.payload, {
       resolve: <T,>(name: string) => ctx.resolve(name) as T,
     })
+    if (job.payload?.tenantId && job.payload?.organizationId) {
+      await maybeReclaimStaleInboundIngestions(em, {
+        tenantId: job.payload.tenantId,
+        organizationId: job.payload.organizationId,
+        sourceKey: job.payload.sourceKey,
+        startLocalWorker: false,
+      })
+    }
   } catch (error) {
     logger.error('Inbound dispatch job processing failed', {
       ingestionId: job.payload?.ingestionId,

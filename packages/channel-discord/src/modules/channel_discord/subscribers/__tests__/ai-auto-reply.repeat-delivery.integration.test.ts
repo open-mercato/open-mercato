@@ -22,6 +22,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import type { MailboxComposeTransaction } from '@open-mercato/shared/modules/messages/compose-payload'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   ChannelThreadMapping,
   CommunicationChannel,
@@ -122,6 +123,8 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       id: inboundId,
       type: 'channel.discord',
       visibility: 'public',
+      isDraft: false,
+      status: 'sent',
       subject: 'Discord',
       body,
       bodyFormat: 'text',
@@ -131,6 +134,15 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       organizationId: scope.organizationId,
     } as never)
     const entities: unknown[] = [channel, inbound]
+    if (reviewerUserId) {
+      entities.push(em.create(User, {
+        id: reviewerUserId,
+        email: `reviewer-${reviewerUserId}@example.test`,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        kind: 'human',
+      }))
+    }
     if (reviewerUserId && opts.addRecipient !== false) {
       entities.push(em.create(MessageRecipient, {
         messageId: inboundId,
@@ -176,13 +188,19 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
     )
   }
 
-  async function insertBotUser(tenantId: string): Promise<string> {
+  async function insertBotUser(tenantId: string, kind: 'service' | 'agent' | 'human' = 'service'): Promise<string> {
     const id = randomUUID()
-    const [emailHash] = lookupHashCandidates(systemUserEmail(tenantId))
-    await orm.em.getConnection().execute(
-      'insert into users (id, email_hash, tenant_id) values (?, ?, ?)',
-      [id, emailHash, tenantId],
-    )
+    const email = systemUserEmail(tenantId)
+    const [emailHash] = lookupHashCandidates(email)
+    const em = orm.em.fork()
+    const user = em.create(User, {
+      id,
+      email,
+      emailHash,
+      tenantId,
+      kind,
+    })
+    await em.persist(user).flush()
     return id
   }
 
@@ -205,6 +223,7 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       user: DATABASE_USER,
       password: DATABASE_PASSWORD,
       entities: [
+        User,
         Message,
         MessageRecipient,
         MessageObject,
@@ -218,9 +237,6 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       pool: { min: 0, max: 8 },
     })
     await orm.schema.create()
-    await orm.em.getConnection().execute(
-      'create table users (id uuid primary key, email_hash text, tenant_id uuid, deleted_at timestamptz)',
-    )
     setGlobalEventBus({
       emit: async (id: string, payload: unknown) => {
         emitted.push({ id, payload: payload as EmittedEvent['payload'] })
@@ -422,6 +438,19 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
 
     expect(aiMod.runAiAgentObject).toHaveBeenCalledTimes(1)
     expect(await proposalsFor(scope, inboundId)).toHaveLength(1)
+  })
+
+  it('ignores a human user holding the channel system address and falls back to the sentinel UUID (#13873)', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const humanHijackerId = await insertBotUser(scope.tenantId, 'human')
+    const { payload, inboundId } = await seedInbound(scope, COMPLEX_BODY)
+    aiMod.runAiAgentObject.mockResolvedValue(modelAnswer({ requiresHuman: true }))
+
+    await handler(payload, subscriberCtx())
+
+    const [proposal] = await proposalsFor(scope, inboundId)
+    expect(proposal.senderUserId).toBe(COMMUNICATION_CHANNELS_SYSTEM_USER_ID)
+    expect(proposal.senderUserId).not.toBe(humanHijackerId)
   })
 
   it('does not let another organization’s rows suppress the reply', async () => {

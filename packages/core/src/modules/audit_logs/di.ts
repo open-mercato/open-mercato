@@ -1,3 +1,9 @@
+import { createCommandRecoveryPrivacyHandler } from './lib/commandRecoveryPrivacy'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createSafeRecoveryContracts } from '@open-mercato/shared/lib/commands/safe-recovery-contracts'
+import { AuditCommandOperationLedger } from './services/commandOperationLedger'
+import { createCommandRecoveryPurposeKeys } from '@open-mercato/shared/lib/commands/safe-recovery-keys'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { asClass, asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -11,6 +17,10 @@ import {
   resolveAccessLogRetentionConfig,
 } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
 import { createAuditLogsPrivacyHandler } from '@open-mercato/core/modules/audit_logs/lib/privacy'
+import {
+  ACTION_LOGS_RETENTION_ENV_VAR,
+  readActionLogsRetentionDays,
+} from '@open-mercato/core/modules/audit_logs/lib/retentionConfig'
 
 export function createAuditLogsRetentionProvider(
   env: Record<string, string | undefined> = process.env,
@@ -61,18 +71,46 @@ export function createAuditLogsRetentionProvider(
         }
       }
       if (canonicalEntityId === 'audit_logs.ActionLog') {
+        const retentionDays = readActionLogsRetentionDays({ env })
+        if (retentionDays === null) {
+          return {
+            status: 'disabled',
+            moduleId: 'audit_logs',
+            canonicalEntityId,
+            triggerKind: 'none',
+            policySourceKey: 'database_usage.retention.auditAction.source',
+            summaryKey: 'database_usage.retention.auditAction.summaryDisabled',
+            guidanceKeys: [
+              'database_usage.retention.auditAction.guidanceEnterpriseOverride',
+              'database_usage.retention.guidance.spaceReuse',
+            ],
+            operatorRoute: '/backend/audit-logs',
+          }
+        }
         return {
-          status: 'unsupported',
+          status: 'active',
           moduleId: 'audit_logs',
           canonicalEntityId,
-          triggerKind: 'none',
+          triggerKind: 'scheduled_worker',
           policySourceKey: 'database_usage.retention.auditAction.source',
-          summaryKey: 'database_usage.retention.auditAction.summary',
+          summaryKey: 'database_usage.retention.auditAction.summaryActive',
+          summaryParams: { days: retentionDays },
           guidanceKeys: [
-            'database_usage.retention.auditAction.guidanceHistory',
+            'database_usage.retention.auditAction.guidanceProtectedEvidence',
+            'database_usage.retention.auditAction.guidanceEnterpriseOverride',
             'database_usage.retention.guidance.spaceReuse',
           ],
           operatorRoute: '/backend/audit-logs',
+          effectiveRules: [
+            {
+              labelKey: 'database_usage.retention.auditAction.ruleWindowLabel',
+              valueKey: 'database_usage.retention.auditAction.ruleWindowValue',
+              valueParams: {
+                days: retentionDays,
+                envVar: ACTION_LOGS_RETENTION_ENV_VAR,
+              },
+            },
+          ],
         }
       }
       return null
@@ -84,6 +122,10 @@ export function register(container: AppContainer) {
   container.register({
     actionLogService: asClass(ActionLogService).scoped(),
     actionLogHistoryService: asClass(ActionLogService).scoped(),
+    commandOperationLedger: asClass(AuditCommandOperationLedger).scoped(),
+    commandRecoveryPrivacyHandler: asFunction(({ em }: { em: EntityManager }) => createCommandRecoveryPrivacyHandler(em)).scoped().proxy(),
+    commandRecoveryContracts: asValue(createSafeRecoveryContracts([])),
+    commandRecoveryPurposeKeys: asFunction(({ kmsService }: { kmsService: KmsService }) => createCommandRecoveryPurposeKeys(kmsService)).scoped().proxy(),
   })
 
   container.register({

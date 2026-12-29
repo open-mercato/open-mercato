@@ -5,6 +5,7 @@ import type {
   SearchStrategyId,
   SearchOptions,
   SearchResult,
+  SearchResultPresenter,
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -33,6 +34,17 @@ export type VectorStrategyConfig = {
   /** Default limit for search results */
   defaultLimit?: number
   encryptionService?: TenantDataEncryptionService | null
+}
+
+function projectPresenter(
+  presenter: SearchResultPresenter | null | undefined,
+): SearchResultPresenter | undefined {
+  if (!presenter) return undefined
+  return {
+    title: presenter.title,
+    ...(presenter.subtitle != null ? { subtitle: presenter.subtitle } : {}),
+    ...(presenter.icon != null ? { icon: presenter.icon } : {}),
+  }
 }
 
 function normalizeOrganizationIds(options: SearchOptions): string[] | null {
@@ -112,6 +124,9 @@ export class VectorSearchStrategy implements SearchStrategy {
     if (organizationIds && organizationIds.length === 0) return []
     if (options.indexDocFilter && !this.supportsIndexDocFilter) return []
     if (options.accessRestrictions?.length && !this.supportsAccessTerms) return []
+    // Document embeddings fold all indexed text into one vector and cannot restrict matching
+    // to a field allowlist at query time; fail closed when a caller asks for specific fields.
+    if (options.fields !== undefined) return []
 
     await this.ensureReady()
     const embedding = await this.embeddingService.createEmbedding(query, { purpose: 'query' })
@@ -184,13 +199,12 @@ export class VectorSearchStrategy implements SearchStrategy {
         payload: hit.payload ?? null,
       }, this.encryptionService)
       const presenter = isEncryptedReadEnabled(this.encryptionService)
-        ? {
+        ? projectPresenter({
           title: fields.resultTitle,
           subtitle: fields.resultSubtitle ?? undefined,
           icon: fields.resultIcon ?? undefined,
-          badge: hit.presenter?.badge ?? hit.resultBadge ?? undefined,
-        }
-        : hit.presenter ?? undefined
+        })
+        : projectPresenter(hit.presenter)
       return {
         entityId: hit.entityId,
         recordId: hit.recordId,
@@ -238,7 +252,6 @@ export class VectorSearchStrategy implements SearchStrategy {
       resultTitle: record.presenter?.title ?? record.recordId,
       resultSubtitle: record.presenter?.subtitle,
       resultIcon: record.presenter?.icon,
-      resultBadge: record.presenter?.badge,
     }
 
     await this.vectorDriver.upsert(doc)

@@ -7,6 +7,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
@@ -89,12 +90,14 @@ function Pagination({
 export function PersonCompaniesSection({
   personId,
   personName: _personName,
-  canManage = true,
+  canManage: canManageProp = true,
   personOrganizationId = null,
   initialLinkedCompanies = [],
   onChanged,
   runGuardedMutation,
 }: PersonCompaniesSectionProps) {
+  const readOnly = useDetailReadOnly()
+  const canManage = canManageProp && !readOnly
   const t = useT()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [items, setItems] = React.useState<EnrichedCompanyData[]>([])

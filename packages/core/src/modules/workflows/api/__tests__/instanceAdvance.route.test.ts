@@ -71,7 +71,7 @@ let instance: Record<string, unknown>
 
 beforeEach(() => {
   jest.clearAllMocks()
-  instance = { id: 'instance-1', definitionId: 'definition-1', status: 'RUNNING', currentStepId: 'start', context: {} }
+  instance = { id: '12222222-2222-4222-8222-222222222220', definitionId: 'definition-1', status: 'RUNNING', currentStepId: 'start', context: {} }
   findOneWithDecryption.mockResolvedValue(instance)
   transaction.findOne.mockResolvedValue({ definition: { steps: [{ stepId: 'start', stepType: 'START' }] } })
   validateMutation.mockResolvedValue({ ok: true })
@@ -86,7 +86,7 @@ test('localizes a keyed step failure and returns its details (merging errorCode 
     errorCode: 'invoke_agent_input_unresolved',
   })
 
-  const response = await advance(request(), { params: Promise.resolve({ id: 'instance-1' }) })
+  const response = await advance(request(), { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
   const body = await response.json()
 
   expect(response.status).toBe(400)
@@ -100,7 +100,7 @@ test('localizes a keyed step failure and returns its details (merging errorCode 
 test('an unkeyed failure keeps its reason and adds no details', async () => {
   executeTransition.mockResolvedValue({ success: false, error: 'Gateway timeout' })
 
-  const response = await advance(request(), { params: Promise.resolve({ id: 'instance-1' }) })
+  const response = await advance(request(), { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
   expect(await response.json()).toEqual({ error: 'Transition failed', reason: 'Gateway timeout' })
 })
@@ -108,7 +108,7 @@ test('an unkeyed failure keeps its reason and adds no details', async () => {
 test('a pre-step refusal leaves the run where it was and never applies the failure contract', async () => {
   executeTransition.mockResolvedValue({ success: false, error: 'Pre-conditions failed: r1' })
 
-  const response = await advance(request(), { params: Promise.resolve({ id: 'instance-1' }) })
+  const response = await advance(request(), { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
   expect(response.status).toBe(400)
   expect(handleTransitionFailure).not.toHaveBeenCalled()
@@ -120,7 +120,7 @@ test('an executed step failure goes through the failure contract and keeps the 4
   executeTransition.mockResolvedValue(transitionResult)
   handleTransitionFailure.mockResolvedValue({ kind: 'failed', error: 'English', notes: [] })
 
-  const response = await advance(request(), { params: Promise.resolve({ id: 'instance-1' }) })
+  const response = await advance(request(), { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
   expect(handleTransitionFailure).toHaveBeenCalledTimes(1)
   const [, , failedInstance, passedResult, options] = handleTransitionFailure.mock.calls[0]
@@ -137,7 +137,7 @@ test('a parked step failure keeps the 400 contract', async () => {
   executeTransition.mockResolvedValue({ success: false, error: 'Boom', stepExecutionFailed: true, failedStepId: 'review', parkForAttention: true })
   handleTransitionFailure.mockResolvedValue({ kind: 'parked', failedStepId: 'review', notes: [] })
 
-  const response = await advance(request(), { params: Promise.resolve({ id: 'instance-1' }) })
+  const response = await advance(request(), { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
   expect(response.status).toBe(400)
   expect(executeWorkflow).not.toHaveBeenCalled()
@@ -157,7 +157,7 @@ test.each([
   handleTransitionFailure.mockResolvedValue(outcome)
   executeWorkflow.mockResolvedValue({ status: 'RUNNING', events: [], executionTime: 1 })
 
-  const response = await advance(request(), { params: Promise.resolve({ id: 'instance-1' }) })
+  const response = await advance(request(), { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
   expect(response.status).toBe(200)
   expect(executeWorkflow).toHaveBeenCalledTimes(1)
@@ -182,7 +182,7 @@ test('the recovery route evaluates against the context the transition stored, ke
 
   const response = await advance(
     request({ contextUpdates: { note: 'from request' }, triggerData: { source: 'button' } }),
-    { params: Promise.resolve({ id: 'instance-1' }) },
+    { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) },
   )
 
   expect(response.status).toBe(200)

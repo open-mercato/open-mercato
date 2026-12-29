@@ -1,4 +1,6 @@
+import { asValue, createContainer } from 'awilix'
 import { z } from 'zod'
+import { register as registerDirectory } from '@open-mercato/core/modules/directory/di'
 import type { ApiRouteManifestEntry } from '@open-mercato/shared/modules/registry'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
@@ -24,11 +26,20 @@ function makeTool(): AiToolDefinition {
 }
 
 function makeCtx(expectedRecordVersions?: Record<string, string>): AiToolExecutionContext {
+  const container = createContainer().register({
+    em: asValue({ find: async () => [{ id: 'org-1', descendantIds: [] }] }),
+    rbacService: asValue({
+      loadAcl: async () => ({ organizations: ['org-1'], features: ['catalog.products.manage'], isSuperAdmin: false }),
+      resolveFeatureOrganizationAccess: async () => ({ unrestricted: true }),
+      userHasAllFeatures: async () => true,
+    }),
+  })
+  registerDirectory(container)
   const base: McpToolContext = {
     tenantId: 'tenant-1',
     organizationId: 'org-1',
     userId: 'user-1',
-    container: {} as McpToolContext['container'],
+    container,
     userFeatures: ['catalog.products.manage'],
     isSuperAdmin: false,
     ...(expectedRecordVersions ? { expectedRecordVersions } : {}),

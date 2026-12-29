@@ -49,6 +49,16 @@ describe('collectQueryFieldUse', () => {
     expect(use.group).toEqual([])
     expect(use.aggregate).toEqual([])
   })
+
+  test('collects $accentSearch columns in filter and search, and preferredSearchOrder columns in sort', () => {
+    const use = collectQueryFieldUse({
+      filters: { $accentSearch: { columns: ['name', 'secret'], term: 'x' } },
+      preferredSearchOrder: { columns: ['name', 'salary'], term: 'x', tiebreakColumn: 'name' },
+    })
+    expect(use.filter.sort()).toEqual(['name', 'secret'])
+    expect(use.search.sort()).toEqual(['name', 'secret'])
+    expect(use.sort.sort()).toEqual(['name', 'salary'])
+  })
 })
 
 describe('BasicQueryEngine field access hook', () => {
@@ -86,6 +96,16 @@ describe('BasicQueryEngine field access hook', () => {
     })))
     expect(isAccessFieldQueryDeniedError(error)).toBe(true)
     expect(fixture.validateCalls[0]?.use.search).toEqual(['secret'])
+    expect(capture.statements()).toHaveLength(0)
+  })
+
+  test('rejects an $accentSearch referencing a hidden field before any SQL runs', async () => {
+    const error = await captureError(() => engineFor(fixture.fieldHook).query(WIDGET, baseOptions({
+      filters: { $accentSearch: { columns: ['name', 'secret'], term: 'needle' } },
+      accessSubject: subject,
+    })))
+    expect(isAccessFieldQueryDeniedError(error)).toBe(true)
+    expect(fixture.validateCalls[0]?.use.search.sort()).toEqual(['name', 'secret'])
     expect(capture.statements()).toHaveLength(0)
   })
 

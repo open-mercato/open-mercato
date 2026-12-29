@@ -86,11 +86,13 @@ export async function syncTpayReconciliationSchedule(params: {
   scope: TpayScheduleScope
   enabled: boolean
   onlyIfMissing?: boolean
+  onlyIfExists?: boolean
 }): Promise<boolean> {
-  const { container, scope, enabled, onlyIfMissing = false } = params
+  const { container, scope, enabled, onlyIfMissing = false, onlyIfExists = false } = params
   const schedulerService = resolveSchedulerService(container)
   if (!schedulerService) return false
   if (onlyIfMissing && (await schedulerService.exists?.(tpayReconciliationScheduleId(scope)))) return false
+  if (onlyIfExists && (await schedulerService.exists?.(tpayReconciliationScheduleId(scope))) !== true) return false
   await schedulerService.register(buildTpayReconciliationSchedule(scope, enabled))
   return true
 }

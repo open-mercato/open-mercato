@@ -18,6 +18,8 @@ const logger = createLogger('push_notifications')
 
 export const PUSH_CHANNEL = 'push'
 
+export type PushFanoutResult = { enqueued: number; matched?: number; failed?: number }
+
 type Resolve = <T = unknown>(name: string) => T
 
 /** The push payload persisted on each delivery row and unpacked by the worker into the send envelope. */
@@ -66,7 +68,7 @@ function tokenSnapshot(token: string): string {
  * Cross-module entities are resolved via DI tokens (registered `asValue` by their owning modules)
  * so this stays decoupled from those modules' internals. Returns the number of jobs enqueued.
  */
-export async function fanOutPushDeliveries(args: FanOutPushDeliveriesArgs): Promise<{ enqueued: number }> {
+export async function fanOutPushDeliveries(args: FanOutPushDeliveriesArgs): Promise<PushFanoutResult> {
   const { em, resolve, scope, userId, userDeviceId, notificationId, notificationTypeId, payload, copy } = args
   const { tenantId, organizationId } = scope
   const silent = payload.silent === true
@@ -87,7 +89,7 @@ export async function fanOutPushDeliveries(args: FanOutPushDeliveriesArgs): Prom
     },
     { orderBy: { createdAt: 'asc' } },
   )
-  if (channels.length === 0) return { enqueued: 0 }
+  if (channels.length === 0) return { matched: 0, enqueued: 0, failed: 0 }
   const channelsByProvider = new Map<string, CommunicationChannel>()
   for (const channel of channels) {
     if (!channelsByProvider.has(channel.providerKey)) channelsByProvider.set(channel.providerKey, channel)
@@ -114,7 +116,7 @@ export async function fanOutPushDeliveries(args: FanOutPushDeliveriesArgs): Prom
     undefined,
     { tenantId, organizationId },
   )
-  if (devices.length === 0) return { enqueued: 0 }
+  if (devices.length === 0) return { matched: 0, enqueued: 0, failed: 0 }
 
   // Resolve the per-device localized copy. The default-locale case (the common one: device has no
   // locale, an unsupported one, or already speaks the default) reuses the copy already resolved
@@ -186,7 +188,7 @@ export async function fanOutPushDeliveries(args: FanOutPushDeliveriesArgs): Prom
       skipped: skippedNoChannel,
     })
   }
-  if (rows.length === 0) return { enqueued: 0 }
+  if (rows.length === 0) return { matched: 0, enqueued: 0, failed: 0 }
 
   const db = em.getKysely<any>()
   const inserted = (await db
@@ -233,5 +235,5 @@ export async function fanOutPushDeliveries(args: FanOutPushDeliveriesArgs): Prom
       ),
     )
   }
-  return { enqueued }
+  return { matched: inserted.length, enqueued, failed: inserted.length - enqueued }
 }

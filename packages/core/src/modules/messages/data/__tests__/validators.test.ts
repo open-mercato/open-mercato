@@ -401,9 +401,30 @@ describe('messages validators', () => {
       expect(updateDraftSchema.safeParse({ actionData: externalActionData }).success).toBe(false)
     })
 
-    it('accepts an action without an href', () => {
-      const result = messageActionSchema.safeParse({ ...baseAction, commandId: 'sales.orders.approve' })
+    it('accepts an action without an href or commandId', () => {
+      const result = messageActionSchema.safeParse({ ...baseAction })
       expect(result.success).toBe(true)
+    })
+
+    it.each([
+      'staff.leave-requests.accept',
+      'messages.confirmations.confirm',
+      'auth.users.delete',
+      '',
+      '   ',
+    ])('rejects composer-supplied commandId %j across compose and draft schemas', (commandId) => {
+      const composeFields = {
+        subject: 'Subject',
+        body: 'Body',
+        visibility: 'internal',
+        recipients: [{ userId: '11111111-1111-1111-8111-111111111111', type: 'to' }],
+      }
+      const actionData = { actions: [{ ...baseAction, commandId }] }
+
+      expect(messageActionSchema.safeParse({ ...baseAction, commandId }).success).toBe(false)
+      expect(composeMessageSchema.safeParse({ ...composeFields, actionData }).success).toBe(false)
+      expect(composeMessageRequestSchema.safeParse({ ...composeFields, actionData }).success).toBe(false)
+      expect(updateDraftSchema.safeParse({ actionData }).success).toBe(false)
     })
 
     it.each([

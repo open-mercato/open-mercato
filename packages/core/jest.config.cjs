@@ -9,6 +9,7 @@ module.exports = {
   rootDir: '.',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   moduleNameMapper: {
+    '^@open-mercato/(?:core|inbox-ops)/modules/inbox_ops/(.*)$': '<rootDir>/../inbox-ops/src/modules/inbox_ops/$1',
     '\\.(png|svg)$': '<rootDir>/jest.mocks/image.js',
     '^#generated/entities\\.ids\\.generated$': '<rootDir>/jest.mocks/entities.ids.generated.js',
     '^#generated/(.*)$': '<rootDir>/generated/$1',
@@ -27,6 +28,7 @@ module.exports = {
     '^@open-mercato/shared/(.*)$': '<rootDir>/../shared/src/$1',
     '^@open-mercato/ui/(.*)$': '<rootDir>/../ui/src/$1',
     '^@open-mercato/ai-assistant/(.*)$': '<rootDir>/../ai-assistant/src/$1',
+    '^@open-mercato/webhooks/modules/webhooks/migrations/(.*)$': '<rootDir>/../webhooks/src/modules/webhooks/migrations/$1',
     '^@/\\.mercato/generated/inbox-actions\\.generated$': '<rootDir>/jest.mocks/inbox-actions.generated.js',
     '^react-markdown$': '<rootDir>/jest.mocks/react-markdown.js',
     '^remark-gfm$': '<rootDir>/jest.mocks/remark-gfm.js',

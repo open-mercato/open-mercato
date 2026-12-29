@@ -1875,6 +1875,70 @@
           "comment": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "deletion_cleanup_pending_at": {
+          "name": "deletion_cleanup_pending_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "deletion_cleanup_deleted_by": {
+          "name": "deletion_cleanup_deleted_by",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "deletion_cleanup_next_attempt_at": {
+          "name": "deletion_cleanup_next_attempt_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "deletion_cleanup_attempts": {
+          "name": "deletion_cleanup_attempts",
+          "type": "int",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "0",
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "integer"
         }
       },
       "indexes": [
@@ -1926,6 +1990,15 @@
           "primary": false,
           "unique": false,
           "expression": "create unique index \"customer_users_tenant_email_hash_uniq\" on \"customer_users\" (\"tenant_id\", \"email_hash\") where \"deleted_at\" is null"
+        },
+        {
+          "keyName": "customer_users_deletion_cleanup_pending_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_users_deletion_cleanup_pending_idx\" on \"customer_users\" (\"tenant_id\", \"deletion_cleanup_next_attempt_at\") where \"deletion_cleanup_pending_at\" is not null"
         }
       ],
       "checks": [],

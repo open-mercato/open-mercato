@@ -1,8 +1,11 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { Message, MessageObject, MessageRecipient, type MessageActionData, type RecipientStatus } from '../data/entities'
+import { conflict } from '@open-mercato/shared/lib/crud/errors'
+import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Message, MessageExternalParticipant, MessageObject, MessageRecipient, type MessageActionData, type MessageStatus, type RecipientStatus } from '../data/entities'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../lib/messageSourceEntityTypes'
 import { isAttachmentsModuleAvailable } from '../lib/optionalModules'
@@ -62,9 +65,10 @@ export type MessageSnapshot = {
   body: string
   bodyFormat: 'text' | 'markdown'
   priority: 'low' | 'normal' | 'high' | 'urgent'
-  status: 'draft' | 'sent'
+  status: MessageStatus
   isDraft: boolean
   sentAt: string | null
+  scheduledAt?: string | null
   actionData: MessageActionData | null
   actionResult: Record<string, unknown> | null
   actionTaken: string | null
@@ -78,6 +82,11 @@ export type MessageSnapshot = {
 
 export type MessageAggregateSnapshot = {
   message: MessageSnapshot
+  draftDelivery?: {
+    senderChannelId: string | null
+    emailSendSeparately: boolean
+    participants: Pick<MessageExternalParticipant, 'id' | 'role' | 'email' | 'name'>[]
+  }
   recipients: MessageRecipientSnapshot[]
   objects: MessageObjectSnapshot[]
   attachmentIds: string[]
@@ -131,8 +140,21 @@ export async function loadMessageAggregateSnapshot(
     where.tenantId = scope.tenantId
     where.organizationId = scope.organizationId
   }
-  const message = await em.findOne(Message, where)
+  const message = scope
+    ? await findOneWithDecryption(em, Message, where, undefined, scope)
+    : await em.findOne(Message, where)
   if (!message) return null
+  const draftDelivery = scope && message.isDraft ? {
+    senderChannelId: message.senderChannelId ?? null,
+    emailSendSeparately: message.emailSendSeparately ?? false,
+    participants: (await findWithDecryption(
+      em,
+      MessageExternalParticipant,
+      { messageId, ...scope },
+      { orderBy: { createdAt: 'asc' } },
+      scope,
+    )).map(({ id, role, email, name }) => ({ id, role, email, name: name ?? null })),
+  } : undefined
   const recipients = await em.find(MessageRecipient, { messageId })
   const objects = await em.find(MessageObject, { messageId })
   const attachmentIds = await getAttachmentIdsForMessage(em, messageId, {
@@ -159,6 +181,7 @@ export async function loadMessageAggregateSnapshot(
       status: message.status,
       isDraft: message.isDraft,
       sentAt: toIso(message.sentAt),
+      scheduledAt: toIso(message.scheduledAt),
       actionData: (message.actionData as MessageActionData | null) ?? null,
       actionResult: message.actionResult ?? null,
       actionTaken: message.actionTaken ?? null,
@@ -169,6 +192,7 @@ export async function loadMessageAggregateSnapshot(
       organizationId: message.organizationId ?? null,
       deletedAt: toIso(message.deletedAt),
     },
+    ...(draftDelivery ? { draftDelivery } : {}),
     recipients: recipients.map((item) => ({
       id: item.id,
       messageId: item.messageId,
@@ -214,6 +238,15 @@ export async function restoreMessageAggregateSnapshot(
     if (snapshot.message.isDraft && existingMessage?.sourceEntityType === SEND_AS_USER_SOURCE_ENTITY_TYPE && !existingMessage.isDraft) {
       throw new Error('[internal] Undo cannot reopen a draft sent through a mailbox')
     }
+    const delivery = snapshot.draftDelivery
+    if (snapshot.message.isDraft && (
+      existingMessage?.status === 'releasing'
+      || (snapshot.message.status === 'scheduled' && existingMessage && !existingMessage.isDraft)
+      || (!delivery && (snapshot.message.visibility === 'public' || snapshot.message.externalEmail || existingMessage?.externalEmail || existingMessage?.senderChannelId))
+    )) {
+      const { translate } = await resolveTranslations()
+      throw conflict(translate('messages.errors.terminalActionNotUndoable', 'This action cannot be undone.'))
+    }
     const existingRecipients = await em.find(MessageRecipient, { messageId: snapshot.message.id })
     const existingObjects = await em.find(MessageObject, { messageId: snapshot.message.id })
     const attachmentsToRelink = AttachmentEntity && snapshot.attachmentIds.length > 0
@@ -226,8 +259,31 @@ export async function restoreMessageAggregateSnapshot(
         })
       : []
 
+    deletedAttachments = await deleteMessageAttachmentRows(em, {
+      messageId: snapshot.message.id,
+      tenantId: snapshot.message.tenantId,
+      organizationId: snapshot.message.organizationId,
+      excludeIds: snapshot.attachmentIds,
+    })
+    if (delivery) {
+      const participantScope = { messageId: snapshot.message.id, ...scope }
+      await em.nativeDelete(MessageExternalParticipant, participantScope)
+      for (const participant of delivery.participants) {
+        em.persist(em.create(MessageExternalParticipant, {
+          ...participantScope,
+          id: participant.id,
+          role: participant.role,
+          email: participant.email,
+          name: participant.name ?? null,
+          emailHash: hashForLookup(participant.email),
+          deliveryStatus: null,
+        }))
+      }
+    }
     if (!existingMessage) {
       const created = em.create(Message, {
+        senderChannelId: delivery?.senderChannelId,
+        emailSendSeparately: delivery?.emailSendSeparately ?? false,
         id: snapshot.message.id,
         type: snapshot.message.type,
         visibility: snapshot.message.visibility,
@@ -245,6 +301,7 @@ export async function restoreMessageAggregateSnapshot(
         status: snapshot.message.status,
         isDraft: snapshot.message.isDraft,
         sentAt: toDate(snapshot.message.sentAt),
+        scheduledAt: toDate(snapshot.message.scheduledAt),
         actionData: snapshot.message.actionData as MessageActionData,
         actionResult: snapshot.message.actionResult,
         actionTaken: snapshot.message.actionTaken,
@@ -262,6 +319,11 @@ export async function restoreMessageAggregateSnapshot(
       existingMessage.sourceEntityType = snapshot.message.sourceEntityType
       existingMessage.sourceEntityId = snapshot.message.sourceEntityId
       existingMessage.externalEmail = snapshot.message.externalEmail
+      existingMessage.externalEmailHash = snapshot.message.externalEmail ? hashForLookup(snapshot.message.externalEmail) : null
+      if (delivery) {
+        existingMessage.senderChannelId = delivery.senderChannelId
+        existingMessage.emailSendSeparately = delivery.emailSendSeparately
+      }
       existingMessage.externalName = snapshot.message.externalName
       existingMessage.threadId = snapshot.message.threadId
       existingMessage.parentMessageId = snapshot.message.parentMessageId
@@ -273,6 +335,7 @@ export async function restoreMessageAggregateSnapshot(
       existingMessage.status = snapshot.message.status
       existingMessage.isDraft = snapshot.message.isDraft
       existingMessage.sentAt = toDate(snapshot.message.sentAt)
+      existingMessage.scheduledAt = toDate(snapshot.message.scheduledAt)
       existingMessage.actionData = snapshot.message.actionData as MessageActionData
       existingMessage.actionResult = snapshot.message.actionResult
       existingMessage.actionTaken = snapshot.message.actionTaken
@@ -348,12 +411,6 @@ export async function restoreMessageAggregateSnapshot(
       existing.entitySnapshot = object.entitySnapshot
     }
 
-    deletedAttachments = await deleteMessageAttachmentRows(em, {
-      messageId: snapshot.message.id,
-      tenantId: snapshot.message.tenantId,
-      organizationId: snapshot.message.organizationId,
-      excludeIds: snapshot.attachmentIds,
-    })
     for (const attachment of attachmentsToRelink) {
       attachment.entityId = MESSAGE_ATTACHMENT_ENTITY_ID
       attachment.recordId = snapshot.message.id

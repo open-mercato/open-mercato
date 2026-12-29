@@ -6,6 +6,11 @@
  * notification could not have carried.
  */
 
+const mockGateTaskAction = jest.fn()
+jest.mock('../../lib/task-visibility-request', () => ({
+  gateTaskAction: (...args: unknown[]) => mockGateTaskAction(...args),
+}))
+
 const mockLoadTaskDecisionContext = jest.fn()
 
 jest.mock('../../lib/task-decision-context', () => ({
@@ -73,6 +78,7 @@ describe('workflows.tasks.complete', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockGateTaskAction.mockResolvedValue({ allowed: true } as never)
     task = { id: taskId, workflowInstanceId: 'wi', stepInstanceId: 'si' }
     mockCompleteUserTask = jest.fn<() => Promise<void>>().mockResolvedValue(undefined)
     mockUserHasAllFeatures = jest.fn<() => Promise<boolean>>().mockResolvedValue(true)
@@ -83,6 +89,13 @@ describe('workflows.tasks.complete', () => {
   test('is registered under the id the notification action names', () => {
     expect(completeUserTaskCommand.id).toBe(WORKFLOWS_TASK_COMPLETE_COMMAND_ID)
     expect(WORKFLOWS_TASK_COMPLETE_COMMAND_ID).toBe('workflows.tasks.complete')
+  })
+
+  test('refuses when work inbox access denies the action', async () => {
+    mockGateTaskAction.mockResolvedValueOnce({ allowed: false, refusal: { status: 403, body: { error: 'Forbidden' } } } as never)
+    await expect(completeUserTaskCommand.execute({ id: taskId }, ctx as never)).rejects.toMatchObject({ status: 403 })
+    expect(mockGateTaskAction).toHaveBeenCalledWith(expect.objectContaining({ taskId, organizationId, requireOwnership: true }))
+    expect(mockCompleteUserTask).not.toHaveBeenCalled()
   })
 
   test('completes a decision-free task through the task handler', async () => {

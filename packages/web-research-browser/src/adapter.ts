@@ -23,10 +23,18 @@ export const browserOptionsSchema = z.object({
   engines: z.array(z.enum(['ddg-html', 'ddg-lite'])).min(1).optional(),
   userAgent: z.string().min(1).optional(),
   timeoutMs: z.number().int().min(1000).max(120_000).optional(),
-  sidecar: z.custom<SidecarOptions>((value) => typeof value === 'object' && value !== null).optional(),
 })
 
 export type BrowserOptions = z.infer<typeof browserOptionsSchema>
+
+/**
+ * Host-only capabilities for the browser adapter. Kept outside
+ * {@link browserOptionsSchema} so tenant-writable settings can never supply
+ * process-spawning options.
+ */
+export type BrowserHostCapabilities = {
+  readonly sidecar?: SidecarOptions
+}
 
 const DEFAULT_ENGINES: readonly SerpEngineId[] = ['ddg-html']
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -42,7 +50,10 @@ function isRenderResult(value: unknown): value is RenderResult {
   )
 }
 
-export function createBrowserAdapter(options: BrowserOptions): SearchAdapter {
+export function createBrowserAdapter(
+  options: BrowserOptions,
+  host?: BrowserHostCapabilities,
+): SearchAdapter {
   const engines = options.engines ?? DEFAULT_ENGINES
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   let sidecar: Sidecar | null = null
@@ -53,7 +64,7 @@ export function createBrowserAdapter(options: BrowserOptions): SearchAdapter {
   let startupFailure: string | null = null
 
   const client = (): Sidecar => {
-    sidecar ??= createSidecar(options.sidecar ?? {})
+    sidecar ??= createSidecar(host?.sidecar ?? {})
     return sidecar
   }
 
@@ -187,7 +198,7 @@ export function createBrowserAdapter(options: BrowserOptions): SearchAdapter {
   }
 }
 
-export const browserAdapterModule = defineAdapterModule({
+export const browserAdapterModule = defineAdapterModule<BrowserOptions, BrowserHostCapabilities>({
   id: 'browser',
   kind: 'browser',
   contractVersion: CONTRACT_VERSION,

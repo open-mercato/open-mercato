@@ -1,5 +1,5 @@
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
-import { NOTIFICATION_SSE_EVENTS } from './lib/events'
+import { NOTIFICATION_EVENTS, NOTIFICATION_SSE_EVENTS } from './lib/events'
 
 /**
  * Reconcile the code-registered notification type catalogue into the
@@ -13,12 +13,20 @@ export const PREFERENCE_UPDATED_EVENT = 'notifications.preference.updated'
 
 const events = [
   {
+    id: NOTIFICATION_EVENTS.CREATED,
+    label: 'Notification Delivery Requested',
+    entity: 'notification',
+    category: 'system',
+    excludeFromTriggers: true,
+  },
+  {
     id: NOTIFICATION_SSE_EVENTS.CREATED,
     label: 'Notification Created',
     entity: 'notification',
     category: 'system',
     clientBroadcast: true,
     portalBroadcast: true,
+    excludeFromTriggers: true,
   },
   {
     id: NOTIFICATION_SSE_EVENTS.BATCH_CREATED,
@@ -27,6 +35,7 @@ const events = [
     category: 'system',
     clientBroadcast: true,
     portalBroadcast: true,
+    excludeFromTriggers: true,
   },
   {
     id: TYPE_REGISTRY_SYNC_EVENT,

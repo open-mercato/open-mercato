@@ -4,7 +4,7 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import * as entities from '../../data/entities'
-import { Message } from '../../../messages/data/entities'
+import { Message, MessageExternalParticipant } from '../../../messages/data/entities'
 import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from '../../../messages/lib/messageSourceEntityTypes'
 import deliverOutboundMessageCommand from '../deliver-outbound-message'
 import ingestInboundMessageCommand from '../ingest-inbound-message'
@@ -85,6 +85,7 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
       entities: [
         ...(Object.values(entities).filter((value) => typeof value === 'function') as never[]),
         Message as never,
+        MessageExternalParticipant as never,
       ],
       debug: false,
       pool: { min: 0, max: 8 },

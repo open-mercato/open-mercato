@@ -20,6 +20,8 @@ import {
 import { addSiblingParticipants, isEffectivelyPristine, mergePersonLinks, recoverPendingWriteMarker } from '../interaction-status'
 import type { InteractionSnapshotRow } from '../interaction-status'
 import type { NormalizedCalendarEvent } from '../provider/types'
+import { FakeCalendarProviderAdapter } from '../provider/fake-adapter'
+import { runOutboundSync } from '../outbound-runner'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -347,6 +349,99 @@ describe('content-hash utilities', () => {
 })
 
 describe('applyNormalizedEvent — placement & shared meetings', () => {
+  it('updates primary guests before recording the version, then replays and pushes the reconciled list', async () => {
+    const { addConnection, store, deps, matchedEmails } = createInMemoryHarness()
+    const connection = addConnection(USER_A)
+    matchedEmails.set('client@customer.com', PERSON_1)
+    const apply = (rawEvent: NormalizedCalendarEvent) => applyNormalizedEvent(deps, { connection, rawEvent, runMode: 'incremental' })
+    const first = makeEvent()
+    const guest = { ...first.attendees[1], email: 'old@example.org', name: 'Old' }
+    const created = await apply({ ...first, attendees: [...first.attendees, guest] })
+    const link = store.links.find((candidate) => candidate.id === created.linkId)!
+    const interaction = store.interactions.get(created.interactionId!)!
+    const colleague = { userId: USER_B, email: 'staff@example.org', role: 'attendee', rsvpStatus: 'declined' }
+    const local = { email: 'local@example.org', name: 'Local', status: 'accepted' }
+    interaction.participants!.push(colleague, local)
+    const updated = makeEvent({
+      version: 'v2',
+      updatedAt: '2026-12-15T13:00:00.000Z',
+      attendees: [
+        first.attendees[0],
+        { ...first.attendees[1], status: 'tentative' },
+        { ...guest, email: 'new@example.org', name: 'New' },
+        { ...guest, email: 'NEW@example.org' },
+        { ...guest, email: 'staff@example.org' },
+        { ...guest, resource: true, email: 'room@example.org' },
+      ],
+    })
+    jest.mocked(deps.commands.execute).mockRejectedValueOnce(new Error('[internal] update failed'))
+    await expect(apply(updated)).rejects.toThrow('update failed')
+    expect(link.externalVersion).toBe('v1')
+    expect((await apply(updated)).action).toBe('updated_interaction')
+    expect(link.externalVersion).toBe('v2')
+    expect((await apply(updated)).action).toBe('echo_skipped')
+    const current = store.interactions.get(interaction.id)!
+    expect(current.participants).toEqual(expect.arrayContaining([
+      colleague, local,
+      expect.objectContaining({ email: 'client@customer.com', rsvpStatus: 'tentative' }),
+      expect.objectContaining({ email: 'new@example.org', name: 'New' }),
+    ]))
+    expect(current.participants).toHaveLength(5)
+
+    current.title = 'Renamed'
+    link.pushEnabled = true
+    const adapter = new FakeCalendarProviderAdapter()
+    adapter.seedEvent(updated)
+    const patch = jest.spyOn(adapter, 'patchEvent')
+    await runOutboundSync({ em: deps.em, applyDeps: deps, demotionDeps: deps, getAdapter: () => adapter },
+      { linkId: link.id, tenantId: TENANT_ID })
+    const outbound = patch.mock.calls[0][1].event
+    expect(outbound.title).toBe('Renamed')
+    expect(outbound.attendees.map((attendee) => attendee.email).sort((left, right) => left.localeCompare(right))).toEqual([
+      'client@customer.com', 'local@example.org', 'new@example.org', 'rep@acme.com', 'staff@example.org',
+    ])
+
+    const pushed = await adapter.getEvent({}, updated.externalId)
+    if (!pushed || !('attendees' in pushed)) throw new Error('[internal] Expected a complete provider event')
+    expect((await apply(pushed)).action).toBe('echo_skipped')
+    const removed = {
+      ...pushed,
+      attendees: pushed.attendees.filter((attendee) => attendee.email !== local.email),
+      version: 'v4',
+      updatedAt: new Date(Date.parse(pushed.updatedAt) + 1000).toISOString(),
+    }
+    adapter.seedEvent(removed)
+    expect((await apply(removed)).action).toBe('updated_interaction')
+    const afterRemoval = store.interactions.get(interaction.id)!
+    expect(afterRemoval.participants).not.toContainEqual(expect.objectContaining({ email: local.email }))
+    afterRemoval.title = 'Renamed again'
+    await runOutboundSync({ em: deps.em, applyDeps: deps, demotionDeps: deps, getAdapter: () => adapter },
+      { linkId: link.id, tenantId: TENANT_ID })
+    expect(patch.mock.calls[1][1].event.attendees).not.toContainEqual(expect.objectContaining({ email: local.email }))
+  })
+
+  it.each([
+    ['UTC', '2026-12-14T00:00:00.000Z', '2026-12-17T00:00:00.000Z'],
+    ['Europe/Warsaw', '2027-03-26T23:00:00.000Z', '2027-03-29T22:00:00.000Z'],
+    ['Europe/Warsaw', '2027-10-29T22:00:00.000Z', '2027-11-01T23:00:00.000Z'],
+  ])('keeps the exclusive end of a three-day import in %s starting %s', async (timezone, start, end) => {
+    const { addConnection, store, deps, matchedEmails } = createInMemoryHarness()
+    const connection = addConnection(USER_A)
+    matchedEmails.set('client@customer.com', PERSON_1)
+    const event = makeEvent({ allDay: true, timezone, start, end })
+    const result = await applyNormalizedEvent(deps, { connection, rawEvent: event, runMode: 'incremental' })
+    const link = store.links.find((candidate) => candidate.id === result.linkId)!
+    link.pushEnabled = true
+    const row = store.interactions.get(result.interactionId!)!
+    row.title = 'Renamed'
+    const adapter = new FakeCalendarProviderAdapter()
+    adapter.seedEvent(event)
+    const patch = jest.spyOn(adapter, 'patchEvent')
+    await runOutboundSync({ em: deps.em, applyDeps: deps, demotionDeps: deps, getAdapter: () => adapter },
+      { linkId: link.id, tenantId: TENANT_ID })
+    expect(patch.mock.calls[0][1].event).toMatchObject({ title: 'Renamed', allDay: true, timezone, start, end })
+  })
+
   it('skips unsupported kinds, series masters, and before-lookback events', async () => {
     const h = createInMemoryHarness()
     const conn = h.addConnection(USER_A)
@@ -414,7 +509,7 @@ describe('applyNormalizedEvent — placement & shared meetings', () => {
     expect(echo.action).toBe('echo_skipped')
   })
 
-  it('attaches colleague copy to shared meeting and re-elects organizer as primary', async () => {
+  it('attaches the organizer as primary without overwriting a CRM edit on first sync', async () => {
     const h = createInMemoryHarness()
     const attendeeConn = h.addConnection(USER_A)
     const organizerConn = h.addConnection(USER_B)
@@ -427,11 +522,14 @@ describe('applyNormalizedEvent — placement & shared meetings', () => {
       runMode: 'incremental',
     })
     expect(r1.action).toBe('created_interaction')
+    const meeting = h.store.interactions.get(r1.interactionId!)!
+    meeting.title = 'Local edit'
+    meeting.updatedAt = new Date('2026-12-15T12:15:00Z')
 
     // Organizer imports second -> attaches to same interaction and wins primary
     const r2 = await applyNormalizedEvent(h.deps, {
       connection: organizerConn,
-      rawEvent: makeEvent({ externalId: 'b-evt', icalUid: 'shared-uid', isOrganizer: true }),
+      rawEvent: makeEvent({ externalId: 'b-evt', icalUid: 'shared-uid', isOrganizer: true, updatedAt: '2026-12-15T13:00:00Z' }),
       runMode: 'incremental',
     })
     expect(r2.action).toBe('attached')
@@ -441,6 +539,89 @@ describe('applyNormalizedEvent — placement & shared meetings', () => {
     expect(links).toHaveLength(2)
     expect(links.find((l) => l.id === r2.linkId)?.isPrimary).toBe(true)
     expect(links.find((l) => l.id === r1.linkId)?.isPrimary).toBe(false)
+    const current = h.store.interactions.get(r1.interactionId!)!
+    expect(current.title).toBe('Local edit')
+    expect(current.participants).toContainEqual(expect.objectContaining({ userId: USER_B, role: 'organizer' }))
+  })
+
+  it.each([false, true])('applies the organizer guest list before acknowledging the revision (retry: %s)', async (retry) => {
+    const { addConnection, store, deps, matchedEmails, executedCommands } = createInMemoryHarness()
+    const attendee = addConnection(USER_A)
+    const organizer = addConnection(USER_B)
+    matchedEmails.set('client@customer.com', PERSON_1)
+    const [host, client] = makeEvent().attendees
+    const colleague = { ...client, email: 'colleague@example.org', name: 'Colleague' }
+    const first = await applyNormalizedEvent(deps, {
+      connection: attendee,
+      rawEvent: makeEvent({
+        externalId: 'attendee-copy', isOrganizer: false,
+        attendees: [{ ...host, self: false }, { ...colleague, self: true }, client, { ...client, email: 'old@example.org' }],
+      }),
+      runMode: 'incremental',
+    })
+    const updated = makeEvent({
+      externalId: 'organizer-copy', version: 'organizer-v2', title: 'Updated meeting',
+      attendees: [host, colleague, { ...client, status: 'tentative' }, { ...client, email: 'new@example.org' }],
+    })
+    const apply = () => applyNormalizedEvent(deps, { connection: organizer, rawEvent: updated, runMode: 'incremental' })
+    if (retry) {
+      jest.mocked(deps.commands.execute).mockRejectedValueOnce(new Error('[internal] update failed'))
+      await expect(apply()).rejects.toThrow('update failed')
+      const pending = store.links.find((link) => link.externalEventId === updated.externalId)!
+      expect(pending.externalVersion).not.toBe(updated.version)
+      expect(pending.contentHash).toBeFalsy()
+    }
+    const result = await apply()
+    expect(result.interactionId).toBe(first.interactionId)
+    expect(store.links.find((link) => link.id === result.linkId)).toMatchObject({ isPrimary: true, externalVersion: updated.version })
+    const current = store.interactions.get(first.interactionId!)!
+    expect(current.title).toBe(updated.title)
+    expect(current.participants).toHaveLength(4)
+    expect(current.participants).toEqual(expect.arrayContaining([
+      expect.objectContaining({ userId: USER_A, email: colleague.email }),
+      expect.objectContaining({ userId: USER_B, email: host.email, role: 'organizer' }),
+      expect.objectContaining({ email: client.email, rsvpStatus: 'tentative' }),
+      expect.objectContaining({ email: 'new@example.org' }),
+    ]))
+    expect((await apply()).action).toBe('echo_skipped')
+    expect(executedCommands.filter(({ commandId }) => commandId === 'customers.interactions.update')).toHaveLength(1)
+  })
+
+  it('defers an organizer takeover during promotion to the organizer connection', async () => {
+    const { addConnection, store, deps, matchedEmails, queuedReplace } = createInMemoryHarness()
+    const attendee = addConnection(USER_A)
+    const organizer = addConnection(USER_B)
+    matchedEmails.set('client@customer.com', PERSON_1)
+    const [host, client] = makeEvent().attendees
+    const colleague = { ...client, email: 'colleague@example.org' }
+    const updated = makeEvent({
+      externalId: 'host-copy',
+      attendees: [host, colleague, client, { ...client, email: 'new@example.org' }],
+    })
+    const applyOrganizer = () => applyNormalizedEvent(deps, { connection: organizer, rawEvent: updated, runMode: 'full' })
+    deps.interactions.resolvePersonLabels = async () => {
+      const attached = await applyOrganizer()
+      const pending = store.links.find((link) => link.id === attached.linkId)!
+      expect(pending.externalVersion).toBeNull()
+      expect(pending.isPrimary).toBe(false)
+      expect(queuedReplace).toEqual([{ linkId: pending.id, tenantId: TENANT_ID, organizationId: ORG_ID, connectionId: organizer.id }])
+      await expect(applyOrganizer()).rejects.toMatchObject({ code: 'calendar_sync_hub_conflict' })
+      return { [PERSON_1]: 'Client' }
+    }
+    const first = await applyNormalizedEvent(deps, {
+      connection: attendee,
+      rawEvent: makeEvent({
+        externalId: 'attendee-copy', isOrganizer: false,
+        attendees: [{ ...host, self: false }, { ...colleague, self: true }, client, { ...client, email: 'old@example.org' }],
+      }),
+      runMode: 'incremental',
+    })
+    expect((await applyOrganizer()).action).toBe('updated_interaction')
+    const current = store.interactions.get(first.interactionId!)!
+    expect(current.participants).toHaveLength(4)
+    expect(current.participants).toContainEqual(expect.objectContaining({ userId: USER_B, email: host.email, role: 'organizer' }))
+    expect(current.participants).toContainEqual(expect.objectContaining({ email: 'new@example.org' }))
+    expect(current.participants).not.toContainEqual(expect.objectContaining({ email: 'old@example.org' }))
   })
 
   it('rejects UID collision when start time differs by more than 24h', async () => {

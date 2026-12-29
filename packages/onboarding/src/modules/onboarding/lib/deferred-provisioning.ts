@@ -268,6 +268,7 @@ export async function runDeferredProvisioning(args: {
               tenantId: args.tenantId,
               organizationId: args.organizationId,
               container: seedContainer,
+              creationSource: 'self-service',
             }),
           }))
         } catch (error) {

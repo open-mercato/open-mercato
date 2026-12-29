@@ -1,7 +1,8 @@
 import type { QueuedJob } from '@open-mercato/queue'
 import pollChannel, { type PollChannelJobPayload } from '@open-mercato/core/modules/communication_channels/workers/poll-channel'
+import { getCommunicationChannelsQueue } from '@open-mercato/core/modules/communication_channels/lib/queue'
 import { getGmailChannelAdapter } from '../adapter'
-import { encodeBase64Url, setGmailApiClient, type GmailApiClient } from '../gmail-client'
+import { encodeBase64Url, GmailApiError, setGmailApiClient, type GmailApiClient } from '../gmail-client'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (
@@ -21,7 +22,7 @@ jest.mock('@open-mercato/core/modules/communication_channels/lib/queue', () => (
 
 afterEach(() => setGmailApiClient(null))
 
-it('persists draft-only poll progress, then ingests only delivered mail on the next poll', async () => {
+function setupPoll() {
   const scope = {
     tenantId: '22222222-2222-4222-8222-222222222222',
     organizationId: '33333333-3333-4333-8333-333333333333',
@@ -50,12 +51,14 @@ it('persists draft-only poll progress, then ingests only delivered mail on the n
   type TestEntityManager = {
     findOne: typeof findOne
     fork: () => TestEntityManager
+    flush: () => Promise<void>
     execute: (sql: string) => Promise<unknown[]>
     transactional: (work: (transaction: TestEntityManager) => Promise<unknown>) => Promise<unknown>
   }
   const em: TestEntityManager = {
     findOne,
     fork: () => em,
+    flush: async () => undefined,
     execute: jest.fn(async (sql: string) => (
       sql.includes('inbound_sources_updated_at') ? [{ inbound_sources_updated_at: null, is_active: true }] : []
     )),
@@ -118,11 +121,37 @@ it('persists draft-only poll progress, then ingests only delivered mail on the n
     stopWatch: jest.fn(async () => undefined),
   }
   setGmailApiClient(api)
+  const enqueue = jest.fn()
+  jest.mocked(getCommunicationChannelsQueue).mockReturnValue({ enqueue } as unknown as ReturnType<typeof getCommunicationChannelsQueue>)
+  return { job, ctx, execute, em, scope, listHistory, getMessageRaw, enqueue, getSaved: () => saved }
+}
+
+it.each([403, 503])('routes a Gmail RAW %i through worker backoff or permanent failure', async (status) => {
+  const { job, ctx, enqueue, getMessageRaw, execute, getSaved } = setupPoll()
+  getMessageRaw.mockRejectedValueOnce(new GmailApiError('read failed', status, 'read failed'))
+  await pollChannel(job, ctx)
+  expect(execute).not.toHaveBeenCalled()
+  expect(getSaved()).toMatchObject({
+    status: status === 403 ? 'error' : 'connected',
+    lastError: 'read failed',
+    channelState: { historyId: '100' },
+  })
+  if (status === 403) {
+    expect(enqueue).not.toHaveBeenCalled()
+  } else {
+    expect(enqueue).toHaveBeenCalledTimes(1)
+    expect(enqueue.mock.calls[0][0]).toMatchObject({ attempt: 2 })
+    expect(enqueue.mock.calls[0][1].delayMs).toBeGreaterThanOrEqual(1000)
+  }
+})
+
+it('persists draft-only poll progress, then ingests only delivered mail on the next poll', async () => {
+  const { job, ctx, execute, em, scope, listHistory, getMessageRaw, getSaved } = setupPoll()
 
   await pollChannel(job, ctx)
 
   expect(execute).not.toHaveBeenCalled()
-  expect(saved.channelState).toMatchObject({ historyId: '201' })
+  expect(getSaved().channelState).toMatchObject({ historyId: '201' })
   expect(em.transactional).toHaveBeenCalledTimes(1)
 
   await pollChannel(job, ctx)
@@ -132,11 +161,11 @@ it('persists draft-only poll progress, then ingests only delivered mail on the n
   expect(execute).toHaveBeenCalledTimes(1)
   expect(execute).toHaveBeenCalledWith('communication_channels.message.ingest_inbound', expect.objectContaining({
     input: expect.objectContaining({
-      channelId: saved.id,
+      channelId: getSaved().id,
       scope,
       message: expect.objectContaining({ channelMetadata: expect.objectContaining({ gmailMessageId: 'delivered' }) }),
     }),
   }))
-  expect(saved.channelState).toMatchObject({ historyId: '301' })
+  expect(getSaved().channelState).toMatchObject({ historyId: '301' })
   expect(em.transactional).toHaveBeenCalledTimes(2)
 })

@@ -10,6 +10,7 @@ import { fetchCustomFieldFormStructure } from '../utils/customFieldForms'
 import { normalizeCrudServerError } from '../utils/serverErrors'
 import { ErrorMessage } from './ErrorMessage'
 import { LoadingMessage } from './LoadingMessage'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 
 type AddressValues = Record<string, unknown>
 
@@ -114,7 +115,7 @@ export function AddressCustomFieldEditor({
   onChange,
   errors,
   recordId,
-  disabled,
+  disabled: disabledProp,
   labels,
 }: {
   structure: AddressCustomFieldStructure
@@ -125,6 +126,8 @@ export function AddressCustomFieldEditor({
   disabled?: boolean
   labels: FieldLabels
 }) {
+  const readOnly = useEffectiveDetailReadOnly(false)
+  const disabled = Boolean(disabledProp) || readOnly
   const setValue = React.useCallback(
     (key: string, value: unknown) => onChange(key, normalizeAddressCustomFieldValue(value)),
     [onChange],

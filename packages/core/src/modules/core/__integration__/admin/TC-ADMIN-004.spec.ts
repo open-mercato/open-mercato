@@ -51,7 +51,7 @@ test.describe('TC-ADMIN-004: Dictionary Management', () => {
       const dictKey = `qa_tc_admin_004_${timestamp}`;
       const dictName = `QA TC-ADMIN-004 ${timestamp}`;
       dictionaryKey = dictKey;
-      await page.getByRole('textbox', { name: 'slug_name' }).fill(dictKey);
+      await page.getByRole('textbox', { name: 'Key', exact: true }).fill(dictKey);
 
       // Fill in the Name field
       await page.getByRole('textbox', { name: 'Display name' }).fill(dictName);

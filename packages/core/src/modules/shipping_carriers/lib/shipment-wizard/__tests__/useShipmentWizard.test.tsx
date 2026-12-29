@@ -41,6 +41,8 @@ jest.mock('../hooks/shipmentApi', () => ({
   fetchOrderAddresses: jest.fn(),
   fetchRates: jest.fn(),
   createShipment: jest.fn(),
+  fetchDropOffPoints: jest.fn(),
+  fetchCarrierShipments: jest.fn(),
 }))
 
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -51,6 +53,7 @@ import {
   fetchOrderAddresses,
   fetchRates,
   createShipment,
+  fetchCarrierShipments,
 } from '../hooks/shipmentApi'
 
 const mockFlash = flash as jest.MockedFunction<typeof flash>
@@ -61,6 +64,7 @@ const mockFetchProviders = fetchProviders as jest.MockedFunction<typeof fetchPro
 const mockFetchOrderAddresses = fetchOrderAddresses as jest.MockedFunction<typeof fetchOrderAddresses>
 const mockFetchRates = fetchRates as jest.MockedFunction<typeof fetchRates>
 const mockCreateShipment = createShipment as jest.MockedFunction<typeof createShipment>
+const mockFetchCarrierShipments = fetchCarrierShipments as jest.MockedFunction<typeof fetchCarrierShipments>
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -97,6 +101,14 @@ const setupBaseMocks = (orderId: string | null = null) => {
   mockUseT.mockReturnValue(((_key: string, fallback: string) => fallback) as any)
   mockFetchProviders.mockResolvedValue({ ok: true, providers: [] })
   mockFetchOrderAddresses.mockResolvedValue({ ok: false })
+  mockFetchCarrierShipments.mockResolvedValue({
+    ok: true,
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 1,
+    totalPages: 0,
+  })
   return { routerPush }
 }
 
@@ -452,6 +464,152 @@ describe('useShipmentWizard', () => {
       })
 
       expect(result.current.canProceedFromConfigure).toBe(true)
+    })
+  })
+
+  describe('repeat-shipment history check and acknowledgement', () => {
+    const enterConfirmStep = async (orderId: string) => {
+      const rate = makeRate()
+      mockFetchRates.mockResolvedValue({ ok: true, rates: [rate] })
+      mockCreateShipment.mockResolvedValue({ ok: true })
+      const hook = renderHook(() => useShipmentWizard())
+      await waitFor(() => expect(hook.result.current.isLoadingProviders).toBe(false))
+      act(() => hook.result.current.handleProviderSelect(chance.word()))
+      await runConfigureNext(hook.result)
+      await waitFor(() => expect(hook.result.current.step).toBe('confirm'))
+      return hook
+    }
+
+    it('blocks submit when existing shipments exist until acknowledged, then rechecks and creates', async () => {
+      const orderId = chance.guid()
+      const { routerPush } = setupBaseMocks(orderId)
+      mockFetchCarrierShipments.mockResolvedValue({
+        ok: true,
+        items: [],
+        total: 2,
+        page: 1,
+        pageSize: 1,
+        totalPages: 2,
+      })
+
+      const { result } = await enterConfirmStep(orderId)
+      await waitFor(() => expect(result.current.historyStatus).toBe('loaded'))
+      expect(result.current.existingShipmentCount).toBe(2)
+      expect(result.current.repeatAcknowledged).toBe(false)
+
+      await runSubmit(result)
+      expect(mockCreateShipment).not.toHaveBeenCalled()
+
+      act(() => result.current.setRepeatAcknowledged(true))
+      await runSubmit(result)
+
+      await waitFor(() => expect(mockCreateShipment).toHaveBeenCalledTimes(1))
+      expect(mockRunMutation).toHaveBeenCalledTimes(1)
+      expect(routerPush).toHaveBeenCalledWith(`/backend/sales/orders/${orderId}`)
+    })
+
+    it('invalidates acknowledgement and skips create when pre-submit recheck detects a changed count', async () => {
+      const orderId = chance.guid()
+      setupBaseMocks(orderId)
+      mockFetchCarrierShipments
+        .mockResolvedValueOnce({ ok: true, items: [], total: 1, page: 1, pageSize: 1, totalPages: 1 })
+        .mockResolvedValueOnce({ ok: true, items: [], total: 2, page: 1, pageSize: 1, totalPages: 2 })
+        .mockResolvedValueOnce({ ok: true, items: [], total: 2, page: 1, pageSize: 1, totalPages: 2 })
+
+      const { result } = await enterConfirmStep(orderId)
+      await waitFor(() => expect(result.current.existingShipmentCount).toBe(1))
+
+      act(() => result.current.setRepeatAcknowledged(true))
+      await runSubmit(result)
+
+      await waitFor(() => expect(result.current.existingShipmentCount).toBe(2))
+      expect(result.current.repeatAcknowledged).toBe(false)
+      expect(result.current.historyChangedNotice).toBe(true)
+      expect(mockCreateShipment).not.toHaveBeenCalled()
+
+      act(() => result.current.setRepeatAcknowledged(true))
+      expect(result.current.historyChangedNotice).toBe(false)
+      await runSubmit(result)
+      await waitFor(() => expect(mockCreateShipment).toHaveBeenCalledTimes(1))
+    })
+
+    it('blocks create on history read failure and recovers on retry', async () => {
+      const orderId = chance.guid()
+      setupBaseMocks(orderId)
+      mockFetchCarrierShipments
+        .mockResolvedValueOnce({ ok: false, error: 'Network error' })
+        .mockResolvedValueOnce({ ok: true, items: [], total: 0, page: 1, pageSize: 1, totalPages: 0 })
+        .mockResolvedValueOnce({ ok: true, items: [], total: 0, page: 1, pageSize: 1, totalPages: 0 })
+
+      const { result } = await enterConfirmStep(orderId)
+      await waitFor(() => expect(result.current.historyStatus).toBe('error'))
+      expect(result.current.historyError).toBeTruthy()
+
+      await runSubmit(result)
+      expect(mockCreateShipment).not.toHaveBeenCalled()
+
+      act(() => result.current.retryExistingShipments())
+      await waitFor(() => expect(result.current.historyStatus).toBe('loaded'))
+      expect(result.current.existingShipmentCount).toBe(0)
+
+      await runSubmit(result)
+      await waitFor(() => expect(mockCreateShipment).toHaveBeenCalledTimes(1))
+    })
+
+    it('blocks create and surfaces retryable error when pre-submit recheck fails', async () => {
+      const orderId = chance.guid()
+      setupBaseMocks(orderId)
+      mockFetchCarrierShipments
+        .mockResolvedValueOnce({ ok: true, items: [], total: 1, page: 1, pageSize: 1, totalPages: 1 })
+        .mockResolvedValueOnce({ ok: false, error: 'Timeout' })
+
+      const { result } = await enterConfirmStep(orderId)
+      await waitFor(() => expect(result.current.existingShipmentCount).toBe(1))
+
+      act(() => result.current.setRepeatAcknowledged(true))
+      await runSubmit(result)
+
+      await waitFor(() => expect(result.current.historyStatus).toBe('error'))
+      expect(result.current.repeatAcknowledged).toBe(false)
+      expect(mockCreateShipment).not.toHaveBeenCalled()
+    })
+
+    it('clears state and ignores stale history responses when orderId changes', async () => {
+      const firstOrderId = chance.guid()
+      const secondOrderId = chance.guid()
+      let activeOrderId: string | null = firstOrderId
+      mockUseRouter.mockReturnValue({ push: jest.fn() } as any)
+      mockUseSearchParams.mockImplementation(() => ({
+        get: (key: string) => (key === 'orderId' ? activeOrderId : null),
+      }) as any)
+      mockUseT.mockReturnValue(((_key: string, fallback: string) => fallback) as any)
+      mockFetchProviders.mockResolvedValue({ ok: true, providers: [] })
+      mockFetchOrderAddresses.mockResolvedValue({ ok: false })
+      mockFetchRates.mockResolvedValue({ ok: true, rates: [makeRate()] })
+
+      let resolveFirst!: (value: any) => void
+      mockFetchCarrierShipments
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+        .mockResolvedValueOnce({ ok: true, items: [], total: 0, page: 1, pageSize: 1, totalPages: 0 })
+
+      const { result, rerender } = renderHook(() => useShipmentWizard())
+      await waitFor(() => expect(result.current.isLoadingProviders).toBe(false))
+      act(() => result.current.handleProviderSelect(chance.word()))
+      await runConfigureNext(result)
+      await waitFor(() => expect(result.current.step).toBe('confirm'))
+      expect(result.current.historyStatus).toBe('loading')
+
+      activeOrderId = secondOrderId
+      rerender()
+
+      await waitFor(() => expect(result.current.historyStatus).toBe('loaded'))
+      expect(result.current.existingShipmentCount).toBe(0)
+
+      await act(async () => {
+        resolveFirst({ ok: true, items: [], total: 9, page: 1, pageSize: 1, totalPages: 9 })
+        await Promise.resolve()
+      })
+      expect(result.current.existingShipmentCount).toBe(0)
     })
   })
 })

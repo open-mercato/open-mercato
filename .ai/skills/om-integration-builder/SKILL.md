@@ -297,7 +297,7 @@ export const setup: ModuleSetupConfig = {
     admin: ['<module_id>.view', '<module_id>.configure'],
   },
 
-  async onTenantCreated({ em, tenantId, organizationId }) {
+  async applyIntegrationPresets({ em, tenantId, organizationId }) {
     await applyMyProviderEnvPreset({
       credentialsService: createCredentialsService(em),
       stateService: createIntegrationStateService(em),

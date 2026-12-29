@@ -18,6 +18,8 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 const mockResolveCredentials = jest.fn()
 const mockReserve = jest.fn()
 const mockReconcileStandaloneObjects = jest.fn()
+const mockRelease = jest.fn()
+const mockClaimPendingByUploadTokenHash = jest.fn()
 let quotaServiceRegistered = false
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
@@ -29,7 +31,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
         return {
           reserve: (...args: unknown[]) => mockReserve(...args),
           reconcileStandaloneObjects: (...args: unknown[]) => mockReconcileStandaloneObjects(...args),
-          release: jest.fn(),
+          release: (...args: unknown[]) => mockRelease(...args),
+          claimPendingByUploadTokenHash: (...args: unknown[]) => mockClaimPendingByUploadTokenHash(...args),
         }
       }
       if (quotaServiceRegistered && name === 'storageS3QuotaRecoveryScheduler') {
@@ -56,6 +59,7 @@ jest.mock('../lib/s3-driver', () => ({
 import { DELETE } from '../api/delete/storage-providers/s3/delete'
 import { GET } from '../api/get/storage-providers/s3/download'
 import { POST } from '../api/post/storage-providers/s3/signed-url'
+import { PUT as PUT_SIGNED_UPLOAD } from '../api/put/storage-providers/s3/signed-upload/[token]'
 
 const AUTH = { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' }
 const SHARED_KEY = 'docs/org_shared/tenant_shared/shared.txt'
@@ -83,6 +87,9 @@ describe('storage_s3 standalone route key scope', () => {
     mockDelete.mockReset()
     mockGetSignedUrl.mockReset()
     mockReserve.mockReset()
+    mockRelease.mockReset()
+    mockRelease.mockResolvedValue(undefined)
+    mockClaimPendingByUploadTokenHash.mockReset()
     mockReconcileStandaloneObjects.mockReset()
     mockReconcileStandaloneObjects.mockResolvedValue(undefined)
     mockListObjects.mockResolvedValue({ files: [], truncated: false })
@@ -232,5 +239,99 @@ describe('storage_s3 standalone route key scope', () => {
       })
     }
     expect(mockRead).not.toHaveBeenCalled()
+  })
+
+  describe('reserved system partition refusal (#13882)', () => {
+    const reservedKeys = [
+      'data_exit/org_org-1/tenant_tenant-1/data-exit-run-1.zip',
+      'DATA_EXIT/org_org-1/tenant_tenant-1/data-exit-run-1.zip',
+      'prod/data_exit/org_org-1/tenant_tenant-1/data-exit-run-1.zip',
+      'public/data_exit/org_org-1/tenant_tenant-1/data-exit-run-1.zip',
+      'org_fake/data_exit/org_org-1/tenant_tenant-1/data-exit-run-1.zip',
+      'org_org-1/tenant_tenant-1/data_exit/org_org-1/tenant_tenant-1/data-exit-run-1.zip',
+      'env/org_org-1/tenant_tenant-1/data_exit/org_org-1/tenant_tenant-1/data-exit-run-1.zip',
+      'prod/data_exit/ org_org-1/tenant_tenant-1/data-exit-run-1.zip',
+      'formLogos/org_org-1/tenant_tenant-1/logo.png',
+      'formLogos/org_shared/tenant_shared/logo.png',
+      'formlogos/org_org-1/tenant_tenant-1/logo.png',
+    ]
+
+    it('refuses downloading reserved partition keys before touching S3', async () => {
+      for (const key of reservedKeys) {
+        const response = await GET(
+          new Request(`http://example.test/api/storage-providers/s3/download?key=${encodeURIComponent(key)}`),
+        )
+        expect(response.status).toBe(403)
+        await expect(response.json()).resolves.toEqual({
+          error: 'translated:storage_s3.errors.reservedPartitionDenied',
+        })
+      }
+      expect(mockRead).not.toHaveBeenCalled()
+    })
+
+    it('refuses deleting reserved partition keys before touching S3', async () => {
+      for (const key of reservedKeys) {
+        const response = await DELETE(
+          new Request('http://example.test/api/storage-providers/s3/delete', {
+            method: 'DELETE',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key }),
+          }),
+        )
+        expect(response.status).toBe(403)
+        await expect(response.json()).resolves.toEqual({
+          error: 'translated:storage_s3.errors.reservedPartitionDenied',
+        })
+      }
+      expect(mockDelete).not.toHaveBeenCalled()
+    })
+
+    it('refuses signing download and upload URLs for reserved partition keys', async () => {
+      quotaServiceRegistered = true
+      for (const key of reservedKeys) {
+        for (const operation of ['download', 'upload'] as const) {
+          const response = await POST(jsonRequest({ key, operation, expiresIn: 600 }))
+          expect(response.status).toBe(403)
+          await expect(response.json()).resolves.toEqual({
+            error: 'translated:storage_s3.errors.reservedPartitionDenied',
+          })
+        }
+      }
+      expect(mockGetSignedUrl).not.toHaveBeenCalled()
+      expect(mockReserve).not.toHaveBeenCalled()
+    })
+
+    it('refuses signed-upload completion and releases quota when a reservation targets a reserved partition', async () => {
+      quotaServiceRegistered = true
+      mockClaimPendingByUploadTokenHash.mockResolvedValueOnce({
+        id: 'res-s3-reserved',
+        tenantId: AUTH.tenantId,
+        organizationId: AUTH.orgId,
+        reservedBytes: 64,
+        actualBytes: null,
+        status: 'storing',
+        source: 'storage_s3_signed',
+        storageDriver: 's3',
+        partitionCode: 'data_exit',
+        storagePath: 'data_exit/org_org-1/tenant_tenant-1/archive.zip',
+        leaseToken: 'lease-s3-reserved',
+        uploadTokenHash: 'hash',
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+
+      const response = await PUT_SIGNED_UPLOAD(
+        new Request('http://example.test/api/storage-providers/s3/signed-upload/tok', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: Buffer.from('blocked'),
+        }),
+        { params: { token: 'tok' } },
+      )
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toEqual({
+        error: 'translated:storage_s3.errors.reservedPartitionDenied',
+      })
+      expect(mockRelease).toHaveBeenCalledWith('res-s3-reserved', 'lease-s3-reserved')
+    })
   })
 })

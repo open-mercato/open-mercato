@@ -4,6 +4,7 @@ import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgr
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ExchangeRate } from '../data/entities'
 import { RateFetchingService } from './rateFetchingService'
+import { latestPublications, publicationDay, publicationDayFilter } from './providers/publicationDay'
 import type { RateType } from './providers/base'
 import { NBP_AVERAGE_PROVIDER_SOURCE } from './providers/nbpAverage'
 
@@ -124,7 +125,7 @@ export class ExchangeRateService {
    * Batched, read-only counterpart of `getRates` with `autoFetch: false` for several
    * organizations at once. Every organization resolves each pair from its own stored rates
    * only — the most recent day between `date` and `maxDaysBack` days earlier (default 30),
-   * matched on exact UTC days and with the same `provider` / `rateType` selection as
+   * matched on the same publication day and with the same `provider` / `rateType` selection as
    * `getRate` — so a rate stored in one organization is never used for another. All organizations, pairs and days are read in one statement,
    * decrypted bound to the tenant only: each row keeps its own organization's key scope.
    *
@@ -175,7 +176,7 @@ export class ExchangeRateService {
       organizationId: { $in: Array.from(requested.keys()) },
       fromCurrencyCode: { $in: Array.from(fromCodes) },
       toCurrencyCode: { $in: Array.from(toCodes) },
-      date: { $in: days },
+      ...publicationDayFilter(days, selection.provider),
       deletedAt: null,
       isActive: true,
       ...this.rateSelectionFilter(selection),
@@ -196,7 +197,7 @@ export class ExchangeRateService {
     const latestByKey = new Map<string, { day: number; rates: ExchangeRate[] }>()
     for (const row of rows) {
       const key = `${row.organizationId}|${row.fromCurrencyCode}/${row.toCurrencyCode}`
-      const day = new Date(row.date).getTime()
+      const day = publicationDay(row)
       const current = latestByKey.get(key)
       if (!current || day > current.day) {
         latestByKey.set(key, { day, rates: [row] })
@@ -211,7 +212,7 @@ export class ExchangeRateService {
       for (const [pairKey, { fromCode, toCode, error }] of organizationPairs) {
         const latest = error ? undefined : latestByKey.get(`${organizationId}|${pairKey}`)
         organizationResults.set(pairKey, {
-          rates: latest?.rates ?? [],
+          rates: latest ? latestPublications(latest.rates) : [],
           fromCurrencyCode: fromCode,
           toCurrencyCode: toCode,
           requestedDate: date,
@@ -328,13 +329,13 @@ export class ExchangeRateService {
       tenantId: scope.tenantId,
       fromCurrencyCode: fromCode,
       toCurrencyCode: toCode,
-      date: normalizedDate,
+      ...publicationDayFilter([normalizedDate], selection.provider),
       deletedAt: null,
       isActive: true,
       ...this.rateSelectionFilter(selection),
     }
-    const rates = await this.em.find(ExchangeRate, where)
-    return this.keepSelectedRates(rates, selection)
+    const rates = await findWithDecryption(this.em as PostgreSqlEntityManager, ExchangeRate, where, undefined, scope)
+    return latestPublications(this.keepSelectedRates(rates, selection))
   }
 
   /** Stored-rate predicates for the selected provider and rate type (shared by single-org and batched reads). */

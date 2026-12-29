@@ -110,7 +110,15 @@ function useService(rows: StoredRow[]) {
     moduleConfigService,
   })
   jest.mocked(resolveRecordLocksApiContext).mockResolvedValue({
-    auth: { tenantId: TENANT_ID },
+    auth: { sub: 'user-1', tenantId: TENANT_ID },
+    container: {
+      resolve: (name: string) => {
+        if (name === 'rbacService') {
+          return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+        }
+        throw new Error(`[internal] unexpected DI token ${name}`)
+      },
+    },
     recordLockService,
   } as unknown as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>)
   return { ...database, moduleConfigService }

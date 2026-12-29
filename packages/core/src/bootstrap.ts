@@ -1,4 +1,3 @@
-import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { AwilixContainer } from 'awilix'
 import { asValue } from 'awilix'
 import { getDefaultEncryptionMaps, type ModuleSubscriber } from '@open-mercato/shared/modules/registry'
@@ -43,6 +42,7 @@ import {
 } from '@open-mercato/search'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
   closePreparedRateLimitAdmissionProvider,
   prepareRateLimitAdmissionProvider,
@@ -66,6 +66,7 @@ import {
 import { asScopedService, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
 import { runInRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { registerSyncSubscribers } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
+import { setEnricherPresenceDefaultCache } from '@open-mercato/shared/lib/crud/enricher-presence-subscriber'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { registerScopedSearchModule } from '@open-mercato/search/di'
 import type { SearchIndexer } from '@open-mercato/search'
@@ -210,6 +211,7 @@ const UNSEALED_GLOBAL_CACHE_KEY_PATTERNS = [
   'domain_routing:*',
   'sso:scim-admission:*',
   'database_usage:*',
+  'apm:*',
   'module-config:*',
   'rbac:*',
   'customer_rbac:*',
@@ -446,6 +448,8 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
   return service
 }
 
+setRateLimiterResolver(getCachedRateLimiterService)
+
 async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
   const prepared = await prepareRateLimitAdmissionProvider()
   if (prepared.kind !== 'provider') return
@@ -462,6 +466,18 @@ async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
   })
 }
 
+function resolveBootstrapEventBusQueueStrategy(): 'local' | 'async' | undefined {
+  if (process.env.QUEUE_STRATEGY?.trim()) {
+    // Omit explicit queueStrategy when QUEUE_STRATEGY is configured so createEventBus
+    // honors isExternalQueueSelected('events') (QUEUE_STRATEGY=npm:* + QUEUE_ROUTES)
+    // and otherwise derives the stock baseline from resolveQueueStrategySetting().
+    return undefined
+  }
+  const legacyStrategy = process.env.EVENTS_STRATEGY?.trim()
+  if (legacyStrategy === 'async' || legacyStrategy === 'redis') return 'async'
+  return 'local'
+}
+
 export async function bootstrap(container: AwilixContainer) {
   await prepareCacheProviderSelection()
   await prepareSelectedRateLimitAdmissionProvider()
@@ -473,10 +489,11 @@ export async function bootstrap(container: AwilixContainer) {
   if (!cache) {
     cache = createObservedCacheService()
   }
+  setEnricherPresenceDefaultCache(getCachedCacheService)
   container.register({ cache: asValue(cache) })
 
-  const registerEventBus = (queueStrategy: 'local' | 'async'): EventBus => {
-    const createScopedBus = createScopedEventBusFactory({ queueStrategy })
+  const registerEventBus = (queueStrategy?: 'local' | 'async'): EventBus => {
+    const createScopedBus = createScopedEventBusFactory(queueStrategy ? { queueStrategy } : {})
     container.register({
       eventBus: asScopedService((caller) => createScopedBus(
         <Value = unknown>(name: string, options?: { allowUnregistered?: boolean }) => caller.resolve<Value>(name, options),
@@ -487,8 +504,7 @@ export async function bootstrap(container: AwilixContainer) {
   }
   let definitions: EventBus
   try {
-    const strategyEnv = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
-    definitions = registerEventBus(strategyEnv === 'async' || strategyEnv === 'redis' ? 'async' : 'local')
+    definitions = registerEventBus(resolveBootstrapEventBusQueueStrategy())
   } catch (error) {
     logger.warn('Event bus initialization failed; falling back to local strategy', { err: error })
     try {
@@ -721,6 +737,7 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
+  setEnricherPresenceDefaultCache(() => getCachedCacheService() ?? cache)
   await prepareSelectedKmsDriver()
   await prepareSearchTokenProvider()
   const kmsService = createKmsService()
@@ -736,10 +753,10 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   const modules = getModules()
   const defaultEncryptionMaps = isTenantDataEncryptionEnabled() ? getDefaultEncryptionMaps(modules) : []
   warnUnresolvedEncryptionMapEntityIds(defaultEncryptionMaps)
-  const strategy = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
-  const createScopedBus = createScopedEventBusFactory({
-    queueStrategy: strategy === 'async' || strategy === 'redis' ? 'async' : 'local',
-  })
+  const eventBusQueueStrategy = resolveBootstrapEventBusQueueStrategy()
+  const createScopedBus = createScopedEventBusFactory(
+    eventBusQueueStrategy ? { queueStrategy: eventBusQueueStrategy } : {},
+  )
   const definitions = createScopedBus.definitions
   const subscribers = modules.flatMap((module) => (module.subscribers ?? []).map((subscriber) => ({
     ...subscriber,

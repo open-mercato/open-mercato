@@ -193,12 +193,21 @@ export function renderPrompt(sections: readonly PromptSection[]): string {
  * Empty array means the body is safe for persistence. Call this before the
  * repository `save` so the API layer can reject with a 400 / `reserved_key`.
  */
+function normalizeReservedKeyCandidate(key: string): string {
+  return key.trim().toLowerCase().replace(/[\s_-]+/g, '')
+}
+
 export function findReservedKeys(sections: Record<string, unknown> | null | undefined): string[] {
   if (!sections || typeof sections !== 'object') return []
-  const reservedSet = new Set(RESERVED_OVERRIDE_KEYS.map((key) => key.toLowerCase()))
+  const reservedNormalized = new Set(RESERVED_OVERRIDE_KEYS.map((key) => normalizeReservedKeyCandidate(key)))
   const hits: string[] = []
   for (const key of Object.keys(sections)) {
-    if (reservedSet.has(key.trim().toLowerCase())) {
+    const normalized = normalizeReservedKeyCandidate(key)
+    const canonical = canonicalize(key)
+    if (
+      reservedNormalized.has(normalized)
+      || (canonical !== null && reservedNormalized.has(normalizeReservedKeyCandidate(canonical)))
+    ) {
       hits.push(key)
     }
   }

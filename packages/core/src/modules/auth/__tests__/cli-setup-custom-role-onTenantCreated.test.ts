@@ -67,15 +67,19 @@ describe('auth CLI setup seeds ACLs for roles created inside onTenantCreated', (
     jest.clearAllMocks()
     claimsClerkRoleCreated = false
     findOne.mockImplementation(async (_Entity, where) => {
-      if (where?.name === 'superadmin') return { id: 'r-superadmin', name: 'superadmin' }
-      if (where?.name === 'admin') return { id: 'r-admin', name: 'admin' }
-      if (where?.name === 'employee') return { id: 'r-employee', name: 'employee' }
-      if (where?.name === 'claims-clerk') {
-        return claimsClerkRoleCreated ? { id: 'r-claims-clerk', name: 'claims-clerk' } : null
+      const roleKey = where?.seededKey ?? where?.name
+      if (roleKey === 'superadmin') return { id: 'r-superadmin', name: 'superadmin', seededKey: 'superadmin' }
+      if (roleKey === 'admin') return { id: 'r-admin', name: 'admin', seededKey: 'admin' }
+      if (roleKey === 'employee') return { id: 'r-employee', name: 'employee', seededKey: 'employee' }
+      if (roleKey === 'claims-clerk') {
+        return claimsClerkRoleCreated ? { id: 'r-claims-clerk', name: 'claims-clerk', seededKey: 'claims-clerk' } : null
       }
       return null
     })
-    findOneOrFail.mockImplementation(async (_Entity, where) => ({ id: 'role-' + where.name, name: where.name }))
+    findOneOrFail.mockImplementation(async (_Entity, where) => {
+      const roleKey = where?.seededKey ?? where?.name
+      return { id: 'role-' + roleKey, name: roleKey, seededKey: roleKey }
+    })
   })
 
   afterEach(() => registerModules(testModules))

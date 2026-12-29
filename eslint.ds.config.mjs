@@ -251,6 +251,22 @@ export default [
     },
   },
   {
+    files: ['packages/enterprise/src/modules/apm/**/*.tsx'],
+    ignores: ['**/__tests__/**', '**/*.generated.*'],
+    linterOptions,
+    languageOptions,
+    plugins,
+    rules: {
+      'om-ds/no-hardcoded-status-colors': 'error',
+      'om-ds/no-legacy-alert-variant': 'error',
+      'om-ds/no-raw-table': 'error',
+      'om-ds/require-empty-state': 'error',
+      'om-ds/require-loading-state': 'error',
+      'om-ds/require-page-wrapper': 'error',
+      'om-ds/require-status-badge': 'error',
+    },
+  },
+  {
     files: ['packages/product-configurator/src/modules/product_configurator/**/*.{ts,tsx}'],
     ignores: ['**/__tests__/**', '**/*.generated.*'],
     linterOptions,

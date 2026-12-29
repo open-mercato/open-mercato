@@ -64,12 +64,15 @@ function tryResolveRbacService(resolver: DiscordAiPrincipalResolver): RbacServic
  *
  * There are two identities, and the difference between them is the whole point:
  *
- * 1. **Channel-bot user** — a real `auth.user` row following the hub's
- *    `system+communication_channels@<tenantId>.local` convention. When a tenant
- *    creates one, its role grants are loaded through `rbacService.loadAcl` and
- *    become the principal's features. This is the supported way to let auto-reply
- *    use an agent this provider does not own: grant the bot user the role that
- *    agent's `requiredFeatures` need.
+ * 1. **Channel-bot user** — a non-human (`kind IN ('service', 'agent')`) `auth.user`
+ *    row following the hub's `system+communication_channels@<tenantId>.local`
+ *    convention (#13873). Human users holding this address are ignored so an
+ *    interactive account can never have its ACL borrowed by inbound Discord
+ *    traffic. When a tenant provisions such a service/agent account, its role
+ *    grants are loaded through `rbacService.loadAcl` and become the principal's
+ *    features. This is the supported way to let auto-reply use an agent this
+ *    provider does not own: grant the bot user the role that agent's
+ *    `requiredFeatures` need.
  * 2. **Provider service principal** — the fallback when no such user exists.
  *    It carries {@link PROVIDER_SERVICE_PRINCIPAL_FEATURES} only.
  *

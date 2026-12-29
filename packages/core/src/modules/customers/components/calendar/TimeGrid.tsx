@@ -4,6 +4,7 @@ import * as React from 'react'
 import { TZDate } from '@date-fns/tz'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { addDays } from 'date-fns/addDays'
+import { format } from 'date-fns/format'
 import { isSameDay } from 'date-fns/isSameDay'
 import { startOfDay } from 'date-fns/startOfDay'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -21,7 +22,7 @@ import {
 } from '../../lib/calendar/layout'
 import { formatTimeLabel } from '../../lib/calendar/format'
 import { pluralCategory } from '../../lib/calendar/labels'
-import { getVisibleRange } from '../../lib/calendar/range'
+import { getVisibleRange, groupCalendarItemsByDay } from '../../lib/calendar/range'
 import {
   applyWeekendVisibility,
   buildDragRange,
@@ -103,6 +104,7 @@ function verticalGeometry(startMinutes: number, durationMinutes: number): { top:
 function buildDayColumn(
   dayStart: Date,
   items: CalendarItem[],
+  allDayItems: CalendarItem[],
   maxPackedColumns: number,
   usableWidthPx: number | null,
   timeZone: string,
@@ -116,25 +118,18 @@ function buildDayColumn(
     const elapsed = (end.getTime() - start.getTime()) / 60_000
     return { start: new Date(from * 60_000), end: new Date(Math.min(HOURS_PER_DAY * 60, Math.max(to, from + elapsed)) * 60_000) }
   }
-  const allDayItems: CalendarItem[] = []
   const segments: Array<{ original: CalendarItem; start: Date; end: Date }> = []
 
   for (const item of items) {
     const startMs = item.start.getTime()
     const endMs = item.end.getTime()
     if (startMs >= dayEndMs || endMs <= dayStartMs) continue
-    if (item.allDay) {
-      allDayItems.push(item)
-      continue
-    }
     segments.push({
       original: item,
       start: startMs < dayStartMs ? dayStart : item.start,
       end: endMs > dayEndMs ? dayEnd : item.end,
     })
   }
-
-  allDayItems.sort((first, second) => first.start.getTime() - second.start.getTime())
 
   const clones = segments.map((segment) => ({ ...segment.original, ...project(segment.start, segment.end) }))
   const geometry = (start: Date, end: Date) => verticalGeometry(
@@ -309,10 +304,13 @@ export function TimeGrid({
   const usableWidthPx = columnWidthPx == null ? null : columnWidthPx - BLOCK_INSET_PX * 2
   const maxPackedColumns = React.useMemo(() => resolveMaxPackedColumns(usableWidthPx), [usableWidthPx])
 
-  const dayColumns = React.useMemo(
-    () => dayStarts.map((dayStart) => buildDayColumn(dayStart, items, maxPackedColumns, usableWidthPx, timeZone)),
-    [dayStarts, items, maxPackedColumns, usableWidthPx, timeZone],
-  )
+  const dayColumns = React.useMemo(() => {
+    const timed = items.filter((item) => !item.allDay)
+    const allDay = groupCalendarItemsByDay(items.filter((item) => item.allDay), timeZone, dayStarts)
+    return dayStarts.map((dayStart) => buildDayColumn(
+      dayStart, timed, allDay.get(format(dayStart, 'yyyy-MM-dd')) ?? [], maxPackedColumns, usableWidthPx, timeZone,
+    ))
+  }, [dayStarts, items, maxPackedColumns, usableWidthPx, timeZone])
 
   const resolveJoinUrl = React.useCallback((location: string | null): string | null => {
     const trimmed = location?.trim() ?? ''

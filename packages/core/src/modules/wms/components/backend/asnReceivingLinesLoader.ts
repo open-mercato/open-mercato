@@ -6,8 +6,8 @@ import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { mergeLabelCacheEntries } from './wmsLookupLoaders'
 import {
-  resolveCatalogVariantLabel,
-  resolveLocationLabel,
+  resolveCatalogVariantLabels,
+  resolveLocationLabels,
   resolveWarehouseLabel,
 } from './inventoryMutationLoaders'
 
@@ -111,26 +111,64 @@ export function useAsnDetailLabelCache(input: {
   }, [])
 
   React.useEffect(() => {
-    const resolvers = new Map<string, typeof resolveCatalogVariantLabel>()
-    if (warehouseId) resolvers.set(warehouseId, resolveWarehouseLabel)
+    const missingWarehouseId =
+      warehouseId && !resolvedIdsRef.current.has(warehouseId) ? warehouseId : null
+    const missingVariantIds = new Set<string>()
+    const missingLocationIds = new Set<string>()
     for (const line of lines) {
-      if (line.catalog_variant_id) resolvers.set(line.catalog_variant_id, resolveCatalogVariantLabel)
-      if (line.target_staging_location_id) resolvers.set(line.target_staging_location_id, resolveLocationLabel)
+      if (line.catalog_variant_id && !resolvedIdsRef.current.has(line.catalog_variant_id)) {
+        missingVariantIds.add(line.catalog_variant_id)
+      }
+      if (line.target_staging_location_id && !resolvedIdsRef.current.has(line.target_staging_location_id)) {
+        missingLocationIds.add(line.target_staging_location_id)
+      }
     }
-    const missing = [...resolvers].filter(([id]) => !resolvedIdsRef.current.has(id))
-    if (missing.length === 0) return
-    for (const [id] of missing) resolvedIdsRef.current.add(id)
-    void Promise.allSettled(missing.map(async ([id, resolve]) => resolve(id, { throwOnFailure: true }))).then((results) => {
+    const batches: Array<{
+      ids: string[]
+      resolve: () => Promise<Record<string, string>>
+    }> = []
+    if (missingWarehouseId) {
+      batches.push({
+        ids: [missingWarehouseId],
+        resolve: async () => {
+          const label = await resolveWarehouseLabel(missingWarehouseId, { throwOnFailure: true })
+          return label ? { [missingWarehouseId]: label } : {}
+        },
+      })
+    }
+    if (missingVariantIds.size > 0) {
+      const variantIds = [...missingVariantIds]
+      batches.push({
+        ids: variantIds,
+        resolve: () => resolveCatalogVariantLabels(variantIds, { throwOnFailure: true }),
+      })
+    }
+    if (missingLocationIds.size > 0) {
+      const locationIds = [...missingLocationIds]
+      batches.push({
+        ids: locationIds,
+        resolve: () => resolveLocationLabels(locationIds, { throwOnFailure: true }),
+      })
+    }
+    if (batches.length === 0) return
+    for (const batch of batches) {
+      for (const id of batch.ids) resolvedIdsRef.current.add(id)
+    }
+    void Promise.allSettled(batches.map(async (batch) => batch.resolve())).then((results) => {
       if (!mountedRef.current) return
       const entries: Array<{ value: string; label: string }> = []
       results.forEach((result, index) => {
-        const [id] = missing[index]
+        const { ids } = batches[index]
         if (result.status === 'fulfilled') {
-          if (result.value) entries.push({ value: id, label: result.value })
+          const labels = result.value
+          for (const id of ids) {
+            const label = labels[id] ?? labels[id.trim()]
+            if (label) entries.push({ value: id, label })
+          }
         } else if (!(result.reason instanceof ForbiddenError)) {
           reportTelemetryError(result.reason, { module: 'wms', code: 'wms.asn_label_lookup_failed' })
           // Leave transient failures eligible for a retry on the next receiving-line refetch.
-          resolvedIdsRef.current.delete(id)
+          for (const id of ids) resolvedIdsRef.current.delete(id)
         }
       })
       if (entries.length > 0) setLabelCache((prev) => mergeLabelCacheEntries(prev, entries))

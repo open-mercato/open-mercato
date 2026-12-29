@@ -32,8 +32,11 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   withScopedApiRequestHeaders: async (_headers: any, fn: any) => fn(),
 }))
 
+const mockBuildOptimisticLockHeader = jest.fn((version?: string | null) =>
+  version ? { 'x-om-expected-updated-at': version } : {},
+)
 jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({
-  buildOptimisticLockHeader: () => ({}),
+  buildOptimisticLockHeader: (version?: string | null) => mockBuildOptimisticLockHeader(version),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
@@ -434,6 +437,55 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
       await expect(capturedShipmentSubmit?.({ shipmentNumber: 'S-1', shippingMethodId: 'pln-method', items: { 'line-1': 2 }, addShippingAdjustment: true })).rejects.toThrow("Select a shipping method from the order's active provider")
     })
     expect(createCrud).not.toHaveBeenCalled()
+  })
+
+  it('refreshes the parent order version before creating the shipping adjustment so a status-updating shipment does not 409', async () => {
+    const postShipmentUpdatedAt = '2026-12-22T12:34:56.000Z'
+    mockBuildOptimisticLockHeader.mockClear()
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: true,
+      result: {
+        items: url.startsWith('/api/sales/orders?')
+          ? [{ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN', updated_at: postShipmentUpdatedAt }]
+          : url.includes('shipping-methods')
+            ? [{ id: 'pln-method', name: 'Ground', currencyCode: 'PLN', baseRateNet: '10', baseRateGross: '12.3' }]
+            : url.includes('currencies/currencies')
+              ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }]
+              : [],
+      },
+    }))
+    jest.mocked(createCrud).mockResolvedValue({ ok: true, result: { id: 'shipment-id' } } as Awaited<ReturnType<typeof createCrud>>)
+
+    render(
+      <ShipmentDialog
+        open
+        mode="create"
+        shipment={null}
+        lines={baseLines}
+        orderId="order-1"
+        currencyCode="PLN"
+        organizationId="org-1"
+        tenantId="tenant-1"
+        documentUpdatedAt="2026-12-18T00:00:00.000Z"
+        computeAvailable={computeAvailable}
+        shippingAddressSnapshot={makeSnapshot()}
+        onClose={noop}
+        onSaved={noopAsync}
+      />,
+    )
+    await act(async () => {})
+    await act(async () => {
+      await capturedShipmentSubmit?.({
+        shipmentNumber: 'S-POST-VERSION',
+        shippingMethodId: 'pln-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+      })
+    })
+
+    expect(createCrud).toHaveBeenCalledTimes(2)
+    expect(mockBuildOptimisticLockHeader).toHaveBeenNthCalledWith(1, '2026-12-18T00:00:00.000Z')
+    expect(mockBuildOptimisticLockHeader).toHaveBeenNthCalledWith(2, postShipmentUpdatedAt)
   })
 
 })

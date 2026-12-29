@@ -1,8 +1,8 @@
 import type { executeRuleByRuleId } from '@open-mercato/core/modules/business_rules'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { reportError } from '@open-mercato/telemetry'
 import { getRequestScopeContainer, runInRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { isBusinessRulesModuleEnabled } from './optional-modules'
+import { reportErrorSafely } from './report-error-safely'
 
 export type WorkflowRuleContainer = {
   resolve: <T>(name: string, options?: { allowUnregistered?: boolean }) => T
@@ -35,7 +35,7 @@ export function createNamedWorkflowRuleScope(container: WorkflowRuleContainer | 
       try {
         await ownedContainer?.dispose()
       } catch (error) {
-        reportError(error, { module: 'workflows', code: 'workflows.named_rule_scope_disposal_failed' })
+        reportErrorSafely(error, { module: 'workflows', code: 'workflows.named_rule_scope_disposal_failed' })
       }
     },
   }

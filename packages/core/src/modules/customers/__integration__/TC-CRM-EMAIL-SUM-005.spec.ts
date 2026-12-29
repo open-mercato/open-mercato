@@ -9,6 +9,7 @@ import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/au
 import { isChannelSeedingAvailable } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import { openActivityTab } from './helpers/openActivityTab'
 import {
   SEEDING_SKIP_REASON,
@@ -86,6 +87,7 @@ function waitForSummaryResponse(page: Page, summaryPath: string) {
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-005: Summarize toggle on the Person activity timeline', () => {
+  useRaisedExternalEmailBudget()
   bootstrapSummaryRuntimeBeforeAll()
 
   test('the email row shows the stored summary, its sentiment and tooltip, and toggles back', async ({ page, request }) => {

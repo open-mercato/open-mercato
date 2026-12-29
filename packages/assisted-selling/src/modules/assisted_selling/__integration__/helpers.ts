@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { expect, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import {
@@ -8,8 +9,9 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { cartStorefrontRequest } from '@open-mercato/cart/modules/cart/__integration__/helpers';
 
-/** Shared fixtures of the assisted-selling staff API suites (TC-ASSIST-002, -006, -007). */
+/** Shared fixtures of the assisted-selling API suites (staff: TC-ASSIST-002, -006, -007; buyer: TC-ASSIST-008, -009). */
 export const THREADS_PATH = '/api/assisted_selling/threads';
 export const SETTINGS_PATH = (storeId: string) => `/api/assisted_selling/settings/${storeId}`;
 
@@ -154,5 +156,79 @@ export async function deleteSettingsFixtures(storeIds: Array<string | null | und
          and logs.resource_id = settings.id::text`,
       [ids],
     );
+  });
+}
+
+/** Buyer routes of the storefront (TC-ASSIST-008, -009): bound to `X-Cart-Token` and the `Host` header. */
+export const BUYER_THREAD_PATH = '/api/assisted_selling/storefront/thread';
+export const BUYER_MESSAGES_PATH = '/api/assisted_selling/storefront/thread/messages';
+export const BUYER_EVENTS_PATH = '/api/assisted_selling/storefront/thread/events';
+
+export type BuyerCallResult = { status: number; body: Json; text: string; headers: Record<string, string> };
+
+/** A fresh documentation-range client IP per call keeps per-IP buckets out of suites that share one runner IP. */
+export function uniqueClientIp(): string {
+  const seed = randomInt(0, 250 * 250);
+  return `198.51.${Math.floor(seed / 250) + 1}.${(seed % 250) + 1}`;
+}
+
+export async function buyerCall(
+  hostname: string,
+  method: 'GET' | 'POST',
+  path: string,
+  options: { cartToken?: string; headers?: Record<string, string>; body?: unknown } = {},
+): Promise<BuyerCallResult> {
+  const response = await cartStorefrontRequest(hostname, path, {
+    method,
+    cartToken: options.cartToken,
+    headers: { 'x-forwarded-for': uniqueClientIp(), ...(options.headers ?? {}) },
+    body: method === 'POST' ? (options.body ?? {}) : undefined,
+  });
+  const body = response.body && typeof response.body === 'object' ? (response.body as Json) : {};
+  return { status: response.status, body, text: response.text, headers: response.headers };
+}
+
+export async function rawMessageBodiesOf(threadId: string): Promise<string[]> {
+  return withClient(async (client) => {
+    const { rows } = await client.query<{ body: string }>(`select body from assisted_selling_messages where thread_id = $1 order by sent_at, id`, [threadId]);
+    return rows.map((row) => row.body);
+  });
+}
+
+export async function insertProposalFixture(input: {
+  tenantId: string;
+  organizationId: string;
+  threadId: string;
+  targetCartId: string;
+  authorId: string;
+  updatedSecondsAgo: number;
+}): Promise<string> {
+  return withClient(async (client) => {
+    const { rows } = await client.query<{ id: string }>(
+      `insert into assisted_selling_proposals
+         (id, organization_id, tenant_id, thread_id, proposal_cart_id, target_cart_id, authored_by_actor_type, authored_by_actor_id,
+          status, published_at, expires_at, idempotency_key, request_digest, created_at, updated_at)
+       values (gen_random_uuid(), $1, $2, $3, gen_random_uuid(), $4, 'rep', $5,
+          'published', now(), now() + interval '7 days', gen_random_uuid()::text, 'qa-digest', now(), now() - make_interval(secs => $6))
+       returning id`,
+      [input.organizationId, input.tenantId, input.threadId, input.targetCartId, input.authorId, input.updatedSecondsAgo],
+    );
+    return rows[0].id;
+  });
+}
+
+export async function moveProposalUpdatedAt(proposalId: string, secondsFromNow: number): Promise<void> {
+  await withClient(async (client) => {
+    await client.query(`update assisted_selling_proposals set updated_at = now() + make_interval(secs => $2) where id = $1`, [proposalId, secondsFromNow]);
+  });
+}
+
+export async function buyerParticipantRows(threadId: string) {
+  return withClient(async (client) => {
+    const { rows } = await client.query<{ id: string; actor_id: string | null }>(
+      `select id, actor_id from assisted_selling_participants where thread_id = $1 and actor_type = 'buyer' and deleted_at is null`,
+      [threadId],
+    );
+    return rows;
   });
 }

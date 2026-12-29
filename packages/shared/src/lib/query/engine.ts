@@ -1,6 +1,12 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from './not-ilike'
+import {
+  assertAccentSearchColumnsExist,
+  assertSearchRelevanceColumnsExist,
+  buildAccentSearchPredicate,
+  buildSearchRelevanceOrderExpressions,
+} from './accent-search'
 import { isReadReplicaEligible, runReadWithFallback } from '../db/read-routing'
-import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
+import type { AccentSearchPredicate, QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, SearchRelevanceOrder, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type ExpressionBuilder, type Kysely, sql, type RawBuilder } from 'kysely'
@@ -683,6 +689,16 @@ export class BasicQueryEngine implements QueryEngine {
     if (!skipAutoScope && !await this.columnExists(table, 'tenant_id') && !await this.columnExists(table, 'organization_id')) {
       throw new Error('[internal] QueryEngine: unscoped base table requires explicit scope opt-out')
     }
+    for (const filter of normalizedFilters) {
+      if (filter.op === 'accent_search') {
+        const payload = filter.value as AccentSearchPredicate
+        await assertAccentSearchColumnsExist(payload.columns, (col) => this.columnExists(table, col))
+      }
+    }
+    const validatedPreferredSearchOrder: SearchRelevanceOrder | null = opts.preferredSearchOrder
+      ? await assertSearchRelevanceColumnsExist(opts.preferredSearchOrder, (col) => this.columnExists(table, col))
+      : null
+    const baseTableQualifier = table.split('.').pop() ?? table
 
     const resolvedJoins = resolveJoins(
       table,
@@ -1285,6 +1301,11 @@ export class BasicQueryEngine implements QueryEngine {
       if (rootAccessPredicate) q = q.where(rootAccessPredicate)
 
       for (const filter of regularBaseFilters) {
+        if (filter.op === 'accent_search') {
+          const payload = filter.value as AccentSearchPredicate
+          q = q.where(buildAccentSearchPredicate(payload.columns, payload.term, baseTableQualifier))
+          continue
+        }
         const fieldName = String(filter.field)
         let qualified = filter.qualified ?? null
         if (!qualified) {
@@ -1338,6 +1359,14 @@ export class BasicQueryEngine implements QueryEngine {
           const predicate = groupedJoinPredicates.get(groupId)
           const resolved: ResolvedOrClause[] = predicate ? [{ kind: 'predicate', expression: predicate }] : []
           for (const filter of groupFilters) {
+            if (filter.op === 'accent_search') {
+              const payload = filter.value as AccentSearchPredicate
+              resolved.push({
+                kind: 'predicate',
+                expression: buildAccentSearchPredicate(payload.columns, payload.term, baseTableQualifier),
+              })
+              continue
+            }
             const field = String(filter.field)
             if (field.startsWith('cf:')) {
               resolved.push({ kind: 'cf', key: field.slice(3), op: filter.op, value: filter.value })
@@ -1869,12 +1898,23 @@ export class BasicQueryEngine implements QueryEngine {
       const preferredIdOrder = !isCountProjection && !requiresPlaintextSort && Array.isArray(opts.preferredIdOrder) && opts.preferredIdOrder.length > 0
         ? opts.preferredIdOrder
         : null
+      const preferredSearchOrder = !isCountProjection && !requiresPlaintextSort && !preferredIdOrder
+        && validatedPreferredSearchOrder && validatedPreferredSearchOrder.term.trim().length > 0
+        ? validatedPreferredSearchOrder
+        : null
       if (preferredIdOrder) {
         q = q.leftJoin(
           sql`unnest(${sql.val(preferredIdOrder)}::text[]) WITH ORDINALITY AS _om_id_order(_id, _pos)` as any,
           (join: any) => join.on(sql`_om_id_order._id = (${sql.ref(qualify('id'))})::text`),
         )
         q = q.orderBy(hasJoinedAggregates ? sql`min(_om_id_order._pos) asc nulls last` : sql`_om_id_order._pos asc nulls last`)
+        q = q.orderBy(qualify('id'), 'asc' as any)
+      } else if (preferredSearchOrder) {
+        const { rankExpr, tiebreakExpr } = buildSearchRelevanceOrderExpressions(preferredSearchOrder, qualify, {
+          wrapAggregate: hasJoinedAggregates,
+        })
+        q = q.orderBy(rankExpr, 'asc' as any)
+        q = q.orderBy(tiebreakExpr, 'asc' as any)
         q = q.orderBy(qualify('id'), 'asc' as any)
       } else {
         for (const s of isCountProjection ? [] : resolvedSorts) {

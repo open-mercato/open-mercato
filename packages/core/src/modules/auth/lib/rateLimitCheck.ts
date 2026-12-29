@@ -5,6 +5,8 @@ import {
   type CheckRateLimitOptions,
   getClientIp,
   rateLimitUnavailableResponse,
+  resolveRateLimiterService,
+  shouldBypassRateLimitInTestMode,
   RATE_LIMIT_ERROR_KEY,
   RATE_LIMIT_ERROR_FALLBACK,
   RATE_LIMIT_FALLBACK_KEY,
@@ -15,7 +17,6 @@ import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { resolveVerifiedRateLimitClientId } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
@@ -58,11 +59,20 @@ export interface CheckAuthRateLimitOptions {
   useSignedClientCookieWithoutTrustedIp?: boolean
   /** Raw identifier for compound key (e.g., email). Hashed internally before use. */
   compoundIdentifier?: string
+  /** Optional per-account/per-recipient rate-limit config keyed solely by hashed identifier (independent of client IP). */
+  accountConfig?: RateLimitConfig
+  /**
+   * When true, a returning browser presenting a valid HMAC-signed `om_rl_client` cookie
+   * bound to the hashed identifier bypasses `accountConfig` so external multi-IP floods
+   * cannot lock out returning staff browsers (#10695, #13907).
+   */
+  bypassAccountLimitWithSignedClientCookie?: boolean
 }
 
 export interface CheckAuthRateLimitResult {
   error: NextResponse | null
   compoundKey: string | null
+  accountKey?: string | null
 }
 
 /**
@@ -77,18 +87,13 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
   try {
     if (failClosed && !readRateLimitEnabled()) return { error: null, compoundKey: null }
 
-    const isIntegrationTestMode = process.env.NODE_ENV !== 'production'
-      && parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
-      && process.env.OM_TEST_MODE === '1'
-      && process.env.OM_TEST_AUTH_RATE_LIMIT_MODE === 'opt-in'
-    if (isIntegrationTestMode) {
-      const rateLimitHeader = options.req.headers.get('x-om-test-rate-limit')
-      if (rateLimitHeader !== 'on') {
-        return { error: null, compoundKey: null }
-      }
+    if (shouldBypassRateLimitInTestMode(options.req, process.env, 'OM_TEST_AUTH_RATE_LIMIT_MODE')) {
+      return { error: null, compoundKey: null }
     }
 
-    const rateLimiterService = getCachedRateLimiterService()
+    const rateLimiterService = resolveRateLimiterService({
+      rateLimiterService: getCachedRateLimiterService(),
+    })
     if (!rateLimiterService) {
       if (!failClosed) return { error: null, compoundKey: null }
       const { translate } = await resolveTranslations()
@@ -103,12 +108,19 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     if (options.ipCheck === 'trusted-only' && !clientIp) {
       return { error: null, compoundKey: null }
     }
-    const emailHash = options.compoundConfig && options.compoundIdentifier
-      ? computeEmailHash(options.compoundIdentifier)
+    const trimmedIdentifier = options.compoundIdentifier?.trim()
+    const emailHash = (options.compoundConfig || options.accountConfig) && trimmedIdentifier
+      ? computeEmailHash(trimmedIdentifier)
       : null
     const verifiedClientId = !clientIp && emailHash && options.useSignedClientCookieWithoutTrustedIp
       ? resolveVerifiedRateLimitClientId(options.req, emailHash)
       : null
+    const bypassAccountLimit = Boolean(
+      options.accountConfig
+      && emailHash
+      && options.bypassAccountLimitWithSignedClientCookie
+      && (verifiedClientId ?? resolveVerifiedRateLimitClientId(options.req, emailHash)),
+    )
     const clientKey = clientIp ?? (verifiedClientId ? `client:${verifiedClientId}` : RATE_LIMIT_FALLBACK_KEY)
 
     const { translate } = await resolveTranslations()
@@ -121,7 +133,11 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     const compoundConfig = failClosed && options.compoundConfig
       ? { ...options.compoundConfig, requireShared: true }
       : options.compoundConfig
-    const compoundKey = emailHash ? `${clientKey}:${emailHash}` : null
+    const accountConfig = failClosed && options.accountConfig
+      ? { ...options.accountConfig, requireShared: true }
+      : options.accountConfig
+    const compoundKey = options.compoundConfig && emailHash ? `${clientKey}:${emailHash}` : null
+    const accountKey = accountConfig && emailHash ? emailHash : null
     const identifierFirst = !clientIp && !verifiedClientId && options.isolateByIdentifierWithoutTrustedIp
     let fallbackConsumed = false
     if (identifierFirst && compoundConfig && compoundKey) {
@@ -156,7 +172,15 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
       if (compoundError) return { error: compoundError, compoundKey }
     }
 
-    return { error: null, compoundKey }
+    if (accountConfig && accountKey && !bypassAccountLimit) {
+      const accountError = await checkRateLimit(rateLimiterService, accountConfig, accountKey, errorMessage, ...enforcementOptions)
+      if (failClosed && accountError?.status === 503) return reportRateLimitOutage(accountError)
+      if (accountError) return { error: accountError, compoundKey, accountKey }
+    }
+
+    return options.accountConfig
+      ? { error: null, compoundKey, accountKey }
+      : { error: null, compoundKey }
   } catch (error) {
     if (failClosed) return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
     reportTelemetryError(error, { module: 'auth', code: 'auth.rate_limit_failed' })

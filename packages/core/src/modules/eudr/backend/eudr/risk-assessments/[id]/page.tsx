@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { resolveCountryName } from '@open-mercato/shared/lib/location/countries'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -12,7 +13,9 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
-import { StatementSelectField, translateEudrCrudError } from '../../../../components/formConfig'
+import { formatDisplayDateTime, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { translateEudrCrudError } from '../../../../components/formConfig'
+import { useEudrPermissions } from '../../../../components/useEudrPermissions'
 import {
   RiskConclusionCriteriaWarning,
   RiskCriteriaField,
@@ -36,6 +39,7 @@ import {
 type RiskAssessmentRecord = {
   id: string
   statementId: string
+  statementTitle: string | null
   countryRisks: CountryRiskView[]
   overallTier: EudrRiskTier
   criteria: RiskCriteriaValue
@@ -93,26 +97,6 @@ function getRouteId(params?: { id?: string }): string | null {
   return typeof rawId === 'string' && rawId.trim().length ? rawId : null
 }
 
-function toDateTimeLocalInput(value: string | null): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const offsetMs = date.getTimezoneOffset() * 60_000
-  return new Date(date.getTime() - offsetMs).toISOString().slice(0, 16)
-}
-
-function formatDateInput(value: string | null): string {
-  if (!value) return ''
-  return value.slice(0, 10)
-}
-
-function toIsoDateTime(value: string | null): string | undefined {
-  if (!value) return undefined
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return undefined
-  return date.toISOString()
-}
-
 function conclusionOptions(translate: ReturnType<typeof useT>) {
   return EUDR_RISK_CONCLUSIONS.map((conclusion) => ({
     value: conclusion,
@@ -124,6 +108,7 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
   const translate = useT()
   const locale = useLocale()
   const router = useRouter()
+  const { canManageStatements } = useEudrPermissions()
   const riskAssessmentId = React.useMemo(() => getRouteId(params), [params])
   const [record, setRecord] = React.useState<RiskAssessmentRecord | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -177,15 +162,13 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
       layout: 'half',
       label: translate('eudr.riskAssessments.form.statement'),
       type: 'custom',
-      required: true,
-      component: ({ id, value, setValue }) => (
-        <StatementSelectField
-          id={id}
-          value={typeof value === 'string' ? value : null}
-          onChange={(nextValue) => setValue(nextValue ?? '')}
-          placeholder={translate('eudr.riskAssessments.form.statementPlaceholder')}
-          loadError={translate('eudr.riskAssessments.form.statementLoadError')}
-        />
+      readOnly: true,
+      component: ({ id }) => record?.statementTitle && canManageStatements ? (
+        <Link id={id} href={`/backend/eudr/statements/${record.statementId}`} className="text-sm font-medium underline underline-offset-4">
+          {record.statementTitle}
+        </Link>
+      ) : (
+        <span id={id} className="text-sm text-muted-foreground">{record?.statementTitle || translate('eudr.common.recordUnavailable')}</span>
       ),
     },
     {
@@ -214,23 +197,28 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
       id: 'assessedAt',
       layout: 'half',
       label: translate('eudr.riskAssessments.form.assessedAt'),
-      type: 'datetime-local',
-      required: true,
-      maxDate: new Date(),
+      type: 'custom',
+      readOnly: true,
+      component: ({ id }) => (
+        <time id={id} className="text-sm" dateTime={record?.assessedAt ?? undefined}>
+          {formatDisplayDateTime(record?.assessedAt, locale) ?? translate('eudr.common.empty')}
+        </time>
+      ),
+      description: translate('eudr.riskAssessments.form.assessedAtReadOnly'),
     },
     {
       id: 'reviewDueAt',
       layout: 'half',
       label: translate('eudr.riskAssessments.form.reviewDueAt'),
       type: 'date',
-      description: translate('eudr.riskAssessments.form.reviewDueAtHelp'),
+      description: translate('eudr.riskAssessments.form.reviewDueAtEditHelp'),
     },
     {
       id: 'notes',
       label: translate('eudr.riskAssessments.form.notes'),
       type: 'textarea',
     },
-  ], [translate])
+  ], [canManageStatements, locale, record, translate])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => [
     {
@@ -246,7 +234,6 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
     },
     {
       id: 'criteria',
-      title: translate('eudr.riskAssessments.form.criteria'),
       column: 1,
       fields: [
         'criteria',
@@ -262,7 +249,6 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
     },
     {
       id: 'notes',
-      title: translate('eudr.common.notes'),
       column: 2,
       fields: [
         'notes',
@@ -277,8 +263,8 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
       statementId: record.statementId,
       criteria: normalizeCriteria(record.criteria),
       conclusion: record.conclusion,
-      assessedAt: toDateTimeLocalInput(record.assessedAt),
-      reviewDueAt: formatDateInput(record.reviewDueAt),
+      assessedAt: record.assessedAt ?? '',
+      reviewDueAt: toUtcDateInputValue(record.reviewDueAt) ?? '',
       notes: record.notes ?? '',
       updatedAt: record.updatedAt,
     }
@@ -332,28 +318,19 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
           groups={groups}
           initialValues={initialValues}
           onSubmit={async (values) => {
-            const statementId = optionalText(values.statementId)
-            if (!statementId) {
-              const message = translate('eudr.riskAssessments.form.statementRequired')
-              throw createCrudFormError(message, { statementId: message })
-            }
             const conclusion = optionalText(values.conclusion)
             if (!conclusion) {
               const message = translate('eudr.riskAssessments.form.conclusionRequired')
               throw createCrudFormError(message, { conclusion: message })
             }
-            const assessedAt = toIsoDateTime(optionalText(values.assessedAt))
-            if (!assessedAt) {
-              const message = translate('eudr.riskAssessments.form.assessedAtInvalid')
-              throw createCrudFormError(message, { assessedAt: message })
-            }
+            const criteria = normalizeCriteria(values.criteria)
+            const criteriaChanged = JSON.stringify(criteria) !== JSON.stringify(initialValues.criteria)
+            const reviewDueAt = optionalText(values.reviewDueAt)
             await updateCrud('eudr/risk-assessments', {
               id: record.id,
-              statementId,
-              criteria: normalizeCriteria(values.criteria),
+              ...(criteriaChanged ? { criteria } : {}),
               conclusion,
-              assessedAt,
-              reviewDueAt: optionalText(values.reviewDueAt),
+              ...(reviewDueAt && reviewDueAt !== initialValues.reviewDueAt ? { reviewDueAt } : {}),
               notes: optionalText(values.notes),
             }, {
               errorMessage: translate('eudr.riskAssessments.form.updateError'),

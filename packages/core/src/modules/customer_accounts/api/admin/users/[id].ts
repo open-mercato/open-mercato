@@ -167,6 +167,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     userId: params.id,
     requiredFeatures: ['customer_accounts.manage'],
     mutation: true,
+    includePendingDeletionCleanup: true,
   })
   if (!lookup.ok) return lookup.response
 

@@ -53,8 +53,8 @@ import { applyPutawayLockTokenFromConflict } from './putawayQueueOptimisticLock'
 import { MoveInventoryDialog } from './MoveInventoryDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
 import {
-  resolveCatalogVariantLabel,
-  resolveLocationLabel,
+  resolveCatalogVariantLabels,
+  resolveLocationLabels,
 } from './inventoryMutationLoaders'
 
 type PutawayTaskRow = {
@@ -117,10 +117,18 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
   const [manualPutawayOpen, setManualPutawayOpen] = React.useState(false)
   const [labelCache, setLabelCache] = React.useState<Record<string, string>>({})
   const requestedLabelIdsRef = React.useRef<Set<string>>(new Set())
+  const mountedRef = React.useRef(true)
   const [nowMs, setNowMs] = React.useState(() => Date.now())
   /** Fresh If-Match tokens after 409; ref so guarded retry reads latest without re-seed. */
   const lockTokensRef = React.useRef<Record<string, string>>({})
   const [lockOverrides, setLockOverrides] = React.useState<Record<string, string>>({})
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   React.useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 60_000)
@@ -173,38 +181,62 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
    * 403 permission gap stays suppressed so it isn't retried and re-flashed every refetch.
    */
   React.useEffect(() => {
-    const resolvers = new Map<string, (id: string) => Promise<string | null>>()
+    const missingVariantIds = new Set<string>()
+    const missingLocationIds = new Set<string>()
     for (const row of tasksQuery.data?.items ?? []) {
-      if (row.catalog_variant_id) resolvers.set(row.catalog_variant_id, resolveCatalogVariantLabel)
-      if (row.source_location_id) resolvers.set(row.source_location_id, resolveLocationLabel)
-      if (row.target_location_id) resolvers.set(row.target_location_id, resolveLocationLabel)
+      if (row.catalog_variant_id && !requestedLabelIdsRef.current.has(row.catalog_variant_id)) {
+        missingVariantIds.add(row.catalog_variant_id)
+      }
+      if (row.source_location_id && !requestedLabelIdsRef.current.has(row.source_location_id)) {
+        missingLocationIds.add(row.source_location_id)
+      }
+      if (row.target_location_id && !requestedLabelIdsRef.current.has(row.target_location_id)) {
+        missingLocationIds.add(row.target_location_id)
+      }
     }
-    const missing = [...resolvers].filter(([id]) => !requestedLabelIdsRef.current.has(id))
-    if (missing.length === 0) return
-    for (const [id] of missing) requestedLabelIdsRef.current.add(id)
+    const batches: Array<{
+      ids: string[]
+      resolve: (ids: string[]) => Promise<Record<string, string>>
+    }> = []
+    if (missingVariantIds.size > 0) {
+      batches.push({ ids: [...missingVariantIds], resolve: resolveCatalogVariantLabels })
+    }
+    if (missingLocationIds.size > 0) {
+      batches.push({ ids: [...missingLocationIds], resolve: resolveLocationLabels })
+    }
+    if (batches.length === 0) return
+    for (const batch of batches) {
+      for (const id of batch.ids) requestedLabelIdsRef.current.add(id)
+    }
     void Promise.allSettled(
-      missing.map(async ([id, resolve]) => [id, await resolve(id)] as const),
+      batches.map(async (batch) => batch.resolve(batch.ids)),
     ).then((results) => {
-      const entries: Array<readonly [string, string | null]> = []
+      if (!mountedRef.current) return
+      const resolvedLabels: Record<string, string> = {}
+      let hasLabels = false
       results.forEach((result, index) => {
-        const [id] = missing[index]
+        const { ids } = batches[index]
         if (result.status === 'fulfilled') {
-          entries.push(result.value)
-          if (!result.value[1]) requestedLabelIdsRef.current.delete(id)
+          const labels = result.value
+          for (const id of ids) {
+            const label = labels[id] ?? labels[id.trim()]
+            if (label) {
+              resolvedLabels[id] = label
+              hasLabels = true
+            } else {
+              requestedLabelIdsRef.current.delete(id)
+            }
+          }
           return
         }
-        if (!(result.reason instanceof ForbiddenError)) requestedLabelIdsRef.current.delete(id)
-      })
-      if (!entries.some(([, label]) => label)) return
-      setLabelCache((prev) => {
-        const next = { ...prev }
-        for (const [id, label] of entries) {
-          if (label) next[id] = label
+        if (!(result.reason instanceof ForbiddenError)) {
+          for (const id of ids) requestedLabelIdsRef.current.delete(id)
         }
-        return next
       })
+      if (!hasLabels) return
+      setLabelCache((prev) => ({ ...prev, ...resolvedLabels }))
     })
-  }, [tasksQuery.data?.items])
+  }, [tasksQuery.data?.items, tasksQuery.dataUpdatedAt])
 
   const applyLockTokenFromConflict = React.useCallback(
     (taskId: string, status: number, body: unknown) => {

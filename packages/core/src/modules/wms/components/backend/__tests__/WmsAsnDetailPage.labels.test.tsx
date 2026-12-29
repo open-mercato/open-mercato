@@ -70,9 +70,18 @@ jest.mock('../ReceiveAsnLineDialog', () => ({ ReceiveAsnLineDialog: () => null }
 const ASN_ID = '1f0c2d3e-0000-4000-8000-000000000010'
 const WAREHOUSE_ID = '7b1e4c55-0000-4000-8000-000000000011'
 const VARIANT_ID = '5acafbd2-0000-4000-8000-000000000001'
+const VARIANT_ID_2 = '5acafbd2-0000-4000-8000-000000000004'
 const STAGING_ID = '885fd76f-0000-4000-8000-000000000002'
+const STAGING_ID_2 = '885fd76f-0000-4000-8000-000000000005'
 
-const LOCATION_CODES: Record<string, string> = { [STAGING_ID]: 'DOCK-01' }
+const LOCATION_CODES: Record<string, string> = {
+  [STAGING_ID]: 'DOCK-01',
+  [STAGING_ID_2]: 'STG-02',
+}
+const VARIANT_SKUS: Record<string, string> = {
+  [VARIANT_ID]: 'LO-SENS-IND-5M',
+  [VARIANT_ID_2]: 'LO-VALVE-24V',
+}
 const WAREHOUSE_NAMES: Record<string, string> = { [WAREHOUSE_ID]: 'Main Warehouse' }
 
 function pagedResult<T>(items: T[]) {
@@ -81,18 +90,32 @@ function pagedResult<T>(items: T[]) {
 
 function idsParam(url: string): string[] {
   const params = new URLSearchParams(url.split('?')[1])
-  return (params.get('ids') ?? '').split(',').filter(Boolean)
+  const ids = params.get('ids')
+  if (ids) return ids.split(',').filter(Boolean)
+  const id = params.get('id')
+  return id ? [id] : []
 }
 
 type ApiOverrides = {
-  variant?: (id: string | null) => unknown
+  variant?: (ids: string[]) => unknown
   location?: (url: string) => unknown
+  lines?: Array<Record<string, unknown>>
 }
 
 function mockApi(overrides: ApiOverrides = {}) {
   let headerVersion = 0
+  const lines = overrides.lines ?? [
+    {
+      id: 'line-1',
+      asn_id: ASN_ID,
+      catalog_variant_id: VARIANT_ID,
+      expected_qty: 3,
+      received_qty: 0,
+      target_staging_location_id: STAGING_ID,
+      updated_at: '2026-12-14T10:00:01.000Z',
+    },
+  ]
   apiCallMock.mockImplementation(async (url: string) => {
-    const params = new URLSearchParams(url.split('?')[1])
     if (url.startsWith('/api/wms/asns')) {
       headerVersion += 1
       return pagedResult([
@@ -106,21 +129,16 @@ function mockApi(overrides: ApiOverrides = {}) {
       ])
     }
     if (url.startsWith('/api/wms/receiving-lines')) {
-      return pagedResult([
-        {
-          id: 'line-1',
-          asn_id: ASN_ID,
-          catalog_variant_id: VARIANT_ID,
-          expected_qty: 3,
-          received_qty: 0,
-          target_staging_location_id: STAGING_ID,
-          updated_at: '2026-12-14T10:00:01.000Z',
-        },
-      ])
+      return pagedResult(lines)
     }
     if (url.startsWith('/api/wms/catalog-variant-labels')) {
-      if (overrides.variant) return overrides.variant(params.get('id'))
-      return pagedResult(params.get('id') === VARIANT_ID ? [{ id: VARIANT_ID, sku: 'LO-SENS-IND-5M' }] : [])
+      const requested = idsParam(url)
+      if (overrides.variant) return overrides.variant(requested)
+      return pagedResult(
+        requested
+          .filter((id) => VARIANT_SKUS[id])
+          .map((id) => ({ id, sku: VARIANT_SKUS[id] })),
+      )
     }
     if (url.startsWith('/api/wms/warehouses')) {
       return pagedResult(
@@ -235,5 +253,44 @@ describe('WMS ASN detail labels', () => {
     })
     await waitFor(() => expect(cell('line-1', 'staging').textContent).toBe('DOCK-01'))
     expect(calledUrls('/api/wms/locations').length).toBeGreaterThan(1)
+  })
+
+  it('batches variant and staging location labels across multiple receiving lines', async () => {
+    mockApi({
+      lines: [
+        {
+          id: 'line-1',
+          asn_id: ASN_ID,
+          catalog_variant_id: VARIANT_ID,
+          expected_qty: 3,
+          received_qty: 0,
+          target_staging_location_id: STAGING_ID,
+          updated_at: '2026-12-14T10:00:01.000Z',
+        },
+        {
+          id: 'line-2',
+          asn_id: ASN_ID,
+          catalog_variant_id: VARIANT_ID_2,
+          expected_qty: 5,
+          received_qty: 0,
+          target_staging_location_id: STAGING_ID_2,
+          updated_at: '2026-12-14T10:00:02.000Z',
+        },
+      ],
+    })
+    const queryClient = createQueryClient()
+    renderWithProviders(<WmsAsnDetailPage asnId={ASN_ID} />, { queryClient })
+
+    await waitFor(() => expect(cell('line-1', 'variant').textContent).toBe('LO-SENS-IND-5M'))
+    await waitFor(() => expect(cell('line-2', 'variant').textContent).toBe('LO-VALVE-24V'))
+    await waitFor(() => expect(cell('line-1', 'staging').textContent).toBe('DOCK-01'))
+    await waitFor(() => expect(cell('line-2', 'staging').textContent).toBe('STG-02'))
+
+    const catalogUrls = calledUrls('/api/wms/catalog-variant-labels')
+    const locationUrls = calledUrls('/api/wms/locations')
+    expect(catalogUrls).toHaveLength(1)
+    expect(idsParam(catalogUrls[0])).toEqual([VARIANT_ID, VARIANT_ID_2])
+    expect(locationUrls).toHaveLength(1)
+    expect(idsParam(locationUrls[0])).toEqual([STAGING_ID, STAGING_ID_2])
   })
 })

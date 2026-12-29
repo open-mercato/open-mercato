@@ -602,14 +602,19 @@ describeWithPostgres('availability.commit on real PostgreSQL', () => {
         throw new Error(`[internal] unexpected query: ${entityId}`)
       },
     }
+    const resolve = <T>(name: string): T => {
+      if (name === 'em') return activeOrm().em as unknown as T
+      if (name === 'commandBus') return commandBus as unknown as T
+      if (name === 'queryEngine') return queryEngine as unknown as T
+      throw new Error(`[internal] unexpected resolve: ${name}`)
+    }
     const eventCtx = {
       ...scope,
-      resolve: <T>(name: string): T => {
-        if (name === 'em') return activeOrm().em as unknown as T
-        if (name === 'commandBus') return commandBus as unknown as T
-        if (name === 'queryEngine') return queryEngine as unknown as T
-        throw new Error(`[internal] unexpected resolve: ${name}`)
+      container: {
+        resolve,
+        hasRegistration: (name: string) => name === 'em' || name === 'commandBus' || name === 'queryEngine',
       },
+      resolve,
     }
 
     await releaseInventoryForCancelledOrder({ orderId, ...scope }, eventCtx as never)
@@ -630,7 +635,7 @@ describeWithPostgres('availability.commit on real PostgreSQL', () => {
     ).rejects.toMatchObject({ status: 404, body: { error: 'reservation_not_found' } })
     await expect(
       commitHandler().execute(commitInput(scope, reserved.idempotencyKey, randomUUID()), callerCtx(otherTenant)),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
 
     expect(await hold(scope, reserved.idempotencyKey)).toMatchObject({ status: 'active', orderId: null })
     expect((await rows(scope, { status: 'active' })).map((row) => row.sourceType)).toEqual(['checkout'])

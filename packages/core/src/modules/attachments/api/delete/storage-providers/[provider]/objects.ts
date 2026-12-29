@@ -8,6 +8,8 @@ import {
 } from '@open-mercato/shared/lib/storage/storage-service'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
+  createReservedPartitionDeniedResponse,
+  hasReservedStoragePartitionTarget,
   mapStorageProviderHttpError,
   resolveStorageProviderRequest,
 } from '../../../../lib/storage-provider-http'
@@ -39,6 +41,9 @@ export async function DELETE(req: Request, ctx: RouteContext) {
   const parsed = deleteBodySchema.safeParse(json)
   if (!parsed.success) {
     return NextResponse.json({ error: t('attachments.storageProviders.errors.invalidRequest', 'Invalid delete payload.') }, { status: 400 })
+  }
+  if (hasReservedStoragePartitionTarget({ namespace: parsed.data.namespace, key: parsed.data.key })) {
+    return createReservedPartitionDeniedResponse(t)
   }
 
   try {

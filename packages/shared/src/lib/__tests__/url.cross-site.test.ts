@@ -156,4 +156,17 @@ describe('isCrossOriginSessionMutation', () => {
     })
     expect(isCrossOriginSessionMutation(safeRequest)).toBe(false)
   })
+
+  test('honors OM_SESSION_COOKIE_PREFIX when detecting session cookies on cross-origin mutations', () => {
+    const prev = process.env.OM_SESSION_COOKIE_PREFIX
+    process.env.OM_SESSION_COOKIE_PREFIX = '__Host-'
+    try {
+      expect(isCrossOriginSessionMutation(req({ cookie: '__Host-auth_token=session', 'sec-fetch-site': 'same-site' }))).toBe(true)
+      expect(isCrossOriginSessionMutation(req({ cookie: '__Host-customer_auth_token=session', 'sec-fetch-site': 'same-site' }))).toBe(true)
+      expect(isCrossOriginSessionMutation(req({ cookie: 'auth_token=tossed', 'sec-fetch-site': 'same-site' }))).toBe(false)
+    } finally {
+      if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
+      else process.env.OM_SESSION_COOKIE_PREFIX = prev
+    }
+  })
 })

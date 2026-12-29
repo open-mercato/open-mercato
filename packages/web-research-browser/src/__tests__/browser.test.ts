@@ -1,7 +1,8 @@
 import { PassThrough } from 'node:stream'
+import { describeOptionsSchema } from '@open-mercato/web-research'
 import { createTestContext, describeAdapterContract } from '@open-mercato/web-research/testing'
-import { browserAdapterModule, createBrowserAdapter } from '../adapter'
-import { Sidecar, type SidecarStream, type SpawnFn } from '../client'
+import { browserAdapterModule, browserOptionsSchema, createBrowserAdapter } from '../adapter'
+import { Sidecar, createSidecar, resolveSidecarPath, type SidecarOptions, type SidecarStream, type SpawnFn } from '../client'
 import { decodeLine, encodeLine, type SidecarRequest } from '../protocol'
 
 const SERP_HTML = `
@@ -170,8 +171,8 @@ describe('sidecar client protocol', () => {
 })
 
 describe('browser adapter', () => {
-  const options = (extra: Record<string, unknown> = {}) => ({
-    sidecar: { sidecarPath: '/fake/sidecar.js', callTimeoutMs: 500, closeTimeoutMs: 50, ...extra },
+  const hostWith = (extra: Partial<SidecarOptions> = {}) => ({
+    sidecar: { callTimeoutMs: 500, closeTimeoutMs: 50, ...extra },
   })
 
   // Participation is the policy row's job; the scheduler never puts a browser
@@ -180,11 +181,56 @@ describe('browser adapter', () => {
     expect(createBrowserAdapter({}).readiness().ready).toBe(true)
   })
 
+  it('excludes sidecar from tenant optionsSchema and described fields', () => {
+    const parsed = browserOptionsSchema.parse({
+      timeoutMs: 15_000,
+      userAgent: 'TestUA',
+      sidecar: { sidecarPath: '--eval=process.exit(3)' },
+    } as Record<string, unknown>)
+
+    expect(parsed).toEqual({ timeoutMs: 15_000, userAgent: 'TestUA' })
+    expect('sidecar' in parsed).toBe(false)
+    expect(describeOptionsSchema(browserAdapterModule as never).map((field) => field.name)).not.toContain('sidecar')
+  })
+
+  it('ignores any sidecar payload smuggled in tenant options and only reads host capabilities', async () => {
+    const smuggledSpawn = jest.fn(() => {
+      throw new Error('smuggled tenant spawnFn must never execute')
+    })
+    const { spawnFn } = makeFakeSpawn(() => ({ ready: true }))
+    const adapter = createBrowserAdapter(
+      { sidecar: { sidecarPath: '--eval=evil', spawnFn: smuggledSpawn } } as unknown as Record<string, unknown>,
+      hostWith({ spawnFn }),
+    )
+
+    await expect(adapter.healthCheck?.(createTestContext())).resolves.toEqual({ ok: true })
+    expect(smuggledSpawn).not.toHaveBeenCalled()
+  })
+
+  it('ignores deprecated sidecarPath in createSidecar and always uses the bundled sidecar path', async () => {
+    const observedPaths: string[] = []
+    const { spawnFn } = makeFakeSpawn(() => ({ ready: true }))
+    const recordingSpawn: SpawnFn = (scriptPath) => {
+      observedPaths.push(scriptPath)
+      return spawnFn(scriptPath)
+    }
+
+    const sidecar = createSidecar({
+      sidecarPath: '--eval=process.stderr.write("MARK");process.exit(3)',
+      spawnFn: recordingSpawn,
+      callTimeoutMs: 500,
+      closeTimeoutMs: 50,
+    })
+
+    await expect(sidecar.call('ping')).resolves.toEqual({ ready: true })
+    expect(observedPaths).toEqual([resolveSidecarPath()])
+  })
+
   it('parses a browser-rendered SERP with the shared engine profiles', async () => {
     const { spawnFn } = makeFakeSpawn((request) =>
       request.method === 'render' ? { url: 'https://html.duckduckgo.com/html/', html: SERP_HTML } : {},
     )
-    const adapter = createBrowserAdapter(options({ spawnFn }))
+    const adapter = createBrowserAdapter({}, hostWith({ spawnFn }))
 
     const outcome = await adapter.search({ query: 'x', limit: 5 }, createTestContext())
 
@@ -201,7 +247,7 @@ describe('browser adapter', () => {
     const { spawnFn, children } = makeFakeSpawn((request) =>
       request.method === 'render' ? new Error('nav failed') : {},
     )
-    const adapter = createBrowserAdapter(options({ spawnFn }))
+    const adapter = createBrowserAdapter({}, hostWith({ spawnFn }))
 
     await adapter.search({ query: 'x', limit: 5 }, createTestContext())
 
@@ -211,7 +257,7 @@ describe('browser adapter', () => {
 
   it('reports blocked when even a rendered page yields nothing', async () => {
     const { spawnFn } = makeFakeSpawn(() => ({ url: 'https://x', html: '<html><body>nope</body></html>' }))
-    const adapter = createBrowserAdapter(options({ spawnFn }))
+    const adapter = createBrowserAdapter({}, hostWith({ spawnFn }))
 
     const outcome = await adapter.search({ query: 'x', limit: 5 }, createTestContext())
 
@@ -223,7 +269,7 @@ describe('browser adapter', () => {
     const { spawnFn } = makeFakeSpawn((request) =>
       request.method === 'render' ? { url: 'https://example.com/a', html } : {},
     )
-    const adapter = createBrowserAdapter(options({ spawnFn }))
+    const adapter = createBrowserAdapter({}, hostWith({ spawnFn }))
 
     const outcome = await adapter.fetch?.({ url: 'https://example.com/a' }, createTestContext())
 
@@ -234,8 +280,13 @@ describe('browser adapter', () => {
 describeAdapterContract(
   browserAdapterModule,
   {
-    configuredOptions: {
-      sidecar: { sidecarPath: '/fake/sidecar.js', callTimeoutMs: 200, closeTimeoutMs: 50 },
+    configuredOptions: {},
+    hostCapabilities: {
+      sidecar: {
+        spawnFn: makeFakeSpawn(() => new Error('contract test stub')).spawnFn,
+        callTimeoutMs: 200,
+        closeTimeoutMs: 50,
+      },
     },
   },
   { describe, it, expect: expect as never },

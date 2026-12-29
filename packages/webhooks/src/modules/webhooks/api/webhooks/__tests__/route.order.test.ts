@@ -28,6 +28,7 @@ function makeQueryBuilder(items: unknown[] = []) {
   return {
     where: jest.fn(),
     andWhere: jest.fn(),
+    select: jest.fn(),
     orderBy: jest.fn(),
     limit: jest.fn().mockReturnThis(),
     offset: jest.fn(),
@@ -49,6 +50,10 @@ describe('webhook list ordering', () => {
     expect(qb.orderBy).toHaveBeenCalledWith({ createdAt: 'desc', id: 'desc' })
     expect(qb.limit).toHaveBeenCalledWith(10)
     expect(qb.offset).toHaveBeenCalledWith(10)
+    const selected = qb.select.mock.calls[0][0]
+    expect(selected).not.toContain('customHeaders')
+    expect(selected).not.toContain('secret')
+    expect(selected).not.toContain('previousSecret')
   })
 
   it('limits URL search and disclosure to organizations with secret access', async () => {

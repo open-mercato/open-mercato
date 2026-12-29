@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runPaymentMaintenanceTenant } from '../database'
@@ -8,6 +9,7 @@ import type { PaymentGatewayService } from '../lib/gateway-service'
 const logger = createLogger('payment_gateways')
 
 type PollerJobPayload = {
+  statusDelivery?: unknown
   scope?: {
     organizationId?: string
     tenantId?: string
@@ -27,6 +29,12 @@ export const metadata: WorkerMeta = {
 }
 
 export default async function handle(job: QueuedJob<PollerJobPayload>, ctx: HandlerContext): Promise<void> {
+  if (job.payload.statusDelivery !== undefined) {
+    const { paymentStatusRecoverySchema, recoverPaymentStatusEvents } = await import('../lib/status-events')
+    const target = paymentStatusRecoverySchema.parse(job.payload.statusDelivery)
+    return runPaymentMaintenanceTenant(target, ctx, (container) =>
+      recoverPaymentStatusEvents(container.resolve<EntityManager>('em'), target))
+  }
   const service = ctx.resolve<PaymentGatewayService>('paymentGatewayService')
   const transactions = await service.listTransactionsForStatusPolling({
     organizationId: job.payload.scope?.organizationId,
