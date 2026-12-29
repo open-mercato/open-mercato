@@ -977,6 +977,9 @@ export class NativeAgentRunner {
                       // Repair turn MUST never invoke tools.
                       enableTools: false,
                       trace: { persist: false },
+                      ...(resolvedAttachments && resolvedAttachments.preResolvedParts.length > 0
+                        ? { preResolvedAttachments: resolvedAttachments.preResolvedParts }
+                        : {}),
                       abortSignal: runAbort.signal,
                       ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
                       ...(traceEnabled && repairObserver ? { observe: repairObserver } : {}),

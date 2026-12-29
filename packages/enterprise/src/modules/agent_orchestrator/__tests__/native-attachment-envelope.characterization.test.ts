@@ -84,7 +84,17 @@ describe('__files envelope handling (native & external runners)', () => {
     runAiAgentObjectMock.mockReset()
   })
 
-  it('NativeAgentRunner delivers authorized attachments via preResolvedAttachments and strips __files from AgentRun.input', async () => {
+  it.each(['first_attempt', 'schema_invalid', 'no_output'])('NativeAgentRunner preserves authorized attachments through %s and strips __files from AgentRun.input', async (recovery) => {
+    if (recovery === 'schema_invalid') {
+      runAiAgentObjectMock.mockResolvedValueOnce({
+        mode: 'generate',
+        object: { kind: 'research', data: { ok: 'invalid' } },
+      })
+    } else if (recovery === 'no_output') {
+      const error = new Error('[internal] No structured output')
+      error.name = 'AI_NoOutputGeneratedError'
+      runAiAgentObjectMock.mockRejectedValueOnce(error)
+    }
     runAiAgentObjectMock.mockResolvedValue({
       mode: 'generate',
       object: { kind: 'research', data: { ok: true } },
@@ -152,19 +162,26 @@ describe('__files envelope handling (native & external runners)', () => {
 
     expect(result).toEqual({ kind: 'research', data: { ok: true } })
     expect(createdInputs).toEqual([{ prompt: 'hi' }])
-    expect(runAiAgentObjectMock).toHaveBeenCalledWith(
+    const expectedParts = [
       expect.objectContaining({
-        preResolvedAttachments: [
-          expect.objectContaining({
-            kind: 'text',
-            attachmentId: ATT_ID,
-            fileName: 'brief.txt',
-            mediaType: 'text/plain',
-            textContent: 'hello world',
-          }),
-        ],
+        kind: 'text',
+        attachmentId: ATT_ID,
+        fileName: 'brief.txt',
+        mediaType: 'text/plain',
+        textContent: 'hello world',
       }),
-    )
+    ]
+    expect(runAiAgentObjectMock).toHaveBeenCalledTimes(recovery === 'first_attempt' ? 1 : 2)
+    for (const [call] of runAiAgentObjectMock.mock.calls) {
+      expect(call.preResolvedAttachments).toEqual(expectedParts)
+    }
+    if (recovery !== 'first_attempt') {
+      expect(runAiAgentObjectMock.mock.calls[1][0].enableTools).toBe(false)
+      expect(runAiAgentObjectMock.mock.calls[1][0].preResolvedAttachments).toBe(
+        runAiAgentObjectMock.mock.calls[0][0].preResolvedAttachments,
+      )
+    }
+    expect(attachmentService.readAuthorized).toHaveBeenCalledTimes(1)
   })
 
   it('NativeAgentRunner rejects non-opt-in agents, malformed __files, and ocrText:true pre-createRun', async () => {
