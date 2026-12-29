@@ -666,7 +666,7 @@ RUN adduser -D -u 1001 omuser \
  && mkdir -p /app/docker/opencode/agents /app/docker/opencode/skills \
  && chown omuser:omuser /app/apps/mercato/.mercato /app/apps/mercato/.mercato/next/cache \
  && chown omuser:omuser /app/apps/mercato/.mercato/generated \
- && find /app/packages -path '*/node_modules' -prune -o -type d -name generated -prune -exec chown -Rh omuser:omuser {} \; \
+ && find /app/packages \( -path '*/node_modules' -o -path '*/modules/*/api' \) -prune -o -type d -name generated -prune -exec chown -Rh omuser:omuser {} \; \
  && chown omuser:omuser /app/docker/opencode/agents /app/docker/opencode/skills \
  && chown omuser:omuser /app/node_modules/.cache /tmp/init-marker \
  && chmod 0750 /tmp/init-marker \

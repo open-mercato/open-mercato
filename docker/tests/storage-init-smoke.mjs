@@ -52,6 +52,8 @@ ${install}
 RUN mkdir -p /app/apps/mercato/storage /app/apps/mercato/.mercato/generated /app/docker/scripts
 RUN mkdir -p /app/packages/example/src/modules/example/generated \
  && mkdir -p /app/packages/example/node_modules/dependency/generated \
+ && mkdir -p "/app/packages/example/src/modules/example/api/codes/[id]/generated" \
+ && touch "/app/packages/example/src/modules/example/api/codes/[id]/generated/route.ts" \
  && touch /app/packages/example/src/modules/example/generated/runtime.generated.ts \
  && touch /app/packages/example/src/modules/example/source.ts /app/packages/example/node_modules/dependency/generated/immutable.ts \
  && ln -s ../source.ts /app/packages/example/src/modules/example/generated/source-link
@@ -65,7 +67,7 @@ WORKDIR /app/apps/mercato
   docker(['build', '-t', tag, context])
   assert.equal(docker(['image', 'inspect', tag, '--format', '{{.Config.User}}']).trim(), 'omuser')
   docker(['run', '--rm', '--name', container, tag, 'sh', '-ec',
-    'test "$(id -u)" = 1001; printf refreshed > .mercato/generated/runtime.generated.checksum; test "$(cat .mercato/generated/runtime.generated.checksum)" = refreshed; printf refreshed > /app/packages/example/src/modules/example/generated/runtime.generated.ts; test ! -w /app/packages/example/src/modules/example; test ! -w /app/packages/example/src/modules/example/source.ts; test ! -w /app/packages/example/node_modules/dependency/generated/immutable.ts; touch /app/docker/opencode/agents/runtime.md /app/docker/opencode/skills/runtime.md'])
+    'test "$(id -u)" = 1001; printf refreshed > .mercato/generated/runtime.generated.checksum; test "$(cat .mercato/generated/runtime.generated.checksum)" = refreshed; printf refreshed > /app/packages/example/src/modules/example/generated/runtime.generated.ts; test ! -w /app/packages/example/src/modules/example; test ! -w /app/packages/example/src/modules/example/source.ts; test ! -w /app/packages/example/node_modules/dependency/generated/immutable.ts; test ! -w "/app/packages/example/src/modules/example/api/codes/[id]/generated"; test ! -w "/app/packages/example/src/modules/example/api/codes/[id]/generated/route.ts"; touch /app/docker/opencode/agents/runtime.md /app/docker/opencode/skills/runtime.md'])
   process.stdout.write('PASS: non-root runtime can refresh generated files and rendered outputs while package sources stay read-only\n')
   docker(['volume', 'create', volume])
   const mount = `type=volume,source=${volume},target=/app/apps/mercato/storage`
