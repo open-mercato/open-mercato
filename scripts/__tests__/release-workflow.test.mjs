@@ -199,18 +199,23 @@ test('workflows that mint a release app token run inside a protected environment
     assert.match(source, /client-id: \$\{\{ vars\.RELEASE_APP_CLIENT_ID \}\}/)
     const appTokenSteps = parsed.jobs[jobId].steps.filter((step) => step.uses?.startsWith('actions/create-github-app-token@'))
     assert.ok(appTokenSteps.length > 0, `${path.basename(file)} must mint a release app token`)
+    const keyStep = parsed.jobs[jobId].steps.find((step) => step.id === 'release_app')
+    assert.match(keyStep.uses, /^1password\/load-secrets-action@[0-9a-f]{40}$/)
+    assert.equal(keyStep.with['export-env'], false)
+    assert.equal(keyStep.env.RELEASE_APP_PRIVATE_KEY, 'op://open-mercato-release/release-app/private-key')
     for (const step of appTokenSteps) {
-      assert.equal(step.with['private-key'], '${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}')
+      if (keyStep.if !== undefined) assert.equal(step.if, keyStep.if)
+      assert.equal(step.with['private-key'], '${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}')
     }
-    assert.doesNotMatch(source, /secrets\.(?:RELEASE_APP_PRIVATE_KEY|RELEASE_TOKEN)\b|github\.token/, `${path.basename(file)} must use its environment key`)
+    assert.doesNotMatch(source, /secrets\.RELEASE_\w+|github\.token/, `${path.basename(file)} must load the app key from 1Password`)
   }
 })
 
-test('no workflow reads legacy repository-level NPM_TOKEN or RELEASE_APP_PRIVATE_KEY secrets', () => {
+test('no workflow reads a legacy NPM_TOKEN or a release app key from GitHub secrets', () => {
   const offenders = fs
     .readdirSync(path.resolve('.github/workflows'))
     .filter((name) => name.endsWith('.yml') || name.endsWith('.yaml'))
-    .filter((name) => /secrets\.(?:NPM_TOKEN|RELEASE_APP_PRIVATE_KEY)\b/.test(fs.readFileSync(workflowPath(name), 'utf8')))
+    .filter((name) => /secrets\.(?:NPM_TOKEN|RELEASE_\w*)\b/.test(fs.readFileSync(workflowPath(name), 'utf8')))
 
   assert.deepEqual(
     offenders,
