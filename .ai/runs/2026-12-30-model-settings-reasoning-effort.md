@@ -44,9 +44,9 @@ Add first-class, provider-agnostic `reasoningEffort` (`'none' | 'low' | 'medium'
 
 ### Phase 1: Shared Call Contract & Provider Translation
 
-- [ ] 1.1 Add `reasoningEffort` to shared call contract schemas and exports
-- [ ] 1.2 Add provider-option translation helper for OpenAI, Anthropic, Google, and fallback
-- [ ] 1.3 Wire translation in `agent-runtime.ts` and add unit tests
+- [x] 1.1 Add `reasoningEffort` to shared call contract schemas and exports — 84489292372
+- [x] 1.2 Add provider-option translation helper for OpenAI, Anthropic, Google, and fallback — 84489292372
+- [x] 1.3 Wire translation in `agent-runtime.ts` and add unit tests — 84489292372
 
 ### Phase 2: File-Defined Agents & UI-Defined Agent Parity
 
