@@ -46,6 +46,16 @@ export type AttachmentRequestScope = {
  * reads under "All organizations" are not collapsed back to the home
  * organization (#14717).
  */
+function normalizeOrganizationIds(ids: readonly string[]): string[] {
+  return Array.from(
+    new Set(
+      ids
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0),
+    ),
+  )
+}
+
 export async function resolveAttachmentRequestScope(
   container: AwilixContainer,
   auth: AuthContext,
@@ -56,12 +66,15 @@ export async function resolveAttachmentRequestScope(
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     return { denied: true, organizationId: null, organizationIds: [] }
   }
+  const selectedId = typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0
+    ? scope.selectedId.trim()
+    : null
   const organizationIds = Array.isArray(scope.filterIds)
-    ? Array.from(new Set(scope.filterIds))
-    : scope.selectedId
-      ? [scope.selectedId]
+    ? normalizeOrganizationIds(scope.filterIds)
+    : selectedId
+      ? [selectedId]
       : Array.isArray(scope.allowedIds)
-        ? Array.from(new Set(scope.allowedIds))
+        ? normalizeOrganizationIds(scope.allowedIds)
         : null
   if (Array.isArray(organizationIds) && organizationIds.length === 0) {
     return { denied: true, organizationId: null, organizationIds: [] }

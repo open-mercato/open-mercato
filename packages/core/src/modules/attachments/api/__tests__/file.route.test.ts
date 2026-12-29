@@ -647,5 +647,37 @@ describe('attachments file route', () => {
       expect(response.status).toBe(404)
       expect(mockStorageRead).not.toHaveBeenCalled()
     })
+
+    it('restricts a tenantless non-superadmin caller to global attachments only', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+      getAuthFromRequest.mockResolvedValueOnce({
+        sub: 'no-tenant-user',
+        tenantId: null,
+        orgId: null,
+        roles: ['admin'],
+        isSuperAdmin: false,
+      })
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: null,
+        organizationIds: null,
+      })
+      mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+        matchesWhere(where, mockAttachment) ? mockAttachment : null,
+      )
+
+      const response = await GET(
+        new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
+        { params: Promise.resolve({ id: 'att-1' }) },
+      )
+
+      expect(response.status).toBe(404)
+      expect(mockEm.findOne.mock.calls[0][1]).toEqual({
+        id: 'att-1',
+        tenantId: null,
+        organizationId: null,
+      })
+      expect(mockStorageRead).not.toHaveBeenCalled()
+    })
   })
 })

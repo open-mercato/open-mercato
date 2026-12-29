@@ -1597,6 +1597,41 @@ describe('attachments API', () => {
         organizationId: { $in: ['org-home', 'org-b'] },
       })
     })
+
+    it('preserves tenant-wide listing without an organization filter for a superadmin under All organizations', async () => {
+      mockGetAuthFromRequest.mockImplementation(() => ({
+        sub: 'super-1',
+        orgId: null,
+        tenantId: 't1',
+        roles: ['superadmin'],
+        isSuperAdmin: true,
+      }))
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: null,
+        organizationIds: null,
+      })
+      mockEm.find.mockImplementation(async (entity: { name?: string }) => {
+        if (entity?.name === 'AttachmentPartition') return partitions
+        if (entity?.name === 'Attachment') return [productAttachmentInOrgB]
+        return []
+      })
+
+      const { GET: list } = await loadHandlers()
+      const res = await list(
+        new Request('http://x/api/attachments?entityId=catalog:catalog_product&recordId=prod-org-b'),
+      )
+
+      expect(res.status).toBe(200)
+      const payload = await res.json()
+      expect(payload.items.map((item: { id: string }) => item.id)).toEqual(['att-org-b'])
+      const attachmentCall = mockEm.find.mock.calls.find(([entity]) => entity?.name === 'Attachment')
+      expect(attachmentCall?.[1]).toEqual({
+        entityId: 'catalog:catalog_product',
+        recordId: 'prod-org-b',
+        tenantId: 't1',
+      })
+    })
   })
 
 })

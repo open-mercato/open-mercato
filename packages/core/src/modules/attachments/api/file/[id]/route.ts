@@ -100,11 +100,14 @@ async function readAttachmentFile(
   }
   const findFilter: Record<string, unknown> = { id };
   if (auth && !isSuperAdminAuth(auth)) {
-    const scopedBranch: Record<string, unknown> = {};
-    if (auth.tenantId) scopedBranch.tenantId = auth.tenantId;
-    Object.assign(scopedBranch, buildAttachmentReadOrganizationFilter(readOrgIds));
-    if (Object.keys(scopedBranch).length > 0) {
-      findFilter.$or = [scopedBranch, { tenantId: null, organizationId: null }];
+    if (auth.tenantId) {
+      findFilter.$or = [
+        { tenantId: auth.tenantId, ...buildAttachmentReadOrganizationFilter(readOrgIds) },
+        { tenantId: null, organizationId: null },
+      ];
+    } else {
+      findFilter.tenantId = null;
+      findFilter.organizationId = null;
     }
   }
   const attachment = await em.findOne(Attachment, findFilter);

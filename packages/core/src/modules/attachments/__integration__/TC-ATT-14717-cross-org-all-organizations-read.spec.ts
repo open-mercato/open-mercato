@@ -385,7 +385,29 @@ test.describe('TC-ATT-14717: cross-org attachments under All organizations', () 
       expect((await getWithOrgCookie(request, tenant2Token, resizedImgB1Path, ALL_ORGANIZATIONS)).status()).toBe(404)
       expect((await getWithOrgCookie(request, tenant2Token, fileB1Path, ALL_ORGANIZATIONS)).status()).toBe(404)
 
-      // Scenario 7: Unauthenticated request to tenant-scoped image/file -> 401
+      // Scenario 7: Superadmin under "All organizations" keeps cross-org read parity
+      const superadminListB = await request.fetch(resolveUrl(listBPath), {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${superadminToken}`,
+          Cookie: `om_selected_tenant=${tenant1Id}; om_selected_org=${ALL_ORGANIZATIONS}`,
+        },
+      })
+      expect(superadminListB.status()).toBe(200)
+      expect(((await readJsonSafe<{ items?: Array<{ id?: string }> }>(superadminListB))?.items ?? []).map((i) => i.id)).toEqual(
+        expect.arrayContaining([imgB1, imgB2]),
+      )
+      const superadminImgB1 = await request.fetch(resolveUrl(resizedImgB1Path), {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${superadminToken}`,
+          Cookie: `om_selected_tenant=${tenant1Id}; om_selected_org=${ALL_ORGANIZATIONS}`,
+        },
+      })
+      expect(superadminImgB1.status()).toBe(200)
+      expect(superadminImgB1.headers()['content-type']).toContain('image/png')
+
+      // Scenario 8: Unauthenticated request to tenant-scoped image/file -> 401
       expect((await getWithOrgCookie(request, null, resizedImgB1Path)).status()).toBe(401)
       expect((await getWithOrgCookie(request, null, fileB1Path)).status()).toBe(401)
     } finally {
