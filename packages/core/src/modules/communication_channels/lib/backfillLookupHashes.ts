@@ -47,7 +47,7 @@ async function backfillScope(
     return { ...report, status: 'unprotected-field' }
   }
 
-  const rules = await encryption.getLookupHashRules(TARGET.entityId, scope.tenantId, scope.organizationId)
+  const rules = await encryption.getLookupHashRules(TARGET.entityId, scope.tenantId, scope.organizationId, { em })
   if (
     !rules.some(
       ({ field, hashField }) =>

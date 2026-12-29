@@ -23,6 +23,19 @@ export function parseFillLookupHashesArgs(rest: readonly string[]): {
   organizationId?: string
   dryRun: boolean
 } {
+  for (let index = 0; index < rest.length; index += 1) {
+    const token = rest[index]
+    if (!token.startsWith('--')) {
+      throw new Error(`Usage: ${FILL_LOOKUP_HASHES_USAGE}`)
+    }
+    if (!token.includes('=')) {
+      const next = rest[index + 1]
+      if (next !== undefined && !next.startsWith('--')) {
+        index += 1
+      }
+    }
+  }
+
   const parsed = fillLookupHashesOptionsSchema.safeParse(parseModuleCliOptions(rest))
   if (!parsed.success) {
     throw new Error(`Usage: ${FILL_LOOKUP_HASHES_USAGE}`)

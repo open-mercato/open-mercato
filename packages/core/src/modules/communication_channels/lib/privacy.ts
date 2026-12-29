@@ -99,13 +99,13 @@ export async function findExternalMessagesByLookup(
   }
   if (!scope.tenantId) return { messages: [], stats }
 
-  const emailSet = new Set(lookup.emails.map((e) => e.trim().toLowerCase()).filter(Boolean))
-  const rawPhones = lookup.phones.map((p) => p.trim()).filter(Boolean)
+  const emailSet = new Set(lookup.emails.map((email) => email.trim().toLowerCase()).filter(Boolean))
+  const rawPhones = lookup.phones.map((phone) => phone.trim()).filter(Boolean)
   const phoneNormalizedSet = new Set(
-    rawPhones.map((p) => normalizePrivacyIdentifierValue(p, 'phone_e164')).filter(Boolean),
+    rawPhones.map((phone) => normalizePrivacyIdentifierValue(phone, 'phone_e164')).filter(Boolean),
   )
   const phoneDigitsSet = new Set(
-    rawPhones.map((p) => normalizePhoneDigits(p)).filter((d) => d.length >= 6),
+    rawPhones.map((phone) => normalizePhoneDigits(phone)).filter((digits) => digits.length >= 6),
   )
   if (emailSet.size === 0 && phoneNormalizedSet.size === 0 && phoneDigitsSet.size === 0) {
     return { messages: [], stats }

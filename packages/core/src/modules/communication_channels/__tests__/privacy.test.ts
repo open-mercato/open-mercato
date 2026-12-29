@@ -339,7 +339,7 @@ describe('communication_channels privacy', () => {
         { emails: ['jan@example.com'], phones: [] },
       )
 
-      expect(messages.map((m) => m.id)).toEqual([
+      expect(messages.map((message) => message.id)).toEqual([
         msgCurrent.id,
         msgOldPepper.id,
         msgLegacy.id,
@@ -391,7 +391,7 @@ describe('communication_channels privacy', () => {
       { emails: [], phones: ['+48123456789'] },
     )
 
-    expect(messages.map((m) => m.id)).toEqual([formattedPhoneMsg.id])
+    expect(messages.map((message) => message.id)).toEqual([formattedPhoneMsg.id])
     expect(stats).toEqual({
       hashScanned: 0,
       hashMatched: 0,

@@ -55,11 +55,11 @@ function fixture(
           records
             .filter((row) => (row.organizationId === null) && !row.hash)
             .map((row) => row.tenantId ?? tenantId)
-            .filter((t) => !options.filterTenantId || t === options.filterTenantId),
+            .filter((tenant) => !options.filterTenantId || tenant === options.filterTenantId),
         ),
       )
         .sort()
-        .map((t) => ({ tenant_id: t }))
+        .map((tenant) => ({ tenant_id: tenant }))
       return { command: 'SELECT', rowCount: tenants.length, rows: tenants }
     }
     if (sql.startsWith('select')) {
@@ -168,7 +168,7 @@ describe('backfillCommunicationChannelsLookupHashes', () => {
 
     await expect(run()).resolves.toBe(true)
 
-    expect(rows.map((r) => r.hash)).toEqual([
+    expect(rows.map((row) => row.hash)).toEqual([
       'v2:keep',
       undefined,
       hashForLookup('plaintext@example.test'),
@@ -214,7 +214,7 @@ describe('backfillCommunicationChannelsLookupHashes', () => {
     const { execute, reports, run } = fixture(rows)
 
     await expect(run()).resolves.toBe(true)
-    expect(rows.map((r) => r.hash)).toEqual([
+    expect(rows.map((row) => row.hash)).toEqual([
       hashForLookup('org@example.test'),
       hashForLookup('tenantwide@example.test'),
       hashForLookup('solo@example.test'),
@@ -256,7 +256,7 @@ describe('backfillCommunicationChannelsLookupHashes', () => {
     })
 
     await expect(run()).resolves.toBe(false)
-    expect(rows.every((r) => !r.hash)).toBe(true)
+    expect(rows.every((row) => !row.hash)).toBe(true)
     expect(reports[0]).toMatchObject({
       status: 'processed',
       changed: 0,
@@ -293,7 +293,7 @@ describe('backfillCommunicationChannelsLookupHashes', () => {
     encryption.getLookupHashRules.mockResolvedValue([])
 
     await expect(run()).resolves.toBe(complete)
-    expect(reports.map((r) => r.status)).toEqual([expected])
+    expect(reports.map((report) => report.status)).toEqual([expected])
   })
 
   it('fails closed with no-pepper before reading rows when lookup pepper is unavailable', async () => {
@@ -304,7 +304,7 @@ describe('backfillCommunicationChannelsLookupHashes', () => {
     })
 
     await expect(run()).resolves.toBe(false)
-    expect(reports.map((r) => r.status)).toEqual(['no-pepper'])
+    expect(reports.map((report) => report.status)).toEqual(['no-pepper'])
     expect(encryption.decryptEntityPayload).not.toHaveBeenCalled()
   })
 
@@ -338,7 +338,9 @@ describe('communication_channels fill-lookup-hashes CLI', () => {
     ).toEqual({ tenantId, organizationId, dryRun: false })
   })
 
-  it('rejects unknown flags, invalid UUIDs, conflicting aliases, and invalid dry-run values', () => {
+  it('rejects unknown flags, positional arguments, invalid UUIDs, conflicting aliases, and invalid dry-run values', () => {
+    expect(() => parseFillLookupHashesArgs(['unexpected-positional'])).toThrow(/Usage:/)
+    expect(() => parseFillLookupHashesArgs(['--dry-run', 'true', 'stray'])).toThrow(/Usage:/)
     expect(() => parseFillLookupHashesArgs(['--unknown', '1'])).toThrow(/Usage:/)
     expect(() => parseFillLookupHashesArgs(['--tenant-id', 'not-a-uuid'])).toThrow(/Usage:/)
     expect(() => parseFillLookupHashesArgs(['--tenant', tenantId, '--tenant-id', tenantWithoutOrgId])).toThrow(

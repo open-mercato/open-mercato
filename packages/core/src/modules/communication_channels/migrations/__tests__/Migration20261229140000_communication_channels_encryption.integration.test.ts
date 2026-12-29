@@ -247,7 +247,7 @@ describeWithPostgres('communication_channels encryption migration, at-rest stora
         `insert into search_token_entity_types (name) values ($1), ($2), ($3), ('customers:customer_entity') returning id, name`,
         [LINK_ENTITY, CONV_ENTITY, MSG_ENTITY],
       )
-      const idByName = new Map(dictRows.map((r) => [r.name, r.id]))
+      const idByName = new Map(dictRows.map((row) => [row.name, row.id]))
       for (const name of [LINK_ENTITY, CONV_ENTITY, MSG_ENTITY, 'customers:customer_entity']) {
         const typeId = idByName.get(name)!
         await db.query(`insert into search_tokens (token_hash, entity_id, entity_type) values (1, $1, $2)`, [
@@ -473,7 +473,7 @@ describeWithPostgres('communication_channels encryption migration, at-rest stora
         undefined,
         { tenantId, organizationId: orgId, encryptionService },
       )
-      const byId = new Map(loadedMsgs.map((m) => [m.id, m]))
+      const byId = new Map(loadedMsgs.map((message) => [message.id, message]))
       expect(byId.get(orgMsg.id)?.senderIdentifier).toBe('Alice@Example.com')
       expect(byId.get(orgMsg.id)?.senderDisplayName).toBe('Alice Example')
 
@@ -501,7 +501,7 @@ describeWithPostgres('communication_channels encryption migration, at-rest stora
         `select id, sender_identifier_hash from external_messages where id in (?, ?)`,
         [orgMsg.id, nullOrgMsg.id],
       )
-      const hashesById = new Map(hashRows.map((r) => [r.id, r.sender_identifier_hash]))
+      const hashesById = new Map(hashRows.map((row) => [row.id, row.sender_identifier_hash]))
       expect(hashesById.get(orgMsg.id)).toBe(hashForLookup('alice@example.com'))
       expect(hashesById.get(nullOrgMsg.id)).toBe(hashForLookup('bob@example.com'))
 
@@ -512,7 +512,7 @@ describeWithPostgres('communication_channels encryption migration, at-rest stora
         { tenantId, organizationId: orgId },
         { emails: ['alice@example.com'], phones: [] },
       )
-      expect(lookupResult.messages.map((m) => m.id)).toEqual([orgMsg.id])
+      expect(lookupResult.messages.map((message) => message.id)).toEqual([orgMsg.id])
       expect(lookupResult.stats).toMatchObject({
         hashScanned: 1,
         hashMatched: 1,
@@ -546,6 +546,68 @@ describeWithPostgres('communication_channels encryption migration, at-rest stora
         [link.id],
       )
       expect(erasedLink.channel_payload).toBeNull()
+
+      // 5) With tenant data encryption disabled, newly written rows remain plaintext unchanged and sender_identifier_hash stays null
+      process.env.TENANT_DATA_ENCRYPTION = 'no'
+      const plainEm = orm.em.fork()
+      const plainConv = plainEm.create(ExternalConversation, {
+        id: randomUUID(),
+        channelId,
+        externalConversationId: 'thread-plain',
+        subject: 'Plaintext subject',
+        tenantId,
+        organizationId: orgId,
+      })
+      const plainMsg = plainEm.create(ExternalMessage, {
+        id: randomUUID(),
+        channelId,
+        conversationId: plainConv.id,
+        externalMessageId: 'ext-msg-plain',
+        direction: 'inbound',
+        senderIdentifier: 'plain@example.com',
+        senderDisplayName: 'Plain User',
+        tenantId,
+        organizationId: orgId,
+      })
+      const plainLink = plainEm.create(MessageChannelLink, {
+        id: randomUUID(),
+        messageId: randomUUID(),
+        externalConversationId: plainConv.id,
+        externalMessageId: plainMsg.id,
+        providerKey: 'gmail',
+        channelType: 'email',
+        direction: 'inbound',
+        deliveryStatus: 'received',
+        channelPayload: { subject: 'Plaintext subject', text: 'Plain body' },
+        channelMetadata: { messageId: '<plain@example.com>' },
+        tenantId,
+        organizationId: orgId,
+      })
+      await plainEm.persist([plainConv, plainMsg, plainLink]).flush()
+
+      const [rawPlainConv] = await orm.em.getConnection().execute<Array<{ subject: string }>>(
+        `select subject from external_conversations where id = ?`,
+        [plainConv.id],
+      )
+      expect(rawPlainConv.subject).toBe('Plaintext subject')
+
+      const [rawPlainMsg] = await orm.em.getConnection().execute<
+        Array<{ sender_identifier: string; sender_display_name: string; sender_identifier_hash: string | null }>
+      >(
+        `select sender_identifier, sender_display_name, sender_identifier_hash from external_messages where id = ?`,
+        [plainMsg.id],
+      )
+      expect(rawPlainMsg).toEqual({
+        sender_identifier: 'plain@example.com',
+        sender_display_name: 'Plain User',
+        sender_identifier_hash: null,
+      })
+
+      const [rawPlainLink] = await orm.em.getConnection().execute<Array<{ channel_payload: unknown }>>(
+        `select channel_payload from message_channel_links where id = ?`,
+        [plainLink.id],
+      )
+      expect(rawPlainLink.channel_payload).toEqual({ subject: 'Plaintext subject', text: 'Plain body' })
     } finally {
       registerEntityIds(prevIds)
       process.env = prevEnv

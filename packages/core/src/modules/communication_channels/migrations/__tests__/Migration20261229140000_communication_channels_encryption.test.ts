@@ -57,7 +57,7 @@ describe('Migration20261229140000_communication_channels_encryption', () => {
 
   it('matches ExternalMessage entity metadata and module migration snapshot', () => {
     const metadataEntries = Object.values(MetadataStorage.getMetadata())
-    const extMsgMeta = metadataEntries.find((m) => m.className === ExternalMessage.name)
+    const extMsgMeta = metadataEntries.find((meta) => meta.className === ExternalMessage.name)
     expect(extMsgMeta?.properties?.senderIdentifierHash).toMatchObject({
       fieldName: 'sender_identifier_hash',
       nullable: true,
@@ -74,12 +74,12 @@ describe('Migration20261229140000_communication_channels_encryption', () => {
         indexes?: Array<{ keyName: string; expression?: string }>
       }>
     }
-    const table = snapshot.tables.find((t) => t.name === 'external_messages')
+    const table = snapshot.tables.find((entry) => entry.name === 'external_messages')
     expect(table?.columns.sender_identifier_hash).toMatchObject({
       type: 'text',
       nullable: true,
     })
-    const idx = table?.indexes?.find((i) => i.keyName === 'external_messages_tenant_sender_identifier_hash_idx')
+    const idx = table?.indexes?.find((index) => index.keyName === 'external_messages_tenant_sender_identifier_hash_idx')
     expect(idx?.expression).toBe(
       'create index "external_messages_tenant_sender_identifier_hash_idx" on "external_messages" ("tenant_id", "sender_identifier_hash") where "sender_identifier_hash" is not null',
     )
