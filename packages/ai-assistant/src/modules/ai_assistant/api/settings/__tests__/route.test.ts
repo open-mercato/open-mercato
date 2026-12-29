@@ -1,3 +1,13 @@
+<<<<<<< HEAD
+=======
+const resolveAuthorizedOrganizationIdMock = jest.fn(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) => resolveAuthorizedOrganizationIdMock(...args as [{ auth: { orgId?: string } }]),
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
+>>>>>>> 85cadd0af4 (fix(ai_assistant): enforce tenant-wide write access on settings, allowlist, and agent overrides (#14754) (#14760))
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,6 +32,7 @@ jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
 
 const authMock = jest.fn()
 const userHasAllFeaturesMock = jest.fn()
+const resolveFeatureOrganizationAccessMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const upsertDefaultMock = jest.fn()
 const clearDefaultMock = jest.fn()
@@ -137,10 +148,20 @@ describe('PUT /api/ai_assistant/settings', () => {
     jest.clearAllMocks()
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    resolveAuthorizedOrganizationIdMock.mockImplementation(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
     userHasAllFeaturesMock.mockResolvedValue(true)
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({
+      unrestricted: true,
+      filterOrganizationIds: () => [],
+    })
     createRequestContainerMock.mockResolvedValue({
       resolve: (name: string) => {
-        if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures: userHasAllFeaturesMock,
+            resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock,
+          }
+        }
         if (name === 'em') return {}
         return null
       },
@@ -192,6 +213,30 @@ describe('PUT /api/ai_assistant/settings', () => {
     expect(response.status).toBe(403)
     const json = await response.json()
     expect(json.code).toBe('forbidden')
+  })
+
+  it('returns 403 when caller has ai_assistant.settings.manage only for a subset of organizations', async () => {
+    resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({
+      unrestricted: false,
+      filterOrganizationIds: () => ['org-1'],
+    })
+
+    const response = await PUT(buildRequest('PUT', { providerId: 'openai' }) as any)
+
+    expect(response.status).toBe(403)
+    expect(upsertDefaultMock).not.toHaveBeenCalled()
+  })
+
+  it('propagates CrudHttpError from organization scope resolution on PUT', async () => {
+    resolveAuthorizedOrganizationIdMock.mockRejectedValueOnce(
+      new CrudHttpError(422, { error: 'Invalid organization', code: 'organization_selection_invalid' }),
+    )
+
+    const response = await PUT(buildRequest('PUT', { providerId: 'openai' }) as any)
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(upsertDefaultMock).not.toHaveBeenCalled()
   })
 
   it('returns 400 with validation_error for invalid body', async () => {
@@ -511,7 +556,24 @@ describe('GET /api/ai_assistant/settings', () => {
     readBaseurlAllowlistMock.mockImplementation(actualBaseurlAllowlist.readBaseurlAllowlist)
     consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: null, orgId: null })
+    resolveAuthorizedOrganizationIdMock.mockImplementation(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
     createRequestContainerMock.mockResolvedValue({ resolve: () => null })
+  })
+
+  it('propagates CrudHttpError status and headers from organization scope resolution on GET', async () => {
+    resolveAuthorizedOrganizationIdMock.mockRejectedValueOnce(
+      new CrudHttpError(
+        422,
+        { error: 'Invalid organization', code: 'organization_selection_invalid' },
+        { headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' } },
+      ),
+    )
+
+    const response = await GET(new Request('http://localhost/api/ai_assistant/settings') as Parameters<typeof GET>[0])
+
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
   })
 
   afterEach(() => {
@@ -672,10 +734,20 @@ describe('DELETE /api/ai_assistant/settings', () => {
     jest.clearAllMocks()
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    resolveAuthorizedOrganizationIdMock.mockImplementation(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
     userHasAllFeaturesMock.mockResolvedValue(true)
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({
+      unrestricted: true,
+      filterOrganizationIds: () => [],
+    })
     createRequestContainerMock.mockResolvedValue({
       resolve: (name: string) => {
-        if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures: userHasAllFeaturesMock,
+            resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock,
+          }
+        }
         if (name === 'em') return {}
         return null
       },
@@ -703,6 +775,27 @@ describe('DELETE /api/ai_assistant/settings', () => {
     expect(response.status).toBe(403)
     const json = await response.json()
     expect(json.code).toBe('forbidden')
+  })
+
+  it('returns 403 when caller has ai_assistant.settings.manage only for a subset of organizations', async () => {
+    resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({
+      unrestricted: false,
+      filterOrganizationIds: () => ['org-1'],
+    })
+
+    const response = await DELETE(buildRequest('DELETE', {}) as any)
+
+    expect(response.status).toBe(403)
+    expect(clearDefaultMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when caller authenticates with an API key', async () => {
+    authMock.mockResolvedValueOnce({ sub: 'api_key:1', tenantId: 'tenant-1', orgId: 'org-1', isApiKey: true })
+
+    const response = await DELETE(buildRequest('DELETE', {}) as any)
+
+    expect(response.status).toBe(403)
+    expect(clearDefaultMock).not.toHaveBeenCalled()
   })
 
   it('clears the tenant-wide override and returns { cleared: true }', async () => {
