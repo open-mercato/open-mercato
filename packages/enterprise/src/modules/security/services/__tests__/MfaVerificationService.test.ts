@@ -77,11 +77,41 @@ function createServiceContext(
       }
       return []
     }
+<<<<<<< HEAD
+=======
+    if (sql.startsWith('UPDATE mfa_challenges SET verified_at')) {
+      const [verifiedAt, methodType, id, userId, principalType, now] = params as [Date, string | null, string, string, string, Date?]
+      const challenge = challenges.find((item) =>
+        item.id === id
+        && item.userId === userId
+        && item.principalType === principalType
+        && !item.verifiedAt
+        && (!now || item.expiresAt.getTime() > now.getTime()))
+      if (!challenge) return []
+      challenge.verifiedAt = verifiedAt
+      if (methodType) challenge.methodType = methodType
+      return [{ id: challenge.id }]
+    }
+>>>>>>> 17f0e05f59 (fix(security): invalidate stale portal MFA setup challenges once an allowed factor is enrolled (#13944) (#14500))
     return []
   })
 
   const em = {
+<<<<<<< HEAD
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({
+=======
+    execute: jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('pg_try_advisory_xact_lock')) return [{ locked: true }]
+      if (sql.includes('pg_advisory_xact_lock')) return []
+      return execute(sql, params)
+    }),
+    transactional: jest.fn(async (callback: (em: unknown) => Promise<unknown>) => {
+      const result = await callback(em)
+      await em.flush()
+      return result
+    }),
+    create: jest.fn((entity: unknown, data: Record<string, unknown>) => entity === MfaVerificationState ? { ...data, id: 'state-1' } : ({
+>>>>>>> 17f0e05f59 (fix(security): invalidate stale portal MFA setup challenges once an allowed factor is enrolled (#13944) (#14500))
       id: `challenge-${challenges.length + 1}`,
       userId: String(data.userId),
       tenantId: String(data.tenantId),
@@ -97,8 +127,38 @@ function createServiceContext(
     }),
     flush: jest.fn().mockResolvedValue(undefined),
     getConnection: jest.fn(() => ({ execute })),
+<<<<<<< HEAD
     find: jest.fn(async () => methods),
     findOne: jest.fn(async (_entity: unknown, query: Record<string, unknown>) => {
+=======
+    nativeUpdate: jest.fn(async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+      if (entity !== MfaChallenge) return 0
+      let updated = 0
+      const idFilter = where.id as { $ne?: string } | undefined
+      const expiresFilter = where.expiresAt as { $gt?: Date } | undefined
+      for (const item of challenges) {
+        if (where.userId !== undefined && item.userId !== where.userId) continue
+        if (where.principalType !== undefined && item.principalType !== where.principalType) continue
+        if (where.tenantId !== undefined && item.tenantId !== where.tenantId) continue
+        if (where.step !== undefined && item.step !== where.step) continue
+        if (where.verifiedAt === null && item.verifiedAt !== null) continue
+        if (idFilter?.$ne !== undefined && item.id === idFilter.$ne) continue
+        if (expiresFilter?.$gt !== undefined && item.expiresAt.getTime() <= expiresFilter.$gt.getTime()) continue
+        if (data.expiresAt instanceof Date) item.expiresAt = data.expiresAt
+        updated += 1
+      }
+      return updated
+    }),
+    find: jest.fn(async (_entity: unknown, query: Record<string, unknown>) => methods.filter((item) =>
+      item.userId === query.userId && (item.principalType ?? 'user') === query.principalType)),
+    findOne: jest.fn(async (entity: unknown, query: Record<string, unknown>) => {
+      if (entity === MfaVerificationState) {
+        return states.find((state) =>
+          state.userId === query.userId
+          && state.principalType === query.principalType
+          && state.tenantId === query.tenantId) ?? null
+      }
+>>>>>>> 17f0e05f59 (fix(security): invalidate stale portal MFA setup challenges once an allowed factor is enrolled (#13944) (#14500))
       if ('id' in query && 'userId' in query && 'isActive' in query) {
         return methods.find(
           (item) =>
@@ -525,6 +585,263 @@ describe('MfaVerificationService', () => {
     const result = await service.verifyRecoveryCode('user-1', 'AABBCCDDEE')
 
     expect(result).toBe(true)
+<<<<<<< HEAD
     expect(mfaService.verifyRecoveryCode).toHaveBeenCalledWith('user-1', 'AABBCCDDEE')
+=======
+    expect(mfaService.verifyRecoveryCode).toHaveBeenCalledWith({ type: 'user', id: 'user-1' }, 'AABBCCDDEE')
+  })
+
+  test('verifyRecoveryCode forwards a customer principal to MfaService', async () => {
+    const { service, mfaService } = createServiceContext()
+
+    await service.verifyRecoveryCode({ type: 'customer_user', id: 'customer-1' }, 'AABBCCDDEE')
+
+    expect(mfaService.verifyRecoveryCode).toHaveBeenCalledWith({ type: 'customer_user', id: 'customer-1' }, 'AABBCCDDEE')
+  })
+
+  test('markChallengeVerified is single-use and rejects expired challenges', async () => {
+    const { service, challenges } = createServiceContext()
+    const created = await service.createChallenge('user-1')
+
+    await expect(service.markChallengeVerified(created.challengeId, 'user-1', 'totp')).resolves.toBe(true)
+    await expect(service.markChallengeVerified(created.challengeId, 'user-1', 'totp')).resolves.toBe(false)
+
+    const expired = await service.createChallenge('user-1')
+    challenges[1].expiresAt = new Date(Date.now() - 1000)
+    await expect(service.markChallengeVerified(expired.challengeId, 'user-1', 'totp')).resolves.toBe(false)
+  })
+
+  test('expirePendingEnrollmentChallenges expires only unverified enroll challenges for the matching principal and tenant', async () => {
+    const { service, challenges, methods } = createServiceContext()
+    const customerPrincipal = { type: 'customer_user' as const, id: 'customer-1' }
+    const otherPrincipal = { type: 'customer_user' as const, id: 'customer-2' }
+    methods.push({
+      id: 'customer-method-1',
+      principalType: 'customer_user',
+      userId: 'customer-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      secret: 'SECRET',
+      providerMetadata: {},
+      deletedAt: null,
+      createdAt: new Date(),
+      lastUsedAt: null,
+    })
+
+    const enrollA = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-1' })
+    const enrollB = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-1' })
+    const enrollOtherTenant = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-2' })
+    const enrollOtherPrincipal = await service.createChallenge(otherPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-1' })
+    const regularChallenge = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.CHALLENGE, tenantId: 'tenant-1' })
+
+    const expiredCount = await service.expirePendingEnrollmentChallenges(customerPrincipal, {
+      tenantId: 'tenant-1',
+      excludeChallengeId: enrollA.challengeId,
+    })
+
+    expect(expiredCount).toBe(1)
+    expect(challenges.find((item) => item.id === enrollA.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(challenges.find((item) => item.id === enrollB.challengeId)?.expiresAt.getTime()).toBeLessThanOrEqual(Date.now())
+    expect(challenges.find((item) => item.id === enrollOtherTenant.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(challenges.find((item) => item.id === enrollOtherPrincipal.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(challenges.find((item) => item.id === regularChallenge.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    await expect(service.markChallengeVerified(enrollB.challengeId, customerPrincipal, 'totp')).resolves.toBe(false)
+  })
+
+  test('runWithEnrollmentConfirmationLock runs work when lock is acquired, supports wait mode, and skips when busy', async () => {
+    const { service, em } = createServiceContext()
+    const principal = { type: 'customer_user' as const, id: 'customer-1' }
+    const work = jest.fn(async () => 'done')
+
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work)).resolves.toEqual({
+      acquired: true,
+      value: 'done',
+    })
+    expect(work).toHaveBeenCalledTimes(1)
+
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work, { mode: 'wait' })).resolves.toEqual({
+      acquired: true,
+      value: 'done',
+    })
+    expect(work).toHaveBeenCalledTimes(2)
+    expect(em.execute).toHaveBeenCalledWith(
+      'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+      ['security:mfa:enrollment:customer_user:customer-1:tenant-1:confirm'],
+    )
+
+    em.execute.mockResolvedValueOnce([{ locked: false }])
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work)).resolves.toEqual({
+      acquired: false,
+    })
+    expect(work).toHaveBeenCalledTimes(2)
+  })
+
+  describe('customer_user principal', () => {
+    const customerPrincipal = { type: 'customer_user' as const, id: 'customer-1' }
+
+    function addCustomerMethod(methods: ReturnType<typeof createServiceContext>['methods'], type = 'totp') {
+      methods.push({
+        id: `customer-method-${methods.length + 1}`,
+        principalType: 'customer_user',
+        userId: 'customer-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        type,
+        isActive: true,
+        secret: 'SECRET',
+        providerMetadata: {},
+        deletedAt: null,
+        createdAt: new Date(),
+        lastUsedAt: null,
+      })
+    }
+
+    test('createChallenge persists principal type, flow, step and organization', async () => {
+      const { service, em, methods, challenges, mfaEnforcementService } = createServiceContext()
+      addCustomerMethod(methods)
+
+      await service.createChallenge(customerPrincipal, {
+        flow: MfaChallengeFlow.MAGIC_LINK,
+        organizationId: 'org-1',
+      })
+
+      expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        principalType: 'customer_user',
+        userId: 'customer-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        flow: 'magic_link',
+        step: 'challenge',
+      }))
+      expect(challenges[0]).toMatchObject({ principalType: 'customer_user', step: 'challenge', flow: 'magic_link' })
+      expect(mfaEnforcementService.getEffectivePolicyForUser).not.toHaveBeenCalled()
+    })
+
+    test('createChallenge ignores backoffice methods of the same id', async () => {
+      const { service } = createServiceContext()
+
+      await expect(service.createChallenge({ type: 'customer_user', id: 'user-1' })).rejects.toMatchObject({
+        statusCode: 400,
+        code: MFA_NO_METHODS_CONFIGURED_CODE,
+      })
+    })
+
+    test('createChallenge and verifyChallenge keep an enrolled method the portal policy no longer allows', async () => {
+      const { service, methods, mfaEnforcementService } = createServiceContext()
+      addCustomerMethod(methods)
+      mfaEnforcementService.resolveEffectivePolicy.mockResolvedValue({
+        id: 'policy-portal',
+        isEnforced: true,
+        allowedMethods: ['passkey'],
+      })
+
+      const created = await service.createChallenge(customerPrincipal, { tenantId: 'tenant-1', organizationId: 'org-1' })
+      expect(created.availableMethods.map((method) => method.type)).toEqual(['totp'])
+
+      await expect(service.verifyChallenge(
+        created.challengeId,
+        'totp',
+        { code: '123456' },
+        undefined,
+        { userId: 'customer-1', principalType: 'customer_user' },
+      )).resolves.toBe(true)
+    })
+
+    test('createChallenge in the enroll step needs no methods and lists policy-allowed providers', async () => {
+      const { service, registry, challenges, mfaEnforcementService } = createServiceContext()
+      registry.register(createProvider({ type: 'passkey', label: 'Passkey', icon: 'Key' }))
+      mfaEnforcementService.resolveEffectivePolicy.mockResolvedValue({
+        id: 'policy-portal',
+        isEnforced: true,
+        allowedMethods: ['totp'],
+      })
+
+      const result = await service.createChallenge(customerPrincipal, {
+        step: MfaChallengeStep.ENROLL,
+        flow: MfaChallengeFlow.INVITATION,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+
+      expect(result.availableMethods.map((method) => method.type)).toEqual(['totp'])
+      expect(challenges[0]).toMatchObject({ principalType: 'customer_user', step: 'enroll', tenantId: 'tenant-1' })
+    })
+
+    test('a customer challenge is invisible to the backoffice scope and verifies with the customer scope', async () => {
+      const { service, methods, challenges } = createServiceContext()
+      addCustomerMethod(methods)
+      const created = await service.createChallenge(customerPrincipal)
+
+      await expect(
+        service.verifyChallenge(created.challengeId, 'totp', { code: '123456' }, undefined, { userId: 'customer-1' }),
+      ).rejects.toMatchObject({ statusCode: 404 })
+
+      const verified = await service.verifyChallenge(
+        created.challengeId,
+        'totp',
+        { code: '123456' },
+        undefined,
+        { userId: 'customer-1', principalType: 'customer_user' },
+      )
+
+      expect(verified).toBe(true)
+      expect(challenges[0].verifiedAt).toBeInstanceOf(Date)
+      expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.verified', expect.objectContaining({
+        userId: 'customer-1',
+        principalType: 'customer_user',
+      }))
+    })
+
+    test('attempt budgets and verification locks are keyed per principal type', async () => {
+      const { service, em, methods, states, provider } = createServiceContext()
+      methods.push({ ...methods[0], id: 'customer-method', principalType: 'customer_user', userId: 'user-1' })
+      provider.verify = jest.fn(async () => false)
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const created = await service.createChallenge({ type: 'customer_user', id: 'user-1' })
+        await service.verifyChallenge(created.challengeId, 'totp', {}, undefined, { userId: 'user-1', principalType: 'customer_user' })
+      }
+
+      expect(em.execute).toHaveBeenCalledWith(
+        expect.stringContaining('pg_try_advisory_xact_lock'),
+        ['security:mfa:tenant-1:customer_user:user-1'],
+      )
+      expect(states).toHaveLength(1)
+      expect(states[0]).toMatchObject({ principalType: 'customer_user', userId: 'user-1', attempts: 5 })
+      expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.verification_locked', expect.objectContaining({
+        userId: 'user-1',
+        principalType: 'customer_user',
+      }))
+
+      provider.verify = jest.fn(async () => true)
+      const staff = await service.createChallenge('user-1')
+      expect(await service.verifyChallenge(staff.challengeId, 'totp', {}, undefined, { userId: 'user-1' })).toBe(true)
+      expect(states).toHaveLength(2)
+      expect(states[1]).toMatchObject({ principalType: 'user', attempts: 0 })
+    })
+
+    test('getChallengeForPrincipal reads through findOneWithDecryption with principal binding and scope', async () => {
+      const { service, em, methods } = createServiceContext()
+      methods.push({ ...methods[0], id: 'customer-method', principalType: 'customer_user', userId: 'customer-1' })
+      const created = await service.createChallenge({ type: 'customer_user', id: 'customer-1' })
+      mockedFindOneWithDecryption.mockClear()
+
+      const found = await service.getChallengeForPrincipal(
+        created.challengeId,
+        { type: 'customer_user', id: 'customer-1' },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+
+      expect(found?.id).toBe(created.challengeId)
+      expect(mockedFindOneWithDecryption).toHaveBeenCalledWith(
+        em,
+        MfaChallenge,
+        { id: created.challengeId, userId: 'customer-1', principalType: 'customer_user' },
+        { refresh: true },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+    })
+>>>>>>> 17f0e05f59 (fix(security): invalidate stale portal MFA setup challenges once an allowed factor is enrolled (#13944) (#14500))
   })
 })
