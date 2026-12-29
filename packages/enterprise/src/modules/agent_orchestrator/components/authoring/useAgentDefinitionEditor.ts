@@ -32,6 +32,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
+  const currentOrgId = chromePayload?.currentOrganization?.id ?? null
   const errorBannerRef = React.useRef<HTMLDivElement | null>(null)
 
   const [loading, setLoading] = React.useState(true)
@@ -62,7 +63,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   }, [])
 
   React.useEffect(() => {
-    if (chromeReady && chromePayload?.currentOrganization == null) {
+    if (chromeReady && currentOrgId == null) {
       setOrgScopeRequired(true)
       setLoading(false)
       return
@@ -110,7 +111,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     return () => {
       cancelled = true
     }
-  }, [mode, agentId, scopeVersion, reloadKey, chromeReady, chromePayload?.currentOrganization])
+  }, [mode, agentId, scopeVersion, reloadKey, chromeReady, currentOrgId])
 
   const inheritedTools = React.useMemo(() => {
     const set = new Set<string>()

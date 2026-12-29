@@ -1,0 +1,219 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useAgentDefinitionEditor } from '../components/authoring/useAgentDefinitionEditor'
+import type { AgentDefinitionDetailDto, AuthoringCatalogDto } from '../components/authoring/types'
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+}))
+
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
+  flash: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(),
+  apiCallOrThrow: jest.fn(),
+  withScopedApiRequestHeaders: jest.fn((_headers: Record<string, string>, operation: () => Promise<unknown>) =>
+    operation(),
+  ),
+}))
+
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({
+    runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
+}))
+
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => (_key: string, fallback?: string) => fallback ?? _key,
+}))
+
+const apiCallMock = apiCall as jest.Mock
+const useBackendChromeMock = useBackendChrome as jest.Mock
+const useOrganizationScopeVersionMock = useOrganizationScopeVersion as jest.Mock
+
+const CATALOG: AuthoringCatalogDto = {
+  tools: [],
+  skills: [],
+  allowedActions: [],
+  providers: [],
+  resolvedDefault: null,
+}
+
+const DETAIL: AgentDefinitionDetailDto = {
+  agentId: 'custom.demo',
+  published: null,
+  draft: {
+    id: 'def-1',
+    agentId: 'custom.demo',
+    slug: 'demo',
+    label: 'Original Agent Label',
+    description: 'Original description',
+    resultKind: 'research',
+    status: 'draft',
+    version: 1,
+    instructions: 'Original instructions',
+    tools: [],
+    skills: [],
+    allowedActions: [],
+    outcomeSchema: {
+      type: 'object',
+      properties: { summary: { type: 'string' } },
+      required: ['summary'],
+      additionalProperties: false,
+    },
+    facts: null,
+    sampleInput: null,
+    modelProvider: null,
+    modelName: null,
+    maxSteps: 10,
+    temperature: null,
+    invocable: true,
+    requiredFeatures: [],
+    publishedAt: null,
+    archivedAt: null,
+    createdAt: '2026-12-29T10:00:00.000Z',
+    updatedAt: '2026-12-29T10:00:00.000Z',
+  },
+  latestArchived: null,
+  versions: [],
+}
+
+function respond(result: unknown) {
+  return { ok: true, status: 200, result, response: {}, cacheStatus: null }
+}
+
+function setChrome(org: { id: string; name: string } | null, isReady = true) {
+  useBackendChromeMock.mockReturnValue({
+    payload: {
+      grantedFeatures: ['agent_orchestrator.agents.author'],
+      currentOrganization: org,
+    },
+    isLoading: !isReady,
+    isReady,
+    refresh: jest.fn(),
+  })
+}
+
+describe('useAgentDefinitionEditor', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    useOrganizationScopeVersionMock.mockReturnValue(1)
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.includes('/catalog')) return respond(CATALOG)
+      return respond(DETAIL)
+    })
+  })
+
+  it('does not reload, toggle loading, or overwrite dirty form state in edit mode when currentOrganization gets a new object reference with the same id', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const loadingHistory: boolean[] = []
+
+    const { result, rerender } = renderHook(() => {
+      const state = useAgentDefinitionEditor('edit', 'custom.demo')
+      loadingHistory.push(state.loading)
+      return state
+    })
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+    expect(result.current.form.label).toBe('Original Agent Label')
+    expect(result.current.form.instructions).toBe('Original instructions')
+
+    act(() => {
+      result.current.updateField('label', 'Unsaved Edited Label')
+      result.current.updateField('instructions', 'Unsaved edited instructions')
+    })
+
+    loadingHistory.length = 0
+
+    // Simulate BackendChromeProvider refetching on window focus with a fresh object reference and same org id
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    rerender()
+
+    // Flush microtasks to verify no async reload starts
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+    expect(loadingHistory).not.toContain(true)
+    expect(result.current.loading).toBe(false)
+    expect(result.current.form.label).toBe('Unsaved Edited Label')
+    expect(result.current.form.instructions).toBe('Unsaved edited instructions')
+  })
+
+  it('does not reload or toggle loading in create mode when currentOrganization gets a new object reference with the same id', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const loadingHistory: boolean[] = []
+
+    const { result, rerender } = renderHook(() => {
+      const state = useAgentDefinitionEditor('create')
+      loadingHistory.push(state.loading)
+      return state
+    })
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      result.current.updateField('slug', 'my-draft')
+      result.current.updateField('label', 'My Unsaved Draft')
+    })
+
+    loadingHistory.length = 0
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    rerender()
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+    expect(loadingHistory).not.toContain(true)
+    expect(result.current.loading).toBe(false)
+    expect(result.current.form.slug).toBe('my-draft')
+    expect(result.current.form.label).toBe('My Unsaved Draft')
+  })
+
+  it('reloads when switching to a different organization id and requires org scope when cleared', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+
+    const { result, rerender } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+    expect(result.current.orgScopeRequired).toBe(false)
+
+    // Switch to a different organization
+    setChrome({ id: 'org-2', name: 'Beta Corp' })
+    rerender()
+
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    // Switch to all-organizations (null currentOrganization)
+    setChrome(null)
+    rerender()
+
+    await waitFor(() => expect(result.current.orgScopeRequired).toBe(true))
+    expect(result.current.loading).toBe(false)
+    expect(apiCallMock).toHaveBeenCalledTimes(4)
+  })
+})
