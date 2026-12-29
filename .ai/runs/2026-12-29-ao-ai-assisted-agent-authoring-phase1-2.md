@@ -38,6 +38,8 @@ Implement Phase 1 (additive OSS seams in `@open-mercato/ai-assistant` and `@open
 
 ## Progress
 
+PR: #14879
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: OSS Seams (Launcher Visibility, Conversation Context, Budget-Abort Alert & Docs)
@@ -57,3 +59,4 @@ Implement Phase 1 (additive OSS seams in `@open-mercato/ai-assistant` and `@open
 - [x] 2.4 Implement `authoringTools.ts` (`loadAuthoringBaseDraft`, `author_inspect_catalog`, `author_propose_draft`) and export in `ai-tools.ts` — 91a10cbef18
 - [x] 2.5 Implement `authoringAgent.ts` (`agent_orchestrator.author`) and register in `ai-agents.ts` — 91a10cbef18
 - [x] 2.6 Run `yarn generate`, create upgrade note, and add Phase 2 unit + runtime tests — 91a10cbef18
+- [x] Post-review fix: harden `acl.organizations` fail-closed coercion, `requiredFeatures` regex validation, structured error reporting, provider-switch `defaultModel` clearing, `sampleInputText` compact fallback, `.safeParse()` in `author_inspect_catalog`, and extra edge-case tests — d3ddec0206b
