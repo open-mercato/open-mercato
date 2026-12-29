@@ -7,6 +7,7 @@ import { parse } from 'yaml'
 const workflowsDirectory = '.github/workflows'
 const actionsDirectory = '.github/actions'
 const secretExpression = /\$\{\{[^}]*\bsecrets\b/
+const unnamedSecretExpression = /\$\{\{[^}]*\bsecrets\b(?!\.\w)/
 const workflows = readdirSync(workflowsDirectory)
   .filter((file) => /\.ya?ml$/.test(file))
   .sort()
@@ -132,6 +133,7 @@ test('1Password service account tokens are the only secrets and reach only the l
       assert.doesNotMatch(JSON.stringify(jobSettings), secretExpression, `${file}:${jobName} must not read secrets at job level`)
       for (const step of steps) {
         const source = `${file}:${jobName}:${step.name}`
+        assert.doesNotMatch(JSON.stringify(step), unnamedSecretExpression, `${source} must name each secret as secrets.<NAME>`)
         const secrets = [...JSON.stringify(step).matchAll(/\bsecrets\.(\w+)/g)].map(([, name]) => name)
         const loadsSecrets = step.uses?.startsWith('1password/load-secrets-action@') ?? false
         assert.deepEqual(secrets.filter((name) => name !== 'GITHUB_TOKEN'), loadsSecrets ? ['OP_SERVICE_ACCOUNT_TOKEN'] : [], source)
