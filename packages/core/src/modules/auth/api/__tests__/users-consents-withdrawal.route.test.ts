@@ -1,5 +1,9 @@
 /** @jest-environment node */
 import { GET, POST } from '@open-mercato/core/modules/auth/api/users/consents/withdrawal/route'
+import {
+  ORGANIZATION_OUTSIDE_SCOPE_CODE,
+  ORGANIZATION_SELECTION_ADJUSTED_CODE,
+} from '@open-mercato/shared/lib/access/effectiveOrganization'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const mockCreateRequestContainer = jest.fn()
@@ -187,8 +191,135 @@ describe('/api/auth/users/consents/withdrawal', () => {
     )
 
     expect(res.status).toBe(403)
+    expect(await res.json()).toMatchObject({ code: ORGANIZATION_OUTSIDE_SCOPE_CODE })
     expect(rbacService.userHasAllFeatures).not.toHaveBeenCalled()
     expect(consentLogService.record).not.toHaveBeenCalled()
+  })
+
+  it('rejects when allowedOrganizationIds is empty even if scope filterIds/allowedIds are null', async () => {
+    mockResolveFeatureCheckContext.mockResolvedValueOnce({
+      organizationId: null,
+      scope: {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId,
+      },
+      allowedOrganizationIds: [],
+    })
+
+    const res = await POST(
+      new Request('http://localhost/api/auth/users/consents/withdrawal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId: targetUserId }),
+      }),
+      { auth: { sub: actorId, tenantId, orgId } as never },
+    )
+
+    expect(res.status).toBe(403)
+    expect(rbacService.userHasAllFeatures).not.toHaveBeenCalled()
+    expect(consentLogService.record).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 when resolveFeatureCheckContext adjusts the organization on POST', async () => {
+    mockResolveFeatureCheckContext.mockResolvedValueOnce({
+      organizationId: otherOrgId,
+      scope: {
+        selectedId: otherOrgId,
+        filterIds: [otherOrgId],
+        allowedIds: [otherOrgId],
+        tenantId,
+      },
+      allowedOrganizationIds: [otherOrgId],
+      adjusted: true,
+    })
+
+    const res = await POST(
+      new Request('http://localhost/api/auth/users/consents/withdrawal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId: targetUserId }),
+      }),
+      { auth: { sub: actorId, tenantId, orgId } as never },
+    )
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ code: ORGANIZATION_SELECTION_ADJUSTED_CODE })
+    expect(consentLogService.record).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 when organizationScope.selectionRejected is true even with non-empty fallback filterIds', async () => {
+    mockResolveFeatureCheckContext.mockResolvedValueOnce({
+      organizationId: orgId,
+      scope: {
+        selectedId: null,
+        filterIds: [orgId],
+        allowedIds: [orgId],
+        tenantId,
+        selectionRejected: true,
+      },
+      allowedOrganizationIds: [orgId],
+    })
+
+    const res = await POST(
+      new Request('http://localhost/api/auth/users/consents/withdrawal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: `om_selected_org=${otherOrgId}` },
+        body: JSON.stringify({ userId: targetUserId }),
+      }),
+      { auth: { sub: actorId, tenantId, orgId } as never },
+    )
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(consentLogService.record).not.toHaveBeenCalled()
+  })
+
+  it('allows a tenantless superadmin to withdraw another user marketing consent with targetUserId', async () => {
+    const updatedAt = new Date('2026-12-17T10:00:00.000Z')
+    rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
+    mockResolveFeatureCheckContext.mockResolvedValueOnce({
+      organizationId: null,
+      scope: {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: null,
+      },
+      allowedOrganizationIds: null,
+    })
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce({ id: targetUserId, tenantId, organizationId: otherOrgId })
+      .mockResolvedValueOnce({ id: 'consent-sa', isGranted: true, updatedAt, createdAt: updatedAt })
+
+    const res = await POST(
+      new Request('http://localhost/api/auth/users/consents/withdrawal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId: targetUserId }),
+      }),
+      { auth: { sub: actorId, tenantId: null, orgId: null } as never },
+    )
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ isGranted: false })
+    expect(mockResolveFeatureCheckContext).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: null,
+      requiredFeatures: ['auth.users.edit'],
+    }))
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(
+      actorId,
+      ['auth.users.edit'],
+      { tenantId: null, organizationId: null },
+    )
+    expect(consentLogService.record).toHaveBeenCalledWith(expect.objectContaining({
+      userId: targetUserId,
+      tenantId,
+      organizationId: otherOrgId,
+      action: 'withdrawn',
+      source: 'admin',
+    }))
   })
 
   it('allows withdrawing consent when auth.users.edit is held in the selected non-home organization', async () => {

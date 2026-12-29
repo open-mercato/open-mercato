@@ -101,9 +101,10 @@ async function lockConsentSubject(txEm: EntityManager, userId: string, tenantId:
 
 async function resolveOrCreateSubjectSalt(
   txEm: EntityManager,
-  params: { userId: string; tenantId: string | null; organizationId: string | null },
+  params: { userId: string; tenantId: string | null },
 ): Promise<string> {
-  const decryptScope = { tenantId: params.tenantId, organizationId: params.organizationId }
+  // ConsentSubject is tenant-scoped (no organization_id column); match resolveSubjectRef / eraseConsentSubject.
+  const decryptScope = { tenantId: params.tenantId, organizationId: null }
   const existing = await findOneWithDecryption(
     txEm,
     ConsentSubject,
@@ -172,7 +173,6 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       const subjectSalt = await resolveOrCreateSubjectSalt(txEm, {
         userId,
         tenantId,
-        organizationId,
       })
       const subjectRef = deriveConsentSubjectRef(subjectSalt, userId)
 

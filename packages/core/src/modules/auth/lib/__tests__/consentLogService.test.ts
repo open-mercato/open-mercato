@@ -1,3 +1,4 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ConsentEvent, ConsentSubject, UserConsent } from '../../data/entities'
 import { ConsentWithdrawalConflict, createConsentLogService } from '../consentLogService'
@@ -461,5 +462,27 @@ describe('ConsentLogService', () => {
       idempotencyKey: withdrawalKey,
       expectedGrantUpdatedAt: grant1UpdatedAt,
     })).rejects.toBeInstanceOf(ConsentWithdrawalConflict)
+  })
+
+  it('decrypts tenant-scoped ConsentSubject with organizationId: null even when recording under a specific organization', async () => {
+    const store = createInMemoryEm()
+    const service = createConsentLogService(store.em)
+    jest.mocked(findOneWithDecryption).mockClear()
+
+    await service.record({
+      userId,
+      tenantId,
+      organizationId: orgId,
+      consentType: 'marketing_email',
+      action: 'granted',
+      source: 'onboarding',
+      idempotencyKey: 'org-subject-decrypt-scope',
+    })
+
+    const subjectLookup = jest.mocked(findOneWithDecryption).mock.calls.find(
+      ([, entity]) => entity === ConsentSubject,
+    )
+    expect(subjectLookup).toBeDefined()
+    expect(subjectLookup?.[4]).toEqual({ tenantId, organizationId: null })
   })
 })

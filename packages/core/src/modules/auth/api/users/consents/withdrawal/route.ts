@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import {
+  isReadHttpMethod,
+  ORGANIZATION_OUTSIDE_SCOPE_CODE,
+  ORGANIZATION_SELECTION_ADJUSTED_CODE,
+} from '@open-mercato/shared/lib/access/effectiveOrganization'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -39,6 +44,7 @@ async function consentWithdrawal(req: Request, auth: AuthContext, targetUserId?:
   const em = container.resolve<EntityManager>('em')
   const rbacService = container.resolve<RbacService>('rbacService')
   const tenantId = auth.tenantId ?? null
+  let effectiveTenantId = tenantId
   let organizationId = auth.orgId ?? null
   const forbidden = () => NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
 
@@ -52,38 +58,68 @@ async function consentWithdrawal(req: Request, auth: AuthContext, targetUserId?:
       requiredFeatures: ['auth.users.edit'],
     })
     organizationScope = featureContext.scope
+    effectiveTenantId = organizationScope.tenantId ?? tenantId
     organizationId = featureContext.organizationId ?? null
+    if (featureContext.outsideScope) {
+      return NextResponse.json(
+        {
+          error: translate('api.errors.organizationOutsideScope', 'The selected organization is outside your access scope.'),
+          code: ORGANIZATION_OUTSIDE_SCOPE_CODE,
+        },
+        { status: 403 },
+      )
+    }
     const hasEmptyOrganizationScope = Array.isArray(featureContext.allowedOrganizationIds)
       && featureContext.allowedOrganizationIds.length === 0
-    if (
-      featureContext.outsideScope
-      || hasEmptyOrganizationScope
-      || isExplicitlyEmptyOrganizationScope(organizationScope)
-    ) {
+    if (hasEmptyOrganizationScope || isExplicitlyEmptyOrganizationScope(organizationScope)) {
       return forbidden()
     }
     const featureScope = {
-      tenantId: organizationScope.tenantId ?? tenantId,
+      tenantId: effectiveTenantId,
       organizationId,
     }
     if (!await rbacService.userHasAllFeatures(auth.sub, ['auth.users.edit'], featureScope)) {
       return forbidden()
     }
+    if (featureContext.adjusted && !isReadHttpMethod(req.method)) {
+      return NextResponse.json(
+        {
+          error: translate(
+            'api.errors.organizationSelectionAdjusted',
+            'Your organization selection was adjusted. Review the page and try again.',
+          ),
+          code: ORGANIZATION_SELECTION_ADJUSTED_CODE,
+        },
+        { status: 409 },
+      )
+    }
+    if (organizationScope.selectionRejected && !isReadHttpMethod(req.method)) {
+      return NextResponse.json(
+        {
+          error: translate(
+            'api.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422 },
+      )
+    }
   }
 
-  const scope = { tenantId, organizationId }
-  const actorAcl = targetUserId || !tenantId ? await rbacService.loadAcl(auth.sub, scope) : null
-  if (!tenantId && !actorAcl?.isSuperAdmin) return forbidden()
+  const scope = { tenantId: effectiveTenantId, organizationId }
+  const actorAcl = targetUserId || !effectiveTenantId ? await rbacService.loadAcl(auth.sub, scope) : null
+  if (!effectiveTenantId && !actorAcl?.isSuperAdmin) return forbidden()
 
   const userId = targetUserId ?? auth.sub
   if (targetUserId && organizationScope) {
     try {
       await assertActorCanModifySuperAdminUserTarget({
-        em, rbacService, actorUserId: auth.sub, tenantId, organizationId, targetUserId,
+        em, rbacService, actorUserId: auth.sub, tenantId: effectiveTenantId, organizationId, targetUserId,
         actorIsSuperAdmin: !!actorAcl?.isSuperAdmin,
       })
       await assertActorCanAccessUserTarget({
-        em, rbacService, actorUserId: auth.sub, tenantId, organizationId, targetUserId,
+        em, rbacService, actorUserId: auth.sub, tenantId: effectiveTenantId, organizationId, targetUserId,
         actorIsSuperAdmin: !!actorAcl?.isSuperAdmin,
         organizationScope,
       })
@@ -95,7 +131,7 @@ async function consentWithdrawal(req: Request, auth: AuthContext, targetUserId?:
 
   const target = await findOneWithDecryption(em, User, {
     id: userId,
-    ...(!tenantId && actorAcl?.isSuperAdmin ? {} : { tenantId }),
+    ...(!effectiveTenantId && actorAcl?.isSuperAdmin ? {} : { tenantId: effectiveTenantId }),
   }, undefined, scope)
   if (!target) {
     return NextResponse.json({ error: translate('auth.users.errors.notFound', 'User not found') }, { status: 404 })
