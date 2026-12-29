@@ -42,6 +42,8 @@ const mockEntityManagerFind = jest.fn()
 const mockTrxCreate = jest.fn()
 const mockTrxFlush = jest.fn()
 const mockTrxFind = jest.fn()
+const mockUserHasAllFeatures = jest.fn()
+const mockGetGrantedFeatures = jest.fn()
 
 const settingsStore: Record<string, unknown> = {}
 
@@ -57,10 +59,15 @@ const forkedEntityManager = {
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
-    if (token === 'rbacService') return { userHasAllFeatures: async (_user: string, features: string[]) => features.every((feature) => feature === 'staff.timesheets.rates.view') }
     if (token === 'em') return { fork: () => forkedEntityManager }
     if (token === 'dataEngine') return { markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn() }
     if (token === 'cache') return { get: jest.fn(), set: jest.fn(), deleteByTags: jest.fn() }
+    if (token === 'rbacService') {
+      return {
+        userHasAllFeatures: (...args: unknown[]) => mockUserHasAllFeatures(...args),
+        getGrantedFeatures: (...args: unknown[]) => mockGetGrantedFeatures(...args),
+      }
+    }
     if (token === 'moduleConfigService') {
       return {
         getRecord: async (_moduleId: string, name: string) =>
@@ -237,6 +244,11 @@ describe('POST /api/staff/timesheets/time-entries/bulk honours every field its s
     }))
     mockTrxFlush.mockResolvedValue(undefined)
     mockTrxFind.mockResolvedValue([])
+    const grantedFeatures = ['staff.timesheets.manage_own', 'staff.timesheets.rates.view']
+    mockUserHasAllFeatures.mockImplementation(
+      async (_userId, features) => Array.isArray(features) && features.every((feature) => grantedFeatures.includes(feature)),
+    )
+    mockGetGrantedFeatures.mockResolvedValue(grantedFeatures)
     wireEntityManagerFind()
   })
 
@@ -589,6 +601,98 @@ describe('POST /api/staff/timesheets/time-entries/bulk honours every field its s
         organizationId: ORG_ID,
         deletedAt: null,
       })
+    })
+  })
+
+  describe('rateOverrideAmount ACL (#13984)', () => {
+    it.each([
+      ['a numeric override on create', [{ date: DAY, timeProjectId: PROJECT_ID, durationMinutes: 60, rateOverrideAmount: 999 }]],
+      ['a zero override on create', [{ date: DAY, timeProjectId: PROJECT_ID, durationMinutes: 60, rateOverrideAmount: 0 }]],
+      ['a string override on create', [{ date: DAY, timeProjectId: PROJECT_ID, durationMinutes: 60, rateOverrideAmount: '250.5' }]],
+      ['an explicit null override on create', [{ date: DAY, timeProjectId: PROJECT_ID, durationMinutes: 60, rateOverrideAmount: null }]],
+      ['a standalone rateOverrideAmountExact on create', [{ date: DAY, timeProjectId: PROJECT_ID, durationMinutes: 60, rateOverrideAmountExact: '999' }]],
+    ])('refuses %s with 403 when caller lacks staff.timesheets.rates.view', async (_label, rows) => {
+      mockUserHasAllFeatures.mockResolvedValue(false)
+      mockGetGrantedFeatures.mockResolvedValue(['staff.timesheets.manage_own'])
+
+      const response = await post(rows)
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({
+        ok: false,
+        errors: [{ path: 'entries[].rateOverrideAmount', index: 0, date: DAY }],
+      })
+      expect(mockUserHasAllFeatures).toHaveBeenCalledWith(
+        'user-1',
+        ['staff.timesheets.rates.view'],
+        { tenantId: TENANT_ID, organizationId: ORG_ID },
+      )
+      expect(mockTrxCreate).not.toHaveBeenCalled()
+      expect(mockTrxFlush).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['setting a rate override', 999],
+      ['clearing an existing rate override with null', null],
+    ])('refuses %s on an updated row without staff.timesheets.rates.view and leaves stored rate untouched', async (_label, rateOverrideAmount) => {
+      mockUserHasAllFeatures.mockResolvedValue(false)
+      mockGetGrantedFeatures.mockResolvedValue(['staff.timesheets.manage_own'])
+      const existing = storedEntry({ rateOverrideAmount: '150' })
+      wireStored([existing])
+
+      const response = await post([
+        { id: ENTRY_ID, date: DAY, timeProjectId: PROJECT_ID, durationMinutes: 90, rateOverrideAmount },
+      ])
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({
+        ok: false,
+        errors: [{ path: 'entries[].rateOverrideAmount', index: 0, date: DAY }],
+      })
+      expect(existing.rateOverrideAmount).toBe('150')
+      expect(existing.durationMinutes).toBe(60)
+      expect(mockTrxFlush).not.toHaveBeenCalled()
+    })
+
+    it('refuses the entire batch when any row carries rateOverrideAmount without staff.timesheets.rates.view', async () => {
+      mockUserHasAllFeatures.mockResolvedValue(false)
+      mockGetGrantedFeatures.mockResolvedValue(['staff.timesheets.manage_own'])
+
+      const response = await post([
+        { date: DAY, timeProjectId: PROJECT_ID, durationMinutes: 60 },
+        { date: '2026-08-04', timeProjectId: PROJECT_ID, durationMinutes: 30, rateOverrideAmount: 777 },
+      ])
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({
+        ok: false,
+        errors: [{ path: 'entries[].rateOverrideAmount', index: 1, date: '2026-08-04' }],
+      })
+      expect(mockTrxCreate).not.toHaveBeenCalled()
+      expect(mockTrxFlush).not.toHaveBeenCalled()
+    })
+
+    it('still allows create and update without rateOverrideAmount (including isBillable) when caller lacks rates.view', async () => {
+      mockUserHasAllFeatures.mockResolvedValue(false)
+      mockGetGrantedFeatures.mockResolvedValue(['staff.timesheets.manage_own'])
+      const existing = storedEntry({ rateOverrideAmount: '150', isBillable: true })
+      wireStored([existing])
+
+      const response = await post([
+        { id: ENTRY_ID, date: DAY, timeProjectId: PROJECT_ID, durationMinutes: 90, isBillable: false, description: 'Updated' },
+        { date: '2026-08-04', timeProjectId: PROJECT_ID, durationMinutes: 45, isBillable: false },
+      ])
+
+      expect(response.status).toBe(200)
+      expect(existing.durationMinutes).toBe(90)
+      expect(existing.isBillable).toBe(false)
+      expect(existing.rateOverrideAmount).toBe('150')
+      expect(createdRow()).toMatchObject({ isBillable: false, rateOverrideAmount: null })
+      expect(mockUserHasAllFeatures).not.toHaveBeenCalledWith(
+        expect.anything(),
+        ['staff.timesheets.rates.view'],
+        expect.anything(),
+      )
     })
   })
 })

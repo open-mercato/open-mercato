@@ -89,7 +89,7 @@
         "empty": []
       },
       "app/agent_examples": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "agent_examples.companyResearch.error.busy",
           "agent_examples.companyResearch.error.busyRetry",
@@ -122,7 +122,6 @@
           "agent_examples.companyResearch.size.midMarket",
           "agent_examples.companyResearch.size.small",
           "agent_examples.companyResearch.size.unknown",
-          "agent_examples.companyResearch.tool.finalize",
           "agent_examples.companyResearch.tool.score",
           "agent_examples.companyResearch.tool.skill",
           "agent_examples.companyResearch.tool.subagent",
@@ -1367,7 +1366,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 51,
+        "count": 46,
         "identical": [
           "agent_orchestrator.agentDetail.fields.model",
           "agent_orchestrator.agentDetail.title",
@@ -1375,7 +1374,6 @@
           "agent_orchestrator.agents.list.col.status",
           "agent_orchestrator.agents.list.columns.id",
           "agent_orchestrator.agents.list.marker",
-          "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.audit.col.agent",
           "agent_orchestrator.audit.col.operator",
           "agent_orchestrator.caseload.col.agent",
@@ -1390,15 +1388,11 @@
           "agent_orchestrator.evalRuns.col.agent",
           "agent_orchestrator.evalRuns.col.status",
           "agent_orchestrator.evalRuns.detail.caseCountValue",
-          "agent_orchestrator.overview.health.opencode",
-          "agent_orchestrator.overview.health.opencodeMcp",
           "agent_orchestrator.overview.stuck.col.agent",
           "agent_orchestrator.overview.trust.col.agent",
           "agent_orchestrator.overview.trust.col.status",
           "agent_orchestrator.overview.webSearch.adapter.problem",
           "agent_orchestrator.playground.agentLabel",
-          "agent_orchestrator.playground.connections.mcpBridge",
-          "agent_orchestrator.playground.connections.opencode",
           "agent_orchestrator.process.list.col.status",
           "agent_orchestrator.processDefinitions.form.agent",
           "agent_orchestrator.processDefinitions.form.workflow",
@@ -3934,17 +3928,12 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 37,
+        "count": 32,
         "identical": [
-          "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.evalAssertions.scorer.field.toolPattern.placeholder",
           "agent_orchestrator.evalRuns.detail.caseCountValue",
           "agent_orchestrator.evalRuns.trigger.manual",
           "agent_orchestrator.files.tokens",
-          "agent_orchestrator.overview.health.opencode",
-          "agent_orchestrator.overview.health.opencodeMcp",
-          "agent_orchestrator.playground.connections.mcpBridge",
-          "agent_orchestrator.playground.connections.opencode",
           "agent_orchestrator.processDefinitions.runs.triggeredBy.manual",
           "agent_orchestrator.processDefinitions.triggers.manual.badge",
           "agent_orchestrator.processDefinitions.triggers.manual.requireFeaturesHint",
@@ -4748,7 +4737,7 @@
         "empty": []
       },
       "app/agent_examples": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "agent_examples.companyResearch.error.busy",
           "agent_examples.companyResearch.error.busyRetry",
@@ -4781,7 +4770,6 @@
           "agent_examples.companyResearch.size.midMarket",
           "agent_examples.companyResearch.size.small",
           "agent_examples.companyResearch.size.unknown",
-          "agent_examples.companyResearch.tool.finalize",
           "agent_examples.companyResearch.tool.score",
           "agent_examples.companyResearch.tool.skill",
           "agent_examples.companyResearch.tool.subagent",
@@ -8605,14 +8593,13 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 68,
+        "count": 62,
         "identical": [
           "agent_orchestrator.agentDetail.config.governance",
           "agent_orchestrator.agentDetail.title",
           "agent_orchestrator.agents.list.col.agent",
           "agent_orchestrator.agents.list.col.status",
           "agent_orchestrator.agents.list.columns.id",
-          "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.audit.col.agent",
           "agent_orchestrator.caseload.col.agent",
           "agent_orchestrator.caseload.col.status",
@@ -8629,15 +8616,10 @@
           "agent_orchestrator.nav.audit",
           "agent_orchestrator.nav.traces",
           "agent_orchestrator.overview.health.details",
-          "agent_orchestrator.overview.health.opencode",
-          "agent_orchestrator.overview.health.opencodeMcp",
           "agent_orchestrator.overview.stuck.col.agent",
           "agent_orchestrator.overview.trust.col.agent",
           "agent_orchestrator.overview.trust.col.status",
           "agent_orchestrator.playground.agentLabel",
-          "agent_orchestrator.playground.connections.mcpBridge",
-          "agent_orchestrator.playground.connections.opencode",
-          "agent_orchestrator.playground.connections.version",
           "agent_orchestrator.process.list.col.status",
           "agent_orchestrator.processDefinitions.form.agent",
           "agent_orchestrator.processDefinitions.form.workflow",
@@ -9266,7 +9248,7 @@
         "empty": []
       },
       "app/agent_examples": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "agent_examples.companyResearch.error.busy",
           "agent_examples.companyResearch.error.busyRetry",
@@ -9299,7 +9281,6 @@
           "agent_examples.companyResearch.size.midMarket",
           "agent_examples.companyResearch.size.small",
           "agent_examples.companyResearch.size.unknown",
-          "agent_examples.companyResearch.tool.finalize",
           "agent_examples.companyResearch.tool.score",
           "agent_examples.companyResearch.tool.skill",
           "agent_examples.companyResearch.tool.subagent",
@@ -12323,15 +12304,10 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 74,
+        "count": 69,
         "identical": [
-          "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.evalAssertions.scorer.field.toolPattern.placeholder",
           "agent_orchestrator.evalRuns.detail.caseCountValue",
-          "agent_orchestrator.overview.health.opencode",
-          "agent_orchestrator.overview.health.opencodeMcp",
-          "agent_orchestrator.playground.connections.mcpBridge",
-          "agent_orchestrator.playground.connections.opencode",
           "agent_orchestrator.processDefinitions.milestones.keyPlaceholder",
           "agent_orchestrator.processDefinitions.triggers.manual.requireFeaturesHint",
           "agent_orchestrator.proposal.options.rank"

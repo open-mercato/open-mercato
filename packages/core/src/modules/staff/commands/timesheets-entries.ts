@@ -130,6 +130,64 @@ async function callerHasManageAll(
   return callerHasFeature(ctx, 'staff.timesheets.manage_all', scope)
 }
 
+export const TIME_ENTRY_RATES_VIEW_FEATURE = 'staff.timesheets.rates.view'
+
+/**
+ * Returns true when a create/update/bulk payload attempts to set or clear
+ * `rateOverrideAmount` (or its exact-decimal sibling `rateOverrideAmountExact`).
+ * Omitting both keys leaves the stored rate untouched and requires no rate permission.
+ */
+export function hasTimeEntryRateOverrideInput(
+  input: { rateOverrideAmount?: unknown; rateOverrideAmountExact?: unknown },
+  raw?: unknown,
+): boolean {
+  if (input.rateOverrideAmount !== undefined || input.rateOverrideAmountExact !== undefined) {
+    return true
+  }
+  if (raw && typeof raw === 'object') {
+    const record = raw as Record<string, unknown>
+    if (record.rateOverrideAmount !== undefined || record.rateOverrideAmountExact !== undefined) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Wildcard-safe, fail-closed check for `staff.timesheets.rates.view` in the
+ * entry's target tenant/organization via the module's single RBAC authority.
+ */
+export async function callerHasTimeEntryRatesView(
+  ctx: Pick<CommandRuntimeContext, 'auth' | 'container'>,
+  scope: { tenantId: string | null; organizationId: string | null },
+): Promise<boolean> {
+  const access = await resolveFeatureAccess(
+    ctx.container,
+    ctx.auth?.sub ?? null,
+    [TIME_ENTRY_RATES_VIEW_FEATURE],
+    scope,
+  )
+  return access.allowed
+}
+
+/**
+ * Refuses setting or clearing `rateOverrideAmount` / `rateOverrideAmountExact`
+ * unless the caller holds `staff.timesheets.rates.view` in the entry's target
+ * organization. `isBillable` is intentionally NOT gated here: `TimeEntryDialog`
+ * renders and submits `isBillable` for all users (while omitting `rateOverrideAmount`
+ * when `!canSeeMoney`) and `is_billable` is part of the non-money list projection.
+ */
+export async function assertTimeEntryRateOverrideAccess(
+  ctx: Pick<CommandRuntimeContext, 'auth' | 'container'>,
+  scope: { tenantId: string | null; organizationId: string | null },
+): Promise<void> {
+  if (await callerHasTimeEntryRatesView(ctx, scope)) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(403, {
+    error: translate('staff.errors.forbidden', 'Forbidden'),
+  })
+}
+
 /**
  * The caller's own staff members in the organization the entry lives in, the
  * primary (oldest) first. A user who is staff in several organizations has one
@@ -989,9 +1047,8 @@ function timeEntrySeedFromSnapshot(snapshot: TimeEntrySnapshot): Record<string, 
 async function requireRateOverrideAccess(
   ctx: CommandRuntimeContext, scope: { tenantId: string; organizationId: string },
 ): Promise<void> {
-  if (ctx.systemActor || await callerHasFeature(ctx, 'staff.timesheets.rates.view', scope)) return
-  const { translate } = await resolveTranslations()
-  throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
+  if (ctx.systemActor) return
+  await assertTimeEntryRateOverrideAccess(ctx, scope)
 }
 
 async function ensureNoOtherTimer(
@@ -1023,7 +1080,6 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
     // themselves (and must hold `staff.timesheets.manage_own` there when
     // targeting a different organization than the selected one).
     const entryScope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
-    if (parsed.rateOverrideAmount != null) await requireRateOverrideAccess(ctx, entryScope)
     const hasManageAll = await callerHasManageAll(ctx, entryScope)
     let effectiveStaffMemberId = parsed.staffMemberId
     if (!hasManageAll) {
@@ -1048,6 +1104,10 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
         })
       }
       effectiveStaffMemberId = callerStaffMemberId
+    }
+
+    if (hasTimeEntryRateOverrideInput(parsed, rawInput)) {
+      await requireRateOverrideAccess(ctx, entryScope)
     }
 
     // Validate referenced task and timeProjectId are in-scope before persisting.
@@ -2081,7 +2141,6 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
       // can only update entries they own (and must hold `staff.timesheets.manage_own`
       // in the entry's organization when it differs from the selected organization).
       const entryScope = { tenantId: entry.tenantId, organizationId: entry.organizationId }
-      if (parsed.rateOverrideAmount !== undefined) await requireRateOverrideAccess(ctx, entryScope)
       const hasManageAll = await callerHasManageAll(ctx, entryScope)
       if (!hasManageAll) {
         const selectedOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
@@ -2101,6 +2160,10 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
             error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
           })
         }
+      }
+
+      if (hasTimeEntryRateOverrideInput(parsed, rawInput)) {
+        await requireRateOverrideAccess(ctx, entryScope)
       }
 
       const task =
@@ -2671,7 +2734,8 @@ const duplicateTimeEntryCommand: CommandHandler<StaffTimeEntryDuplicateInput, { 
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
     }
-    const preserveRate = source.rateOverrideAmount != null && await callerHasFeature(ctx, 'staff.timesheets.rates.view', sourceScope)
+    const copyRateOverride =
+      source.rateOverrideAmount != null && await callerHasTimeEntryRatesView(ctx, sourceScope)
 
     const bus = ctx.container.resolve('commandBus') as CommandBus
     const created = await bus.execute<unknown, { timeEntryId: string }>(createTimeEntryCommand.id, {
@@ -2687,7 +2751,7 @@ const duplicateTimeEntryCommand: CommandHandler<StaffTimeEntryDuplicateInput, { 
         dealId: source.dealId ?? null,
         orderId: source.orderId ?? null,
         isBillable: source.isBillable,
-        ...(preserveRate ? { rateOverrideAmount: source.rateOverrideAmount } : {}),
+        ...(copyRateOverride ? { rateOverrideAmount: source.rateOverrideAmount } : {}),
         description: source.notes ?? null,
         // A copy is typed, not timed: carrying `started_at`/`ended_at` over would
         // manufacture an overlap with the entry it was copied from (US-D7).

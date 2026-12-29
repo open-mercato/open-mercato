@@ -1,11 +1,16 @@
 import { commandOrganizationId } from '../lib/organization'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+} from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -41,6 +46,133 @@ type EventLinkUndoPayload = {
 
 export type EventLinkUpdateCommandInput = CalendarEventLinkUpdateInput & {
   interactionId: string
+}
+
+function normalizeUserId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+async function createEventLinkReplayForbiddenError() {
+  const fallback = 'Forbidden'
+  let message = fallback
+  try {
+    const { translate } = await resolveTranslations()
+    message = translate('api.errors.forbidden', fallback)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'calendar_sync',
+      code: 'calendar_sync.event_link_replay_error_translation_failed',
+    })
+    message = fallback
+  }
+  return forbidden(message)
+}
+
+function asEventLinkSnapshot(value: unknown): Partial<EventLinkSnapshot> | null {
+  if (!value || typeof value !== 'object') return null
+  const candidate = value as Partial<EventLinkSnapshot>
+  if (typeof candidate.id !== 'string' && typeof candidate.connectionId !== 'string') return null
+  return candidate
+}
+
+async function authorizeEventLinkReplay({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<EventLinkUpdateCommandInput>): Promise<void> {
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
+  const actorTenantId = normalizeUserId(ctx.auth?.tenantId)
+  if (!actorUserId || !actorTenantId) {
+    throw await createEventLinkReplayForbiddenError()
+  }
+  const logTenantId = normalizeUserId(logEntry.tenantId)
+  if (logTenantId && logTenantId !== actorTenantId) {
+    throw await createEventLinkReplayForbiddenError()
+  }
+
+  const ownerIds = new Set<string>()
+  const logActorId = normalizeUserId(logEntry.actorUserId)
+  if (logActorId) ownerIds.add(logActorId)
+
+  const payload = extractUndoPayload<EventLinkUndoPayload>(logEntry)
+  const before = asEventLinkSnapshot(payload?.before ?? logEntry.snapshotBefore)
+  const after = asEventLinkSnapshot(payload?.after ?? logEntry.snapshotAfter)
+
+  const connectionIds = new Set<string>()
+  for (const snapshot of [before, after]) {
+    if (!snapshot) continue
+    const snapshotTenantId = normalizeUserId(snapshot.tenantId)
+    if (snapshotTenantId && snapshotTenantId !== actorTenantId) {
+      throw await createEventLinkReplayForbiddenError()
+    }
+    if (typeof snapshot.connectionId === 'string' && snapshot.connectionId.trim().length > 0) {
+      connectionIds.add(snapshot.connectionId.trim())
+    }
+  }
+
+  if (operation === 'redo' && input && typeof input === 'object') {
+    const raw = input as Partial<EventLinkUpdateCommandInput>
+    if (typeof raw.connectionId === 'string' && raw.connectionId.trim().length > 0) {
+      connectionIds.add(raw.connectionId.trim())
+    }
+  }
+
+  for (const ownerId of ownerIds) {
+    if (ownerId !== actorUserId) {
+      throw await createEventLinkReplayForbiddenError()
+    }
+  }
+
+  const tenantId = after?.tenantId ?? before?.tenantId ?? logEntry.tenantId ?? ctx.auth!.tenantId!
+  const organizationId = after?.organizationId ?? before?.organizationId ?? logEntry.organizationId ?? null
+  const linkId = after?.id ?? before?.id ?? (typeof logEntry.resourceId === 'string' ? logEntry.resourceId : null)
+
+  // Isolated read context when authorizeReplay runs outside an ambient transaction.
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+
+  const verifiedConnectionIds = new Set<string>()
+  if (linkId) {
+    const liveLink = await em.findOne(
+      CalendarEventLink,
+      { id: linkId, tenantId, ...(organizationId !== null ? { organizationId } : {}) },
+      { populate: ['connection'] },
+    )
+    if (liveLink?.connection) {
+      if (liveLink.connection.userId !== undefined) {
+        const linkOwnerId = normalizeUserId(liveLink.connection.userId)
+        if (!linkOwnerId || linkOwnerId !== actorUserId) {
+          throw await createEventLinkReplayForbiddenError()
+        }
+        ownerIds.add(linkOwnerId)
+        if (liveLink.connection.id) verifiedConnectionIds.add(liveLink.connection.id)
+      } else if (liveLink.connection.id) {
+        connectionIds.add(liveLink.connection.id)
+      }
+    }
+  }
+
+  const unverifiedConnectionIds = Array.from(connectionIds).filter((id) => !verifiedConnectionIds.has(id))
+  if (unverifiedConnectionIds.length > 0) {
+    const connections = await em.find(CalendarConnection, {
+      id: { $in: unverifiedConnectionIds },
+      tenantId,
+      ...(organizationId !== null ? { organizationId } : {}),
+    })
+    for (const conn of connections) {
+      const connOwnerId = normalizeUserId(conn.userId)
+      if (!connOwnerId || connOwnerId !== actorUserId) {
+        throw await createEventLinkReplayForbiddenError()
+      }
+      ownerIds.add(connOwnerId)
+    }
+  }
+
+  if (ownerIds.size === 0) {
+    throw await createEventLinkReplayForbiddenError()
+  }
 }
 
 const updateEventLinkCommand: CommandHandler<
@@ -385,6 +517,7 @@ const updateEventLinkCommand: CommandHandler<
       },
     }
   },
+  authorizeReplay: authorizeEventLinkReplay,
   async undo({ logEntry, ctx }) {
     const payload = extractUndoPayload<EventLinkUndoPayload>(logEntry)
     const after = payload?.after

@@ -635,7 +635,7 @@ describeWithPostgres('availability.commit on real PostgreSQL', () => {
     ).rejects.toMatchObject({ status: 404, body: { error: 'reservation_not_found' } })
     await expect(
       commitHandler().execute(commitInput(scope, reserved.idempotencyKey, randomUUID()), callerCtx(otherTenant)),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
 
     expect(await hold(scope, reserved.idempotencyKey)).toMatchObject({ status: 'active', orderId: null })
     expect((await rows(scope, { status: 'active' })).map((row) => row.sourceType)).toEqual(['checkout'])

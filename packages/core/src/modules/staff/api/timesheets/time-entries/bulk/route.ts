@@ -4,7 +4,6 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveMoneyVisibility } from '../../../../lib/time-tracking/moneyVisibility'
 import { findCurrentTimesheetStaffMember } from '../../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
@@ -26,6 +25,8 @@ import {
 import {
   timeEntryCrudIndexer,
   buildTimeEntryLockedError,
+  callerHasTimeEntryRatesView,
+  hasTimeEntryRateOverrideInput,
   rebaseTimeEntryIntervalToDate,
   reconcileTimeEntryInterval,
   resolveTimeEntryBillable,
@@ -156,12 +157,38 @@ export async function POST(req: Request) {
       return bulkValidationError(taggedRows.map(() => ({ path: 'entries[].tagIds', message })))
     }
 
+    // Setting or clearing `rateOverrideAmount` (or its exact sibling) requires
+    // `staff.timesheets.rates.view` in the entry's organization, matching the
+    // single-entry create/update commands. `isBillable` remains editable without
+    // rate visibility.
+    const rateOverrideRows = entries
+      .map((entry, index) => ({ entry, index, raw: rawEntries[index] }))
+      .filter(({ entry, raw }) => hasTimeEntryRateOverrideInput(entry, raw))
+    if (rateOverrideRows.length > 0) {
+      const canSetRates = await callerHasTimeEntryRatesView(
+        { auth, container },
+        { tenantId, organizationId },
+      )
+      if (!canSetRates) {
+        const message = translate('staff.errors.forbidden', 'Forbidden')
+        return NextResponse.json(
+          {
+            ok: false,
+            error: message,
+            errors: rateOverrideRows.map(({ entry, index }) => ({
+              path: 'entries[].rateOverrideAmount',
+              message,
+              index,
+              date: cellDateKey(entry.date),
+            })),
+          },
+          { status: 403 },
+        )
+      }
+    }
+
     const em = (container.resolve('em') as EntityManager).fork()
     const scopeCtx = { tenantId, organizationId }
-    if (entries.some((entry) => entry.rateOverrideAmount !== undefined) &&
-        !await resolveMoneyVisibility(container, auth.sub ?? null, scopeCtx)) {
-      throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
-    }
 
     const staffMember = await findCurrentTimesheetStaffMember(em, auth, scopeCtx)
     if (!staffMember) {
@@ -744,7 +771,7 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 403,
           description:
-            'Forbidden. Also returned for the whole batch when a row targets, or moves an entry off, a project the caller is not assigned to today or whose assignment does not cover the row date. Each errors[] item names the payload row (index) and the day (date) it refers to',
+            'Forbidden. Also returned for the whole batch when a row sets or clears `rateOverrideAmount` without `staff.timesheets.rates.view`, or targets/moves an entry off a project the caller is not assigned to today or whose assignment does not cover the row date. Each errors[] item names the payload row (index) and the day (date) it refers to',
           schema: z.object({
             error: z.string(),
             ok: z.literal(false).optional(),

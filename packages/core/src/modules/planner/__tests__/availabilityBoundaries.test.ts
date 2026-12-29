@@ -1,6 +1,11 @@
 import { reanchorRule } from '../lib/availabilitySchedule'
 import { getMergedAvailabilityWindows, type AvailabilityRuleLike } from '../lib/availabilityMerge'
-import { plannerAvailabilityDateSpecificReplaceSchema, plannerAvailabilityRuleCreateSchema, plannerAvailabilityWeeklyReplaceSchema } from '../data/validators'
+import {
+  plannerAvailabilityDateSpecificReplaceSchema,
+  plannerAvailabilityRuleCreateSchema,
+  plannerAvailabilityRuleUpdateSchema,
+  plannerAvailabilityWeeklyReplaceSchema,
+} from '../data/validators'
 
 const range = { start: new Date('2026-06-15T00:00:00Z'), end: new Date('2026-06-19T00:00:00Z') }
 const hours = { rrule: 'DTSTART:20260615T090000Z;DURATION:PT8H;FREQ=DAILY', timezone: 'Etc/UTC' }
@@ -30,6 +35,43 @@ it('honours TZID, P1D, multi-day BYDAY, INTERVAL and inclusive UNTIL', () => {
 it('ignores stored oversize rules and empty ranges', () => {
   expect(merge({ ...hours, rrule: hours.rrule.replace('PT8H', 'P367D') })).toEqual([])
   expect(getMergedAvailabilityWindows({ range: { ...range, end: range.start }, rules: [hours] })).toEqual([])
+})
+
+it('applies the same recurrence limits to creates, edits and previously stored rules', () => {
+  const id = '123e4567-e89b-12d3-a456-426614174000'
+  const scope = { tenantId: id, organizationId: id, subjectType: 'ruleset', subjectId: id, timezone: 'UTC' }
+  const rrule = (hours.rrule.replace('PT8H', 'P366D') + ';COUNT=1;X-NOTE=').padEnd(512, 'x')
+  const exdates = Array.from({ length: 1000 }, (_, index) => new Date(Date.UTC(2020, 0, index + 1)).toISOString())
+  const boundary = { rrule, exdates }
+  expect(plannerAvailabilityRuleCreateSchema.safeParse({ ...scope, ...boundary }).success).toBe(true)
+  expect(plannerAvailabilityRuleUpdateSchema.safeParse({ id, ...boundary }).success).toBe(true)
+  expect(getMergedAvailabilityWindows({ range, rules: [boundary] })).toEqual([
+    { start: new Date('2026-06-15T09:00:00Z'), end: new Date('2027-06-16T09:00:00Z') },
+  ])
+  for (const oversized of [
+    { rrule: rrule + 'x' },
+    { rrule: hours.rrule.replace('PT8H', 'P366DT1M') },
+    { rrule: hours.rrule, exdates: [...exdates, '2024-01-01'] },
+  ]) {
+    expect(plannerAvailabilityRuleCreateSchema.safeParse({ ...scope, ...oversized }).success).toBe(false)
+    expect(plannerAvailabilityRuleUpdateSchema.safeParse({ id, ...oversized }).success).toBe(false)
+    expect(merge(oversized)).toEqual([])
+  }
+})
+
+it('counts excluded starts toward the 5,000 candidate limit and resumes on a later range', () => {
+  const rule = { ...hours, exdates: ['2026-06-15T09:00:00Z'] }
+  const start = new Date('2026-06-15T09:00:00Z')
+  const day = 86_400_000
+  const end = new Date(+start + 5001 * day)
+  const windows = getMergedAvailabilityWindows({ range: { start, end }, rules: [rule] })
+  expect(windows).toHaveLength(4999)
+  expect(windows[0].start).toEqual(new Date(+start + day))
+  expect(windows.at(-1)?.start).toEqual(new Date(+start + 4999 * day))
+
+  const nextStart = new Date(+start + 5000 * day)
+  const next = getMergedAvailabilityWindows({ range: { start: nextStart, end }, rules: [rule] })
+  expect(next.map((window) => window.start)).toEqual([nextStart])
 })
 
 it('enforces bounds and valid dates before preparing replacement writes', () => {

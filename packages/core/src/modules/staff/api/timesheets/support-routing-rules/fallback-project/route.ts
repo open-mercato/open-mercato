@@ -76,7 +76,7 @@ export async function POST(req: Request): Promise<Response> {
       auth,
       organizationScope: scope,
       selectedOrganizationId: organizationId,
-      organizationIds: scope?.filterIds ?? null,
+      organizationIds: scope?.filterIds ?? (organizationId ? [organizationId] : null),
       request: req,
     }
     const commandBus = container.resolve('commandBus') as CommandBus

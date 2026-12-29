@@ -96,7 +96,9 @@ it('isolates overlapping jobs and rejects late callbacks after the job returns',
 it('never makes an id-only lookup for an untrusted job, missing container or denied selection', async () => {
   await expect(requireResource(em, resource.id)).rejects.toMatchObject({ status: 403 })
   await expect(runWithDatabaseRequest(request, () => legacy(em, resource.id))).rejects.toMatchObject({ status: 403 })
-  for (const change of [{ systemActor: false }, { tenantId: 'other' }, { organizationIds: [] }, { selectedOrganizationId: 'other' }]) {
+  await expect(runWithResourceLookupScope({ ...jobContext, tenantId: 'other' }, () => legacy(em, resource.id)))
+    .rejects.toMatchObject({ status: 404 })
+  for (const change of [{ systemActor: false }, { organizationIds: [] }, { selectedOrganizationId: 'other' }]) {
     await expect(runWithResourceLookupScope({ ...jobContext, ...change }, () => legacy(em, resource.id))).rejects.toMatchObject({ status: 403 })
   }
   for (const change of [{ selectionRejected: true }, { allowedIds: ['other'] }, { tenantId: 'other' }]) {

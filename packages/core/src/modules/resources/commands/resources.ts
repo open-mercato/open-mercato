@@ -529,7 +529,9 @@ const updateResourceCommand: CommandHandler<ResourcesResourceUpdateInput, { reso
     const { parsed, custom } = parseWithCustomFields(resourcesResourceUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findResourceRecord(em, ResourcesResource, ctx, parsed.id, { live: true })
-    if (!record) throw new CrudHttpError(404, { error: 'Resources resource not found.' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.resources.form.errors.notFound', 'Resource not found.')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
     const resourceTypeChanged = parsed.resourceTypeId !== undefined && parsed.resourceTypeId !== record.resourceTypeId
 
     let capacityUnit: CapacityUnitSnapshot | null | undefined
@@ -740,7 +742,9 @@ const deleteResourceCommand: CommandHandler<{ id?: string }, { resourceId: strin
     const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findResourceRecord(em, ResourcesResource, ctx, id, { live: true })
-    if (!record) throw new CrudHttpError(404, { error: 'Resources resource not found.' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.resources.form.errors.notFound', 'Resource not found.')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
     record.deletedAt = new Date()
     record.updatedAt = new Date()
     await em.flush()

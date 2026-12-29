@@ -188,7 +188,9 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
     const parsed = resourcesResourceCommentUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const comment = await findResourceRecord(em, ResourcesResourceComment, ctx, parsed.id, { live: true })
-    if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.commentNotFound', 'Comment not found')
+    if (!comment) throw new CrudHttpError(404, { error: notFoundMsg })
 
     if (parsed.entityId !== undefined) {
       const resource = await requireResourceInScope(em, parsed.entityId, comment)
@@ -309,7 +311,9 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
     const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const comment = await findResourceRecord(em, ResourcesResourceComment, ctx, id, { live: true })
-    if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.commentNotFound', 'Comment not found')
+    if (!comment) throw new CrudHttpError(404, { error: notFoundMsg })
     em.remove(comment)
     await em.flush()
 

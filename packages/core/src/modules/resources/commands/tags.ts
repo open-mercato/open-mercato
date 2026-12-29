@@ -60,7 +60,9 @@ const updateTagCommand: CommandHandler<ResourcesResourceTagUpdateInput, { tagId:
     const parsed = resourcesResourceTagUpdateSchema.parse(rawInput ?? {})
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tag = await findResourceRecord(em, ResourcesResourceTag, ctx, parsed.id)
-    if (!tag) throw new CrudHttpError(404, { error: 'Tag not found' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.tagNotFound', 'Tag not found')
+    if (!tag) throw new CrudHttpError(404, { error: notFoundMsg })
     const scope = await ensureResourceScope(ctx, tag)
     if (parsed.slug && parsed.slug !== tag.slug) {
       const conflict = await findOneWithDecryption(em, ResourcesResourceTag, { slug: parsed.slug, ...scope }, undefined, scope)
@@ -101,7 +103,9 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
     const id = await requireResourceRecordId(input)
     const em = ctx.container.resolve<EntityManager>('em').fork()
     const tag = await findResourceRecord(em, ResourcesResourceTag, ctx, id)
-    if (!tag) throw new CrudHttpError(404, { error: 'Tag not found' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.tagNotFound', 'Tag not found')
+    if (!tag) throw new CrudHttpError(404, { error: notFoundMsg })
     const scope = await ensureResourceScope(ctx, tag)
     await withAtomicFlush(em, [
       async () => {

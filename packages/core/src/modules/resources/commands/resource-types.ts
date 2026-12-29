@@ -243,7 +243,9 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
     const { parsed, custom } = parseWithCustomFields(resourcesResourceTypeUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findResourceRecord(em, ResourcesResourceType, ctx, parsed.id, { live: true })
-    if (!record) throw new CrudHttpError(404, { error: 'Resources resource type not found.' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.resourceTypes.errors.notFound', 'Resource type not found.')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
 
     if (parsed.name !== undefined) record.name = parsed.name
     if (parsed.description !== undefined) record.description = parsed.description ?? null
@@ -387,7 +389,9 @@ const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeI
     const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findResourceRecord(em, ResourcesResourceType, ctx, id, { live: true })
-    if (!record) throw new CrudHttpError(404, { error: 'Resources resource type not found.' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.resourceTypes.errors.notFound', 'Resource type not found.')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
     await withAtomicFlush(em, [
       async () => {
         await lockResourceType(em, record.id)

@@ -30,6 +30,11 @@ function createEm(store: {
       if (entity === CalendarSyncSettings) return store.settings ?? null
       return null
     }),
+    find: jest.fn(async (entity: unknown) => {
+      if (entity === CalendarConnection) return store.connection ? [store.connection] : []
+      if (entity === CalendarSyncSettings) return store.settings ? [store.settings] : []
+      return []
+    }),
     create: jest.fn((entity: new () => Record<string, unknown>, data: Record<string, unknown>) => {
       const obj = Object.assign(new entity(), data)
       if (!obj.id) obj.id = '55555555-5555-4555-8555-555555555555'
@@ -209,6 +214,78 @@ describe('calendar_sync.connection.update command', () => {
     await expect(
       handler.execute({ id: CONN_ID, importInteractionType: 'invalid_type' }, ctx),
     ).rejects.toBeInstanceOf(CrudHttpError)
+  })
+
+  it('authorizes owner replay and rejects another user or admin with 403 on undo and redo', async () => {
+    const ADMIN_ID = '77777777-7777-4777-8777-777777777777'
+    const conn = Object.assign(new CalendarConnection(), {
+      id: CONN_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+      shareEventDetails: false,
+      importInteractionType: 'meeting',
+      pushDefaultEnabled: false,
+      notifyAttendeesDefault: false,
+      settingsUpdatedAt: new Date('2026-12-01T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-01T10:00:00.000Z'),
+    })
+    const em = createEm({ connection: conn })
+    const ownerCtx = makeCtx(em)
+    const adminCtx: CommandRuntimeContext = {
+      ...makeCtx(em),
+      auth: { sub: ADMIN_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: ['admin'] },
+    }
+    const logEntry = {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      actorUserId: USER_ID,
+      resourceId: CONN_ID,
+      commandPayload: {
+        undo: {
+          before: {
+            id: CONN_ID,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            userId: USER_ID,
+            shareEventDetails: true,
+            importInteractionType: 'meeting',
+            pushDefaultEnabled: false,
+            notifyAttendeesDefault: false,
+          },
+        },
+      },
+    }
+
+    await expect(
+      handler.authorizeReplay!({ operation: 'undo', input: { id: CONN_ID }, ctx: ownerCtx, logEntry }),
+    ).resolves.toBeUndefined()
+    await expect(
+      handler.authorizeReplay!({ operation: 'redo', input: { id: CONN_ID }, ctx: ownerCtx, logEntry }),
+    ).resolves.toBeUndefined()
+
+    await expect(
+      handler.authorizeReplay!({ operation: 'undo', input: { id: CONN_ID }, ctx: adminCtx, logEntry }),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      handler.authorizeReplay!({
+        operation: 'undo',
+        input: { id: CONN_ID },
+        ctx: adminCtx,
+        logEntry: { ...logEntry, actorUserId: null },
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      handler.authorizeReplay!({ operation: 'redo', input: { id: CONN_ID }, ctx: adminCtx, logEntry }),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      handler.authorizeReplay!({
+        operation: 'undo',
+        input: { id: CONN_ID },
+        ctx: { ...ownerCtx, auth: { ...ownerCtx.auth!, isApiKey: true } },
+        logEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
   })
 })
 

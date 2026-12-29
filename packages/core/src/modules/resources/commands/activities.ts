@@ -281,7 +281,9 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
     const { parsed, custom } = parseWithCustomFields(resourcesResourceActivityUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, parsed.id, { live: true })
-    if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.activityNotFound', 'Activity not found')
+    if (!activity) throw new CrudHttpError(404, { error: notFoundMsg })
 
     if (parsed.entityId !== undefined) {
       const resource = await requireResourceInScope(em, parsed.entityId, activity)
@@ -414,7 +416,9 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
     const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, id, { live: true })
-    if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.activityNotFound', 'Activity not found')
+    if (!activity) throw new CrudHttpError(404, { error: notFoundMsg })
     em.remove(activity)
     await em.flush()
 

@@ -101,7 +101,7 @@ export function createTaskAssignmentPostHandler(action: TaskAssignmentAction) {
         auth,
         organizationScope: scope,
         selectedOrganizationId: organizationId,
-        organizationIds: scope?.filterIds ?? null,
+        organizationIds: scope?.filterIds ?? (organizationId ? [organizationId] : null),
         request: req,
       }
 

@@ -789,6 +789,10 @@ describe('integration cache and options', () => {
   it('points every Resend client at the example stub with fixed test-only values', () => {
     const inherited = { ...process.env }
     process.env.RESEND_API_KEY = 're_live_should_never_reach_the_harness'
+    process.env.RESEND_WEBHOOK_SIGNING_SECRET = [
+      'whsec',
+      Buffer.from('should-never-reach-the-harness', 'utf8').toString('base64'),
+    ].join('_')
     try {
       expect(buildResendStubEnvironment('http://127.0.0.1:5001/')).toEqual({
         OM_ENABLE_RESEND_STUB: 'true',
@@ -803,6 +807,15 @@ describe('integration cache and options', () => {
     expect(buildResendStubEnvironment('http://127.0.0.1:5001', { OM_PREVIEW_DEPLOYMENT: '1' })).toEqual({})
     expect(RESEND_STUB_TEST_API_KEY.startsWith('re_stub_')).toBe(true)
     expect(RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET).toMatch(/^whsec_[A-Za-z0-9+/]+=*$/)
+    const expectedPrefix = ['wh', 'sec_'].join('')
+    const expectedSeed = 'open-mercato-integration-resend-webhook-secret'
+    expect(RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET.startsWith(expectedPrefix)).toBe(true)
+    expect(
+      Buffer.from(RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET.slice(expectedPrefix.length), 'base64').toString('utf8'),
+    ).toBe(expectedSeed)
+    expect(RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET).toBe(
+      `${expectedPrefix}${Buffer.from(expectedSeed, 'utf8').toString('base64')}`,
+    )
   })
 
   it('refuses published or missing credentials when OM_PREVIEW_DEPLOYMENT=1', () => {

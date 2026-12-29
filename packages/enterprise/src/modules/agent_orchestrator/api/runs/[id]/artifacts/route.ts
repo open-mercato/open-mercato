@@ -10,7 +10,7 @@ import { AgentRun, AgentRunArtifact } from '../../../../data/entities'
 import { readRunArtifactCaptureFailure } from '../../../../lib/trace/artifactCaptureStatus'
 
 /**
- * List the file artifacts an OpenCode file-agent produced during a run (file
+ * List the file artifacts an agent produced during a run (file
  * plane, #12). Metadata only — no bytes (download via `/artifacts/file/:id`).
  * Org-scoped and gated by the same feature that gates run-trace reads: a run in
  * another organization returns 404, so org B cannot enumerate org A's artifacts.
