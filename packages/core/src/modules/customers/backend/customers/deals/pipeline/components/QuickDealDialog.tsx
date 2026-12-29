@@ -86,7 +86,14 @@ export type QuickDealDialogProps = {
   onCreated: () => void
   currentUserId?: string
   currentUserLabel?: string
+  /** Companies offered before the user types (the page passes the first ones by name). */
   companies?: QuickDealCompanyOption[]
+  /**
+   * Finds companies by the typed text, so a company outside `companies` can be picked too.
+   * Pass a stable reference: a new function restarts the search. Without it the field
+   * offers `companies` only.
+   */
+  searchCompanies?: (query: string) => Promise<QuickDealCompanyOption[]>
   /**
    * Probability pre-filled in the collapsed "More details" group. `null` leaves
    * the field empty, so quick-create sends no `probability` at all and whatever
@@ -125,6 +132,7 @@ export function QuickDealDialog({
   currentUserId,
   currentUserLabel,
   companies = [],
+  searchCompanies,
   currencies,
   defaultProbability = DEFAULT_QUICK_DEAL_PROBABILITY,
 }: QuickDealDialogProps): React.ReactElement | null {
@@ -193,6 +201,17 @@ export function QuickDealDialog({
     [defaultCurrencyCode, defaultProbability],
   )
 
+  const loadCompanySuggestions = React.useMemo(() => {
+    if (!searchCompanies) return undefined
+    return async (query?: string) => {
+      const search = query?.trim() ?? ''
+      // `companies` already covers the field before anything is typed.
+      if (!search) return []
+      const matches = await searchCompanies(search)
+      return matches.map((company) => ({ value: company.id, label: company.label }))
+    }
+  }, [searchCompanies])
+
   const fields = React.useMemo<CrudField[]>(
     () => {
       const list: CrudField[] = [
@@ -231,8 +250,7 @@ export function QuickDealDialog({
         {
           // Company is a typeahead (ComboboxInput) rather than a plain <select>: tenants
           // with hundreds of companies get an unusable dropdown otherwise. The `seedOptions`
-          // carry the most-recent companies the page already loaded; an async loader could
-          // be added later to hit the companies search endpoint for full coverage.
+          // carry the first companies the page already loaded; typing searches all of them.
           id: 'companyId',
           label: translateWithFallback(t, 'customers.deals.kanban.quickDeal.company', 'Company'),
           type: 'custom',
@@ -241,6 +259,7 @@ export function QuickDealDialog({
               value={typeof value === 'string' ? value : ''}
               onChange={(next) => setValue(next)}
               seedOptions={companies.map((company) => ({ value: company.id, label: company.label }))}
+              loadSuggestions={loadCompanySuggestions}
               placeholder={translateWithFallback(
                 t,
                 'customers.deals.kanban.quickDeal.companyPh',
@@ -325,7 +344,7 @@ export function QuickDealDialog({
       )
       return list
     },
-    [companies, currentUserLabel, resolvedCurrencies, t, vocabulary],
+    [companies, currentUserLabel, loadCompanySuggestions, resolvedCurrencies, t, vocabulary],
   )
 
   const groups = React.useMemo<CrudFormGroup[]>(
