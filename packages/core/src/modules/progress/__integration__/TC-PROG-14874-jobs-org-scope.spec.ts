@@ -224,6 +224,20 @@ test.describe('TC-PROG-14874: progress jobs authorized organization scope', () =
         expect(foreignOrgPostRes.headers()['set-cookie'] ?? '').toBe('')
       }
 
+      // Selecting "All organizations" when home orgA is outside allowed [orgB] must not fall back to home orgA.
+      const allOrgsFinitePostRes = await apiRequest(request, 'POST', '/api/progress/jobs', {
+        token: scopedToken,
+        headers: { Cookie: 'om_selected_org=__all__' },
+        data: {
+          jobType: `qa-prog-14874-all-finite-${suffix}`,
+          name: `QA Prog 14874 All Finite ${suffix}`,
+        },
+      })
+      expect(
+        allOrgsFinitePostRes.status(),
+        'POST with All organizations for finite-scope user whose home org is unauthorized must fail closed with 403',
+      ).toBe(403)
+
       // Selecting authorized orgB succeeds and stamps organizationId=orgB (never home orgA).
       const validScopedCreateRes = await apiRequest(request, 'POST', '/api/progress/jobs', {
         token: scopedToken,
@@ -266,6 +280,15 @@ test.describe('TC-PROG-14874: progress jobs authorized organization scope', () =
       const emptyToken = await withCredentialIsolatedRequest((isolated) =>
         getAuthToken(isolated, emptyEmail, emptyPassword),
       )
+
+      const emptyGetRes = await apiRequest(request, 'GET', '/api/progress/jobs?includeCompleted=true', {
+        token: emptyToken,
+      })
+      expect([200, 403], 'GET with explicitly empty org scope must fail closed').toContain(emptyGetRes.status())
+      if (emptyGetRes.status() === 200) {
+        const emptyList = await readJsonSafe<JobListResponse>(emptyGetRes)
+        expect(emptyList?.items ?? []).toEqual([])
+      }
 
       const emptyPostRes = await apiRequest(request, 'POST', '/api/progress/jobs', {
         token: emptyToken,

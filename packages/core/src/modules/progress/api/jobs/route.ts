@@ -205,7 +205,11 @@ export async function POST(req: Request) {
       return createInvalidOrganizationSelectionResponse({ clearCookie: false })
     }
     const hasConcreteCreateTarget = scope.selectedId !== null || scope.filterIds === null
-    if (!hasWritableProgressScope(scope) || !hasConcreteCreateTarget) {
+    const selectedIdOutsideAuthorizedScope = scope.selectedId !== null && (
+      (Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(scope.selectedId))
+      || (Array.isArray(scope.filterIds) && !scope.filterIds.includes(scope.selectedId))
+    )
+    if (!hasWritableProgressScope(scope) || !hasConcreteCreateTarget || selectedIdOutsideAuthorizedScope) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 

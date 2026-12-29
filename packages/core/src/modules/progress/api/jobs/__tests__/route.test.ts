@@ -409,6 +409,25 @@ describe('progress jobs route', () => {
     expect(mockCreateJob).not.toHaveBeenCalled()
   })
 
+  it('returns 403 on POST when selectedId is outside allowedIds or filterIds', async () => {
+    mockResolveForRequest.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: 'org-outside',
+      filterIds: ['org-1'],
+      allowedIds: ['org-1'],
+    })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+    expect(mockCreateJob).not.toHaveBeenCalled()
+  })
+
   it('returns an empty list for an explicit finite deny-all scope', async () => {
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
