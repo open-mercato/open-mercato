@@ -70,7 +70,7 @@ jobs:
           version: 2.44.0
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          MERCATO_API_TOKEN: op://open-mercato-preview/mercato-sandbox/api-token
+          MERCATO_API_TOKEN: op://open-mercato-sandbox/mercato-sandbox/api-token
 
       - name: Create Sandbox
         id: sandbox

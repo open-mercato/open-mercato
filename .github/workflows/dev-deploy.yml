@@ -31,9 +31,9 @@ jobs:
           version: 2.44.0
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          DOKPLOY_API_KEY: op://open-mercato-preview/dokploy-dev/api-key
-          DOKPLOY_DEV_COMPOSE_ID: op://open-mercato-preview/dokploy-dev/compose-id
-          DOKPLOY_BASE_URL: op://open-mercato-preview/dokploy-dev/url
+          DOKPLOY_API_KEY: op://open-mercato-dokploy-dev/dokploy-dev/api-key
+          DOKPLOY_DEV_COMPOSE_ID: op://open-mercato-dokploy-dev/dokploy-dev/compose-id
+          DOKPLOY_BASE_URL: op://open-mercato-dokploy-dev/dokploy-dev/url
 
       - name: Trigger Dokploy compose deploy
         env:

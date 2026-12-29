@@ -170,10 +170,10 @@ jobs:
           version: 2.44.0
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          DOKPLOY_URL: op://open-mercato-preview/dokploy-qa/url
-          DOKPLOY_API_KEY: op://open-mercato-preview/dokploy-qa/api-key
-          GHCR_USERNAME: op://open-mercato-preview/ghcr/username
-          GHCR_TOKEN: op://open-mercato-preview/ghcr/token
+          DOKPLOY_URL: op://open-mercato-dokploy-qa/dokploy-qa/url
+          DOKPLOY_API_KEY: op://open-mercato-dokploy-qa/dokploy-qa/api-key
+          GHCR_USERNAME: op://open-mercato-dokploy-qa/ghcr/username
+          GHCR_TOKEN: op://open-mercato-dokploy-qa/ghcr/token
 
       - name: Update image in Dokploy
         shell: bash

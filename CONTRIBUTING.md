@@ -383,9 +383,11 @@ Patches usually ship with the generated notes, so **every PR needs a category la
    |---|---|---|
    | `open-mercato-release` | `release-automation`, `production` | `release-app/private-key` |
    | `open-mercato-docs` | `docs-production` | `cloudflare/api-token`, `cloudflare/account-id` |
-   | `open-mercato-preview` | `dokploy-dev`, `dokploy-qa`, `preview-sandbox` | `dokploy-dev/url`, `dokploy-dev/api-key`, `dokploy-dev/compose-id`, `dokploy-qa/url`, `dokploy-qa/api-key`, `ghcr/username`, `ghcr/token`, `mercato-sandbox/api-token` |
+   | `open-mercato-dokploy-qa` | `dokploy-qa` | `dokploy-qa/url`, `dokploy-qa/api-key`, `ghcr/username`, `ghcr/token` |
+   | `open-mercato-dokploy-dev` | `dokploy-dev` | `dokploy-dev/url`, `dokploy-dev/api-key`, `dokploy-dev/compose-id` |
+   | `open-mercato-sandbox` | `preview-sandbox` | `mercato-sandbox/api-token` |
 
-   Name each service account after its vault, give it `read_items` on that vault only, and let it expire after 90 days. To renew a token, create a new service account, store its token in every environment of the vault, then delete the old account:
+   Every deploy target has its own vault, so a token never opens the credentials of another one. Only `release-automation` and `production` share a vault, because both need the same key. Name each service account after its vault, give it `read_items` on that vault only, and let it expire after 90 days. To renew a token, create a new service account, store its token in every environment of the vault, then delete the old account:
 
    ```bash
    TOKEN=$(op service-account create open-mercato-release --vault open-mercato-release:read_items --expires-in 90d --raw)

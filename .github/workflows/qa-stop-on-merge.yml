@@ -144,8 +144,8 @@ jobs:
           version: 2.44.0
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          DOKPLOY_URL: op://open-mercato-preview/dokploy-qa/url
-          DOKPLOY_API_KEY: op://open-mercato-preview/dokploy-qa/api-key
+          DOKPLOY_URL: op://open-mercato-dokploy-qa/dokploy-qa/url
+          DOKPLOY_API_KEY: op://open-mercato-dokploy-qa/dokploy-qa/api-key
 
       - name: Get current Dokploy application config and compare dockerImage
         id: current

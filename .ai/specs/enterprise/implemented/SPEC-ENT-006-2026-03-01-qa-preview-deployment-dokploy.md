@@ -274,7 +274,7 @@ The stop workflow scans comments in reverse chronological order and uses the **m
 
 ## Configuration
 
-### Credentials (1Password vault `open-mercato-preview`)
+### Credentials (1Password vault `open-mercato-dokploy-qa`)
 
 Both workflows load these from 1Password. The `dokploy-qa` environment holds only `OP_SERVICE_ACCOUNT_TOKEN`, a service account token that can read that vault. Do not store any of them as GitHub secrets. Restrict the environment to branch `main` and dispatch `qa-deploy.yml` from `main`; the `branch` input selects what to build. See [CONTRIBUTING.md](../../../../CONTRIBUTING.md#one-time-setup-maintainers).
 
@@ -396,7 +396,7 @@ permissions:
    - Jobs: `detect-slot` (no secrets) → `stop-qa` (`environment: dokploy-qa`)
    - Steps: detect `qa:qa1`/`qa:qa2`/`qa:qa3`/`qa:qa4` label → resolve app ID → find the `github-actions[bot]` marker comment → fetch current Dokploy image → compare → stop if match
 
-3. **Create the `dokploy-qa` GitHub environment**, allow only branch `main`, and store the `OP_SERVICE_ACCOUNT_TOKEN` for the `open-mercato-preview` vault in it. Put the URL, API key and GHCR credentials in that vault.
+3. **Create the `dokploy-qa` GitHub environment**, allow only branch `main`, and store the `OP_SERVICE_ACCOUNT_TOKEN` for the `open-mercato-dokploy-qa` vault in it. Put the URL, API key and GHCR credentials in that vault.
 
 4. **Add required variables** to the GitHub repository: `DOKPLOY_APP_ID_QA1`, `DOKPLOY_APP_ID_QA2`, `DOKPLOY_APP_ID_QA3`, `DOKPLOY_APP_ID_QA4`.
 
@@ -482,7 +482,7 @@ The QA environment is fully ephemeral and self-contained. No production data is 
 ## Changelog
 
 ### 2026-12-29
-- Dokploy and GHCR credentials load from the 1Password vault `open-mercato-preview`; `dokploy-qa` keeps only the service account token.
+- Dokploy and GHCR credentials load from the 1Password vault `open-mercato-dokploy-qa`; `dokploy-qa` keeps only the service account token.
 
 ### 2026-12-27
 - `qa-stop-on-merge.yml` runs on `pull_request_target` from the default branch, split into a secretless `detect-slot` job and a `stop-qa` job.
