@@ -288,7 +288,7 @@ export function SkillsActionsModelSection({
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="agent-def-temp">{t('agent_orchestrator.authoring.fields.temperature', 'Temperature (0–2)')}</Label>
-            <Input id="agent-def-temp" type="number" step="0.1" min={0} max={2} value={form.temperature} disabled={disabled} onChange={(e) => onChange('temperature', e.target.value)} />
+            <Input id="agent-def-temp" type="number" step="any" min={0} max={2} value={form.temperature} disabled={disabled} onChange={(e) => onChange('temperature', e.target.value)} />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="agent-def-max-tokens">{t('agent_orchestrator.authoring.fields.maxOutputTokens', 'Max output tokens')}</Label>

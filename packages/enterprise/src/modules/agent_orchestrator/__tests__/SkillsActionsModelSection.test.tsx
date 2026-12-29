@@ -40,6 +40,33 @@ const baseCatalog: AuthoringCatalogDto = {
 }
 
 describe('SkillsActionsModelSection provider/model defaults', () => {
+  it.each([
+    { temperature: '0.25', valid: true },
+    { temperature: '0', valid: true },
+    { temperature: '2', valid: true },
+    { temperature: '-0.01', valid: false },
+    { temperature: '2.01', valid: false },
+  ])('allows fractional temperatures while preserving bounds: $temperature', ({ temperature, valid }) => {
+    renderWithProviders(
+      <form data-testid="model-settings-form">
+        <SkillsActionsModelSection
+          form={{ ...initialCreateForm(), temperature }}
+          catalog={baseCatalog}
+          fieldErrors={{}}
+          disabled={false}
+          onChange={jest.fn()}
+          onAllowedActionsChange={jest.fn()}
+        />
+      </form>,
+      { dict },
+    )
+
+    const input = screen.getByLabelText(dict['agent_orchestrator.authoring.fields.temperature']) as HTMLInputElement
+    expect(input.validity.stepMismatch).toBe(false)
+    expect(input.checkValidity()).toBe(valid)
+    expect((screen.getByTestId('model-settings-form') as HTMLFormElement).checkValidity()).toBe(valid)
+  })
+
   it('uses neutral default labels and displays resolvedDefault when provider is unset', () => {
     renderWithProviders(
       <SkillsActionsModelSection
