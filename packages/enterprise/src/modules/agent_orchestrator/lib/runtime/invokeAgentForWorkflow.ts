@@ -3,7 +3,7 @@ import { z, type ZodTypeAny } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentProposal, AgentRun } from '../../data/entities'
-import { ensureAgentsLoaded, getAgentEntry, listAgentEntries } from '../sdk/defineAgent'
+import { listStaticAgents, resolveAgentRegistry } from '../sdk/agentRegistry'
 import { ExternalRuntimeNotDeferrableError } from './errors'
 import { createAgentExternalRunService, EXTERNAL_START_GRACE_MS } from './agentExternalRunService'
 import { resolveAgentOutcomeZod } from '../sdk/agentOutcomeContract'
@@ -119,6 +119,11 @@ export type AgentAccessRequirementSnapshot = {
   requiredFeatures: string[]
 }
 
+export type AgentWorkflowBridgeScope = {
+  tenantId?: string | null
+  organizationId?: string | null
+}
+
 export interface AgentWorkflowBridge {
   invokeAgentForWorkflow(
     args: InvokeAgentForWorkflowArgs,
@@ -128,14 +133,17 @@ export interface AgentWorkflowBridge {
    * output contract. OPTIONAL on the interface so an older bridge implementation
    * stays valid — core treats its absence as "agents cannot be typed here" and
    * falls back to `unknown` ledger entries.
+   * When `scope` carries both `tenantId` and `organizationId`, resolves via DI
+   * `agentRegistry.list(scope)`; when omitted or missing an org id, stays
+   * static-only.
    */
-  listAgentOutcomeContracts?(): Promise<AgentOutcomeContractSnapshot[]>
+  listAgentOutcomeContracts?(scope?: AgentWorkflowBridgeScope | null): Promise<AgentOutcomeContractSnapshot[]>
   /**
    * Invoke requirements of every registered agent, so the workflows module can
    * warn at authoring time when a definition grant cannot invoke an agent its
    * INVOKE_AGENT step targets. OPTIONAL for the same reason as above.
    */
-  listAgentAccessRequirements?(): Promise<AgentAccessRequirementSnapshot[]>
+  listAgentAccessRequirements?(scope?: AgentWorkflowBridgeScope | null): Promise<AgentAccessRequirementSnapshot[]>
   /**
    * Whether a proposal id read from a (user-writable) workflow context names a
    * proposal raised by that same workflow instance, in the instance's tenant and
@@ -181,8 +189,10 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
   ): Promise<InvokeAgentForWorkflowOutcome> {
     const { agentId, input, onResult, ctx } = args
 
-    await ensureAgentsLoaded()
-    const entry = getAgentEntry(agentId)
+    const entry = await resolveAgentRegistry(this.container).get(agentId, {
+      tenantId: ctx.tenantId,
+      organizationId: ctx.organizationId,
+    })
     if (entry?.runtime === 'external') {
       if (ctx.deferrable !== true) throw new ExternalRuntimeNotDeferrableError(agentId)
       const existing = await this.findExternalInvocationOutcome(agentId, ctx)
@@ -340,10 +350,18 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
    * Agents load lazily, so this awaits the registry first; an agent whose result
    * schema is not the declared envelope contributes nothing rather than a guess.
    */
-  async listAgentOutcomeContracts(): Promise<AgentOutcomeContractSnapshot[]> {
-    await ensureAgentsLoaded()
+  async listAgentOutcomeContracts(
+    scope?: AgentWorkflowBridgeScope | null,
+  ): Promise<AgentOutcomeContractSnapshot[]> {
+    const entries =
+      scope?.tenantId && scope?.organizationId
+        ? await resolveAgentRegistry(this.container).list({
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+          })
+        : await listStaticAgents()
     const contracts: AgentOutcomeContractSnapshot[] = []
-    for (const entry of listAgentEntries()) {
+    for (const entry of entries) {
       // An artifact agent has no per-agent OUTCOME to type, so it contributes no
       // contract rather than a fixed one dressed up as its own.
       if (entry.resultKind === 'artifact') continue
@@ -354,9 +372,17 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
     return contracts
   }
 
-  async listAgentAccessRequirements(): Promise<AgentAccessRequirementSnapshot[]> {
-    await ensureAgentsLoaded()
-    return listAgentEntries().map((entry) => ({
+  async listAgentAccessRequirements(
+    scope?: AgentWorkflowBridgeScope | null,
+  ): Promise<AgentAccessRequirementSnapshot[]> {
+    const entries =
+      scope?.tenantId && scope?.organizationId
+        ? await resolveAgentRegistry(this.container).list({
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+          })
+        : await listStaticAgents()
+    return entries.map((entry) => ({
       agentId: entry.id,
       requiredFeatures: [...(entry.requiredFeatures ?? [])],
     }))

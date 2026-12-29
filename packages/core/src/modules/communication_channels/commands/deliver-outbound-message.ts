@@ -494,9 +494,9 @@ const deliverOutboundMessageCommand: CommandHandler<
       ? { to: participantAddresses('to'), cc: participantAddresses('cc'), bcc: participantAddresses('bcc') }
       : null
 
-    if (!adapter) {
+    if (!adapter || (adapter.channelScope === 'tenant' && channel.userId)) {
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
-      const error = 'email_delivery_disabled'
+      const error = !adapter ? 'email_delivery_disabled' : 'provider_is_tenant_scoped'
       const deliveryFailureId = participants.length ? randomUUID() : undefined
       const disabledMetadata = {
         ...previousMetadata,

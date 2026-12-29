@@ -9,15 +9,12 @@ const mockResolveSsoAdminContext = jest.fn()
 const mockEm = {
   find: jest.fn(),
 }
-
-jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({
-    resolve: (token: string) => {
-      if (token === 'em') return mockEm
-      throw new Error(`Unexpected token: ${token}`)
-    },
-  }),
-}))
+const mockContainer = {
+  resolve: (token: string) => {
+    if (token === 'em') return mockEm
+    throw new Error(`Unexpected token: ${token}`)
+  },
+}
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
@@ -48,6 +45,7 @@ describe('SCIM logs route', () => {
     mockResolveSsoAdminContext.mockResolvedValue({
       auth: { sub: 'user-1', tenantId, orgId: null },
       scope: { isSuperAdmin: false, tenantId, organizationId: null },
+      container: mockContainer,
     })
 
     const { GET } = await import('../route')
@@ -63,6 +61,7 @@ describe('SCIM logs route', () => {
     mockResolveSsoAdminContext.mockResolvedValue({
       auth: { sub: 'user-1', tenantId, orgId: organizationId },
       scope: { isSuperAdmin: false, tenantId, organizationId },
+      container: mockContainer,
     })
     const createdAt = new Date('2026-07-07T12:00:00.000Z')
     mockFindWithDecryption.mockResolvedValue([

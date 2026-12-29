@@ -40,11 +40,10 @@ const AGENT_TYPE_VALUES: readonly AgentType[] = ['researcher', 'decision_maker',
 
 const RUNTIME_LABEL: Record<AgentRuntime, string> = {
   native: 'Native',
-  opencode: 'Open Code',
   external: 'External',
 }
 
-const RUNTIME_VALUES: AgentRuntime[] = ['native', 'opencode', 'external']
+const RUNTIME_VALUES: AgentRuntime[] = ['native', 'external']
 const AUTONOMY_VALUES: Autonomy[] = ['auto', 'review', 'gated']
 const HEALTH_VALUES: Health[] = ['good', 'watch', 'poor', 'new']
 

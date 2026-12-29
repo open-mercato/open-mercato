@@ -1,5 +1,3 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { hasRequiredFeatures } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/auth'
 import { ingestTrace } from '../lib/trace/traceIngestionService'
@@ -11,9 +9,8 @@ import { webSearchTool, webFetchTool, WEB_SEARCH_TOOL_ID, WEB_FETCH_TOOL_ID } fr
  * Phase 4 integration coverage for web egress (spec 2026-07-11-agent-web-search-tool).
  * Follows the module's established pattern: DB/logic integration is proven with jest
  * at the real seams (real `hasRequiredFeatures`, real `ingestTrace` + real entities
- * over an in-memory em, the real `isolated-vm` sandbox, the real committed
- * `opencode.jsonc`) — full HTTP+OpenCode wire flow is deferred to the Playwright suite
- * per the TC-AGENT-TRACE-002 precedent (no per-tool MCP-wire endpoint exists to drive).
+ * over an in-memory em, and the real `isolated-vm` sandbox) — full HTTP wire flow
+ * is deferred to the Playwright suite per the TC-AGENT-TRACE-002 precedent.
  */
 
 const WEB_FEATURE = 'agent_orchestrator.web_search'
@@ -129,24 +126,6 @@ describe('web egress — trace capture', () => {
 })
 
 describe('web egress — invariants preserved', () => {
-  it('keeps OpenCode native web tools disabled in opencode.jsonc', () => {
-    // `opencode.jsonc` is generated at container start from the committed
-    // `.example`, so a clean checkout only has the latter. Assert against
-    // whichever exists rather than throwing on a fresh clone.
-    const configDir = path.resolve(__dirname, '../../../../../../docker/opencode')
-    const configPath = [
-      path.join(configDir, 'opencode.jsonc'),
-      path.join(configDir, 'opencode.jsonc.example'),
-    ].find((candidate) => fs.existsSync(candidate))
-    expect(configPath).toBeDefined()
-    const text = fs.readFileSync(configPath as string, 'utf8')
-    // Native websearch/webfetch must never be enabled — egress goes through our MCP tools only.
-    expect(text).not.toMatch(/"websearch"\s*:\s*true/i)
-    expect(text).not.toMatch(/"webfetch"\s*:\s*true/i)
-    // Sanity: this is the right file (it wires the single open-mercato MCP server).
-    expect(text).toContain('open-mercato')
-  })
-
   it('keeps the isolated-vm sandbox no-net: a script cannot fetch a URL', async () => {
     const outcome = await runSandboxedScript({
       source: 'export async function run() { return await fetch("http://example.com") }',

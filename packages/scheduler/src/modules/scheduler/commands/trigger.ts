@@ -33,7 +33,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../data/entities.js'
-import { resolveScheduleAccess } from '../lib/scheduleAccess.js'
+import { resolveScheduleAccess, resolveScopedSchedulerOrganizationId } from '../lib/scheduleAccess.js'
 import {
   assertSchedulerSafeCommandAuthorized,
   SchedulerCommandAuthorizationError,
@@ -121,7 +121,7 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
     const actor = ctx.auth
       ? {
           ...ctx.auth,
-          orgId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+          orgId: resolveScopedSchedulerOrganizationId(ctx),
         }
       : ctx.auth
     const access = resolveScheduleAccess(schedule, actor, ctx.organizationScope, {
@@ -420,7 +420,7 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
       // because the action-log reader filters organization_id by strict equality,
       // file the row where the caller's own auditors could never read it.
       tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      organizationId: resolveScopedSchedulerOrganizationId(ctx),
       payload: {
         scheduleName: result.scheduleName,
         targetType: result.targetType,

@@ -510,7 +510,7 @@ describe('customers.tags.delete membership undo', () => {
     store.clearEffects()
     if (scope === 'tenant') store.ctx.auth!.tenantId = OTHER_TENANT_ID
     else store.ctx.selectedOrganizationId = OTHER_ORGANIZATION_ID
-    await expect(undoTag(store, log)).rejects.toMatchObject({ status: 403 })
+    await expect(undoTag(store, log)).rejects.toMatchObject({ status: scope === 'tenant' ? 404 : 403 })
     expect(store.tags.has(TAG_ID)).toBe(false)
     expect(store.assignments.size).toBe(0)
     expect(store.dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
