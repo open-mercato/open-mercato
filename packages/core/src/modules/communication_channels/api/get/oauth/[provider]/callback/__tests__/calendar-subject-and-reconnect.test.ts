@@ -282,4 +282,116 @@ describe('GET /api/communication_channels/oauth/[provider]/callback — calendar
     expect(location.searchParams.get('code')).toBe('organization_mismatch')
     expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
   })
+
+  it('allows non-calendar callback when selected organization matches state even if home auth.orgId differs', async () => {
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      exchangeOAuthCode: mockExchangeOAuthCode,
+    })
+    mockCreateConnectedChannelRow.mockImplementationOnce(async ({ persistCredentials, scope }) => ({
+      id: CHANNEL_ID,
+      providerKey: 'gmail',
+      channelType: 'email',
+      userId: USER_ID,
+      organizationId: scope.organizationId,
+      credentialsRef: await persistCredentials({ channelId: CHANNEL_ID, organizationId: scope.organizationId }),
+    }))
+    const cookie = makeCookie({
+      state: 'gmail-org-b-state',
+      providerKey: 'gmail',
+      organizationId: OTHER_ORG_ID,
+      returnUrl: '/backend/profile/communication-channels',
+    })
+    const res = await GET(
+      new Request(
+        'https://app.example.test/api/communication_channels/oauth/gmail/callback?code=abc&state=gmail-org-b-state',
+        {
+          headers: {
+            cookie: `om_cc_oauth_state=${encodeURIComponent(cookie)}; om_selected_org=${OTHER_ORG_ID}`,
+            host: 'app.example.test',
+          },
+        },
+      ),
+      { params: { provider: 'gmail' } },
+    )
+
+    expect(res.status).toBe(302)
+    const location = new URL(res.headers.get('location')!)
+    expect(location.searchParams.get('oauth')).toBe('connected')
+    expect(mockResolveOAuthClientCredentials).toHaveBeenCalledWith(
+      expect.anything(),
+      'gmail',
+      { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
+      expect.objectContaining({ requireComplete: true }),
+    )
+    expect(mockCreateConnectedChannelRow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
+      }),
+    )
+  })
+
+  it('rejects non-calendar callback when caller switches organization between initiate and callback', async () => {
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      exchangeOAuthCode: mockExchangeOAuthCode,
+    })
+    const cookie = makeCookie({
+      state: 'gmail-switch-state',
+      providerKey: 'gmail',
+      organizationId: OTHER_ORG_ID,
+      returnUrl: '/backend/profile/communication-channels',
+    })
+    const res = await GET(
+      new Request(
+        'https://app.example.test/api/communication_channels/oauth/gmail/callback?code=abc&state=gmail-switch-state',
+        {
+          headers: {
+            cookie: `om_cc_oauth_state=${encodeURIComponent(cookie)}; om_selected_org=${ORG_ID}`,
+            host: 'app.example.test',
+          },
+        },
+      ),
+      { params: { provider: 'gmail' } },
+    )
+
+    expect(res.status).toBe(302)
+    const location = new URL(res.headers.get('location')!)
+    expect(location.searchParams.get('code')).toBe('organization_mismatch')
+    expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
+    expect(mockCreateConnectedChannelRow).not.toHaveBeenCalled()
+  })
+
+  it('rejects non-calendar callback initiated under All organizations when caller switches into a concrete org', async () => {
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      exchangeOAuthCode: mockExchangeOAuthCode,
+    })
+    const cookie = makeCookie({
+      state: 'gmail-all-to-org-state',
+      providerKey: 'gmail',
+      organizationId: null,
+      returnUrl: '/backend/profile/communication-channels',
+    })
+    const res = await GET(
+      new Request(
+        'https://app.example.test/api/communication_channels/oauth/gmail/callback?code=abc&state=gmail-all-to-org-state',
+        {
+          headers: {
+            cookie: `om_cc_oauth_state=${encodeURIComponent(cookie)}; om_selected_org=${OTHER_ORG_ID}`,
+            host: 'app.example.test',
+          },
+        },
+      ),
+      { params: { provider: 'gmail' } },
+    )
+
+    expect(res.status).toBe(302)
+    const location = new URL(res.headers.get('location')!)
+    expect(location.searchParams.get('code')).toBe('organization_mismatch')
+    expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
+  })
 })

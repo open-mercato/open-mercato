@@ -388,4 +388,153 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     expect(res.status).toBe(404)
     expect((await res.json()).code).toBe('reconnect_target_invalid')
   })
+
+  it('uses validated selected organization for non-calendar OAuth initiate instead of home auth.orgId', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: OTHER_ORG_ID,
+      filterIds: [OTHER_ORG_ID],
+      allowedIds: [OTHER_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      buildOAuthAuthorizeUrl: mockBuildOAuthAuthorizeUrl,
+    })
+
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/gmail/initiate', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: `om_selected_org=${OTHER_ORG_ID}`,
+      },
+      body: JSON.stringify({}),
+    })
+
+    const res = await POST(req, { params: { provider: 'gmail' } })
+    expect(res.status).toBe(200)
+    expect(mockResolveOAuthClientCredentials).toHaveBeenCalledWith(
+      expect.anything(),
+      'gmail',
+      { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
+      expect.objectContaining({ requireComplete: true }),
+    )
+    expect(mockBuildOAuthAuthorizeUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
+      }),
+    )
+    const state = decryptOAuthState(parseStateCookie(res.headers.get('set-cookie')))
+    expect(state.organizationId).toBe(OTHER_ORG_ID)
+  })
+
+  it('enforces selected organization on non-calendar reconnectChannelId instead of home auth.orgId', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: OTHER_ORG_ID,
+      filterIds: [OTHER_ORG_ID],
+      allowedIds: [OTHER_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      buildOAuthAuthorizeUrl: mockBuildOAuthAuthorizeUrl,
+    })
+
+    // Channel belongs to home ORG_ID while caller selected OTHER_ORG_ID -> 403
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: CHANNEL_ID,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'gmail',
+      externalIdentifier: 'home@example.org',
+    })
+    const deniedRes = await POST(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/initiate', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `om_selected_org=${OTHER_ORG_ID}`,
+        },
+        body: JSON.stringify({ reconnectChannelId: CHANNEL_ID }),
+      }),
+      { params: { provider: 'gmail' } },
+    )
+    expect(deniedRes.status).toBe(403)
+    expect((await deniedRes.json()).code).toBe('organization_mismatch')
+    expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
+
+    // Channel belongs to selected OTHER_ORG_ID -> 200 and bound to OTHER_ORG_ID
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: CHANNEL_ID,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: OTHER_ORG_ID,
+      providerKey: 'gmail',
+      externalIdentifier: 'selected@example.org',
+    })
+    const allowedRes = await POST(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/initiate', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `om_selected_org=${OTHER_ORG_ID}`,
+        },
+        body: JSON.stringify({ reconnectChannelId: CHANNEL_ID }),
+      }),
+      { params: { provider: 'gmail' } },
+    )
+    expect(allowedRes.status).toBe(200)
+    const state = decryptOAuthState(parseStateCookie(allowedRes.headers.get('set-cookie')))
+    expect(state.organizationId).toBe(OTHER_ORG_ID)
+    expect(state.reconnectChannelId).toBe(CHANNEL_ID)
+  })
+
+  it('never falls back to unpermitted home auth.orgId for non-calendar initiate when selectedId is null', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [OTHER_ORG_ID],
+      allowedIds: [OTHER_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      buildOAuthAuthorizeUrl: mockBuildOAuthAuthorizeUrl,
+    })
+
+    const res = await POST(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/initiate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+      { params: { provider: 'gmail' } },
+    )
+    expect(res.status).toBe(200)
+    expect(mockResolveOAuthClientCredentials).toHaveBeenCalledWith(
+      expect.anything(),
+      'gmail',
+      { tenantId: TENANT_ID, organizationId: null },
+      expect.objectContaining({ requireComplete: true }),
+    )
+    const state = decryptOAuthState(parseStateCookie(res.headers.get('set-cookie')))
+    expect(state.organizationId).toBeNull()
+  })
 })

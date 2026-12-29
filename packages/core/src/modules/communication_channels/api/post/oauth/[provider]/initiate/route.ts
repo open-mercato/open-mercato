@@ -153,9 +153,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       { status: 403 },
     )
   }
-  const activeOrganizationId = isCalendarOnlyChannelType(adapter.channelType)
-    ? validatedOrgScope.organizationId
-    : auth.orgId ?? null
+  const activeOrganizationId =
+    !isCalendarOnlyChannelType(adapter.channelType) &&
+    validatedOrgScope.isAllOrganizations &&
+    validatedOrgScope.scope.allowedIds === null &&
+    !auth.orgId?.trim()
+      ? null
+      : validatedOrgScope.organizationId
 
   // Server-side reconnect binding: validate owner, tenant, organization, and
   // provider BEFORE evaluating org-scoped RBAC and integration enabled state so
