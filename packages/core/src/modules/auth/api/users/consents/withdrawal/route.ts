@@ -45,7 +45,7 @@ async function consentWithdrawal(req: Request, auth: AuthContext, targetUserId?:
   const rbacService = container.resolve<RbacService>('rbacService')
   const tenantId = auth.tenantId ?? null
   let effectiveTenantId = tenantId
-  let organizationId = auth.orgId ?? null
+  let organizationId: string | null = null
   const forbidden = () => NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
 
   let organizationScope: OrganizationScope | null = null
