@@ -340,7 +340,7 @@ describe('POST /api/search/embeddings/reindex', () => {
     expect(container.dispose).toHaveBeenCalled()
   })
 
-  test('reindex keeps the tenant-wide run for an org-less key whose role covers all organizations', async () => {
+  test('reindex requires an organization selection for an org-less key whose role covers all organizations', async () => {
     mockGetAuthFromRequest.mockResolvedValue(orgLessApiKeyAuth)
     const reindexAllToVector = jest.fn().mockResolvedValue(emptyReindexResult)
     const { container } = makeScopedContainer({ searchIndexer: { reindexAllToVector } })
@@ -348,8 +348,10 @@ describe('POST /api/search/embeddings/reindex', () => {
 
     const res = await vectorReindexPost(new Request('http://localhost/api/search/embeddings/reindex', { method: 'POST', body: '{}' }))
 
-    expect(res.status).toBe(200)
-    expect(reindexAllToVector).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-123', organizationId: null }))
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ code: 'organization_scope_required' })
+    expect(mockAcquireReindexLock).not.toHaveBeenCalled()
+    expect(reindexAllToVector).not.toHaveBeenCalled()
   })
 
   test('reindex answers 503 without taking a lock when the organization scope cannot be resolved', async () => {

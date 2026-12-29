@@ -50,7 +50,7 @@ jest.mock('../../lib/auto-indexing', () => ({
   resolveAutoIndexingEnabled: jest.fn(async () => true),
 }))
 jest.mock('../../lib/reindex-scope', () => ({
-  resolveReindexOrganizationScope: jest.fn(async () => ({ ok: true, organizationIds: [ORG_B] })),
+  resolveReindexOrganizationScope: jest.fn(async () => ({ ok: true, organizationIds: [ORG_B], organizationId: ORG_B })),
   canReadReindexProgress: jest.fn(() => true),
 }))
 jest.mock('../../lib/reindex-progress', () => ({

@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { Queue } from '@open-mercato/queue'
 
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -39,6 +43,25 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  let authorizedOrganizationId: string | null
+  try {
+    authorizedOrganizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    await disposeContainer(container)
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
+    throw error
+  }
+
   const em = container.resolve('em') as EntityManager
   const reindexScope = await resolveReindexOrganizationScope(container, em, req, auth, auth.tenantId, EMBEDDINGS_REINDEX_FEATURES)
     .catch(async (error: unknown) => {
@@ -51,7 +74,11 @@ export async function POST(req: Request) {
       ? NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
       : NextResponse.json({ error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') }, { status: 503 })
   }
-  const organizationId = reindexScope.organizationId
+  const organizationId = isSuperAdminAuth(auth) ? authorizedOrganizationId : reindexScope.organizationId
+  if (!organizationId && !isSuperAdminAuth(auth)) {
+    await disposeContainer(container)
+    return organizationScopeRequiredResponse()
+  }
   const progressService = tryResolve<ProgressService>(container, 'progressService')
   const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
 
@@ -91,7 +118,7 @@ export async function POST(req: Request) {
     progressService,
     type: 'vector',
     tenantId: auth.tenantId,
-    organizationId: organizationId,
+    organizationId,
     userId: auth.sub ?? null,
   })
 
@@ -105,7 +132,7 @@ export async function POST(req: Request) {
         handler: 'api:search.embeddings.reindex.cancel',
         message: `Cancelled vector reindex operation (${jobsRemoved} jobs removed)`,
         tenantId: auth.tenantId,
-        organizationId: organizationId,
+        organizationId,
         details: { jobsRemoved },
       },
     )
