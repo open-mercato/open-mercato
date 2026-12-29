@@ -30,6 +30,7 @@ import {
 import {
   assertFound,
   cloneJson,
+  ensureOrderStatusWritePermission,
   ensureOrganizationScope,
   ensureSameScope,
   ensureTenantScope,
@@ -671,6 +672,9 @@ const createPaymentCommand: CommandHandler<
     const input = withExactAmounts(paymentCreateSchema.parse(rawInput ?? {}), rawInput, PAYMENT_EXACT_AMOUNT_FIELDS)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
+    if (input.documentStatusEntryId !== undefined || input.lineStatusEntryId !== undefined) {
+      await ensureOrderStatusWritePermission(ctx, { tenantId: input.tenantId, organizationId: input.organizationId })
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
     const { orderId } = input
@@ -1134,6 +1138,16 @@ const updatePaymentCommand: CommandHandler<
   },
   async execute(rawInput, ctx) {
     const input = withExactAmounts(paymentUpdateSchema.parse(rawInput ?? {}), rawInput, PAYMENT_EXACT_AMOUNT_FIELDS)
+    const requestsOrderStatusWrite =
+      input.documentStatusEntryId !== undefined || input.lineStatusEntryId !== undefined
+    if (requestsOrderStatusWrite && input.tenantId && input.organizationId) {
+      ensureTenantScope(ctx, input.tenantId, 'sales.payments.not_found')
+      ensureOrganizationScope(ctx, input.organizationId)
+      await ensureOrderStatusWritePermission(ctx, {
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      })
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
     const scopeSeed = assertFound(
@@ -1144,6 +1158,12 @@ const updatePaymentCommand: CommandHandler<
     const resolvedOrganizationId = input.organizationId ?? scopeSeed.organizationId
     ensureTenantScope(ctx, resolvedTenantId, 'sales.payments.not_found')
     ensureOrganizationScope(ctx, resolvedOrganizationId)
+    if (requestsOrderStatusWrite && (!input.tenantId || !input.organizationId)) {
+      await ensureOrderStatusWritePermission(ctx, {
+        tenantId: resolvedTenantId,
+        organizationId: resolvedOrganizationId,
+      })
+    }
     const payment = assertFound(
       await findOneWithDecryption(
         em,
