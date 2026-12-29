@@ -380,13 +380,13 @@ export class ScimService {
 
       const activeOp = operations.find((op) =>
         op.path?.toLowerCase() === 'active' ||
-        (!op.path && op.value && typeof op.value === 'object' && 'active' in (op.value as Record<string, unknown>)),
+        (!op.path && op.value && typeof op.value === 'object' && Object.keys(op.value).some((key) => key.toLowerCase() === 'active')),
       )
 
       if (activeOp) {
         const activeValue = activeOp.path
           ? coerceBoolean(activeOp.value)
-          : coerceBoolean((activeOp.value as Record<string, unknown>).active)
+          : coerceBoolean(Object.entries(activeOp.value as Record<string, unknown>).find(([key]) => key.toLowerCase() === 'active')?.[1])
 
         if (activeValue === false) {
           await this.deactivateUserInTransaction(txEm, user.id, scope, resolvedTenantId, onCommit)
@@ -498,7 +498,6 @@ export class ScimService {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId ?? null,
       resourceId,
-      scimExternalId: logMeta.externalId ?? null,
     })
     if (typeof this.em.fork !== 'function') return
     try {
@@ -524,7 +523,7 @@ export class ScimService {
       })
       reportTelemetryError(logError, {
         module: 'sso',
-        code: 'sso.scim.refusal_log_failed',
+        code: 'sso.scim_refusal_log_failed',
       })
     }
   }

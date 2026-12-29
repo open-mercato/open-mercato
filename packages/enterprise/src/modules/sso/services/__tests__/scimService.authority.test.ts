@@ -2,11 +2,19 @@ import { EntityManager, LockMode } from '@mikro-orm/postgresql'
 import { Session, User } from '@open-mercato/core/modules/auth/data/entities'
 import { lockAuthorizationUserRows } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { ERROR_CODE_SHAPE } from '@open-mercato/shared/lib/telemetry/error-code'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SsoConfig, SsoIdentity, SsoUserDeactivation, ScimProvisioningLog } from '../../data/entities'
 import type { ScimScope } from '../../api/scim/context'
 import type { SsoAuthorizationService } from '../ssoAuthorizationService'
 import { ScimService } from '../scimService'
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const logger = { warn: jest.fn() }
+  return { createLogger: jest.fn(() => ({ child: jest.fn(() => logger) })) }
+})
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -383,6 +391,68 @@ describe('SCIM authority boundaries', () => {
       const customService = new ScimService(legacyCustom.em as unknown as EntityManager, customAuth as unknown as SsoAuthorizationService)
       await expect(customService.deleteUser('identity-1', legacyCustom.scope)).rejects.toMatchObject({ status: 403 })
       expect(customAuth.assertAccount).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['active', 'Active', 'ACTIVE'])('deactivates and revokes sessions for pathless %s=false PATCH', async (attribute) => {
+      const { service, scope, user, em, authorization } = fixture({ existingUser: true, existingIdentity: true })
+      authorization.assertAccount.mockRejectedValue(forbidden('author left'))
+
+      const result = await service.patchUser('identity-1', [
+        { op: 'replace', value: { [attribute]: false } },
+      ], scope, baseUrl)
+
+      expect(result.active).toBe(false)
+      expect(user.isConfirmed).toBe(false)
+      expect(em.nativeDelete).toHaveBeenCalledWith(Session, { user: user.id })
+      expect(authorization.assertDeprovisionAccount).toHaveBeenCalledTimes(1)
+      expect(authorization.assertAccount).not.toHaveBeenCalled()
+    })
+
+    it('keeps the raw external identifier out of application warnings while retaining the scoped audit entry', async () => {
+      const { service, scope, identity, em, authorization } = fixture({ existingUser: true, existingIdentity: true })
+      identity.externalId = 'private.staff@example.test'
+      authorization.assertAccount.mockRejectedValue(forbidden('sso.errors.authorizationDenied'))
+      const forkedCreate = jest.fn((_entity: unknown, values: Record<string, unknown>) => values)
+      const forkedFlush = jest.fn(async () => undefined)
+      const forkedEm = { create: forkedCreate, persist: jest.fn(() => ({ flush: forkedFlush })) }
+      ;(em as unknown as { fork: jest.Mock }).fork = jest.fn(() => forkedEm)
+      const warn = jest.mocked(createLogger('sso').child({ component: 'scim' }).warn)
+
+      await expect(service.patchUser('identity-1', [
+        { op: 'replace', path: 'displayName', value: 'Denied Change' },
+      ], scope, baseUrl)).rejects.toMatchObject({ status: 403 })
+
+      expect(warn).toHaveBeenCalledWith('SCIM request refused with 403', expect.objectContaining({ operation: 'PATCH' }))
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(identity.externalId)
+      expect(forkedCreate).toHaveBeenCalledWith(ScimProvisioningLog, expect.objectContaining({
+        scimExternalId: identity.externalId,
+        responseStatus: 403,
+      }))
+    })
+
+    it('reports audit persistence failure with a valid telemetry code and preserves the 403 refusal', async () => {
+      const { service, scope, em, authorization } = fixture({ existingUser: true, existingIdentity: true })
+      const logError = new Error('[internal] Test audit storage failure')
+      const reportError = jest.spyOn(telemetryRuntime, 'reportTelemetryError').mockImplementation(() => undefined)
+      const forkedEm = {
+        create: jest.fn((_entity: unknown, values: Record<string, unknown>) => values),
+        persist: jest.fn(() => ({ flush: jest.fn().mockRejectedValue(logError) })),
+      }
+      ;(em as unknown as { fork: jest.Mock }).fork = jest.fn(() => forkedEm)
+      authorization.assertAccount.mockRejectedValue(forbidden('sso.errors.authorizationDenied'))
+
+      try {
+        await expect(service.patchUser('identity-1', [
+          { op: 'replace', path: 'displayName', value: 'Denied Change' },
+        ], scope, baseUrl)).rejects.toMatchObject({ status: 403 })
+
+        expect(reportError).toHaveBeenCalledWith(logError, {
+          module: 'sso', code: 'sso.scim_refusal_log_failed',
+        })
+        expect(reportError.mock.calls[0][1]?.code).toMatch(ERROR_CODE_SHAPE)
+      } finally {
+        reportError.mockRestore()
+      }
     })
 
     it('persists a 403 ScimProvisioningLog entry on a forked EntityManager after a refused call', async () => {

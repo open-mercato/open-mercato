@@ -498,6 +498,7 @@ test.describe('TC-SSO-008: SSO authority ceilings', () => {
       const firstLeaver = await createPasswordUser()
       const secondLeaver = await createPasswordUser()
       const thirdLeaver = await createPasswordUser()
+      const caseInsensitiveLeaver = await createPasswordUser()
 
       // Switch off the SCIM token creator (fixture.managerUserId).
       const disableTokenCreator = await apiRequest(request, 'PUT', '/api/auth/users', {
@@ -515,6 +516,18 @@ test.describe('TC-SSO-008: SSO authority ceilings', () => {
       await withCredentialIsolatedRequest(async (isolated) => {
         const login = await postForm(isolated, '/api/auth/login', {
           email: firstLeaver.email, password: firstLeaver.password,
+        })
+        expect(login.status()).toBe(401)
+      })
+
+      const caseInsensitiveDeactivate = await scimRequest(request, 'PATCH', `/api/sso/scim/v2/Users/${caseInsensitiveLeaver.identityId}`, token.rawToken, {
+        schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
+        Operations: [{ op: 'replace', value: { Active: false } }],
+      })
+      expect(caseInsensitiveDeactivate.status()).toBe(200)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const login = await postForm(isolated, '/api/auth/login', {
+          email: caseInsensitiveLeaver.email, password: caseInsensitiveLeaver.password,
         })
         expect(login.status()).toBe(401)
       })
