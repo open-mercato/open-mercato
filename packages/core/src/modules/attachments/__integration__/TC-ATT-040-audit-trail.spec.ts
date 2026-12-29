@@ -14,6 +14,10 @@ import {
   type ScopedActor,
 } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['attachments', 'audit_logs', 'customers'],
+}
+
 type ActionLogItem = {
   id: string
   commandId: string
