@@ -3,9 +3,11 @@ import type { Json, ScorerDefinition } from '../types'
 import { SKIP_REASON, skipped } from '../types'
 import {
   baseConfigSchema,
+  hasWildcardPath,
   jsonEquals,
   jsonSubsetMatch,
   resolvePath,
+  resolvePathAll,
   sourceSchema,
   subsetScore,
   summarizeJsonValue,
@@ -18,6 +20,19 @@ const I18N = 'agent_orchestrator.evalAssertions.scorer'
 const jsonValidConfig = baseConfigSchema.extend({ path: z.string().optional() })
 export type JsonValidConfig = z.infer<typeof jsonValidConfig>
 
+function isJsonValidValue(value: Json | null): { valid: boolean; reason?: string } {
+  if (typeof value === 'string') {
+    try {
+      JSON.parse(value)
+      return { valid: true }
+    } catch {
+      return { valid: false, reason: 'string is not parseable JSON' }
+    }
+  }
+  const structured = value !== null && typeof value === 'object'
+  return structured ? { valid: true } : { valid: false, reason: 'value is not an object' }
+}
+
 export const jsonValid: ScorerDefinition<JsonValidConfig> = {
   scorerKey: 'json_valid',
   labelKey: `${I18N}.json_valid`,
@@ -27,17 +42,21 @@ export const jsonValid: ScorerDefinition<JsonValidConfig> = {
   fields: [{ name: 'path', kind: 'text', labelKey: `${I18N}.field.path`, hintKey: `${I18N}.field.path.hint` }],
   needsExpected: () => false,
   score: (run, _expected, config) => {
-    const value = resolvePath(run.output, config.path)
-    if (typeof value === 'string') {
-      try {
-        JSON.parse(value)
-        return verdict(true, 1)
-      } catch {
-        return verdict(false, 0, { reason: 'string is not parseable JSON' })
+    if (hasWildcardPath(config.path)) {
+      const matches = resolvePathAll(run.output, config.path)
+      if (matches.length === 0) {
+        return verdict(false, 0, { reason: 'no values matched path', matched: 0, total: 0 })
       }
+      const matchedCount = matches.filter((match) => isJsonValidValue(match.value).valid).length
+      const passed = matchedCount === matches.length
+      return verdict(
+        passed,
+        matchedCount / matches.length,
+        passed ? undefined : { reason: 'one or more values are not valid JSON', matched: matchedCount, total: matches.length },
+      )
     }
-    const structured = value !== null && typeof value === 'object'
-    return verdict(structured, structured ? 1 : 0, structured ? undefined : { reason: 'value is not an object' })
+    const check = isJsonValidValue(resolvePath(run.output, config.path))
+    return verdict(check.valid, check.valid ? 1 : 0, check.valid ? undefined : { reason: check.reason ?? 'value is not an object' })
   },
 }
 
@@ -77,13 +96,31 @@ export const jsonSchema: ScorerDefinition<JsonSchemaConfig> = {
     } catch {
       return skipped(SKIP_REASON.invalidConfig, { reason: 'schema is not valid JSON' })
     }
+    if (hasWildcardPath(config.path)) {
+      const matches = resolvePathAll(run.output, config.path)
+      if (matches.length === 0) {
+        return verdict(false, 0, { problems: ['no values matched path'], matched: 0, total: 0 })
+      }
+      const problems: string[] = []
+      let matchedCount = 0
+      for (const match of matches) {
+        const itemProblems = validateAgainstSchema(match.value, parsed, match.concretePath)
+        if (itemProblems.length === 0) {
+          matchedCount += 1
+        } else {
+          problems.push(...itemProblems)
+        }
+      }
+      const passed = matchedCount === matches.length
+      return verdict(
+        passed,
+        matchedCount / matches.length,
+        problems.length ? { problems, matched: matchedCount, total: matches.length } : undefined,
+      )
+    }
     const value = resolvePath(run.output, config.path)
     const problems = validateAgainstSchema(value, parsed, '')
-    return {
-      passed: problems.length === 0,
-      score: problems.length === 0 ? 1 : 0,
-      evidence: problems.length ? { problems } : undefined,
-    }
+    return verdict(problems.length === 0, problems.length === 0 ? 1 : 0, problems.length ? { problems } : undefined)
   },
 }
 
@@ -267,6 +304,34 @@ export const jsonPathCompare: ScorerDefinition<JsonPathCompareConfig> = {
   ],
   needsExpected: () => false,
   score: (run, _expected, config) => {
+    if (hasWildcardPath(config.path)) {
+      const matches = resolvePathAll(run.output, config.path)
+      const actualValues = matches.map((match) => match.value)
+      if (config.operator === 'contains') {
+        const passed = matches.some((match) =>
+          Array.isArray(match.value)
+            ? match.value.some((item) => String(item) === config.value)
+            : String(match.value) === config.value,
+        )
+        return verdict(passed, passed ? 1 : 0, {
+          actual: actualValues,
+          operator: config.operator,
+          value: config.value,
+        })
+      }
+      if (matches.length === 0) {
+        return verdict(false, 0, { actual: [], operator: config.operator, value: config.value })
+      }
+      const matchedCount = matches.filter((match) => applyOperator(match.value, config.operator, config.value)).length
+      const passed = matchedCount === matches.length
+      return verdict(passed, matchedCount / matches.length, {
+        actual: actualValues,
+        operator: config.operator,
+        value: config.value,
+        matched: matchedCount,
+        total: matches.length,
+      })
+    }
     const actual = resolvePath(run.output, config.path)
     const passed = applyOperator(actual, config.operator, config.value)
     return verdict(passed, passed ? 1 : 0, { actual, operator: config.operator, value: config.value })

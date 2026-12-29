@@ -31,31 +31,113 @@ export function toText(value: unknown): string {
 }
 
 /**
- * Minimal path resolver: dot segments with optional bracket indices (`a.b[0].c`).
+ * Minimal path resolver: dot segments with optional bracket indices (`a.b[0].c`)
+ * and array wildcards (`findings[*].clauseId`, `matrix[*][*].id`, `[*].name`).
  * Deliberately not full JSONPath — the surface an assertion author needs is a
- * field address, and a full query language would be a second config grammar.
+ * deterministic field address aligned with `lib/guardrails/integrity/paths.ts`,
+ * and malformed or unsafe paths return `[]` / `null` without throwing.
  */
 /** Never traversed: a config path must not be able to reach the prototype chain. */
 const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
+const SEGMENT_PATTERN = /^([A-Za-z0-9_$-]*)((?:\[(?:\*|\d+)\])*)$/
+const BRACKET_PATTERN = /\[(\*|\d+)\]/g
+
+type EvalPathSegment =
+  | { type: 'key'; name: string }
+  | { type: 'wildcard' }
+  | { type: 'index'; index: number }
+
+export type EvalPathMatch = { value: Json | null; concretePath: string }
+
+function parseEvalPath(path: string): EvalPathSegment[] | null {
+  if (typeof path !== 'string' || path.length === 0) return null
+  const segments: EvalPathSegment[] = []
+  const parts = path.split('.')
+  for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
+    const part = parts[partIndex]
+    const matched = SEGMENT_PATTERN.exec(part)
+    if (!matched) return null
+    const [, name, brackets] = matched
+    if (!name && (partIndex > 0 || !brackets)) return null
+    if (name) {
+      if (UNSAFE_SEGMENTS.has(name)) return null
+      segments.push({ type: 'key', name })
+    }
+    for (const bracket of brackets.matchAll(BRACKET_PATTERN)) {
+      const token = bracket[1]
+      if (token === '*') {
+        segments.push({ type: 'wildcard' })
+      } else {
+        const index = Number(token)
+        if (!Number.isSafeInteger(index)) return null
+        segments.push({ type: 'index', index })
+      }
+    }
+  }
+  return segments
+}
+
+function formatEvalPath(segments: readonly EvalPathSegment[]): string {
+  return segments.reduce((formatted, segment) => {
+    if (segment.type === 'key') return formatted ? `${formatted}.${segment.name}` : segment.name
+    if (segment.type === 'wildcard') return `${formatted}[*]`
+    return `${formatted}[${segment.index}]`
+  }, '')
+}
+
+function walkEvalPath(value: Json | null, segments: readonly EvalPathSegment[]): EvalPathMatch[] {
+  let frontier: Array<{ value: Json | null; trail: EvalPathSegment[] }> = [{ value, trail: [] }]
+  for (const segment of segments) {
+    const next: typeof frontier = []
+    for (const entry of frontier) {
+      if (segment.type === 'key') {
+        if (
+          entry.value !== null &&
+          typeof entry.value === 'object' &&
+          Object.prototype.hasOwnProperty.call(entry.value, segment.name)
+        ) {
+          const child = (entry.value as Record<string, Json | undefined>)[segment.name]
+          next.push({ value: child ?? null, trail: [...entry.trail, segment] })
+        }
+      } else if (Array.isArray(entry.value)) {
+        if (segment.type === 'wildcard') {
+          entry.value.forEach((item, itemIndex) => {
+            next.push({ value: item ?? null, trail: [...entry.trail, { type: 'index', index: itemIndex }] })
+          })
+        } else if (segment.index < entry.value.length) {
+          next.push({ value: entry.value[segment.index] ?? null, trail: [...entry.trail, segment] })
+        }
+      }
+    }
+    frontier = next
+    if (frontier.length === 0) break
+  }
+  return frontier.map((entry) => ({ value: entry.value, concretePath: formatEvalPath(entry.trail) }))
+}
+
+export function hasWildcardPath(path?: string | null): boolean {
+  if (!path) return false
+  const segments = parseEvalPath(path)
+  if (!segments) return false
+  return segments.some((segment) => segment.type === 'wildcard')
+}
+
+export function resolvePathAll(value: Json | null, path?: string | null): EvalPathMatch[] {
+  if (!path) return [{ value, concretePath: '' }]
+  const segments = parseEvalPath(path)
+  if (!segments) return []
+  return walkEvalPath(value, segments)
+}
 
 export function resolvePath(value: Json | null, path?: string | null): Json | null {
   if (!path) return value
-  let current: Json | null = value
-  const segments = path.split('.').flatMap((segment) => {
-    const parts: string[] = []
-    const name = segment.replace(/\[(\d+)\]/g, (_, index: string) => {
-      parts.push(index)
-      return ''
-    })
-    return name ? [name, ...parts] : parts
-  })
-  for (const segment of segments) {
-    if (UNSAFE_SEGMENTS.has(segment)) return null
-    if (current === null || typeof current !== 'object') return null
-    if (!Object.prototype.hasOwnProperty.call(current, segment)) return null
-    current = (current as Record<string, Json>)[segment] ?? null
+  const segments = parseEvalPath(path)
+  if (!segments) return null
+  const matches = walkEvalPath(value, segments)
+  if (segments.some((segment) => segment.type === 'wildcard')) {
+    return matches.map((match) => match.value)
   }
-  return current
+  return matches.length > 0 ? matches[0].value : null
 }
 
 export function verdict(passed: boolean, score?: number, evidence?: Json): ScorerVerdict {

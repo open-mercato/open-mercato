@@ -2,7 +2,16 @@ import { z } from 'zod'
 import { testLinearRegex } from '@open-mercato/shared/lib/regex/linear'
 import type { Json, ScorerDefinition, ScorerVerdict } from '../types'
 import { SKIP_REASON, skipped } from '../types'
-import { MAX_EVAL_PATTERN_LENGTH, baseConfigSchema, resolvePath, sourceSchema, toText, verdict } from './shared'
+import {
+  MAX_EVAL_PATTERN_LENGTH,
+  baseConfigSchema,
+  hasWildcardPath,
+  resolvePath,
+  resolvePathAll,
+  sourceSchema,
+  toText,
+  verdict,
+} from './shared'
 
 const I18N = 'agent_orchestrator.evalAssertions.scorer'
 
@@ -51,6 +60,7 @@ function textScorer(
   scorerKey: string,
   valueLabel: string,
   compare: (actual: string, target: string) => boolean,
+  wildcardMode: 'any' | 'all' = 'all',
 ): ScorerDefinition<TextConfig> {
   return {
     scorerKey,
@@ -64,6 +74,35 @@ function textScorer(
       const { target, skip } = resolveTarget(expected, config)
       if (skip) return skipped(SKIP_REASON.noExpected)
       if (target === null) return skipped(SKIP_REASON.invalidConfig, { reason: 'no comparison value' })
+
+      if (config.source === 'config' && hasWildcardPath(config.path)) {
+        const matches = resolvePathAll(run.output, config.path)
+        const actualValues = matches.map((match) => match.value)
+        const normalizedTarget = normalize(target, config.caseInsensitive)
+
+        if (wildcardMode === 'any') {
+          const passed = matches.some((match) =>
+            compare(normalize(toText(match.value), config.caseInsensitive), normalizedTarget),
+          )
+          return verdict(passed, passed ? 1 : 0, { actual: actualValues, target })
+        }
+
+        if (matches.length === 0) {
+          return verdict(false, 0, { actual: [], target, matched: 0, total: 0 })
+        }
+
+        const matchedCount = matches.filter((match) =>
+          compare(normalize(toText(match.value), config.caseInsensitive), normalizedTarget),
+        ).length
+        const passed = matchedCount === matches.length
+        return verdict(passed, matchedCount / matches.length, {
+          actual: actualValues,
+          target,
+          matched: matchedCount,
+          total: matches.length,
+        })
+      }
+
       const actual = toText(resolvePath(run.output, config.path))
       const passed = compare(
         normalize(actual, config.caseInsensitive),
@@ -74,14 +113,20 @@ function textScorer(
   }
 }
 
-export const equals = textScorer('equals', `${I18N}.equals.field.value`, (actual, target) => actual === target)
+export const equals = textScorer('equals', `${I18N}.equals.field.value`, (actual, target) => actual === target, 'all')
 
-export const contains = textScorer('contains', `${I18N}.contains.field.value`, (actual, target) =>
-  actual.includes(target),
+export const contains = textScorer(
+  'contains',
+  `${I18N}.contains.field.value`,
+  (actual, target) => actual.includes(target),
+  'any',
 )
 
-export const startsWith = textScorer('starts_with', `${I18N}.starts_with.field.value`, (actual, target) =>
-  actual.startsWith(target),
+export const startsWith = textScorer(
+  'starts_with',
+  `${I18N}.starts_with.field.value`,
+  (actual, target) => actual.startsWith(target),
+  'all',
 )
 
 const regexConfig = baseConfigSchema.extend({
@@ -116,11 +161,37 @@ export const regex: ScorerDefinition<RegexConfig> = {
   needsExpected: () => false,
   score: (run, _expected, config) => {
     if (!config.pattern) return skipped(SKIP_REASON.invalidConfig)
-    const actual = toText(resolvePath(run.output, config.path))
     const flags = config.caseInsensitive ? '(?i)' : ''
-    const result = testLinearRegex(`${flags}${config.pattern}`, actual, {
-      maxPatternLength: MAX_EVAL_PATTERN_LENGTH + flags.length,
-    })
+    const compiledPattern = `${flags}${config.pattern}`
+    const maxPatternLength = MAX_EVAL_PATTERN_LENGTH + flags.length
+
+    if (hasWildcardPath(config.path)) {
+      const matches = resolvePathAll(run.output, config.path)
+      if (matches.length === 0) {
+        const validation = testLinearRegex(compiledPattern, '', { maxPatternLength })
+        if (!validation.ok) {
+          return skipped(SKIP_REASON.invalidConfig, { pattern: config.pattern, reason: validation.reason })
+        }
+        return verdict(false, 0, { pattern: config.pattern, matched: 0, total: 0 })
+      }
+      let matchedCount = 0
+      for (const match of matches) {
+        const result = testLinearRegex(compiledPattern, toText(match.value), { maxPatternLength })
+        if (!result.ok) {
+          return skipped(SKIP_REASON.invalidConfig, { pattern: config.pattern, reason: result.reason })
+        }
+        if (result.matched) matchedCount += 1
+      }
+      const passed = matchedCount === matches.length
+      return verdict(passed, matchedCount / matches.length, {
+        pattern: config.pattern,
+        matched: matchedCount,
+        total: matches.length,
+      })
+    }
+
+    const actual = toText(resolvePath(run.output, config.path))
+    const result = testLinearRegex(compiledPattern, actual, { maxPatternLength })
     if (!result.ok) {
       return skipped(SKIP_REASON.invalidConfig, { pattern: config.pattern, reason: result.reason })
     }
