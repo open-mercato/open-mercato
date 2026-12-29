@@ -300,8 +300,7 @@ export function toSdkCallSettings(
     } else if (
       providerId === 'anthropic' &&
       isPlainRecord(providerOptions.anthropic) &&
-      isPlainRecord(providerOptions.anthropic.thinking) &&
-      providerOptions.anthropic.thinking.type === 'disabled' &&
+      providerOptions.anthropic.thinking !== undefined &&
       providerOptions.anthropic.effort === undefined &&
       isPlainRecord(derivedProviderOptions.anthropic) &&
       'effort' in derivedProviderOptions.anthropic

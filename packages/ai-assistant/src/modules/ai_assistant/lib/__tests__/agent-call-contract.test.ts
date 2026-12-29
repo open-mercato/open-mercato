@@ -336,7 +336,7 @@ describe('resolveReasoningEffortProviderOptions and toSdkCallSettings translatio
       },
     })
 
-    // Explicit Anthropic thinking disabled suppresses derived effort on adaptive models
+    // Explicit Anthropic thinking (disabled or budget-based) suppresses derived effort on adaptive models
     expect(
       toSdkCallSettings(
         {
@@ -349,6 +349,20 @@ describe('resolveReasoningEffortProviderOptions and toSdkCallSettings translatio
     ).toEqual({
       providerOptions: {
         anthropic: { metadata: { userId: 'u-1' }, thinking: { type: 'disabled' } },
+      },
+    })
+    expect(
+      toSdkCallSettings(
+        {
+          reasoningEffort: 'high',
+          providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 8192 } } },
+        },
+        undefined,
+        { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      ),
+    ).toEqual({
+      providerOptions: {
+        anthropic: { thinking: { type: 'enabled', budgetTokens: 8192 } },
       },
     })
 
