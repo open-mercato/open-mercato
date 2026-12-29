@@ -345,21 +345,19 @@ export function validateProposalEnvelopeSchema(
   const riskPath = `${actionItemPath}.properties.risk`
   const riskNode = actionProps.risk
   if (riskNode !== undefined) {
-    if (!isPlainObject(riskNode)) {
-      addFieldError(errors, riskPath, 'Optional action "risk" must be a schema object')
+    if (!isPlainObject(riskNode) || riskNode.nullable === true) {
+      addFieldError(errors, riskPath, 'Optional action "risk" must be a non-nullable schema object')
     } else if (riskNode.const !== undefined) {
       if (typeof riskNode.const !== 'string' || !ALLOWED_RISK_TIERS.has(riskNode.const)) {
         addFieldError(errors, riskPath, 'Optional action "risk" const must be one of low, medium, high')
       }
-    } else if (Array.isArray(riskNode.enum)) {
-      if (
-        riskNode.enum.length === 0 ||
-        !riskNode.enum.every((tier) => typeof tier === 'string' && ALLOWED_RISK_TIERS.has(tier))
-      ) {
-        addFieldError(errors, riskPath, 'Optional action "risk" enum must be a non-empty subset of low, medium, high')
-      }
-    } else if (riskNode.type !== 'string') {
-      addFieldError(errors, riskPath, 'Optional action "risk" must declare enum ["low", "medium", "high"]')
+    } else if (
+      riskNode.type !== 'string' ||
+      !Array.isArray(riskNode.enum) ||
+      riskNode.enum.length === 0 ||
+      !riskNode.enum.every((tier) => typeof tier === 'string' && ALLOWED_RISK_TIERS.has(tier))
+    ) {
+      addFieldError(errors, riskPath, 'Optional action "risk" must be a string enum with a non-empty subset of low, medium, high')
     }
   }
 

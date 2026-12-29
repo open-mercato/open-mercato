@@ -14,6 +14,7 @@ import type { JsonSchemaNode } from '../lib/sdk/outcomeSchema'
 import type { ActionVocabulary } from '../lib/runtime/actionVocabulary'
 import { resolveAgentDefinitionHash } from '../lib/trace/definitionHash'
 import { resolveManifestAgentSource } from '../lib/trace/runManifestEntry'
+import { normalizeProposalEnvelope } from '../data/proposalEnvelope'
 
 const READ_TOOL: CompileToolLike = {
   name: 'customers.list_people',
@@ -450,6 +451,71 @@ describe('compileAgentDefinition', () => {
         { deps: makeDeps({ vocabulary: { commandIds: new Set(), activityTypeIds: new Set(), available: false } }) },
       ),
     ).rejects.toMatchObject({ status: 503, code: 'agent_definition_vocabulary_unavailable' })
+  })
+
+  it.each<JsonSchemaNode>([
+    { type: 'string' },
+    { type: 'string', enum: ['low', 'medium', 'high'], nullable: true },
+    { const: 'low', nullable: true },
+    { type: 'boolean', enum: ['low', 'medium', 'high'] },
+  ])('rejects action risk schema %j that can discard a proposed action during normalization', async (riskSchema) => {
+    const outcomeSchema = validProposalSchema()
+    const actionItem = outcomeSchema.properties!.options.items!.properties!.actions.items!
+    actionItem.properties!.risk = riskSchema
+    actionItem.required = ['type', 'payload', 'risk']
+
+    await expect(
+      compileAgentDefinition(
+        {
+          slug: 'risk_proposer',
+          label: 'Risk proposer',
+          description: 'Proposes order changes',
+          agentType: 'action',
+          resultKind: 'proposal',
+          instructions: 'Propose an order update.',
+          tools: [],
+          skills: [],
+          outcomeSchema,
+        },
+        { deps: makeDeps() },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'agent_definition_invalid_proposal_envelope' })
+  })
+
+  it.each<JsonSchemaNode>([
+    { type: 'string', enum: ['low', 'medium', 'high'] },
+    { const: 'low' },
+  ])('preserves compiled proposal actions with a bounded risk schema %j through normalization', async (riskSchema) => {
+    const outcomeSchema = validProposalSchema()
+    outcomeSchema.properties!.options.items!.properties!.actions.items!.properties!.risk = riskSchema
+    const compiled = await compileAgentDefinition(
+      {
+        slug: 'risk_proposer',
+        label: 'Risk proposer',
+        description: 'Proposes order changes',
+        agentType: 'action',
+        resultKind: 'proposal',
+        instructions: 'Propose an order update.',
+        tools: [],
+        skills: [],
+        outcomeSchema,
+      },
+      { deps: makeDeps() },
+    )
+    const proposal = {
+      options: [{
+        id: 'update-order',
+        label: 'Update order',
+        actions: [{ type: 'sales.orders.update_status', payload: { orderId: 'order-1' }, risk: 'low' }],
+      }],
+    }
+    const parsed: unknown = compiled.entry.schema.parse({ kind: 'proposal', proposal })
+
+    expect(parsed).toHaveProperty('proposal', proposal)
+    if (!parsed || typeof parsed !== 'object' || !('proposal' in parsed)) {
+      throw new Error('[internal] compiled proposal is missing its envelope')
+    }
+    expect(normalizeProposalEnvelope(parsed.proposal)).toEqual(proposal)
   })
 
   it('recomputes skill-inclusive definitionHash when skill content changes and throws AgentDefinitionStaleError in runtime mode', async () => {
