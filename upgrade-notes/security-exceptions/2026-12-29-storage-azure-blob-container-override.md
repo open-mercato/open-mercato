@@ -2,6 +2,7 @@
 pr: 14731
 surface: "POST/PUT /api/attachments/partitions configJson, storage-host resolveStorageProvider/resolvePreloadedStorageProviderSync, Azure Blob driver build-time container policy (STABLE §3, §7)"
 classification: STABLE
+waiver_by: "@kmrosiek"
 spec: .ai/specs/2026-12-08-pluggable-storage-providers.md
 ---
 
@@ -11,4 +12,4 @@ Previously, an organization administrator with `attachments.manage` could save a
 
 Partition saves (`POST`/`PUT /api/attachments/partitions`) and runtime driver resolution (`resolveStorageProvider`, `resolvePreloadedStorageProviderSync`, and `AzureBlobStorageDriver`) now restrict `container` overrides on `azure-blob` to superadmins, the configured default container (`OM_STORAGE_AZURE_CONTAINER` / `OM_STORAGE_AZURE_BLOB_CONTAINER`), or an explicit operator allowlist (`OM_STORAGE_AZURE_ALLOWED_CONTAINERS` / `OM_STORAGE_AZURE_BLOB_ALLOWED_CONTAINERS`), matching the S3/GCS/Cloudflare R2 bucket isolation policy from #14414. Any existing `azure-blob` partition targeting a non-default container (including one previously saved by a superadmin) stops working at runtime until the operator adds that container to `OM_STORAGE_AZURE_ALLOWED_CONTAINERS`.
 
-Core-team Emergency Security Exception sign-off is pending review on the pull request for #14665. See the [upgrade note](../unreleased/2026-12-29-storage-azure-blob-container-override.md) and [pluggable storage providers spec](../../.ai/specs/2026-12-08-pluggable-storage-providers.md#migration--backward-compatibility).
+Deprecation steps 1–3 were waived by core-team maintainer `@kmrosiek` on 2026-12-29 under the Emergency Security Exception ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/14731#issuecomment-8183778834)). See the [upgrade note](../unreleased/2026-12-29-storage-azure-blob-container-override.md) and [pluggable storage providers spec](../../.ai/specs/2026-12-08-pluggable-storage-providers.md#migration--backward-compatibility).
