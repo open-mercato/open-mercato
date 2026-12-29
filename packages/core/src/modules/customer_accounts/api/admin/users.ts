@@ -7,10 +7,15 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerUser, CustomerUserRole, CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { adminCreateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { findAndCountWithDecryption, findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { E } from '#generated/entities.ids.generated'
@@ -50,12 +55,47 @@ export async function GET(req: Request) {
   const search = url.searchParams.get('search')
 
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const effectiveTenantId = organizationScope.tenantId ?? auth.tenantId
+  if (
+    organizationScope.selectedId
+    && organizationScope.selectedId !== auth.orgId
+    && !await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], {
+      tenantId: effectiveTenantId,
+      organizationId: organizationScope.selectedId,
+    })
+  ) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { ok: false, error: translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions') },
+      { status: 403 },
+    )
+  }
+  let scopedFilterIds = organizationScope.filterIds
+  if (
+    effectiveTenantId
+    && typeof rbacService.resolveFeatureOrganizationAccess === 'function'
+    && !(Array.isArray(scopedFilterIds) && scopedFilterIds.length === 0)
+  ) {
+    const approvedIds = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac: rbacService,
+      subject: auth.sub,
+      tenantId: effectiveTenantId,
+      organizationIds: scopedFilterIds ?? null,
+      requiredFeatures: ['customer_accounts.view'],
+    })
+    if (approvedIds) {
+      scopedFilterIds = Array.isArray(scopedFilterIds)
+        ? scopedFilterIds.filter((id) => approvedIds.includes(id))
+        : approvedIds
+    }
+  }
   const where: Record<string, unknown> = {
     tenantId: auth.tenantId,
     deletedAt: null,
   }
-  if (Array.isArray(organizationScope.filterIds)) {
-    if (organizationScope.filterIds.length === 0) {
+  if (Array.isArray(scopedFilterIds)) {
+    if (scopedFilterIds.length === 0) {
       return NextResponse.json({
         ok: true,
         items: [],
@@ -64,7 +104,7 @@ export async function GET(req: Request) {
         page,
       })
     }
-    where.organizationId = { $in: organizationScope.filterIds }
+    where.organizationId = { $in: scopedFilterIds }
   }
 
   if (status === 'active') {
@@ -98,12 +138,16 @@ export async function GET(req: Request) {
       query: trimmedSearch,
       scope: {
         tenantId: auth.tenantId,
-        organizationIds: Array.isArray(organizationScope.filterIds) ? organizationScope.filterIds : undefined,
+        organizationIds: Array.isArray(scopedFilterIds) ? scopedFilterIds : undefined,
       },
       keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
     })
     if (tokenMatch.matched && tokenMatch.ids.length > 0) {
       searchFilter.push({ id: { $in: tokenMatch.ids } })
+    } else if (!tokenMatch.matched && tokenMatch.reason === 'search-disabled' && !isTenantDataEncryptionEnabled()) {
+      const searchPattern = `%${escapeLikePattern(trimmedSearch)}%`
+      searchFilter.push({ email: { $ilike: searchPattern } })
+      searchFilter.push({ displayName: { $ilike: searchPattern } })
     }
 
     // Also support exact email lookup via emailHash

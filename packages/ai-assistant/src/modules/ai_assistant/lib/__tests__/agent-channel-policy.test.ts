@@ -59,13 +59,16 @@ describe('mergeMutationPolicyOverrides', () => {
     expect(mergeMutationPolicyOverrides('confirm-required', null)).toBe('confirm-required')
     expect(mergeMutationPolicyOverrides('confirm-required', 'read-only')).toBe('read-only')
     expect(mergeMutationPolicyOverrides('destructive-confirm-required', 'confirm-required')).toBe(
-      'destructive-confirm-required',
+      'confirm-required',
+    )
+    expect(mergeMutationPolicyOverrides('confirm-required', 'destructive-confirm-required')).toBe(
+      'confirm-required',
     )
   })
 })
 
 describe('resolveAgentRunMutationPolicyOverride', () => {
-  it('reproduces the tenant override when no channel is supplied', () => {
+  it('requires a queue for the default confirmation-gated channel', () => {
     expect(
       resolveAgentRunMutationPolicyOverride({
         channel: undefined,
@@ -74,7 +77,7 @@ describe('resolveAgentRunMutationPolicyOverride', () => {
         tenantOverride: null,
         canQueueMutations: false,
       }),
-    ).toBeNull()
+    ).toBe('read-only')
     expect(
       resolveAgentRunMutationPolicyOverride({
         channel: undefined,

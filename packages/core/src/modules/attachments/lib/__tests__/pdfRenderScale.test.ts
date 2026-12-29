@@ -1,18 +1,20 @@
 /** @jest-environment node */
 
 const mockReadFile = jest.fn()
+const mockStat = jest.fn()
 const mockGetDocument = jest.fn()
 
 jest.mock('fs/promises', () => ({
   __esModule: true,
   default: {
     readFile: (...args: unknown[]) => mockReadFile(...args),
+    stat: (...args: unknown[]) => mockStat(...args),
   },
 }))
 
 jest.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   getDocument: (...args: unknown[]) => mockGetDocument(...args),
-}), { virtual: true })
+}))
 
 const MAX_RENDER_PIXELS = 8_000_000
 
@@ -29,6 +31,7 @@ function mockPdfWithPage(baseWidth: number, baseHeight: number) {
     },
     getPage: async () => ({
       cleanup: () => undefined,
+      getTextContent: async () => ({ items: [] }),
       streamTextContent: () => ({
         getReader: () => {
           let done = false
@@ -48,6 +51,7 @@ function mockPdfWithPage(baseWidth: number, baseHeight: number) {
 describe('preparePdfPagesForOcr render canvas bounds', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockStat.mockResolvedValue({ size: 4 })
     mockReadFile.mockResolvedValue(Buffer.from('%PDF'))
   })
 

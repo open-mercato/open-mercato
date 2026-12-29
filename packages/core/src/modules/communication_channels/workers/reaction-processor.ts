@@ -35,6 +35,7 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
+  container?: unknown
 }
 
 /**
@@ -79,7 +80,7 @@ export default async function handle(
 
 async function handleInbound(payload: ReactionInboundJob, ctx: HandlerContext): Promise<void> {
   const commandBus = ctx.resolve<CommandBus>('commandBus')
-  const containerProxy = { resolve: ctx.resolve.bind(ctx) }
+  const containerProxy = ctx.container ?? { resolve: ctx.resolve.bind(ctx) }
   const commandCtx = {
     container: containerProxy as never,
     auth: null,

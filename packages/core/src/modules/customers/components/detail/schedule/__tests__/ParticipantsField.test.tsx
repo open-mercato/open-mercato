@@ -6,9 +6,9 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { ParticipantsField } from '../ParticipantsField'
 import type { Participant } from '../useScheduleFormState'
-import { fetchAssignableStaffMembersPage } from '../../assignableStaff'
+import { fetchAssignableStaffMembersPage } from '@open-mercato/core/modules/customers/lib/assignableStaff'
 
-jest.mock('../../assignableStaff', () => ({
+jest.mock('@open-mercato/core/modules/customers/lib/assignableStaff', () => ({
   fetchAssignableStaffMembersPage: jest
     .fn()
     .mockResolvedValue({ items: [], servedCount: 0, total: 0, page: 1, pageSize: 20 }),

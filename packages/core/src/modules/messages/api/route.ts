@@ -49,11 +49,22 @@ import {
   refuseUnsupportedSchedule,
   resolveMessageContext,
 } from '../lib/routeHelpers'
-import { applyMessageParticipantScope, channelInboxStateColumn, channelInboxWideningClause, type MessagesParticipantScopeDatabase } from '../lib/participantScope'
+import {
+  applyMessageParticipantScope,
+  buildAuthorSenderClause,
+  channelInboxStateColumn,
+  channelInboxWideningClause,
+  type MessagesParticipantScopeDatabase,
+} from '../lib/participantScope'
+import {
+  resolveInboundMessageSqlPredicate,
+  resolveTechnicalSenderMessageIds,
+} from '../lib/technicalSender'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from './guards'
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { MessageCommandExecuteResult } from '../commands/shared'
 import {
   composeMessageRequestSchema as composeSchema,
@@ -129,10 +140,10 @@ type MessageListScopeRow = {
  * is reported `unread`: until the operator opens or acts on it there is no row to
  * carry a read state, and a new customer message must be flagged as new.
  */
-function resolveListStatus(row: MessageListScopeRow, userId: string): string {
+function resolveListStatus(row: MessageListScopeRow, userId: string, isTechnicalSender: boolean): string {
   if (row.message_status === 'scheduled' || row.message_status === 'releasing') return 'scheduled'
   if (row.is_draft) return 'draft'
-  return row.sender_user_id === userId ? 'sent' : 'unread'
+  return row.sender_user_id === userId && !isTechnicalSender ? 'sent' : 'unread'
 }
 
 type AttachmentCountRow = {
@@ -270,6 +281,12 @@ export async function GET(req: Request) {
 
   const em = ctx.container.resolve('em') as EntityManager
   const db = getDb(em)
+  const inboundMessagePredicate = scope.tenantId
+    ? resolveInboundMessageSqlPredicate(ctx.container, {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+    : null
   if (isChannelInboxFolder && scope.userId && scope.tenantId && (channelInboxPredicate || hasChannelInboxHub(ctx.container))) {
     await pruneIneligibleChannelInboxStates(em, scope, channelInboxPredicate)
   }
@@ -313,7 +330,7 @@ export async function GET(req: Request) {
     }
 
     let q = input.folder === 'all'
-      ? applyMessageParticipantScope(baseQuery, scope.userId, channelInboxPredicate)
+      ? applyMessageParticipantScope(baseQuery, scope.userId, channelInboxPredicate, inboundMessagePredicate)
       : baseQuery.leftJoin('message_recipients as r', (join) => join
           .onRef('m.id', '=', 'r.message_id')
           .on('r.recipient_user_id', '=', scope.userId))
@@ -353,12 +370,12 @@ export async function GET(req: Request) {
         break
       case 'sent':
         q = q
-          .where('m.sender_user_id', '=', scope.userId)
+          .where((eb) => buildAuthorSenderClause(eb, scope.userId, inboundMessagePredicate))
           .where('m.is_draft', '=', false)
         break
       case 'drafts':
         q = q
-          .where('m.sender_user_id', '=', scope.userId)
+          .where((eb) => buildAuthorSenderClause(eb, scope.userId, inboundMessagePredicate))
           .where('m.is_draft', '=', true)
           .where('m.status', 'not in', ['scheduled', 'releasing'])
         break
@@ -372,7 +389,7 @@ export async function GET(req: Request) {
           .where('m.status', 'not in', ['scheduled', 'releasing'])
           .where((eb) => eb.or([
             eb('m.is_draft', '=', false),
-            eb('m.sender_user_id', '=', scope.userId),
+            buildAuthorSenderClause(eb, scope.userId, inboundMessagePredicate),
           ]))
         break
       default: {
@@ -537,12 +554,29 @@ export async function GET(req: Request) {
     return acc
   }, {})
 
+  const senderCandidateMessages = typedRows
+    .filter((row) => !row.is_draft && row.sender_user_id === scope.userId)
+    .map((row) => messagesById.get(row.id))
+    .filter((message): message is Message => Boolean(message))
+  const technicalSenderMessageIds = senderCandidateMessages.length > 0
+    ? await resolveTechnicalSenderMessageIds(ctx.container, em, scope, senderCandidateMessages)
+    : new Set<string>()
+
+  const authorMessageIds = typedRows
+    .filter((row) => row.sender_user_id === scope.userId && !technicalSenderMessageIds.has(row.id))
+    .map((row) => row.id)
+
   const recipientCounts: RecipientCountRow[] = messageIds.length > 0
     ? await getDb(em)
         .selectFrom('message_recipients')
         .select(['message_id', sql<string>`count(*)`.as('count')])
         .where('message_id', 'in', messageIds)
         .where('deleted_at', 'is', null)
+        .where((eb) => eb.or([
+          eb('recipient_type', '<>', 'bcc'),
+          eb('recipient_user_id', '=', scope.userId),
+          ...(authorMessageIds.length > 0 ? [eb('message_id', 'in', authorMessageIds)] : []),
+        ]))
         .groupBy('message_id')
         .execute()
     : []
@@ -559,13 +593,13 @@ export async function GET(req: Request) {
 
   const senderUserIds = Array.from(new Set(typedRows.map((row) => row.sender_user_id).filter(Boolean)))
   const senderUsers = senderUserIds.length > 0
-    ? await findWithDecryption(
+    ? (await findWithDecryption(
         em,
         User,
-        { id: { $in: senderUserIds } },
+        { id: { $in: senderUserIds }, tenantId: scope.tenantId },
         undefined,
         { tenantId: scope.tenantId, organizationId: scope.organizationId }
-      )
+      )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
     : []
 
   const senderMetaById = new Map<string, { name: string | null; email: string | null }>()
@@ -600,7 +634,7 @@ export async function GET(req: Request) {
           bodyPreview,
           senderUserId: message.senderUserId,
           priority: message.priority,
-          status: row.recipient_status ?? resolveListStatus(row, scope.userId),
+          status: row.recipient_status ?? resolveListStatus(row, scope.userId, technicalSenderMessageIds.has(row.id)),
           isDraft: row.is_draft,
           hasObjects: (objectsByMessage[message.id] || []).length > 0,
           objectCount: (objectsByMessage[message.id] || []).length,
@@ -932,6 +966,9 @@ export async function POST(req: Request) {
     if (budgetResponse) return budgetResponse
     const policyResponse = getOutboundPolicyErrorResponse(error)
     if (policyResponse) return policyResponse
+    if (isCrudHttpError(error)) {
+      return Response.json(error.body, { status: error.status })
+    }
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return Response.json(interceptorRejection.body, { status: interceptorRejection.status })

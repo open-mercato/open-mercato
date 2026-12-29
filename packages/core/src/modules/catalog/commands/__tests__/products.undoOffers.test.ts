@@ -183,6 +183,7 @@ function createHarness(
   em.fork.mockReturnValue(em)
   const ctx = {
     container: {
+      hasRegistration: (token: string) => ['em', 'dataEngine'].includes(token),
       resolve: jest.fn((token: string) => {
         if (token === 'em') return em
         if (token === 'dataEngine') return { markOrmEntityChange: jest.fn() }

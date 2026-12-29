@@ -38,6 +38,7 @@ export async function POST(request: Request, routeContext: { params: { id: strin
     request: scopedRequest,
     routePath: `wms/putaway-tasks/${parsedParams.id}/complete`,
     inputSchema: putawayTaskCompleteSchema,
+    stampAuthenticatedActor: true,
     commandId: 'wms.putaway-tasks.complete',
     requiredFeatureSets: PUTAWAY_EXECUTION_FEATURES,
     describeResource: (input) => ({
@@ -64,7 +65,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Complete putaway task',
       description:
-        'Confirms putaway quantity and target location, then moves stock staging→storage via an InventoryMovement of type putaway. Callers with `wms.manage_putaway` may complete any task in organization scope; callers with `wms.adjust_inventory` may complete only tasks assigned to themselves.',
+        'Confirms putaway quantity and target location, then moves stock staging→storage via an InventoryMovement of type putaway. Callers with `wms.manage_putaway` may complete any task in organization scope; callers with `wms.adjust_inventory` may complete only tasks assigned to themselves. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
       requestBody: { contentType: 'application/json', schema: putawayTaskCompleteSchema },
       responses: [{ status: 200, description: 'Putaway completed', schema: successSchema }],
       errors: [

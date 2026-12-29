@@ -3,18 +3,33 @@ import { createLogger } from '../logger'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
 
-// Registration pattern for publishable packages
+// Registration pattern for publishable packages.
+// Use globalThis to survive Next.js/Turbopack/tsx module duplication where the
+// same file can be loaded as multiple module instances across server chunks
+// (for example, API routes calling bootstrap-api while a public frontend RSC
+// renders without running a second bootstrap). Mirrors `../di/container.ts`
+// and `../modules/registry.ts`.
 export type EntityIds = Record<string, Record<string, string>>
 
-let _entityIds: EntityIds | null = null
-let _entityIdLookup: Map<string, string> | null = null
+const GLOBAL_ENTITY_IDS_KEY = '__openMercatoEntityIds__'
+const GLOBAL_ENTITY_ID_LOOKUP_KEY = '__openMercatoEntityIdLookup__'
+
+type EntityIdsGlobalScope = typeof globalThis & {
+  [GLOBAL_ENTITY_IDS_KEY]?: EntityIds | null
+  [GLOBAL_ENTITY_ID_LOOKUP_KEY]?: Map<string, string> | null
+}
+
+function entityIdsGlobals(): EntityIdsGlobalScope {
+  return globalThis as EntityIdsGlobalScope
+}
 
 export function registerEntityIds(E: EntityIds) {
-  if (_entityIds !== null && process.env.NODE_ENV === 'development') {
+  const globals = entityIdsGlobals()
+  if ((globals[GLOBAL_ENTITY_IDS_KEY] ?? null) !== null && process.env.NODE_ENV === 'development') {
     logger.debug('Entity IDs re-registered (this may occur during HMR)')
   }
-  _entityIds = E
-  _entityIdLookup = null // Reset cache on re-registration
+  globals[GLOBAL_ENTITY_IDS_KEY] = E
+  globals[GLOBAL_ENTITY_ID_LOOKUP_KEY] = null // Reset cache on re-registration
 }
 
 /**
@@ -25,13 +40,14 @@ export function registerEntityIds(E: EntityIds) {
  *                               Default: true
  */
 export function getEntityIds(throwIfNotRegistered = true): EntityIds {
-  if (!_entityIds) {
+  const entityIds = entityIdsGlobals()[GLOBAL_ENTITY_IDS_KEY] ?? null
+  if (!entityIds) {
     if (throwIfNotRegistered) {
       throw new Error('[Bootstrap] Entity IDs not registered. Call registerEntityIds() at bootstrap.')
     }
     return {} as EntityIds
   }
-  return _entityIds
+  return entityIds
 }
 
 const toSnake = (value: string): string =>
@@ -42,7 +58,9 @@ const toSnake = (value: string): string =>
     .toLowerCase()
 
 function getEntityIdLookup(): Map<string, string> {
-  if (_entityIdLookup) return _entityIdLookup
+  const globals = entityIdsGlobals()
+  const cached = globals[GLOBAL_ENTITY_ID_LOOKUP_KEY] ?? null
+  if (cached) return cached
   const E = getEntityIds()
   const map = new Map<string, string>()
   for (const mod of Object.values(E || {})) {
@@ -60,7 +78,7 @@ function getEntityIdLookup(): Map<string, string> {
       )
     }
   }
-  _entityIdLookup = map
+  globals[GLOBAL_ENTITY_ID_LOOKUP_KEY] = map
   return map
 }
 

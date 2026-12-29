@@ -13,7 +13,6 @@ export const integrationMeta = {
 
 const ACTION_ID = 'communication_channels.purge-terminal-system-email-errors'
 const ACTIONS_PATH = '/api/upgrade_actions/actions'
-const LEGACY_ACTIONS_PATH = '/api/configs/upgrade-actions'
 
 async function upgradeActionsEnabled(request: APIRequestContext, token: string): Promise<boolean> {
   const probe = await apiRequest(request, 'POST', ACTIONS_PATH, { token, data: { actionId: '' } })
@@ -83,25 +82,23 @@ test.describe('TC-CONF-012: tenant-scoped upgrade action HTTP authorization', ()
         )
       })
 
-      for (const route of [ACTIONS_PATH, LEGACY_ACTIONS_PATH]) {
-        const listResponse = await apiRequestWithSelectedOrg(request, 'GET', route, {
-          token: actor.token,
-          selectedOrgId: actor.homeOrgId,
-        })
-        expect(listResponse.status()).toBe(200)
-        const listed = await readJsonSafe<{ actions?: Array<{ id: string }> }>(listResponse)
-        expect((listed?.actions ?? []).map((entry) => entry.id)).not.toContain(ACTION_ID)
+      const listResponse = await apiRequestWithSelectedOrg(request, 'GET', ACTIONS_PATH, {
+        token: actor.token,
+        selectedOrgId: actor.homeOrgId,
+      })
+      expect(listResponse.status()).toBe(200)
+      const listed = await readJsonSafe<{ actions?: Array<{ id: string }> }>(listResponse)
+      expect((listed?.actions ?? []).map((entry) => entry.id)).not.toContain(ACTION_ID)
 
-        const denied = await apiRequestWithSelectedOrg(request, 'POST', route, {
-          token: actor.token,
-          selectedOrgId: actor.homeOrgId,
-          data: { actionId: ACTION_ID },
-        })
-        expect(denied.status()).toBe(403)
-        expect(await readJsonSafe<{ code?: string }>(denied)).toMatchObject({
-          code: 'UPGRADE_ACTION_TENANT_SCOPE_REQUIRED',
-        })
-      }
+      const denied = await apiRequestWithSelectedOrg(request, 'POST', ACTIONS_PATH, {
+        token: actor.token,
+        selectedOrgId: actor.homeOrgId,
+        data: { actionId: ACTION_ID },
+      })
+      expect(denied.status()).toBe(403)
+      expect(await readJsonSafe<{ code?: string }>(denied)).toMatchObject({
+        code: 'UPGRADE_ACTION_TENANT_SCOPE_REQUIRED',
+      })
 
       await withClient(async (client) => {
         const rows = await client.query<{ id: string; last_error: string | null }>(

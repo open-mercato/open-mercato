@@ -137,4 +137,50 @@ describeWithPostgres('notification recipient scope against PostgreSQL', () => {
     const rows = await orm.em.fork().find(Notification, { tenantId, organizationId, type })
     expect(rows.map((row) => row.recipientUserId).sort()).toEqual([allowed.id, restrictedAdmin.id].sort())
   }, 30_000)
+
+  it('never persists notifications for deactivated or deleted recipients (#13980)', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+    const em = orm.em.fork()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const feature = 'test.notifications.active_only'
+    const role = em.create(Role, { tenantId, name: 'active-only-recipients' })
+    em.create(RoleAcl, { tenantId, role, organizationsJson: null, featuresJson: [feature] })
+    const active = em.create(User, { email: 'active@example.test', tenantId, organizationId })
+    const inactive = em.create(User, { email: 'inactive@example.test', tenantId, organizationId, isConfirmed: false })
+    const deleted = em.create(User, { email: 'deleted@example.test', tenantId, organizationId, deletedAt: new Date() })
+    for (const user of [active, inactive, deleted]) em.create(UserRole, { user, role })
+    em.create(UserAcl, { tenantId, user: inactive, organizationsJson: null, featuresJson: [feature] })
+    await em.flush()
+
+    const rbac = new RbacService(em)
+    const service = createNotificationService({
+      em,
+      eventBus: { emit: jest.fn().mockResolvedValue(undefined) },
+      container: { resolve: (name: string) => name === 'rbacService' ? rbac : undefined },
+    })
+    const scope = { tenantId, organizationId }
+    const persistedRecipients = async (type: string) => {
+      const rows = await orm?.em.fork().find(Notification, { tenantId, organizationId, type })
+      return rows?.map((row) => row.recipientUserId).sort()
+    }
+
+    await service.createForRole({ type: 'test.active.role', title: 'Role', roleId: role.id }, scope)
+    expect(await persistedRecipients('test.active.role')).toEqual([active.id])
+
+    await service.createForFeature({ type: 'test.active.feature', title: 'Feature', requiredFeature: feature }, scope)
+    expect(await persistedRecipients('test.active.feature')).toEqual([active.id])
+
+    await service.createBatch({ type: 'test.active.batch', title: 'Batch', recipientUserIds: [active.id, inactive.id] }, scope)
+    expect(await persistedRecipients('test.active.batch')).toEqual([active.id])
+
+    await expect(service.create({ type: 'test.active.single', title: 'Single', recipientUserId: inactive.id }, scope))
+      .rejects.toMatchObject({ status: 404 })
+    await expect(service.create({ type: 'test.active.single', title: 'Single', recipientUserId: deleted.id }, scope))
+      .rejects.toMatchObject({ status: 404 })
+    expect(await persistedRecipients('test.active.single')).toEqual([])
+
+    await service.create({ type: 'test.active.single-control', title: 'Single', recipientUserId: active.id }, scope)
+    expect(await persistedRecipients('test.active.single-control')).toEqual([active.id])
+  }, 30_000)
 })

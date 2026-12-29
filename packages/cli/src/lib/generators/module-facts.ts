@@ -1,3 +1,4 @@
+import { isAlternativeApiAuth, type RequireAuth } from '@open-mercato/shared/modules/api-auth'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -27,9 +28,11 @@ import {
 import {
   privacyClassRetentionPolicySchema,
   privacyOperationalRetentionScheduleSchema,
+  privacyRetentionInstallationDefaultSchema,
   privacyTableTenantPurgeSchema,
   type PrivacyClassRetentionPolicy,
   type PrivacyOperationalRetentionScheduleDeclaration,
+  type PrivacyRetentionInstallationDefault,
   type PrivacyTableTenantPurgeDeclaration,
 } from '@open-mercato/shared/modules/privacy'
 import { toSnake } from '../utils'
@@ -76,7 +79,7 @@ export interface ModuleEntityFact {
 }
 
 export interface ApiRouteAuthRule {
-  requireAuth?: boolean
+  requireAuth?: RequireAuth
   requireFeatures?: string[]
   requireRoles?: string[]
 }
@@ -288,6 +291,7 @@ export interface ModulePrivacyClassFact {
   labelKey?: string
   retentionMinDays?: number
   retentionRecommendedDays?: number | null
+  retentionInstallationDefault?: PrivacyRetentionInstallationDefault
   retentionPolicy?: PrivacyClassRetentionPolicy
   source: ModuleFactSourceRef
 }
@@ -803,7 +807,8 @@ function readStringArrayPropertyInitializer(
 function parseApiRouteAuthRule(metadataLiteral: ts.ObjectLiteralExpression): ApiRouteAuthRule {
   const rule: ApiRouteAuthRule = {}
   const requireAuth = readBooleanPropertyInitializer(metadataLiteral, 'requireAuth')
-  if (requireAuth !== undefined) rule.requireAuth = requireAuth
+    ?? readStringPropertyInitializer(metadataLiteral, 'requireAuth')
+  if (typeof requireAuth === 'boolean' || isAlternativeApiAuth(requireAuth)) rule.requireAuth = requireAuth
   const requireFeatures = readStringArrayPropertyInitializer(metadataLiteral, 'requireFeatures')
   if (requireFeatures && requireFeatures.length > 0) rule.requireFeatures = requireFeatures
   const requireRoles = readStringArrayPropertyInitializer(metadataLiteral, 'requireRoles')
@@ -1939,6 +1944,9 @@ function extractPrivacyFacts(
       const labelKey = readStringPropertyInitializer(element, 'labelKey')
       const retentionMinDays = readNumericProperty(element, 'retentionMinDays')
       const recommended = readPrivacyLiteral(getObjectPropertyInitializer(element, 'retentionRecommendedDays'))
+      const installationDefault = privacyRetentionInstallationDefaultSchema.safeParse(
+        readPrivacyLiteral(getObjectPropertyInitializer(element, 'retentionInstallationDefault')),
+      )
       const policy = privacyClassRetentionPolicySchema.safeParse(
         readPrivacyLiteral(getObjectPropertyInitializer(element, 'retentionPolicy')),
       )
@@ -1962,6 +1970,7 @@ function extractPrivacyFacts(
         ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
         ...(retentionSetting ? { retentionSetting } : {}),
         ...retentionMetadata,
+        ...(installationDefault.success ? { retentionInstallationDefault: installationDefault.data } : {}),
         ...(policy.success ? { retentionPolicy: policy.data } : {}),
         source,
       })
@@ -1983,6 +1992,9 @@ function extractPrivacyFacts(
           ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
           ...(retentionSetting ? { retentionSetting } : {}),
           ...retentionMetadata,
+          ...(installationDefault.success
+            ? { retentionInstallationDefault: JSON.stringify(installationDefault.data) }
+            : {}),
           ...(policy.success ? { retentionPolicy: JSON.stringify(policy.data) } : {}),
         },
       })
@@ -2917,6 +2929,7 @@ function renderDiRegistrationsSection(
 
 function describeAuthRule(rule: ApiRouteAuthRule | undefined): string {
   if (!rule) return 'public'
+  if (isAlternativeApiAuth(rule.requireAuth)) return rule.requireAuth
   if (rule.requireFeatures && rule.requireFeatures.length > 0) return rule.requireFeatures.join(', ')
   if (rule.requireRoles && rule.requireRoles.length > 0) return rule.requireRoles.join(', ')
   if (rule.requireAuth) return 'auth'

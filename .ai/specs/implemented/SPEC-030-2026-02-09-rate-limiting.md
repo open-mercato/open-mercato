@@ -201,6 +201,12 @@ Each protected endpoint defines its own limits. Default values are hardcoded but
 | `RATE_LIMIT_RESET_CONFIRM_DURATION` | `300` | Window in seconds (5 min) |
 | `RATE_LIMIT_2FA_VERIFY_POINTS` | `5` | Max 2FA verification attempts per challenge |
 | `RATE_LIMIT_2FA_VERIFY_DURATION` | `300` | Window in seconds (5 min) |
+| `RATE_LIMIT_WEBHOOKS_INBOUND_POINTS` | `60` | Requests per inbound webhook bucket per window |
+| `RATE_LIMIT_WEBHOOKS_INBOUND_DURATION` | `60` | Inbound webhook window in seconds |
+| `RATE_LIMIT_WEBHOOKS_INBOUND_BLOCK_DURATION` | `0` | Extra inbound webhook block in seconds. Zero leaves the normal window in effect. |
+
+Inbound webhook limits apply before verification, using the existing endpoint
+and trusted-IP or endpoint fallback bucket. See [inbound webhook admission](../2026-03-23-inbound-webhook-handlers.md#102-rate-limiting).
 
 These are secondary — the three core variables above are the primary configuration surface.
 
@@ -1076,6 +1082,10 @@ Playwright API-level tests verifying end-to-end rate limiting behavior:
 ---
 
 ## Changelog
+
+### 2026-12-18 (Inbound Webhook Overrides — #10973)
+
+- Added optional `RATE_LIMIT_WEBHOOKS_INBOUND_*` settings using the shared endpoint configuration helper.
 
 ### 2026-07-10 (Direct and Proxy Rate-Limit Hardening — #4041)
 - Defaulted proxy trust depth to safe direct mode (`0`) and made invalid values warn and fall back to direct mode.

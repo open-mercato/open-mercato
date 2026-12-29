@@ -108,7 +108,7 @@ function declarationViolation(error: unknown, collecting = false): Pick<PrivacyC
       return { code: 'missing_retention_capability', message }
     }
     if (issue?.path[0] === 'dataClasses'
-      && ['retentionPolicy', 'retentionMinDays', 'retentionRecommendedDays'].includes(String(field))) {
+      && ['retentionPolicy', 'retentionMinDays', 'retentionRecommendedDays', 'retentionInstallationDefault'].includes(String(field))) {
       return { code: 'invalid_retention_policy', message }
     }
   }

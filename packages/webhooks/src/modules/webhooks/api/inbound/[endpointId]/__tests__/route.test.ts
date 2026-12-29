@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { buildWebhookHeaders, verifyWebhookSignature } from '@open-mercato/shared/lib/webhooks'
 
 const mockCreateRequestContainer = jest.fn()
@@ -197,6 +199,100 @@ describe('POST', () => {
       },
       { allowUnscopedInbound: true },
     ))
+  })
+
+  describe('inbound rate limit configuration', () => {
+    const configDefaults = {
+      points: 60,
+      duration: 60,
+      keyPrefix: 'webhooks:inbound:mock_inbound',
+    }
+
+    beforeEach(() => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        RATE_LIMIT_WEBHOOKS_INBOUND_POINTS: undefined,
+        RATE_LIMIT_WEBHOOKS_INBOUND_DURATION: undefined,
+        RATE_LIMIT_WEBHOOKS_INBOUND_BLOCK_DURATION: undefined,
+      })
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    function mockInboundLimiter(trustProxyDepth: number) {
+      const consume = jest.fn().mockResolvedValue({
+        allowed: false,
+        remainingPoints: 0,
+        msBeforeNext: 1_500,
+      })
+      mockCreateRequestContainer.mockResolvedValueOnce({
+        resolve: (name: string) => name === 'rateLimiterService'
+          ? { consume, trustProxyDepth }
+          : mockContainer.resolve(name),
+      })
+      return consume
+    }
+
+    it('uses the existing defaults and endpoint fallback bucket when settings are unset', async () => {
+      const consume = mockInboundLimiter(0)
+      const adapter = createAdapter({ eventType: 'mock.inbound.received', payload: {} })
+      mockGetWebhookEndpointAdapter.mockReturnValue(adapter)
+      const request = createRequest(undefined, { 'x-forwarded-for': '192.0.2.10' })
+
+      const response = await POST(request, routeContext)
+
+      expect(consume).toHaveBeenCalledWith('mock_inbound:global', configDefaults)
+      expect(response.status).toBe(429)
+      expect(response.headers.get('X-RateLimit-Limit')).toBe('60')
+      expect(request.bodyUsed).toBe(false)
+      expect(adapter.verifyWebhook).not.toHaveBeenCalled()
+    })
+
+    it('uses the configured points, window, and block duration with a trusted proxy', async () => {
+      process.env.RATE_LIMIT_WEBHOOKS_INBOUND_POINTS = '180'
+      process.env.RATE_LIMIT_WEBHOOKS_INBOUND_DURATION = '90'
+      process.env.RATE_LIMIT_WEBHOOKS_INBOUND_BLOCK_DURATION = '30'
+      const consume = mockInboundLimiter(1)
+
+      const response = await POST(createRequest(undefined, { 'x-forwarded-for': '192.0.2.10' }), routeContext)
+
+      expect(consume).toHaveBeenCalledWith('mock_inbound:ip:192.0.2.10', {
+        ...configDefaults,
+        points: 180,
+        duration: 90,
+        blockDuration: 30,
+      })
+      expect(response.status).toBe(429)
+      expect(response.headers.get('X-RateLimit-Limit')).toBe('180')
+      expect(response.headers.get('Retry-After')).toBe('2')
+    })
+
+    it('uses the corresponding defaults when an override is invalid', async () => {
+      process.env.RATE_LIMIT_WEBHOOKS_INBOUND_POINTS = 'invalid'
+      process.env.RATE_LIMIT_WEBHOOKS_INBOUND_DURATION = '-1'
+      process.env.RATE_LIMIT_WEBHOOKS_INBOUND_BLOCK_DURATION = 'Infinity'
+      const consume = mockInboundLimiter(1)
+
+      await POST(createRequest(), routeContext)
+
+      expect(consume).toHaveBeenCalledWith('mock_inbound:global', configDefaults)
+    })
+
+    it('honors the global switch when inbound overrides are present', async () => {
+      process.env.RATE_LIMIT_WEBHOOKS_INBOUND_POINTS = '180'
+      const rateLimiter = new RateLimiterService(readRateLimitConfig({ RATE_LIMIT_ENABLED: 'false' }))
+      const consume = jest.spyOn(rateLimiter, 'consume')
+      mockCreateRequestContainer.mockResolvedValueOnce({
+        resolve: (name: string) => name === 'rateLimiterService' ? rateLimiter : mockContainer.resolve(name),
+      })
+
+      const response = await POST(createRequest(), routeContext)
+
+      expect(consume).toHaveBeenCalledWith('mock_inbound:global', { ...configDefaults, points: 180 })
+      expect(response.status).toBe(200)
+    })
   })
 
   it('rejects stale Standard Webhooks timestamps before persisting a fresh message id', async () => {

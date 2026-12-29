@@ -50,6 +50,14 @@ describe('legacy core activation of moved modules', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
+  it('resolves legacy Inbox Ops activation from its workspace package', () => {
+    workspacePackage('inbox-ops', '@open-mercato/inbox-ops', 'inbox_ops')
+    const resolver = enable(["{ id: 'inbox_ops', from: '@open-mercato/core' }"])
+    const [entry] = resolver.loadEnabledModules()
+    expect(entry).toEqual({ id: 'inbox_ops', from: '@open-mercato/inbox-ops' })
+    expect(resolver.getModulePaths(entry).pkgBase).toBe(path.join(root, 'packages', 'inbox-ops', 'src', 'modules', 'inbox_ops'))
+  })
+
   it('redirects an explicit @open-mercato/core entry to the new package and warns once', () => {
     const resolver = enable(["{ id: 'cart', from: '@open-mercato/core' }"])
 

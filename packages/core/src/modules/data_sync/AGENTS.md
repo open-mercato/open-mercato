@@ -261,10 +261,9 @@ reason `supportsStartControl`'s is treated as *applies*.
 **A default, not a ceiling.** `batchSize` on the run request still wins, so this
 sets what an operator gets when they choose nothing — never what they may choose.
 The run route therefore parses `runSyncRequestSchema`, whose `batchSize` is
-`.optional()`, and not the deprecated `runSyncSchema`, whose `.default(100)`
-cannot tell "the operator asked for 100" from "nobody named a page size" — only
-the second may be answered here. Any future start path MUST leave it undefined
-rather than pass a number of its own.
+`.optional()`, so the server can distinguish "the operator asked for 100" from
+"nobody named a page size" — only the second may be answered here. Any future
+start path MUST leave it undefined rather than pass a number of its own.
 
 Retry is the known gap: the run row does not record the page size a run used, so
 a retry re-resolves the adapter's default instead of replaying an explicit value.

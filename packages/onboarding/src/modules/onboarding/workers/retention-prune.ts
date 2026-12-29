@@ -13,7 +13,8 @@ import type { ReadRetentionWindowOptions } from '@open-mercato/shared/lib/retent
 import {
   getOnboardingRetentionContinuationQueue,
   ONBOARDING_MODULE_ID,
-  pruneOnboardingRequests,
+  ONBOARDING_REQUESTS_TABLE,
+  pruneOnboardingOperationalData,
 } from '../lib/retention'
 
 const logger = createLogger(ONBOARDING_MODULE_ID).child({ component: 'retention' })
@@ -40,6 +41,12 @@ export interface HandleOnboardingRetentionPruneOptions {
   logReport?: boolean
 }
 
+export type HandleOnboardingRetentionPruneResult = PruneInBatchesResult & {
+  results: PruneInBatchesResult[]
+  errors: Array<{ table: string; error: unknown }>
+  totalAffected: number
+}
+
 const lazyContinuationQueue: RetentionContinuationQueue<RetentionPrunePayload> = {
   enqueue: async (payload, enqueueOptions) => {
     const queue = await getOnboardingRetentionContinuationQueue()
@@ -51,7 +58,7 @@ export async function handleOnboardingRetentionPruneJob(
   job: QueuedJob<unknown>,
   ctx: HandlerContext,
   options?: HandleOnboardingRetentionPruneOptions,
-): Promise<PruneInBatchesResult | null> {
+): Promise<HandleOnboardingRetentionPruneResult | null> {
   if (!matchesRetentionPruneModule(job.payload, ONBOARDING_MODULE_ID)) {
     return null
   }
@@ -63,7 +70,7 @@ export async function handleOnboardingRetentionPruneJob(
     ? options.continuationQueue
     : lazyContinuationQueue
 
-  return pruneOnboardingRequests({
+  const combined = await pruneOnboardingOperationalData({
     em,
     now: options?.now,
     batchSize: options?.batchSize,
@@ -75,6 +82,23 @@ export async function handleOnboardingRetentionPruneJob(
     logger: options?.logger,
     logReport: options?.logReport,
   })
+
+  const primaryResult =
+    combined.results.find((entry) => entry.table === ONBOARDING_REQUESTS_TABLE)
+    ?? combined.results[0]
+
+  if (!primaryResult) {
+    throw combined.errors[0]?.error ?? new Error('[internal] Onboarding retention prune failed')
+  }
+
+  return {
+    ...primaryResult,
+    hasMore: combined.hasMore,
+    continuationQueued: combined.continuationQueued,
+    results: combined.results,
+    errors: combined.errors,
+    totalAffected: combined.totalAffected,
+  }
 }
 
 export default async function handle(
@@ -99,12 +123,15 @@ export default async function handle(
   }
 
   try {
-    await pruneOnboardingRequests({
+    await pruneOnboardingOperationalData({
       em,
       continuationQueue: lazyContinuationQueue,
     })
-  } catch {
-    // pruneInBatches already logged and reported the telemetry error.
-    // Isolate failures so other module handlers on the shared retention-prune queue are not blocked.
+  } catch (error) {
+    logger.error('Onboarding operational retention prune handler failed', { err: error })
+    reportTelemetryError(error, {
+      module: ONBOARDING_MODULE_ID,
+      code: 'retention.prune_failed',
+    })
   }
 }

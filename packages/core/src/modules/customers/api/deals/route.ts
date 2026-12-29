@@ -2,11 +2,12 @@ import { z } from 'zod'
 import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { NextResponse } from 'next/server'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { createEnricherRecordScope } from '@open-mercato/shared/lib/crud/enricher-scope'
 import { withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { CustomerDeal } from '../../data/entities'
-import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
+import { dealCreateSchema, dealUpdateSchema, dealValueModeSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -30,11 +31,13 @@ import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { fetchDealIdsMatchingAssociations } from '../../lib/dealFilterIds'
-import { dealListFields } from '../../lib/dealListFieldPolicy'
+import { dealCalculatedValueFields, dealListFields } from '../../lib/dealListFieldPolicy'
+import { canReadDealAmount } from '../../lib/dealLineAccess'
 import { expandDealStatusAliases, isClosedDealStatus, type DealStatusVocabulary } from '../../lib/dealStatus'
 import { resolveDealStatusFilterVocabulary, restoreDealStatusFilterVariants } from '../../lib/dealStatusFilters'
 import { resolveDealStatusVocabulary } from '../../lib/dealStatusVocabulary'
 import { fetchScopedTimingDealIds } from '../../lib/stuckDeals'
+import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -78,6 +81,8 @@ export const dealListQuerySchema = z
     ownerUserId: stringOrStringArray.optional(),
     expectedCloseAtFrom: z.string().optional(),
     expectedCloseAtTo: z.string().optional(),
+    closedAtFrom: z.string().datetime({ offset: true }).optional(),
+    closedAtTo: z.string().datetime({ offset: true }).optional(),
     isStuck: booleanQueryParam,
     isOverdue: booleanQueryParam,
     needsAttention: booleanQueryParam,
@@ -340,7 +345,10 @@ export async function buildDealListFilters(
 
   const liftedDealTypeFilters: Record<string, unknown>[] = []
   keepScalarDealTypeFilterValuesLiteral(query)
-  const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
+  const advancedFilterTree = expandCreatedAtDayRules(
+    await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed),
+    'UTC',
+  )
   const resolvedVocabulary = expandedVocabulary
     ?? (await resolveDealStatusVocabulary(ctx?.container, ctx?.organizationScope?.tenantId ?? ctx?.auth?.tenantId)).vocabulary
   const statusInputs = query.status ? normalizeStringList(query.status) : []
@@ -507,6 +515,13 @@ export async function buildDealListFilters(
     filters.expected_close_at = range
   }
 
+  if (query.closedAtFrom || query.closedAtTo) {
+    filters.closed_at = {
+      ...(query.closedAtFrom ? { $gte: new Date(query.closedAtFrom) } : {}),
+      ...(query.closedAtTo ? { $lte: new Date(query.closedAtTo) } : {}),
+    }
+  }
+
   if (query.isOverdue && !query.needsAttention) {
     const today = new Date()
     today.setHours(0, 0, 0, 0)
@@ -627,6 +642,9 @@ async function mapDealWriteInput(schema: typeof dealCreateSchema | typeof dealUp
   }
 }
 
+const hiddenAmountRequests = new WeakSet<Request>()
+const hidesDealAmount = ({ request }: CrudCtx) => request !== undefined && hiddenAmountRequests.has(request)
+
 const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   metadata: routeMetadata,
   orm: {
@@ -642,9 +660,9 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   enrichers: { entityId: 'customers.deal' },
   list: {
     schema: ownerListQuerySchema,
-    cacheScope: () => 'deal-type-v1',
+    cacheScope: (_query, ctx) => hidesDealAmount(ctx) ? 'deal-value-mode-v2:amount-hidden' : 'deal-value-mode-v2',
     entityId: E.customers.customer_deal,
-    fields: dealListFields,
+    fields: (_query, ctx) => hidesDealAmount(ctx) ? dealListFields : [...dealListFields, ...dealCalculatedValueFields],
     decorateCustomFields: {
       entityIds: E.customers.customer_deal,
     },
@@ -655,6 +673,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       value: 'value_amount',
       probability: 'probability',
       expectedCloseAt: 'expected_close_at',
+      closedAt: 'closed_at',
       status: 'status',
       pipelineStage: 'pipeline_stage',
       pipelineId: 'pipeline_id',
@@ -703,6 +722,12 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
     },
   },
   hooks: {
+    beforeList: async (_query, ctx) => {
+      const { auth, container, request } = ctx
+      if (request && !(await canReadDealAmount(resolveRouteRecordReadGuard(container, { request, auth })))) {
+        hiddenAmountRequests.add(request)
+      }
+    },
     // afterList only DECORATES results with `people`/`companies` arrays — it must not filter,
     // because filtering after pagination would drop deals on later pages and rewrite `total`
     // to a misleading value. Association filtering happens pre-pagination in `buildFilters`
@@ -888,10 +913,14 @@ const dealListItemSchema = z
     pipeline_stage: z.string().nullable().optional(),
     pipeline_id: z.string().uuid().nullable().optional(),
     pipeline_stage_id: z.string().uuid().nullable().optional(),
-    value_amount: z.number().nullable().optional(),
+    value_amount: z.union([z.string(), z.number()]).nullable().optional(),
     value_currency: z.string().nullable().optional(),
+    value_mode: dealValueModeSchema.optional(),
+    calculated_value_amount: z.union([z.string(), z.number()]).nullable().optional(),
+    calculated_value_currency_code: z.string().nullable().optional(),
     probability: z.number().nullable().optional(),
     expected_close_at: z.string().nullable().optional(),
+    closed_at: z.string().datetime({ offset: true }).nullable().optional(),
     owner_user_id: z.string().uuid().nullable().optional(),
     created_by_user_id: z
       .string()

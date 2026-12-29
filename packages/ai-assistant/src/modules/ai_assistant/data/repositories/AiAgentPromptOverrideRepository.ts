@@ -1,3 +1,5 @@
+import { lockOverride, checkOverrideVersion } from './override-lock'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   findOneWithDecryption,
@@ -5,10 +7,13 @@ import {
 } from '@open-mercato/shared/lib/encryption/find'
 import { AiAgentPromptOverride } from '../entities'
 
+const resourceKind = 'ai_assistant.agent_prompt_override'
+
 export interface AiAgentPromptOverrideContext {
   tenantId: string
   organizationId?: string | null
   userId?: string | null
+  expectedUpdatedAt?: string | null
 }
 
 export interface AiAgentPromptOverrideInput {
@@ -31,7 +36,7 @@ export interface AiAgentPromptOverrideInput {
  * automatically.
  */
 export class AiAgentPromptOverrideRepository {
-  constructor(private readonly em: EntityManager) {}
+  constructor(private readonly em: EntityManager, private readonly container?: AppContainer, private readonly request?: Request) {}
 
   async getLatest(
     agentId: string,
@@ -88,6 +93,7 @@ export class AiAgentPromptOverrideRepository {
     }
     const sanitizedSections = sanitizeSections(input.sections)
     return this.em.transactional(async (tx) => {
+      await lockOverride(tx, resourceKind, ctx, input.agentId)
       const latest = await findOneWithDecryption<AiAgentPromptOverride>(
         tx as unknown as EntityManager,
         AiAgentPromptOverride,
@@ -96,15 +102,17 @@ export class AiAgentPromptOverrideRepository {
           organizationId: ctx.organizationId ?? null,
           agentId: input.agentId,
         } as any,
-        { orderBy: { version: 'desc' } as any },
+        { orderBy: { version: 'desc' } as any, refresh: true },
         { tenantId: ctx.tenantId ?? null, organizationId: ctx.organizationId ?? null },
       )
+      await checkOverrideVersion(resourceKind, ctx, latest, this.container, this.request)
       const nextVersion = (latest?.version ?? 0) + 1
       const row = tx.create(AiAgentPromptOverride, {
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId ?? null,
         agentId: input.agentId,
         version: nextVersion,
+        updatedAt: new Date(Math.max(Date.now(), (latest?.updatedAt?.getTime() ?? 0) + 1)),
         sections: sanitizedSections,
         notes: input.notes ?? null,
         createdByUserId: ctx.userId ?? null,

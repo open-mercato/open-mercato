@@ -25,8 +25,8 @@ export const integrationMeta = { dependsOnModules: ['communication_channels', 'c
  * A joint mailbox send with CC must deliver the CC (it used to be dropped
  * because CC never became a participant), record it as a `cc` participant and
  * surface it as `ccAddresses` on the CRM email interaction. A separate send to
- * two people creates one CRM interaction per link, while the Person's email
- * thread view still shows the message once.
+ * two people creates one CRM interaction per link, each on the Person that link
+ * was addressed to, and each Person's email thread view shows the message once.
  */
 
 const APP_ROOT = process.env.OM_TEST_APP_ROOT?.trim()
@@ -153,13 +153,14 @@ test.describe('TC-CHANNEL-EMAIL-HUB-012: mailbox CC and CRM interactions', () =>
     }
   })
 
-  test('a separate send creates one CRM interaction per link and the thread view shows the message once', async ({ request }) => {
+  test('a separate send creates one CRM interaction per link and each thread view shows the message once', async ({ request }) => {
     test.slow()
     const stamp = Date.now()
+    const recipients = [QA_RECIPIENTS[1], QA_RECIPIENTS[2]]
+    const personIds: string[] = []
     const subject = `HUB-012 separate ${stamp}`
     let token: string | null = null
     let channelId: string | null = null
-    let personId: string | null = null
 
     try {
       token = await getAuthToken(request)
@@ -170,19 +171,21 @@ test.describe('TC-CHANNEL-EMAIL-HUB-012: mailbox CC and CRM interactions', () =>
         displayName: `HUB-012 separate ${stamp}`,
         externalIdentifier: `hub-012-separate-${stamp}@example.com`,
       })
-      personId = await createPersonFixture(request, token, {
-        firstName: 'Separate',
-        lastName: `Recipient ${stamp}`,
-        displayName: `Separate Recipient ${stamp}`,
-      })
+      for (const [index, recipient] of recipients.entries()) {
+        personIds.push(await createPersonFixture(request, token, {
+          firstName: 'Separate',
+          lastName: `Recipient ${index + 1} ${stamp}`,
+          displayName: `Separate Recipient ${index + 1} ${stamp}`,
+          primaryEmail: recipient,
+        }))
+      }
 
       const { messageId } = await sendAsUser(request, token, {
         userChannelId: channelId,
-        to: [QA_RECIPIENTS[1], QA_RECIPIENTS[2]],
+        to: recipients,
         subject,
         body: { plain: 'Separate copies.' },
         sendSeparately: true,
-        channelMetadata: { crmPersonId: personId },
       })
 
       const inspected = await inspectMessageChannelLinks(request, token, messageId)
@@ -191,20 +194,22 @@ test.describe('TC-CHANNEL-EMAIL-HUB-012: mailbox CC and CRM interactions', () =>
 
       await drainUntil(async () => (await countInteractionsForLinks(linkIds)) === 2, 'one CRM interaction per link')
 
-      const threadsResponse = await apiRequest(
-        request,
-        'GET',
-        `/api/customers/people/${encodeURIComponent(personId)}/email-threads`,
-        { token },
-      )
-      expect(threadsResponse.ok()).toBeTruthy()
-      const threads = await readJsonSafe<{ threads?: Array<{ messages?: Array<{ messageId?: string | null }> }> }>(threadsResponse)
-      const shown = (threads?.threads ?? [])
-        .flatMap((thread) => thread.messages ?? [])
-        .filter((message) => message.messageId === messageId)
-      expect(shown, 'the separately sent message appears once in the Person thread view').toHaveLength(1)
+      for (const personId of personIds) {
+        const threadsResponse = await apiRequest(
+          request,
+          'GET',
+          `/api/customers/people/${encodeURIComponent(personId)}/email-threads`,
+          { token },
+        )
+        expect(threadsResponse.ok()).toBeTruthy()
+        const threads = await readJsonSafe<{ threads?: Array<{ messages?: Array<{ messageId?: string | null }> }> }>(threadsResponse)
+        const shown = (threads?.threads ?? [])
+          .flatMap((thread) => thread.messages ?? [])
+          .filter((message) => message.messageId === messageId)
+        expect(shown, 'the separately sent message appears once in each Person thread view').toHaveLength(1)
+      }
     } finally {
-      await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+      for (const personId of personIds) await deleteEntityIfExists(request, token, '/api/customers/people', personId)
       await deleteChannelIfExists(request, token, channelId)
     }
   })

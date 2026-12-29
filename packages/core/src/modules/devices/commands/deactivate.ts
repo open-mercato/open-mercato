@@ -75,6 +75,7 @@ const deactivateDeviceCommand: CommandHandler<
         if (device.userId !== parsed.userId || (device.organizationId ?? null) !== (parsed.organizationId ?? null)) {
           throw new CrudHttpError(403, { error: '[internal] Device scope mismatch' })
         }
+        if (parsed.expectedPushToken.provider !== undefined && device.pushProvider !== parsed.expectedPushToken.provider) return null
         const tokenHash = createHash('sha256').update(device.pushToken ?? '').digest('hex')
         const tokenUpdatedAt = device.pushTokenUpdatedAt?.getTime() ?? null
         const expectedUpdatedAt = parsed.expectedPushToken.updatedAt?.getTime() ?? null

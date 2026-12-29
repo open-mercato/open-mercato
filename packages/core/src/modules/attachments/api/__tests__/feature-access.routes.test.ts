@@ -58,7 +58,8 @@ const mockEm = {
 }
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (key: string) => key === 'em' ? mockEm : key === 'storageDriverFactory'
+    resolve: (key: string) => key === 'rateLimiterService' ? { consume: async () => ({ allowed: true }) }
+      : key === 'em' ? mockEm : key === 'storageDriverFactory'
       ? { resolveForPartition: mockResolveDriver } : key === 'rbacService' ? mockRbac : null,
   })),
 }))

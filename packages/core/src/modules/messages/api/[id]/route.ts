@@ -15,7 +15,10 @@ import { buildResolvedMessageActions } from '../../lib/actions'
 import { ensureChannelInboxRecipient } from '../../lib/channelInboxRecipient'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../../lib/constants'
 import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
-import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../lib/objectPresentation'
+import {
+  resolveMessageObjectPresentationWithVisibility,
+  resolveMessageViewerFeatures,
+} from '../../lib/objectPresentation'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
   buildValidationFieldErrors,
@@ -26,6 +29,7 @@ import {
   resolveMessageContext,
   resolveMessageReadAccess,
 } from '../../lib/routeHelpers'
+import { isTechnicalSenderMessage, resolveTechnicalSenderMessageIds } from '../../lib/technicalSender'
 import { validateMessageSender } from '../../lib/composeSenderDelegation'
 import { getMessageAttachments } from '../../lib/attachments'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from '../guards'
@@ -37,6 +41,7 @@ import {
 } from '../openapi'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
+import { resolveDraftRouting } from '../../lib/externalParticipants'
 import { getOutboundPolicyErrorResponse } from '../../lib/outboundPolicy'
 
 const draftErrorResponseSchema = errorResponseSchema.extend({
@@ -90,9 +95,14 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
   const objects = await em.find(MessageObject, { messageId: params.id })
   const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, scope)
-  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentation(
+  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentationWithVisibility(
     item, scope, ctx.container, grantedFeatures, { loadPreview: true, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
   )))
+  const visibleObjectIds = new Set(
+    objects
+      .filter((_, index) => objectPreviews[index]?.visible)
+      .map((item) => item.id),
+  )
   const allRecipients = await em.find(MessageRecipient, { messageId: params.id, deletedAt: null })
 
   const threadMessages = await findWithDecryption(
@@ -127,8 +137,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   // Same polarity as the direct-read gate above — an absent visibility is
   // internal by the messages module's own convention, so only an explicitly
   // public message is shown to a non-participant.
+  const threadTechnicalSenderIds = await resolveTechnicalSenderMessageIds(
+    ctx.container,
+    em,
+    scope,
+    threadMessages.filter((threadMessage) => threadMessage.senderUserId === scope.userId),
+  )
   const isThreadMessageParticipant = (threadMessage: { id: string; senderUserId?: string | null }) => (
-    threadMessage.senderUserId === scope.userId || visibleRecipientMessageIds.has(threadMessage.id)
+    (threadMessage.senderUserId === scope.userId && !threadTechnicalSenderIds.has(threadMessage.id))
+    || visibleRecipientMessageIds.has(threadMessage.id)
   )
   const actorVisibleThreadMessages = hasChannelThreadAccess
     ? threadMessages.filter((threadMessage) => (
@@ -154,24 +171,27 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
 
   const threadSenders = threadSenderIds.length > 0
-    ? await findWithDecryption(
+    ? (await findWithDecryption(
         em,
         User,
-        { id: { $in: Array.from(new Set(threadSenderIds)) } },
+        { id: { $in: Array.from(new Set(threadSenderIds)) }, tenantId: scope.tenantId },
         undefined,
         { tenantId: scope.tenantId, organizationId: scope.organizationId }
-      )
+      )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
     : []
 
   const threadSenderMap = new Map(threadSenders.map((user) => [user.id, user]))
 
-  const senderUser = await findOneWithDecryption(
+  const rawSenderUser = await findOneWithDecryption(
     em,
     User,
-    { id: message.senderUserId },
+    { id: message.senderUserId, tenantId: scope.tenantId },
     undefined,
     { tenantId: scope.tenantId, organizationId: scope.organizationId }
   )
+  const senderUser = rawSenderUser && (rawSenderUser.tenantId === undefined || rawSenderUser.tenantId === scope.tenantId)
+    ? rawSenderUser
+    : null
 
   const senderName = typeof senderUser?.name === 'string' && senderUser.name.trim().length
     ? senderUser.name.trim()
@@ -179,7 +199,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const senderEmail = senderUser?.email ?? null
 
   const messageType = getMessageTypeOrDefault(message.type)
-  const resolvedActionData = buildResolvedMessageActions(message, objects)
+  const resolvedActionData = buildResolvedMessageActions(message, objects, {
+    visibleObjectIds,
+    omitDisallowedMessageCommands: true,
+  })
 
   if (autoMarkRead) {
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -220,8 +243,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     isDraft: message.isDraft,
     status: message.status,
     scheduledAt: message.scheduledAt ? message.scheduledAt.toISOString() : null,
-    senderChannelId: message.senderUserId === scope.userId ? message.senderChannelId ?? null : null,
-    canEditDraft: message.isDraft && message.status !== 'releasing' && message.senderUserId === scope.userId,
+    senderChannelId: readAccess.isSender ? message.senderChannelId ?? null : null,
+    canEditDraft: message.isDraft && message.status !== 'releasing' && readAccess.isSender,
     canArchive: Boolean(recipient),
     isArchived: recipient?.status === 'archived',
     visibility: message.visibility,
@@ -230,10 +253,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     externalEmail: message.externalEmail,
     externalName: message.externalName,
     emailSendSeparately: message.emailSendSeparately ?? false,
-    canResendFailed: message.senderUserId === scope.userId && !message.isDraft,
+    canResendFailed: readAccess.isSender && !message.isDraft,
     // Blind copies stay with the author: other thread viewers must not learn who was copied.
     externalParticipants: externalParticipants
-      .filter((participant) => participant.role !== 'bcc' || message.senderUserId === scope.userId)
+      .filter((participant) => participant.role !== 'bcc' || readAccess.isSender)
       .map((participant) => ({
       id: participant.id,
       role: participant.role,
@@ -269,12 +292,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     actionTaken: message.actionTaken,
     actionTakenAt: message.actionTakenAt,
     actionTakenByUserId: message.actionTakenByUserId,
-    recipients: allRecipients.map((item) => ({
-      userId: item.recipientUserId,
-      type: item.recipientType,
-      status: autoMarkRead && item.recipientUserId === scope.userId ? 'read' : item.status,
-      readAt: autoMarkRead && item.recipientUserId === scope.userId ? readAt : item.readAt,
-    })),
+    // Blind copies stay visible only to the sender and to that BCC recipient themselves.
+    recipients: allRecipients
+      .filter((item) => item.recipientType !== 'bcc' || readAccess.isSender || item.recipientUserId === scope.userId)
+      .map((item) => ({
+        userId: item.recipientUserId,
+        type: item.recipientType,
+        status: autoMarkRead && item.recipientUserId === scope.userId ? 'read' : item.status,
+        readAt: autoMarkRead && item.recipientUserId === scope.userId ? readAt : item.readAt,
+      })),
     objects: objects.map((item, index) => ({
       id: item.id,
       entityModule: item.entityModule,
@@ -283,7 +309,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       actionRequired: item.actionRequired,
       actionType: item.actionType,
       actionLabel: item.actionLabel,
-      ...objectPreviews[index],
+      snapshot: objectPreviews[index]?.snapshot ?? null,
+      preview: objectPreviews[index]?.preview ?? null,
     })),
     thread: actorVisibleThreadMessages.map((threadMessage) => {
       const sender = threadSenderMap.get(threadMessage.senderUserId)
@@ -363,7 +390,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  if (message.senderUserId !== scope.userId) {
+  if (
+    message.senderUserId !== scope.userId
+    || await isTechnicalSenderMessage(ctx.container, em, scope, message)
+  ) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
@@ -377,7 +407,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   }
 
   const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
-  const senderChannelId = input.senderChannelId ?? message.senderChannelId ?? null
+  const { senderChannelId } = resolveDraftRouting(message, input)
   if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
     const { t } = await resolveTranslations()
     const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
@@ -493,6 +523,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
       if (error.message === 'Message type cannot be created by users') {
         return Response.json({ error: error.message }, { status: 400 })
       }
+      if (['at least one recipient is required', 'subject is required', 'body is required'].includes(error.message)) {
+        const { translate } = await resolveTranslations()
+        return Response.json({ error: translate('messages.errors.invalidComposePayload', 'Invalid message payload') }, { status: 422 })
+      }
       if (error.message === 'Only draft messages can be edited') {
         return Response.json({ error: error.message }, { status: 409 })
       }
@@ -525,9 +559,10 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   }
 
   const isSender = message.senderUserId === scope.userId
-  // Only look the recipient row up when the actor is not the sender: deleting one's own
-  // message is the common path, and the lookup is a decryption-aware query.
-  const isRecipient = isSender
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+  // Only look the recipient row up when the actor is not the author and the message
+  // has been sent: unsent drafts are author-only (#13912).
+  const isRecipient = isSender || message.isDraft
     ? false
     : Boolean(
       (await findOneWithDecryption(

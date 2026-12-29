@@ -3,7 +3,7 @@ import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { interpolateVariables, type executeActivities } from '../activity-executor'
 import * as stepHandler from '../step-handler'
-import { WorkflowEvent } from '../../data/entities'
+import { WorkflowEvent, UserTask } from '../../data/entities'
 import { workflowsConfig } from '../../workflows'
 import { decideTaskVisibility, type BackofficeTaskPrincipal, type TaskFacts } from '../task-visibility'
 import type {
@@ -11,7 +11,6 @@ import type {
   WorkflowInstance,
   WorkflowBranchInstance,
   StepInstance,
-  UserTask,
 } from '../../data/entities'
 
 const mockExecuteActivities = jest.fn<typeof executeActivities>()
@@ -239,7 +238,7 @@ describe('Step Handler (Unit Tests)', () => {
   // ============================================================================
 
   describe('exitStep', () => {
-    test('should mark step as completed and record timing', async () => {
+    test('should mark step as completed and log STEP_EXITED timing without writing StepInstance.executionTimeMs', async () => {
       const enteredAt = new Date(Date.now() - 5000) // 5 seconds ago
       const mockStepInstance = {
         id: 'step-instance-1',
@@ -255,15 +254,22 @@ describe('Step Handler (Unit Tests)', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       } as StepInstance
+      const events: Array<{ eventType: string; eventData: Record<string, unknown> }> = []
+      mockEm.create.mockImplementation(((_entity: unknown, payload: Record<string, unknown>) => {
+        events.push(payload as { eventType: string; eventData: Record<string, unknown> })
+        return payload
+      }) as never)
 
       await stepHandler.exitStep(mockEm, mockStepInstance, { result: 'success' })
 
       expect(mockStepInstance.status).toBe('COMPLETED')
       expect(mockStepInstance.outputData).toEqual({ result: 'success' })
       expect(mockStepInstance.exitedAt).toBeDefined()
-      expect(mockStepInstance.executionTimeMs).toBeGreaterThan(4000)
-      expect(mockStepInstance.executionTimeMs).toBeLessThan(6000)
+      expect(mockStepInstance.executionTimeMs).toBeUndefined()
       expect(mockEm.flush).toHaveBeenCalled()
+      const exited = events.find((event) => event.eventType === 'STEP_EXITED')
+      expect(exited?.eventData.executionTimeMs).toBeGreaterThan(4000)
+      expect(exited?.eventData.executionTimeMs).toBeLessThan(6000)
     })
 
     test('should handle exit without output data', async () => {
@@ -285,9 +291,10 @@ describe('Step Handler (Unit Tests)', () => {
       expect(mockStepInstance.status).toBe('COMPLETED')
       expect(mockStepInstance.outputData).toBeNull()
       expect(mockStepInstance.exitedAt).toBeDefined()
+      expect(mockStepInstance.executionTimeMs).toBeUndefined()
     })
 
-    test('completes a 90-day step without writing a duration the integer column cannot hold', async () => {
+    test('completes a 90-day step without writing StepInstance.executionTimeMs while keeping STEP_EXITED duration', async () => {
       const ninetyDaysMs = 90 * 24 * 60 * 60 * 1000
       const mockStepInstance = {
         id: 'step-instance-90d',
@@ -310,17 +317,9 @@ describe('Step Handler (Unit Tests)', () => {
       await stepHandler.exitStep(mockEm, mockStepInstance, { approved: true })
 
       expect(mockStepInstance.status).toBe('COMPLETED')
-      expect(mockStepInstance.executionTimeMs).toBeNull()
+      expect(mockStepInstance.executionTimeMs).toBeUndefined()
       const exited = events.find((event) => event.eventType === 'STEP_EXITED')
       expect(exited?.eventData.executionTimeMs).toBeGreaterThanOrEqual(ninetyDaysMs)
-    })
-
-    test('keeps a duration that still fits the integer column', () => {
-      expect(stepHandler.toPersistableExecutionTimeMs(stepHandler.MAX_PERSISTED_EXECUTION_TIME_MS)).toBe(
-        stepHandler.MAX_PERSISTED_EXECUTION_TIME_MS,
-      )
-      expect(stepHandler.toPersistableExecutionTimeMs(stepHandler.MAX_PERSISTED_EXECUTION_TIME_MS + 1)).toBeNull()
-      expect(stepHandler.toPersistableExecutionTimeMs(null)).toBeNull()
     })
   })
 
@@ -636,7 +635,7 @@ describe('Step Handler (Unit Tests)', () => {
   // ============================================================================
 
   describe('executeStep - USER_TASK step', () => {
-    test.each([undefined, {}, { initiatedBy: '' }, { initiatedBy: '  ' }, { initiatedBy: 'trigger:event-id' }, { initiatedBy: '  trigger:event-id  ' }, { initiatedBy: 'api_key:test-key' }, { initiatedBy: '  api_key:test-key  ' }])('missing initiator metadata cannot use editable context (%p)', (metadata) => {
+    test.each([undefined, {}, { initiatedBy: '' }, { initiatedBy: '  ' }, { initiatedBy: 'trigger:event-id' }, { initiatedBy: '  trigger:event-id  ' }, { initiatedBy: 'error-handler:failed-1' }, { initiatedBy: 'process:exec-1' }, { initiatedBy: 'api_key:test-key' }, { initiatedBy: '  api_key:test-key  ' }])('missing initiator metadata cannot use editable context (%p)', (metadata) => {
       const instance = { ...mockInstance, metadata } as WorkflowInstance
       expect(interpolateVariables('{{workflow.initiatedBy}}', {
         initiatedBy: 'other-user', workflow: { initiatedBy: 'other-user' },
@@ -881,9 +880,9 @@ describe('Step Handler (Unit Tests)', () => {
       )
 
       // Verify user task was created with correct properties
-      // Calls: step instance, event, user task, event
-      expect(mockEm.create).toHaveBeenCalledTimes(4)
-      const userTaskCall = (mockEm.create as jest.Mock).mock.calls[2] as [string, any] // Third call is user task
+      const taskCalls = (mockEm.create as jest.Mock).mock.calls.filter(([entity]) => entity === UserTask)
+      expect(taskCalls).toHaveLength(1)
+      const [userTaskCall] = taskCalls
       expect(userTaskCall[1].formSchema).toBeDefined()
       expect(userTaskCall[1].assignedTo).toBe('manager@example.com')
       expect(userTaskCall[1].dueDate).toBeDefined()
@@ -1025,7 +1024,7 @@ describe('Step Handler (Unit Tests)', () => {
 
       expect(result.status).toBe('FAILED')
       expect(result.error).toContain('sometime next week')
-      expect((mockEm.create as jest.Mock).mock.calls).toHaveLength(2)
+      expect((mockEm.create as jest.Mock).mock.calls.some(([entity]) => entity === UserTask)).toBe(false)
     })
   })
 

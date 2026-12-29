@@ -53,8 +53,13 @@ jest.mock('../../../../lib/send-as-user', () => ({
   sendAsUser: (...args: unknown[]) => sendAsUserMock(...args),
 }))
 
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi/generator'
 import type { Module, ModuleApiRouteFile } from '@open-mercato/shared/modules/registry'
+import {
+  MAX_SEND_AS_USER_HTML_BODY_CHARS,
+  MAX_SEND_AS_USER_PLAIN_BODY_CHARS,
+} from '../../../../lib/send-as-user'
 import { POST, openApi } from '../route'
 
 function post(body: Record<string, unknown>) {
@@ -181,5 +186,34 @@ describe('POST /api/communication_channels/send-as-user — published request co
       expect.arrayContaining(['userChannelId', 'messageId']),
       expect.arrayContaining(['userChannelId', 'to']),
     ]))
+  })
+})
+
+describe('POST /api/communication_channels/send-as-user — body size limits', () => {
+  beforeEach(() => {
+    sendAsUserMock.mockReset()
+    ;(createRequestContainer as jest.Mock).mockClear()
+  })
+
+  it('rejects body.html exceeding MAX_SEND_AS_USER_HTML_BODY_CHARS with 422 before creating a container', async () => {
+    const response = await post({
+      to: ['recipient@example.com'],
+      body: { html: '<'.repeat(MAX_SEND_AS_USER_HTML_BODY_CHARS + 1) },
+    })
+
+    expect(response.status).toBe(422)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(sendAsUserMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects body.plain exceeding MAX_SEND_AS_USER_PLAIN_BODY_CHARS with 422 before creating a container', async () => {
+    const response = await post({
+      to: ['recipient@example.com'],
+      body: { plain: 'x'.repeat(MAX_SEND_AS_USER_PLAIN_BODY_CHARS + 1) },
+    })
+
+    expect(response.status).toBe(422)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(sendAsUserMock).not.toHaveBeenCalled()
   })
 })

@@ -10,6 +10,9 @@ const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'moduleConfigService') return { setValue: (...args: unknown[]) => setValueMock(...args) }
+    if (name === 'rbacService') {
+      return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+    }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }

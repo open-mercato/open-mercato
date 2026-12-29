@@ -1,13 +1,17 @@
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { BusinessRule } from './data/entities'
+import { GUARD_RULES_SEED_DATA } from './data/guard-rules-seed'
 import {
   invalidateBusinessRuleDiscoveryCache,
   resolveBusinessRuleDiscoveryCache,
 } from './lib/rule-engine'
-import * as fs from 'fs'
-import * as path from 'path'
+
+const logger = createLogger('business_rules').child({ component: 'cli' })
 
 /**
  * Parse CLI arguments
@@ -35,39 +39,40 @@ const seedGuardRules: ModuleCli = {
     const organizationId = String(args.organizationId ?? args.orgId ?? args.org ?? args.o ?? '')
 
     if (!tenantId || !organizationId) {
-      console.error('Usage: mercato business_rules seed-guard-rules --tenant <tenantId> --org <organizationId>')
-      console.error('   or: mercato business_rules seed-guard-rules -t <tenantId> -o <organizationId>')
+      logger.error('Usage: mercato business_rules seed-guard-rules --tenant <tenantId> --org <organizationId>')
+      logger.error('   or: mercato business_rules seed-guard-rules -t <tenantId> -o <organizationId>')
       return
     }
 
+    const container = await createRequestContainer()
     try {
-      const { resolve } = await createRequestContainer()
-      const em = resolve<EntityManager>('em')
-      const cache = resolveBusinessRuleDiscoveryCache(resolve)
+      const em = container.resolve<EntityManager>('em')
+      const cache = resolveBusinessRuleDiscoveryCache(container.resolve)
+      const scope = { tenantId, organizationId }
 
-      // Read guard rules from workflows examples
-      const rulesPath = path.join(__dirname, '../workflows/examples', 'guard-rules-example.json')
-      const rulesData = JSON.parse(fs.readFileSync(rulesPath, 'utf8'))
-
-      console.log('🧠 Seeding guard rules...')
+      logger.info('Seeding guard rules', { tenantId, organizationId, total: GUARD_RULES_SEED_DATA.length })
       let seededCount = 0
       let skippedCount = 0
 
-      for (const ruleData of rulesData) {
-        // Check if rule already exists
-        const existing = await em.findOne(BusinessRule, {
-          ruleId: ruleData.ruleId,
-          tenantId,
-          organizationId,
-        })
+      for (const ruleData of GUARD_RULES_SEED_DATA) {
+        const existing = await findOneWithDecryption(
+          em,
+          BusinessRule,
+          {
+            ruleId: ruleData.ruleId,
+            tenantId,
+            organizationId,
+          },
+          undefined,
+          scope,
+        )
 
         if (existing) {
-          console.log(`  ⊘ Guard rule '${ruleData.ruleId}' already exists`)
+          logger.info('Guard rule already exists, skipping', { ruleId: ruleData.ruleId })
           skippedCount++
           continue
         }
 
-        // Create the business rule
         const rule = em.create(BusinessRule, {
           ...ruleData,
           tenantId,
@@ -76,17 +81,26 @@ const seedGuardRules: ModuleCli = {
 
         await em.persist(rule).flush()
         await invalidateBusinessRuleDiscoveryCache(cache, tenantId, organizationId)
-        console.log(`  ✓ Seeded guard rule: ${rule.ruleName}`)
+        logger.info('Seeded guard rule', { ruleId: rule.ruleId, ruleName: rule.ruleName })
         seededCount++
       }
 
-      console.log(`\n✅ Guard rules seeding complete:`)
-      console.log(`  - Seeded: ${seededCount}`)
-      console.log(`  - Skipped (existing): ${skippedCount}`)
-      console.log(`  - Total: ${rulesData.length}`)
+      logger.info('Guard rules seeding complete', {
+        seededCount,
+        skippedCount,
+        total: GUARD_RULES_SEED_DATA.length,
+      })
     } catch (error) {
-      console.error('Error seeding guard rules:', error)
+      logger.error('Error seeding guard rules', { err: error, tenantId, organizationId })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'business_rules',
+        code: 'business_rules.cli_seed_guard_rules_failed',
+      })
       throw error
+    } finally {
+      if (typeof (container as { dispose?: () => Promise<void> | void }).dispose === 'function') {
+        await (container as { dispose: () => Promise<void> | void }).dispose()
+      }
     }
   },
 }

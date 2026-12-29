@@ -32,6 +32,7 @@ function harness(initial?: DealRow) {
   const em = {
     fork: (): unknown => em,
     find: async () => [],
+    count: async () => 0,
     findOne: async (entity: unknown, where: { id: string; tenant?: string; deletedAt?: null }) => {
       if (entity === Organization && where.id === scope.organizationId && where.tenant === scope.tenantId && where.deletedAt === null) {
         return { id: scope.organizationId }

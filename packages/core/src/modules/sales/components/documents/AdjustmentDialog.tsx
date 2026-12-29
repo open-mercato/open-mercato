@@ -103,6 +103,7 @@ type AdjustmentDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   kind: 'order' | 'quote'
+  documentId?: string | null
   currencyCode: string | null | undefined
   kindOptions: DictionaryOption[]
   loadKindOptions: () => Promise<DictionaryOption[]>
@@ -114,6 +115,7 @@ type AdjustmentDialogProps = {
   }
   initialAdjustment?: AdjustmentRowData | null
   onSubmit: (payload: AdjustmentSubmitPayload) => Promise<void>
+  onSubmitSuccess?: () => Promise<void> | void
 }
 
 const normalizeNumber = (value: unknown): number | null => {
@@ -186,12 +188,14 @@ export function AdjustmentDialog({
   open,
   onOpenChange,
   kind,
+  documentId,
   currencyCode,
   kindOptions,
   loadKindOptions,
   labels,
   initialAdjustment,
   onSubmit,
+  onSubmitSuccess,
 }: AdjustmentDialogProps) {
   const t = useT()
   const locale = useLocale()
@@ -826,15 +830,19 @@ export function AdjustmentDialog({
         metadata: Object.keys(metadata).length ? metadata : null,
       }
       await onSubmit(payload)
-      onOpenChange(false)
+      if (!documentId && !onSubmitSuccess) {
+        onOpenChange(false)
+      }
     },
     [
       currencyCode,
+      documentId,
       initialAdjustment?.calculatorKey,
       initialAdjustment?.id,
       initialAdjustment?.metadata,
       onOpenChange,
       onSubmit,
+      onSubmitSuccess,
       parseUserAmount,
       parseUserNumber,
       resolveFormMode,
@@ -867,6 +875,9 @@ export function AdjustmentDialog({
         ) : (
           <CrudForm<AdjustmentFormState>
             key={formResetKey}
+            formId={documentId ? `record-lock:sales.${kind}:${documentId}` : undefined}
+            resourceKind={documentId ? `sales.${kind}` : undefined}
+            resourceId={documentId ?? undefined}
             embedded
             fields={fields}
             groups={groups}
@@ -874,6 +885,12 @@ export function AdjustmentDialog({
             initialValues={initialValues}
             submitLabel={initialAdjustment ? labels.submitUpdate : labels.submitCreate}
             onSubmit={handleSubmit}
+            onSubmitSuccess={async () => {
+              if (onSubmitSuccess) {
+                await onSubmitSuccess()
+              }
+              onOpenChange(false)
+            }}
             loadingMessage={t('sales.documents.adjustments.loading', 'Loading adjustments…')}
             customFieldsLoadingMessage={t('ui.forms.loading', 'Loading data...')}
           />

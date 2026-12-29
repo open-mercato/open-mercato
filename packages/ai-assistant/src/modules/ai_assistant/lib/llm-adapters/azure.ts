@@ -20,6 +20,7 @@ import type {
   LlmModelInfo,
   LlmProvider,
 } from '@open-mercato/shared/lib/ai/llm-provider'
+import { createHardenedAiFetch } from '../llm-fetch'
 
 const DEFAULT_MODEL = 'gpt-5-mini'
 
@@ -34,18 +35,21 @@ const DEFAULT_MODELS: readonly LlmModelInfo[] = [
     name: 'GPT-5 Mini',
     contextWindow: 128000,
     tags: ['budget'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
   {
     id: 'gpt-5',
     name: 'GPT-5',
     contextWindow: 128000,
     tags: ['flagship'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
   {
     id: 'gpt-5.5',
     name: 'GPT-5.5',
     contextWindow: 128000,
     tags: ['flagship', 'reasoning'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
 ] as const
 
@@ -111,6 +115,7 @@ export function createAzureAdapter(): LlmProvider {
       const azure = createAzure({
         apiKey: options.apiKey,
         ...(baseURL ? { baseURL } : resourceName ? { resourceName } : {}),
+        fetch: createHardenedAiFetch(),
       })
       // Default call path is the Responses API, which is what carries the
       // provider-executed tools; `azure.chat()` would silently lose them.

@@ -603,7 +603,7 @@ Decisions on the review of 2026-10-26.
 
 **How a line's currency, rate and original amount are resolved when posting (2026-10-26, as implemented in #6340, `lib/lineCurrency.ts` `resolveLineCurrency` and `commands/postJournalEntry.ts`).** The base currency is the organization's `currencies.Currency` row with `isBase = true` (not deleted); a post for an organization without one is rejected with 422 (`ledger.errors.baseCurrencyNotConfigured`) before anything is written. For each line: the currency is the line's own `currencyId`, else the header's. The rate is the line's own `exchangeRate` when given; otherwise `1` when the line's currency is the base currency; otherwise the header's `exchangeRate`, but only when the line's currency equals the header's and the header rate is not null. Every other case is rejected with 422 (`ledger.errors.lineExchangeRateMissing`): a line that sets a currency other than the header's without its own rate (no rate of another currency is ever borrowed), and a line in a foreign header currency whose header rate is null. A rate of zero or less is rejected (`lineExchangeRateNotPositive`), and so is a base-currency line with a rate other than `1` (`lineBaseCurrencyRateNotOne`). The original amount is the line's `amountCurrency` when given; for a base-currency line it defaults to its `debit` or `credit`; a foreign-currency line without one is rejected (`lineAmountCurrencyMissing`).
 
-Two consistency rules apply to every line. First, `amountCurrency × exchangeRate` matches the line's `debit` or `credit` within a tolerance. A line with `amountCurrency = 0` is exempt, because an exchange-difference line changes the base value of an open item without changing its foreign amount. Second, a line on an account that has a currency (below) carries that currency. Settlement accounts (receivables and payables) are kept in the base currency in the books but carry no `currencyId`, so lines in any currency can post to them; setting the base currency on one would reject every foreign line (design decision of 2026-10-23, taken after consulting a controller; see the 2026-10-23 changelog entry). **Tolerance (decided by the team 2026-10-23; not yet reviewed by a controller
+Two consistency rules apply to every line. First, a base-currency line must match its debit or credit exactly. For a foreign-currency line, `amountCurrency × exchangeRate` matches that base amount within the conversion tolerance. A foreign-currency line with `amountCurrency = 0` is exempt, because an exchange-difference line changes the base value of an open item without changing its foreign amount. Second, a line on an account that has a currency (below) carries that currency. Settlement accounts (receivables and payables) are kept in the base currency in the books but carry no `currencyId`, so lines in any currency can post to them; setting the base currency on one would reject every foreign line (design decision of 2026-10-23, taken after consulting a controller; see the 2026-10-23 changelog entry). **Tolerance (decided by the team 2026-10-23; not yet reviewed by a controller
 or maintainer):** half the smallest unit of the base currency, that is one
 rounding of one conversion (art. 106e ust. 11 ustawy o VAT rounds to the full
 grosz, half up). Precisely: a line passes when
@@ -796,9 +796,9 @@ suite asserts against, not a workflow it walks through.
   (including a bug in a command handler) can persist an unbalanced
   entry.
 - Every posted `JournalEntryLine` has its own currency, rate and
-  original-currency amount, never null. `amountCurrency × exchangeRate`
-  matches the line's base amount within the tolerance (lines with
-  `amountCurrency = 0` excepted), and a line on an account that has a
+  original-currency amount, never null. The base amount matches exactly
+  for base-currency lines. Foreign-currency lines use the conversion tolerance
+  except for zero-foreign-amount exchange differences. A line on an account that has a
   currency carries that currency (see Design decisions, Multi-currency).
 - A posted `JournalEntry`/`JournalEntryLine` is never modified or
   deleted. Correcting one always means posting a new `REVERSAL` entry
@@ -2269,6 +2269,8 @@ carry their own, separate open design items; those do not block this
 document.
 
 ## Changelog
+
+- 2026-12-26 — #14395 preserves posted currency codes and precision for reversal and limits conversion tolerance to foreign-currency lines.
 
 ### 2026-08-18
 

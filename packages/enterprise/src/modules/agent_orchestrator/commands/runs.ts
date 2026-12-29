@@ -21,11 +21,23 @@ import { externalRunStateSchema } from '../lib/runtime/externalRunState'
 import { integrityOutcomeSchema } from '../lib/guardrails/integrity/summary'
 import { announceAgentProposalCreated, createAgentProposalSchema, persistAgentProposal } from './proposals'
 
+const persistedRunInputAttachmentSchema = z.object({
+  attachmentId: z.string().uuid(),
+  as: z.string().nullable().optional(),
+  fileName: z.string(),
+  mimeType: z.string(),
+  fileSize: z.number().int().nonnegative(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  delivery: z.enum(['bytes', 'text']),
+})
+
 const createAgentRunSchema = z.object({
   tenantId: z.string().uuid(),
   organizationId: z.string().uuid(),
   agentId: z.string().min(1),
   input: z.unknown(),
+  /** Verified attachment provenance for native `__files` runs (encrypted at rest; never raw bytes). */
+  inputAttachments: z.array(persistedRunInputAttachmentSchema).nullable().optional(),
   /** Parent run id for a nested sub-agent run (Phase 4); null/absent for top-level runs. */
   parentRunId: z.string().uuid().nullable().optional(),
   /**
@@ -45,8 +57,8 @@ const createAgentRunSchema = z.object({
    * shadow duplicate. Additive; ignored when an explicit `externalRunId` is set.
    */
   stampExternalRunIdFromId: z.boolean().optional(),
-  /** `eval` marks a replay so it never skews the agent's production metrics. */
-  source: z.enum(['runtime', 'eval']).optional(),
+  /** `eval` marks a replay and `draft` marks a Playground dry-run so neither skews production metrics. */
+  source: z.enum(['runtime', 'eval', 'draft']).optional(),
   /** Declared model id; stamped so the cockpit can show/filter runs by model. Null when the agent uses the tenant default. */
   model: z.string().min(1).max(100).nullable().optional(),
   /** Workflow process instance id this run belongs to (INVOKE_AGENT step); links the run to the process in traces. */
@@ -205,6 +217,7 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       agentId: input.agentId,
       status: 'running' as AgentRunStatus,
       input: input.input,
+      inputAttachments: input.inputAttachments ?? null,
       parentRunId: input.parentRunId ?? null,
       // Re-run lineage: only the top-level run of a trace-inspector re-run is
       // stamped; nested delegations carry parentRunId and skip it.

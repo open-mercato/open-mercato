@@ -63,7 +63,7 @@ const CRM_STARTER_VIEW: AnalyticsStarterView = {
       'sm',
       { key: 'customers.analytics.starterViews.crm.wonDeals', fallback: 'Won deals' },
       { metricField: 'valueAmount', aggregate: 'sum', visualization: 'kpi' },
-      { entityType: DEALS, filters: [{ filterId: 'closureOutcome', operator: 'in', values: ['won'] }] },
+      { entityType: DEALS, dateField: 'closedAt', filters: [{ filterId: 'closureOutcome', operator: 'in', values: ['won'] }] },
     ),
     { widgetId: 'dashboards.analytics.newCustomersKpi', size: 'sm' },
     { widgetId: 'dashboards.analytics.pipelineSummary', size: 'md', dataFeatures: DEALS_DATA_FEATURES, primary: true },
@@ -136,6 +136,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         probability: { dbColumn: 'probability', type: 'numeric' },
         createdAt: { dbColumn: 'created_at', type: 'timestamp' },
         expectedCloseAt: { dbColumn: 'expected_close_at', type: 'timestamp' },
+        closedAt: { dbColumn: 'closed_at', type: 'timestamp' },
         ownerUserId: { dbColumn: 'owner_user_id', type: 'uuid' },
       },
       labelResolvers: {
@@ -145,6 +146,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
       },
       dateFields: [
         { field: 'createdAt', labelKey: 'customers.analytics.dates.createdAt', labelFallback: 'Created date' },
+        { field: 'closedAt', labelKey: 'customers.analytics.dates.closedAt', labelFallback: 'Actual close date' },
         { field: 'expectedCloseAt', labelKey: 'customers.analytics.dates.expectedCloseAt', labelFallback: 'Expected close date' },
       ],
       filterFields: [

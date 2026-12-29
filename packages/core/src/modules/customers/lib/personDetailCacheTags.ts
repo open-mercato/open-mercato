@@ -17,6 +17,7 @@ export const PERSON_DETAIL_TAG_RESOURCES = [
   'customers.personCompanyLink',
   'customers.interaction',
   'customers.activity',
+  'customers.deal',
 ] as const
 
 /**

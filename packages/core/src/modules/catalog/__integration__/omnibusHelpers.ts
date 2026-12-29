@@ -335,7 +335,7 @@ export async function createOmnibusTenantActor(
     tenantId,
   });
   const roleId = await createRoleFixture(request, superadminToken, { name: `QA OMNI Role ${stamp}`, tenantId });
-  await setRoleAclFeatures(request, superadminToken, { roleId, features, organizations: [organizationId] });
+  await setRoleAclFeatures(request, superadminToken, { roleId, features, organizations: null });
   const email = `qa-omni-${stamp}@test.invalid`;
   const userId = await createUserFixture(request, superadminToken, {
     email,

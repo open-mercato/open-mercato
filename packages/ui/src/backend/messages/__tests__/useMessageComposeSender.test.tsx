@@ -172,6 +172,46 @@ describe('useMessageCompose sender selection', () => {
     expect(result.current.senderChannelId).toBe('')
   })
 
+  it('keeps a stored mailbox while options load, then clears the mailbox, schedule and last address on Save draft', async () => {
+    const { result, rerender } = renderHook(
+      ({ options }) => useMessageCompose({
+        variant: 'compose',
+        inline: true,
+        senderOptions: options,
+        messageId: 'message-1',
+        defaultValues: {
+          visibility: 'public',
+          senderChannelId: 'mailbox-other',
+          externalEmails: ['original@example.test'],
+          scheduledAt: '2030-01-01T10:00:00.000Z',
+          subject: 'Quote',
+          body: 'Here it is',
+        },
+      }),
+      { wrapper: createWrapper(), initialProps: { options: [] as typeof senderOptions } },
+    )
+
+    expect(result.current.senderChannelId).toBe('mailbox-other')
+    rerender({ options: senderOptions })
+    expect(result.current.senderChannelId).toBe('mailbox-other')
+    act(() => {
+      result.current.setSenderChannelId('')
+      result.current.setExternalEmails([])
+      result.current.setBody('')
+    })
+    await act(async () => { void result.current.handleSubmit({ saveAsDraft: true }) })
+    const findPatch = () => (apiCall as jest.Mock).mock.calls.find(
+      ([url, init]) => url === '/api/messages/message-1' && init?.method === 'PATCH',
+    )
+    await waitFor(() => expect(findPatch()).toBeDefined())
+    expect(JSON.parse(findPatch()![1].body)).toMatchObject({
+      body: '',
+      senderChannelId: null,
+      scheduledAt: null,
+      externalEmails: [],
+    })
+  })
+
   it('keeps the selected mailbox when the available mailbox list refreshes', async () => {
     const { result, rerender } = renderHook(
       ({ options }) => useMessageCompose({ variant: 'compose', inline: true, senderOptions: options }),

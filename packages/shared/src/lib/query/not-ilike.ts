@@ -11,6 +11,28 @@ import type { NormalizedFilter } from './join-utils'
 const NEGATED_TEXT_CONTEXT = Symbol('negatedTextContext')
 const CIPHERTEXT_ENVELOPE_PATTERN = '^[A-Za-z0-9+/=]{16}:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]{24}:v1$'
 
+export const ENCRYPTED_NEGATION_UNSUPPORTED_ERROR_CODE = 'ENCRYPTED_NEGATION_UNSUPPORTED'
+
+export type EncryptedNegationUnsupportedReason = 'search_disabled' | 'unindexable_term'
+
+export class EncryptedNegationUnsupportedError extends TypeError {
+  readonly code = ENCRYPTED_NEGATION_UNSUPPORTED_ERROR_CODE
+  readonly reason: EncryptedNegationUnsupportedReason
+
+  constructor(reason: EncryptedNegationUnsupportedReason) {
+    super('[internal] QueryEngine: encrypted text negation requires an indexable search term and search tokens')
+    this.name = 'EncryptedNegationUnsupportedError'
+    this.reason = reason
+    Object.setPrototypeOf(this, new.target.prototype)
+  }
+}
+
+export function isEncryptedNegationUnsupportedError(err: unknown): err is EncryptedNegationUnsupportedError {
+  if (err instanceof EncryptedNegationUnsupportedError) return true
+  if (!(err instanceof Error)) return false
+  return (err as { code?: unknown }).code === ENCRYPTED_NEGATION_UNSUPPORTED_ERROR_CODE
+}
+
 export type NegatedTextContext = {
   entity: string
   field: string
@@ -60,11 +82,13 @@ export async function prepareNotIlikeFilters(
     if (typeof filter.value !== 'string') throw new TypeError('[internal] QueryEngine: text negation requires a string pattern')
     const resolvedContext = await resolveContext(filter.field)
     const context = { ...resolvedContext, mixedValues: resolvedContext.mixedValues || filter.field.startsWith('cf:') }
-    if (!context.mixedValues && !isPlaintext(context) && (
-      !context.searchEnabled
-      || !tokenizeQueryForField(filter.value, context.searchConfig, { isLongText: isLongTextNegatedField(context) }).tokens.length
-    )) {
-      throw new TypeError('[internal] QueryEngine: encrypted text negation requires an indexable search term and search tokens')
+    if (!context.mixedValues && !isPlaintext(context)) {
+      if (!context.searchEnabled) {
+        throw new EncryptedNegationUnsupportedError('search_disabled')
+      }
+      if (!tokenizeQueryForField(filter.value, context.searchConfig, { isLongText: isLongTextNegatedField(context) }).tokens.length) {
+        throw new EncryptedNegationUnsupportedError('unindexable_term')
+      }
     }
     filter.value = { [NEGATED_TEXT_CONTEXT]: true, pattern: filter.value, context } satisfies PreparedNegatedText
   }

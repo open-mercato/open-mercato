@@ -23,7 +23,7 @@ import '../../../commands/people'
 import { POST } from '../route'
 import { startFakeVault, type FakeVault, type FakeVaultMode } from '../../../../../__tests__/support/fake-vault'
 
-type RequestContainer = { resolve: (name: string) => unknown }
+type RequestContainer = { resolve: (name: string) => unknown; hasRegistration: (name: string) => boolean }
 
 let mockRequestContainer: (() => RequestContainer) | null = null
 const mockActor = { sub: randomUUID(), tenantId: randomUUID(), orgId: randomUUID(), roles: ['admin'] }
@@ -129,6 +129,7 @@ describeWithPostgres('people create on a Vault-only instance during a Vault outa
       const em = orm.em.fork()
       const encryption = new TenantDataEncryptionService(em, { kms })
       const container: RequestContainer = {
+        hasRegistration: (name: string) => ['em', 'dataEngine', 'tenantEncryptionService', 'eventBus', 'crudMutationGuardService', 'rbacService', 'featureTogglesService', 'cache', 'commandBus', 'accessScopeQueryHook', 'accessScopeFieldHook'].includes(name),
         resolve: (name: string) => {
           switch (name) {
             case 'em': return em

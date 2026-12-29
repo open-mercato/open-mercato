@@ -13,7 +13,7 @@ import {
   extractOptimisticLockConflict,
 } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { dismissRecordConflict, surfaceRecordConflict, useRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Dialog,
@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
+import { addDecimals, decimalToNumber, subtractDecimals } from '@open-mercato/shared/lib/decimal'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -169,7 +170,9 @@ type ReceiveAsnLineDialogProps = {
 
 const formSchema = z
   .object({
-    receivedQty: z.number().positive('wms.backend.asns.receive.errors.quantityPositive'),
+    receivedQty: z.number()
+      .positive('wms.backend.asns.receive.errors.quantityPositive')
+      .lt(1e12, 'wms.backend.asns.receive.errors.submit'),
     qcStatus: z.enum(['passed', 'failed']),
     targetStagingLocationId: z.string().uuid().optional(),
     lotNumber: z.string().trim().max(120).optional(),
@@ -213,7 +216,7 @@ export function ReceiveAsnLineDialog({
     [retryLastMutation],
   )
 
-  const remaining = Math.max(0, (line?.expectedQty ?? 0) - (line?.receivedQty ?? 0))
+  const remaining = Math.max(0, decimalToNumber(subtractDecimals(line?.expectedQty ?? 0, line?.receivedQty ?? 0)))
   const [baselineReceivedQty, setBaselineReceivedQty] = React.useState(line?.receivedQty ?? 0)
   const [receivedQty, setReceivedQty] = React.useState(1)
   const [qcStatus, setQcStatus] = React.useState<'passed' | 'failed'>('passed')
@@ -230,6 +233,18 @@ export function ReceiveAsnLineDialog({
   const baselineReceivedQtyRef = React.useRef(line?.receivedQty ?? 0)
   /** Frozen across transport failures and 409 recovery. A new form signature starts a new batch. */
   const receiptAttemptRef = React.useRef<OpenReceiptAttempt | null>(null)
+  const conflict = useRecordConflict()
+  const activeRefreshRef = React.useRef(conflict?.onRefresh)
+  const receiptRefreshRef = React.useRef<(() => void) | null>(null)
+  activeRefreshRef.current = conflict?.onRefresh
+
+  const clearReceiptConflict = React.useCallback(() => {
+    const refresh = receiptRefreshRef.current
+    receiptRefreshRef.current = null
+    if (refresh && activeRefreshRef.current === refresh) dismissRecordConflict()
+  }, [])
+
+  React.useEffect(() => clearReceiptConflict, [asnId, line?.lineId, open, clearReceiptConflict])
 
   const closeDialog = React.useCallback(() => {
     if (submitting) return
@@ -321,7 +336,7 @@ export function ReceiveAsnLineDialog({
       const attempt = openAttempt?.signature === signature ? openAttempt : {
         signature,
         idempotencyKey: globalThis.crypto.randomUUID(),
-        targetReceivedQty: baselineReceivedQtyRef.current + parsed.data.receivedQty,
+        targetReceivedQty: decimalToNumber(addDecimals(baselineReceivedQtyRef.current, parsed.data.receivedQty)),
       }
       receiptAttemptRef.current = attempt
       const payload: Record<string, unknown> = {
@@ -370,6 +385,7 @@ export function ReceiveAsnLineDialog({
                   onRefresh: refreshLockFromConflict,
                 })
               ) {
+                receiptRefreshRef.current = refreshLockFromConflict
                 refreshLockFromConflict()
                 const reconciled = await reloadReceivingLineQty(line.lineId).catch((error: unknown) => {
                   reportTelemetryError(error, { module: 'wms', code: 'wms.asn_receipt_reload_failed' })
@@ -394,6 +410,7 @@ export function ReceiveAsnLineDialog({
         })
 
         if (mutationResult == null || receiptAttemptRef.current !== attempt) return
+        clearReceiptConflict()
         receiptAttemptRef.current = null
         if (typeof mutationResult.receivedQty === 'number') {
           baselineReceivedQtyRef.current = mutationResult.receivedQty
@@ -401,7 +418,8 @@ export function ReceiveAsnLineDialog({
         }
         if (mutationResult.asnUpdatedAt) lockUpdatedAtRef.current = mutationResult.asnUpdatedAt
 
-        if (!mutationResult.attemptReplayed && (mutationResult.appliedQty ?? 0) <= 0.000001) {
+        const appliedQty = mutationResult.appliedQty ?? 0
+        if (!mutationResult.attemptReplayed && appliedQty <= 0.000001) {
           flash(
             t(
               'wms.backend.asns.receive.flash.reconciled',
@@ -412,17 +430,30 @@ export function ReceiveAsnLineDialog({
           return
         }
 
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['wms-asn-detail'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-asns-list'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] }),
+        ])
+        const remainingQty = decimalToNumber(subtractDecimals(parsed.data.receivedQty, appliedQty).round(4))
+        if (!mutationResult.attemptReplayed && remainingQty > 0) {
+          setReceivedQty(remainingQty)
+          flash(
+            t(
+              'wms.backend.asns.receive.flash.partial',
+              'Recorded {applied} of {requested}. Check the remaining {remaining} before submitting again.',
+              { applied: Number(appliedQty.toFixed(4)), requested: parsed.data.receivedQty, remaining: remainingQty },
+            ),
+            'warning',
+          )
+          return
+        }
         flash(
           parsed.data.qcStatus === 'failed'
             ? t('wms.backend.asns.receive.flash.qcFailed', 'ASN line recorded with QC fail')
             : t('wms.backend.asns.receive.flash.success', 'ASN line received'),
           'success',
         )
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ['wms-asn-detail'] }),
-          queryClient.invalidateQueries({ queryKey: ['wms-asns-list'] }),
-          queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] }),
-        ])
         closeDialog()
         onSuccess?.({
           receivedQty: mutationResult.receivedQty ?? attempt.targetReceivedQty,
@@ -441,6 +472,7 @@ export function ReceiveAsnLineDialog({
     [
       access,
       asnId,
+      clearReceiptConflict,
       closeDialog,
       line,
       lotNumber,

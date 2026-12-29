@@ -26,7 +26,9 @@ import { CrudForm, type CrudField, type CrudFormProps } from '../CrudForm'
 import { ComponentOverrideProvider } from '../injection/ComponentOverrideProvider'
 import { CrudFormSectionLedgerProvider } from '../injection/crud-form-section-ledger'
 import { defineCrudFormSectionRuntime, type CrudFormSectionRuntime } from '../injection/crud-form-section-runtime'
+import { GLOBAL_MUTATION_INJECTION_SPOT_ID } from '../injection/mutationEvents'
 import { apiCall } from '../utils/apiCall'
+import type { RunCrudFormSectionMutation } from '../utils/crudFormSectionMutation'
 import { fetchCustomFieldDefs, type CustomFieldDefDto } from '../utils/customFieldDefs'
 import { fetchCustomFieldFormStructure } from '../utils/customFieldForms'
 
@@ -647,6 +649,87 @@ it('exposes a section action to a rendered group without enabling parent control
     const [, init] = fetch.mock.calls[0]
     expect(init.method).toBe('POST')
     expect(new Headers(init.headers).get('x-om-ext-crud-form-sections-mutation-surface')).toBe(action.id)
+  } finally { globalThis.fetch = originalFetch }
+})
+
+it('rejects a retained section-action callback before guard and transport after transitioning to readable read-only', async () => {
+  const action: CrudFormSectionClientMutationFact = {
+    ...parentUpdate, id: 'test.retry', kind: 'section-action', requestOperation: 'retry',
+    guardedFacade: { method: 'POST', routePattern: '/test/[id]/retry' },
+  }
+  const binding = {
+    mutationSurfaceId: action.id,
+    requestOperation: 'retry',
+    operation: 'update' as const,
+    mutationResourceKind: 'test.record',
+    mutationResourceId: 'actual-id',
+  }
+  let capturedRunSectionMutation: RunCrudFormSectionMutation | undefined
+  let latestRunSectionMutation: RunCrudFormSectionMutation | undefined
+  const custom = defineCrudFormSectionRuntime({
+    id: 'test.extra', roundTripId: 'test.extra@v1', ownedFieldPaths: [],
+    group: {
+      id: 'extra', bare: true,
+      component: ({ runSectionMutation }) => {
+        if (runSectionMutation && !capturedRunSectionMutation) {
+          capturedRunSectionMutation = runSectionMutation
+        }
+        latestRunSectionMutation = runSectionMutation
+        return <button type="button">Retry section</button>
+      },
+    },
+    validate: () => ({ success: true, data: null }), projectPayload: () => ({}),
+  })
+  const onBeforeSave = jest.fn(async () => ({ ok: true, requestHeaders: { 'x-section-guard': 'allowed' } }))
+  const guardLoader = jest.fn(async () => ({
+    metadata: { id: 'test.section-guard', title: 'Section Guard' },
+    Widget: () => null,
+    eventHandlers: { onBeforeSave },
+  }))
+  const guardWidgets = [{
+    moduleId: 'test', key: 'test.section-guard', widgetId: 'test.section-guard', source: 'package' as const,
+    loader: guardLoader,
+  }]
+  registerCoreInjectionWidgets(guardWidgets)
+  registerCoreInjectionTables([{ moduleId: 'test', table: { [GLOBAL_MUTATION_INJECTION_SPOT_ID]: 'test.section-guard' } }], guardWidgets)
+  publishWritePolicy([custom], [], [action])
+
+  const originalFetch = globalThis.fetch
+  const fetch = jest.fn(async (_input: string, _init: RequestInit) => new Response('{}', { status: 200 }))
+  globalThis.fetch = fetch
+  try {
+    const { rerender } = render(configured('actual-id', { readOnly: false, readOnlyDisplay: 'readable' }), { wrapper: Providers })
+    await screen.findByRole('button', { name: 'Retry section' })
+    await waitFor(() => {
+      expect(capturedRunSectionMutation).toBeDefined()
+      expect(guardLoader).toHaveBeenCalled()
+    })
+
+    // Writable control: retained callback executes guard and transport POST
+    await waitFor(async () => {
+      onBeforeSave.mockClear()
+      fetch.mockClear()
+      const writableResult = await capturedRunSectionMutation!(binding, '/api/test/actual-id/retry')
+      expect(writableResult.ok).toBe(true)
+      expect(onBeforeSave).toHaveBeenCalledTimes(1)
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [, writableInit] = fetch.mock.calls[0]
+    expect(writableInit.method).toBe('POST')
+    expect(new Headers(writableInit.headers).get('x-section-guard')).toBe('allowed')
+
+    // Transition the same mounted form to readable read-only
+    onBeforeSave.mockClear()
+    fetch.mockClear()
+    rerender(configured('actual-id', { readOnly: true, readOnlyDisplay: 'readable' }))
+    await waitFor(() => expect(latestRunSectionMutation).toBeUndefined())
+    expect(screen.getByRole('button', { name: 'Retry section' }).closest('[inert]')).not.toBeNull()
+
+    // Retained callback must reject before guard or transport execution (zero POSTs)
+    await expect(capturedRunSectionMutation!(binding, '/api/test/actual-id/retry'))
+      .rejects.toThrow('[internal] Invalid bound CrudForm section mutation')
+    expect(onBeforeSave).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
   } finally { globalThis.fetch = originalFetch }
 })
 

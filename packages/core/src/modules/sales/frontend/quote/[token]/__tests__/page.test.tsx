@@ -13,7 +13,8 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
+  useT: () => (key: string, fallbackOrParams?: unknown) =>
+    typeof fallbackOrParams === 'string' ? fallbackOrParams : key,
   useLocale: () => 'en',
 }))
 
@@ -65,6 +66,7 @@ const quoteResponse = {
     validFrom: null,
     validUntil: null,
     status: 'sent',
+    updatedAt: '2026-12-27T04:00:00.000Z',
     subtotalNetAmount: '615.00',
     subtotalGrossAmount: '615.00',
     discountTotalAmount: '0',
@@ -140,5 +142,79 @@ describe('QuotePublicPage acceptance refusal', () => {
     })
     expect(screen.queryByText('Billing started')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'sales.quotes.public.acceptButton' })).not.toBeInTheDocument()
+  })
+
+  it('sends expectedUpdatedAt from the loaded quote when accepting', async () => {
+    mockApiCallOrThrow.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sales/quotes/public/')) return { ok: true, status: 200, result: quoteResponse }
+      return { ok: true, status: 200, result: { orderId: 'order-1', orderNumber: 'SO-1' } }
+    })
+
+    render(<QuotePublicPage params={{ token: '00000000-0000-4000-8000-000000000004' }} />)
+    const button = await screen.findByRole('button', { name: 'sales.quotes.public.acceptButton' })
+    fireEvent.click(button)
+
+    await screen.findByText('sales.quotes.public.acceptedTitle')
+    expect(mockApiCallOrThrow).toHaveBeenCalledWith(
+      '/api/sales/quotes/accept',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          token: '00000000-0000-4000-8000-000000000004',
+          expectedUpdatedAt: '2026-12-27T04:00:00.000Z',
+        }),
+      }),
+    )
+  })
+
+  it('omits expectedUpdatedAt when the public quote response has no updatedAt', async () => {
+    const legacyResponse = {
+      ...quoteResponse,
+      quote: { ...quoteResponse.quote, updatedAt: null },
+    }
+    mockApiCallOrThrow.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sales/quotes/public/')) return { ok: true, status: 200, result: legacyResponse }
+      return { ok: true, status: 200, result: { orderId: 'order-2', orderNumber: 'SO-2' } }
+    })
+
+    render(<QuotePublicPage params={{ token: '00000000-0000-4000-8000-000000000005' }} />)
+    const button = await screen.findByRole('button', { name: 'sales.quotes.public.acceptButton' })
+    fireEvent.click(button)
+
+    await screen.findByText('sales.quotes.public.acceptedTitle')
+    expect(mockApiCallOrThrow).toHaveBeenCalledWith(
+      '/api/sales/quotes/accept',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          token: '00000000-0000-4000-8000-000000000005',
+        }),
+      }),
+    )
+  })
+
+  it('shows the quote_changed refusal, replaces Accept with Reload quote, and reloads cleanly on click', async () => {
+    const changedMsg = 'This quote has been updated since you opened it. Please reload the page to review the latest terms before accepting.'
+    let loadCount = 0
+    mockApiCallOrThrow.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sales/quotes/public/')) {
+        loadCount += 1
+        if (loadCount === 1) return { ok: true, status: 200, result: quoteResponse }
+        throw Object.assign(new Error('Quote not found.'), { status: 404 })
+      }
+      throw Object.assign(new Error(changedMsg), { status: 409, code: 'quote_changed' })
+    })
+
+    render(<QuotePublicPage params={{ token: '00000000-0000-4000-8000-000000000006' }} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'sales.quotes.public.acceptButton' }))
+
+    expect(await screen.findByText(changedMsg)).toBeInTheDocument()
+    expect(reportTelemetryError).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'sales.quotes.public.acceptButton' })).not.toBeInTheDocument()
+
+    const reloadButton = screen.getByRole('button', { name: 'Reload quote' })
+    fireEvent.click(reloadButton)
+
+    expect(await screen.findByText('This quote is no longer available.')).toBeInTheDocument()
   })
 })

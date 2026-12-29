@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 export const securityErrorSchema = z.object({
   error: z.string(),
+  code: z.string().optional(),
   issues: z.array(z.unknown()).optional(),
   errors: z.array(z.string()).optional(),
 })

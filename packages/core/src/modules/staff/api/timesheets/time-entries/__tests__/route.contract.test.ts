@@ -23,6 +23,7 @@ import type { EnricherContext, ResponseEnricher } from '@open-mercato/shared/lib
 import {
   buildScopedTimeEntryListFilters,
   decorateTimeEntryList,
+  mapTimeEntryWriteInput,
   RATES_FEATURE,
   timeEntryListFields,
 } from '../route'
@@ -613,5 +614,23 @@ describe('decorateTimeEntryList — the deprecated route wrapper', () => {
   it('is a no-op on an empty page', async () => {
     const payload = { items: [] }
     await expect(decorateTimeEntryList(payload, decorateCtx(true))).resolves.toBeUndefined()
+  })
+})
+
+describe('mapTimeEntryWriteInput — exact rate override forwarding (#13984)', () => {
+  it('preserves standalone rateOverrideAmountExact so the command ACL check refuses it', () => {
+    const mapped = mapTimeEntryWriteInput(
+      { id: ENTRY_ID, notes: 'note' },
+      { id: ENTRY_ID, notes: 'note', rateOverrideAmountExact: '999' },
+    )
+    expect(mapped).toMatchObject({ id: ENTRY_ID, notes: 'note', rateOverrideAmountExact: '999' })
+  })
+
+  it('does not attach rateOverrideAmountExact when neither rate key is present', () => {
+    const mapped = mapTimeEntryWriteInput(
+      { id: ENTRY_ID, notes: 'note' },
+      { id: ENTRY_ID, notes: 'note' },
+    )
+    expect(mapped).not.toHaveProperty('rateOverrideAmountExact')
   })
 })

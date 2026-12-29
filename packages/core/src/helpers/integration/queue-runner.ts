@@ -52,7 +52,7 @@ export async function drainQueueFromAppRoot(
     while (true) {
       const result = await queue.process(
         async (job, ctx) => {
-          await Promise.resolve(worker.handler(job, { ...ctx, resolve }))
+          await Promise.resolve(worker.handler(job, { ...ctx, resolve, container }))
         },
         { limit: options.jobLimit },
       )

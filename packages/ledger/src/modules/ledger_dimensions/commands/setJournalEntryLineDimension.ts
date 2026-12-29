@@ -41,6 +41,7 @@ type PairWrite = {
   dimensionType: string
   writer: string
   dimensionIds: string[]
+  expectedDimensionIds?: string[]
 }
 
 /**
@@ -291,11 +292,18 @@ async function applyPairWrite(
 ): Promise<void> {
   const line = await requireJournalEntryLine(em, write.journalEntryLineId, scope, translate)
   await requireUnlockedPeriodForLine(em, line, scope, translate)
-  await lockPair(em, write.journalEntryLineId, write.dimensionType, scope)
-  const existing = await loadPairRows(em, write.journalEntryLineId, write.dimensionType, scope)
+  const storedScope = { tenantId: line.tenantId, organizationId: line.organizationId }
+  await lockPair(em, line.id, write.dimensionType, storedScope)
+  const existing = await loadPairRows(em, line.id, write.dimensionType, storedScope)
   assertWriterOwnsPair(existing, write.writer, translate)
+  if (write.expectedDimensionIds) {
+    const expected = new Set(write.expectedDimensionIds)
+    if (expected.size !== existing.length || existing.some((row) => !expected.has(row.dimensionId))) {
+      throw conflict(translate('ledger_dimensions.errors.assignmentChanged', 'The assignment has changed since this action. Undo the newer change first.'))
+    }
+  }
   await beforeWrite?.(em)
-  await replacePairRows(em, write, scope)
+  await replacePairRows(em, { ...write, journalEntryLineId: line.id }, storedScope)
 }
 
 const setJournalEntryLineDimensionCommand: CommandHandler<SetJournalEntryLineDimensionInput, SetDimensionResult> = {
@@ -345,7 +353,8 @@ const setJournalEntryLineDimensionCommand: CommandHandler<SetJournalEntryLineDim
 
   buildLog: async ({ input, result, snapshots, ctx }) => {
     const { translate } = await resolveTranslations()
-    const scope = resolveScope(ctx, input, translate)
+    const { tenantId, organizationId } = resolveScope(ctx, input, translate)
+    const scope = { tenantId: tenantId.toLowerCase(), organizationId: organizationId.toLowerCase() }
     const before = (snapshots.before as string[] | undefined) ?? []
     return {
       actionLabel: translate('ledger_dimensions.audit.set', 'Set journal entry line dimension'),
@@ -397,6 +406,7 @@ const setJournalEntryLineDimensionCommand: CommandHandler<SetJournalEntryLineDim
               dimensionType: payload.dimensionType,
               writer: payload.writer,
               dimensionIds: payload.before,
+              expectedDimensionIds: payload.after,
             },
             scope,
             translate,

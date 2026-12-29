@@ -1,8 +1,6 @@
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { DATA_EXIT_ACTION_REQUIRED_FEATURE } from '../../../../../../../lib/data-exit-subject-contract'
 import { privacyActionPreviewSchema } from '../../../../../data/validators'
 import {
-  actorHasFeature,
   handlePrivacyRouteError,
   jsonNoStore,
   privacyApiError,
@@ -27,11 +25,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const parsed = privacyActionPreviewSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
     return privacyApiError('validation_failed', 422, { fieldErrors: parsed.error.flatten().fieldErrors })
-  }
-
-  const requiredModeFeature = DATA_EXIT_ACTION_REQUIRED_FEATURE[parsed.data.action]
-  if (!actorHasFeature(ctx.actor, requiredModeFeature)) {
-    return privacyApiError('forbidden', 403, { missingFeature: requiredModeFeature })
   }
 
   try {

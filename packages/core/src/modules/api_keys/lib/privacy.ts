@@ -35,13 +35,21 @@ function emptyEraseResult(): PrivacyEraseResult {
 }
 
 function buildSessionKeyWhere(scope: PrivacyScope, userId: string): FilterQuery<ApiKey> {
+  const ownerFilter = {
+    $or: [{ sessionUserId: userId }, { actingUserId: userId }],
+  }
   if (!scope.organizationId) {
-    return { sessionUserId: userId, tenantId: scope.tenantId }
+    return {
+      tenantId: scope.tenantId,
+      ...ownerFilter,
+    }
   }
   return {
-    sessionUserId: userId,
     tenantId: scope.tenantId,
-    $or: [{ organizationId: scope.organizationId }, { organizationId: null }],
+    $and: [
+      ownerFilter,
+      { $or: [{ organizationId: scope.organizationId }, { organizationId: null }] },
+    ],
   }
 }
 
@@ -63,7 +71,7 @@ export async function deleteSessionApiKeysForUser(
   em: EntityManager,
   scope: PrivacyScope,
   userId: string,
-  opts?: { dryRun?: boolean },
+  opts?: { dryRun?: boolean; lockIdsBeforeDelete?: (ids: readonly string[]) => Promise<void> },
 ): Promise<PrivacyEraseResult> {
   if (!scope.tenantId || !userId || !UUID_RE.test(userId)) {
     return emptyEraseResult()
@@ -74,6 +82,7 @@ export async function deleteSessionApiKeysForUser(
     return emptyEraseResult()
   }
 
+  const rowIds = rows.map((row) => row.id)
   const deletedRefs: PrivacyRecordRef[] = rows.map((row) => ({
     entityType: 'api_keys:api_key',
     recordId: row.id,
@@ -81,10 +90,13 @@ export async function deleteSessionApiKeysForUser(
   }))
 
   if (!opts?.dryRun) {
+    if (opts?.lockIdsBeforeDelete) {
+      await opts.lockIdsBeforeDelete(rowIds)
+    }
     await em.nativeDelete(ApiKey, {
-      id: { $in: rows.map((row) => row.id) },
-      sessionUserId: userId,
+      id: { $in: rowIds },
       tenantId: scope.tenantId,
+      $or: [{ sessionUserId: userId }, { actingUserId: userId }],
     })
   }
 

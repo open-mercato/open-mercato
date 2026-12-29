@@ -1,5 +1,6 @@
 {
   "ledger_dimensions.audit.set": "Dimension der Buchungszeile festgelegt",
+  "ledger_dimensions.errors.assignmentChanged": "Die Zuordnung hat sich seit dieser Aktion geändert. Machen Sie zuerst die neuere Änderung rückgängig.",
   "ledger_dimensions.errors.duplicateDimensionIds": "Dieselbe Dimension darf nicht mehrfach angegeben werden.",
   "ledger_dimensions.errors.fiscalPeriodLocked": "Die Buchungsperiode, die diese Buchung abdeckt, ist gesperrt. Buchen Sie stattdessen eine Korrekturbuchung mit eigenen Dimensionen.",
   "ledger_dimensions.errors.lineNotFound": "Buchungszeile nicht gefunden.",

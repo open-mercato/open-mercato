@@ -33,7 +33,14 @@ export interface NotificationPreferenceService {
   setPreferences(scope: NotificationPreferenceScope, items: NotificationPreferenceInput[]): Promise<number>
   /** All stored preference rows for the scoped user (absence ⇒ enabled). */
   listForUser(scope: NotificationPreferenceScope): Promise<NotificationPreference[]>
+  /**
+   * All stored preference rows for a batch of users and a single notification type within a tenant
+   * (absence ⇒ enabled). Chunks large user lists to keep SQL `IN` parameter lists bounded.
+   */
+  listForUsersAndType(tenantId: string, userIds: string[], typeId: string): Promise<NotificationPreference[]>
 }
+
+const PREFERENCE_LOOKUP_CHUNK_SIZE = 1000
 
 export interface NotificationPreferenceServiceDeps {
   em: EntityManager
@@ -61,6 +68,29 @@ export function createNotificationPreferenceService(
         { tenantId: scope.tenantId, userId: scope.userId },
         { orderBy: { notificationTypeId: 'asc', channel: 'asc' } },
       )
+    },
+
+    async listForUsersAndType(tenantId, userIds, typeId) {
+      const uniqueUserIds = Array.from(new Set(userIds))
+      if (uniqueUserIds.length === 0) return []
+      if (uniqueUserIds.length <= PREFERENCE_LOOKUP_CHUNK_SIZE) {
+        return rootEm.find(NotificationPreference, {
+          tenantId,
+          userId: { $in: uniqueUserIds },
+          notificationTypeId: typeId,
+        })
+      }
+      const rows: NotificationPreference[] = []
+      for (let offset = 0; offset < uniqueUserIds.length; offset += PREFERENCE_LOOKUP_CHUNK_SIZE) {
+        const chunk = uniqueUserIds.slice(offset, offset + PREFERENCE_LOOKUP_CHUNK_SIZE)
+        const chunkRows = await rootEm.find(NotificationPreference, {
+          tenantId,
+          userId: { $in: chunk },
+          notificationTypeId: typeId,
+        })
+        rows.push(...chunkRows)
+      }
+      return rows
     },
 
     async setPreferences(scope, items) {

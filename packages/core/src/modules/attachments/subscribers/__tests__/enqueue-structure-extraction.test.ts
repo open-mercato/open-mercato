@@ -31,9 +31,9 @@ function matches(row: Row, where: Row): boolean {
   })
 }
 
-function createContext(options: { extractDocumentStructure: boolean; enqueue?: jest.Mock }) {
+function createContext(options: { extractDocumentStructure: boolean; enqueue?: jest.Mock; storageMetadata?: Row | null }) {
   const tables = new Map<unknown, Row[]>([
-    [Attachment, [{ id: ATTACHMENT_ID, tenantId: TENANT_A, organizationId: ORG_A, partitionCode: 'privateAttachments' }]],
+    [Attachment, [{ id: ATTACHMENT_ID, tenantId: TENANT_A, organizationId: ORG_A, partitionCode: 'privateAttachments', storageMetadata: options.storageMetadata ?? null }]],
     [AttachmentPartition, [{ code: 'privateAttachments', extractDocumentStructure: options.extractDocumentStructure }]],
   ])
   const em = {
@@ -73,6 +73,14 @@ describe('enqueue-structure-extraction subscriber', () => {
 
   it('skips extraction when the partition flag is off', async () => {
     const { ctx, enqueue } = createContext({ extractDocumentStructure: false })
+
+    await handle({ id: ATTACHMENT_ID, tenantId: TENANT_A, organizationId: ORG_A }, ctx)
+
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it.each(['return', 'none'])('skips a file stored with textExtraction %p even when the partition opts in', async (mode) => {
+    const { ctx, enqueue } = createContext({ extractDocumentStructure: true, storageMetadata: { textExtraction: mode } })
 
     await handle({ id: ATTACHMENT_ID, tenantId: TENANT_A, organizationId: ORG_A }, ctx)
 

@@ -12,6 +12,7 @@ import {
   type MessagesParticipantScopeDatabase,
 } from '../../messages/lib/participantScope'
 import { resolveChannelInboxPredicate } from '../../messages/lib/channelThreadWidening'
+import { resolveInboundMessageSqlPredicate } from '../../messages/lib/technicalSender'
 import { assertCanAccessChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { sanitizeChannelHtml } from '../lib/sanitize-channel-html'
 import {
@@ -135,9 +136,17 @@ async function loadParticipantMessageIds(
   const channelInboxPredicate = isInboxContainer(ctx.container)
     ? await resolveChannelInboxPredicate(ctx.container, { userId, tenantId: ctx.tenantId, organizationId })
     : null
+  const inboundMessagePredicate = isInboxContainer(ctx.container)
+    ? resolveInboundMessageSqlPredicate(ctx.container, { tenantId: ctx.tenantId, organizationId })
+    : null
 
   const db = em.getKysely<MessagesParticipantScopeDatabase>()
-  let participantQuery = applyMessageParticipantScope(db.selectFrom('messages as m'), userId, channelInboxPredicate)
+  let participantQuery = applyMessageParticipantScope(
+    db.selectFrom('messages as m'),
+    userId,
+    channelInboxPredicate,
+    inboundMessagePredicate,
+  )
     .select(['m.id', 'm.sender_user_id'])
     .distinct()
     .where('m.id', 'in', messageIds)
@@ -152,10 +161,42 @@ async function loadParticipantMessageIds(
   return new Map(participantRows.map((row) => [row.id, row.sender_user_id === userId]))
 }
 
-/** BCC addressees are visible to the author only; older links still carry them in metadata. */
+const REDACTED_BCC_METADATA_KEYS = new Set([
+  'bcc',
+  'accepted',
+  'rejected',
+  'rejectedtransient',
+  'lasterrormetadata',
+])
+
+function redactBccValue(value: unknown, insideHeaders = false): unknown {
+  if (Array.isArray(value)) {
+    const filtered = insideHeaders
+      ? value.filter((item) => {
+          if (Array.isArray(item) && typeof item[0] === 'string' && item[0].toLowerCase() === 'bcc') return false
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const name = (item as Record<string, unknown>).name
+            if (typeof name === 'string' && name.toLowerCase() === 'bcc') return false
+          }
+          return true
+        })
+      : value
+    return filtered.map((item) => redactBccValue(item, false))
+  }
+  if (!value || typeof value !== 'object') return value
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return value
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => !REDACTED_BCC_METADATA_KEYS.has(key.toLowerCase()))
+      .map(([key, entryValue]) => [key, redactBccValue(entryValue, key.toLowerCase() === 'headers')]),
+  )
+}
+
+/** BCC addressees and delivery outcome metadata are visible to the author only; older links and inbound headers/payloads can still carry them. */
 export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
-  if (!metadata) return null
-  return Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'bcc'))
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return metadata
+  return redactBccValue(metadata) as Record<string, unknown>
 }
 
 function isInboxContainer(container: unknown): container is Parameters<typeof resolveChannelInboxPredicate>[0] {
@@ -231,6 +272,7 @@ async function loadChannelReadableMessageIds(
       tenantId,
       organizationId,
       deletedAt: null,
+      isDraft: false,
       visibility: 'public',
       sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
     },
@@ -450,11 +492,14 @@ const messageChannelEnricher: ResponseEnricher<
         capabilities: (channel?.capabilities as Record<string, unknown> | null) ?? null,
       }
 
+      const isAuthor = participantMessageIdSet.get(r.id) === true && link.direction !== 'inbound'
       const payloadEnrichment: ChannelPayloadEnrichment = {
         channelContentType: link.channelContentType ?? null,
-        channelPayload: link.channelPayload ?? null,
+        channelPayload: isAuthor
+          ? link.channelPayload ?? null
+          : redactBcc(link.channelPayload ?? null),
         interactiveState: link.interactiveState ?? null,
-        channelMetadata: participantMessageIdSet.get(r.id)
+        channelMetadata: isAuthor
           ? link.channelMetadata ?? null
           : redactBcc(link.channelMetadata ?? null),
         sanitizedHtml: sanitizeEmailPayloadHtml(link.channelContentType, link.channelPayload),

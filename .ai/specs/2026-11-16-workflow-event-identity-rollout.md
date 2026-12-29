@@ -22,7 +22,8 @@ caller-editable workflow context.
 `assertTrustedEventTriggerIdentity` rejects an event-labelled instance unless
 `metadata.initiatedBy` equals `trigger:${metadata.labels.trigger_id}`. Call it
 before workflow execution, synchronous activity dispatch, queued registry dispatch,
-queued agent invocation and direct command/API/agent principal resolution.
+queued agent invocation, queued error-handler start and direct command/API/agent
+principal resolution.
 
 The guard does not choose a replacement user, borrow the definition author's
 roles, rewrite stored identities, widen a grant or mutate a workflow state.

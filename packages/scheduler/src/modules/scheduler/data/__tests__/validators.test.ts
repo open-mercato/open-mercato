@@ -1,5 +1,10 @@
-import { describe, it, expect, beforeAll, afterAll } from '@jest/globals'
+import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals'
 import { createHash } from 'node:crypto'
+import { CronExpressionParser } from 'cron-parser'
+import {
+  MAX_CRON_EXPRESSION_LENGTH,
+  MAX_CRON_FIELD_LIST_ITEMS,
+} from '../../lib/cronParser'
 import {
   scheduleCreateSchema,
   scheduleUpdateSchema,
@@ -69,6 +74,32 @@ const organizationId = '123e4567-e89b-12d3-a456-426614174001'
 
 describe('scheduleCreateSchema', () => {
   describe('valid schedules', () => {
+    it.each([
+      ['Invalid/Place', 'scheduler.error.invalid_timezone'],
+      ['a'.repeat(101), 'scheduler.error.timezone_too_long'],
+    ])('provides localizable timezone errors for %s', (timezone, i18nKey) => {
+      const result = scheduleCreateSchema.safeParse({
+        name: 'Schedule', scopeType: 'system', targetType: 'queue', targetQueue: 'scheduler-test',
+        scheduleType: 'cron', scheduleValue: '0 0 * * *', timezone,
+      })
+      expect(result.error?.issues).toContainEqual(expect.objectContaining({
+        path: ['timezone'],
+        params: { i18nKey, i18nFallback: expect.any(String) },
+      }))
+    })
+
+    it.each([
+      { scheduleType: 'cron', scheduleValue: '0 0 31 2 *', timezone: 'UTC' },
+      { scheduleType: 'cron', scheduleValue: '0 0 * * *', timezone: 'Invalid/Place' },
+      { scheduleType: 'interval', scheduleValue: '999999999d', timezone: 'UTC' },
+    ])('refuses unschedulable input (%#)', (values) => {
+      const parsed = scheduleCreateSchema.safeParse({
+        name: 'Schedule', scopeType: 'system', targetType: 'queue', targetQueue: 'scheduler-test', ...values,
+      })
+      expect(parsed.success).toBe(false)
+      expect(parsed.error?.issues.some((issue) => ['scheduleValue', 'timezone'].includes(String(issue.path[0])))).toBe(true)
+    })
+
     it('should accept valid system-scoped cron schedule with queue target', () => {
       const result = scheduleCreateSchema.parse({
         name: 'Daily backup',
@@ -342,6 +373,34 @@ describe('scheduleCreateSchema', () => {
       ).toThrow(/Invalid schedule value/)
     })
 
+    it('should reject oversized and repeated-list cron expressions without invoking cron-parser (#13917)', () => {
+      const parseSpy = jest.spyOn(CronExpressionParser, 'parse')
+      try {
+        const tenKbRepeatedList = `${'*,'.repeat(5000)}* * * * *`
+        const overMaxBoundary = `${' '.repeat(MAX_CRON_EXPRESSION_LENGTH - 8)}0 0 * * *`
+        const sixtyOneItems = `${'*,'.repeat(MAX_CRON_FIELD_LIST_ITEMS)}* * * * *`
+
+        for (const scheduleValue of [tenKbRepeatedList, overMaxBoundary, sixtyOneItems]) {
+          const result = scheduleCreateSchema.safeParse({
+            name: 'Oversized cron',
+            scopeType: 'system',
+            scheduleType: 'cron',
+            scheduleValue,
+            targetType: 'queue',
+            targetQueue: 'test',
+          })
+          expect(result.success).toBe(false)
+          if (!result.success) {
+            expect(result.error.issues.some((issue) => issue.path.includes('scheduleValue'))).toBe(true)
+          }
+        }
+
+        expect(parseSpy).not.toHaveBeenCalled()
+      } finally {
+        parseSpy.mockRestore()
+      }
+    })
+
     it('should reject invalid interval format - missing unit', () => {
       expect(() =>
         scheduleCreateSchema.parse({
@@ -497,6 +556,30 @@ describe('scheduleUpdateSchema', () => {
         scheduleValue: 'invalid',
       })
     ).toThrow(/Invalid schedule value/)
+  })
+
+  it('should reject oversized and repeated-list cron expressions on update without invoking cron-parser (#13917)', () => {
+    const parseSpy = jest.spyOn(CronExpressionParser, 'parse')
+    try {
+      const tenKbRepeatedList = `${'*,'.repeat(5000)}* * * * *`
+      const sixtyOneItems = `${'*,'.repeat(MAX_CRON_FIELD_LIST_ITEMS)}* * * * *`
+
+      for (const scheduleValue of [tenKbRepeatedList, sixtyOneItems]) {
+        const result = scheduleUpdateSchema.safeParse({
+          id: scheduleId,
+          scheduleType: 'cron',
+          scheduleValue,
+        })
+        expect(result.success).toBe(false)
+        if (!result.success) {
+          expect(result.error.issues.some((issue) => issue.path.includes('scheduleValue'))).toBe(true)
+        }
+      }
+
+      expect(parseSpy).not.toHaveBeenCalled()
+    } finally {
+      parseSpy.mockRestore()
+    }
   })
 
   it('should reject invalid interval when updating', () => {

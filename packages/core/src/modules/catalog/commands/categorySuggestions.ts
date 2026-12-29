@@ -174,8 +174,10 @@ const acceptCategorySuggestionCommand: CommandHandler<AcceptSuggestionInput, Acc
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const suggestion = await em.findOne(CatalogProductCategorySuggestion, { id: parsed.id }, { populate: ['product'] })
-    if (!suggestion) throw new CrudHttpError(404, { error: 'Catalog category suggestion not found' })
-    ensureTenantScope(ctx, suggestion.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('catalog.errors.categorySuggestionNotFound', 'Catalog category suggestion not found')
+    if (!suggestion) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, suggestion.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, suggestion.organizationId)
 
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -316,8 +318,10 @@ const rejectCategorySuggestionCommand: CommandHandler<RejectSuggestionInput, Rej
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const suggestion = await em.findOne(CatalogProductCategorySuggestion, { id: parsed.id })
-    if (!suggestion) throw new CrudHttpError(404, { error: 'Catalog category suggestion not found' })
-    ensureTenantScope(ctx, suggestion.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('catalog.errors.categorySuggestionNotFound', 'Catalog category suggestion not found')
+    if (!suggestion) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, suggestion.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, suggestion.organizationId)
 
     await enforceCommandOptimisticLockWithGuards(ctx.container, {

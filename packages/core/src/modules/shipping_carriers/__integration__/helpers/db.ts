@@ -70,16 +70,31 @@ export async function insertCarrierShipmentInDb(input: {
   orderId: string
   providerKey: string
   carrierShipmentId: string
+  trackingNumber?: string
+  unifiedStatus?: string
   organizationId: string
   tenantId: string
+  createdAt?: Date
+  deletedAt?: Date | null
 }): Promise<void> {
   await withClient(async (client) => {
     await client.query(
       `insert into carrier_shipments
         (id, order_id, provider_key, carrier_shipment_id, tracking_number, unified_status,
-         organization_id, tenant_id, created_at, updated_at)
-       values ($1, $2, $3, $4, $4, 'label_created', $5, $6, now(), now())`,
-      [input.id, input.orderId, input.providerKey, input.carrierShipmentId, input.organizationId, input.tenantId],
+         organization_id, tenant_id, created_at, updated_at, deleted_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)`,
+      [
+        input.id,
+        input.orderId,
+        input.providerKey,
+        input.carrierShipmentId,
+        input.trackingNumber ?? input.carrierShipmentId,
+        input.unifiedStatus ?? 'label_created',
+        input.organizationId,
+        input.tenantId,
+        input.createdAt ?? new Date(),
+        input.deletedAt ?? null,
+      ],
     )
   })
 }

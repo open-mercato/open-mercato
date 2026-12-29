@@ -17,6 +17,9 @@ const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
     if (token === 'commandBus') return { execute: mockExecute }
+    if (token === 'rbacService') {
+      return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+    }
     return null
   }),
 }

@@ -80,30 +80,43 @@ function mergeEncryptionMapEntries(rows: readonly EncryptionMapRow[]): Encryptio
  * intentionally ignored. A version publication can fail after the database commit, so neither
  * that channel nor process-local positive memory can authorize reuse of an older policy.
  */
+export type EncryptionMapsDatabase = {
+  encryption_maps: {
+    id: string
+    entity_id: string
+    tenant_id: string | null
+    organization_id: string | null
+    fields_json: unknown
+    is_active: boolean
+    deleted_at: Date | null
+    created_at: Date | string | null
+  }
+}
+
 export function createEncryptionMapResolver(
-  db: Kysely<any>,
+  db: Kysely<EncryptionMapsDatabase>,
   legacyPolicyVersionCache?: LegacyEncryptionMapPolicyVersionCache,
 ): (entityId: EntityId) => Promise<EncryptionMapEntry[]> {
   void legacyPolicyVersionCache
 
   return async (entityId: EntityId): Promise<EncryptionMapEntry[]> => {
     const rows = await db
-      .selectFrom('encryption_maps' as any)
+      .selectFrom('encryption_maps')
       .select([
-        'id' as any,
-        'tenant_id' as any,
-        'organization_id' as any,
-        'fields_json' as any,
-        'created_at' as any,
+        'id',
+        'tenant_id',
+        'organization_id',
+        'fields_json',
+        'created_at',
       ])
-      .where('entity_id' as any, '=', entityId)
-      .where('is_active' as any, '=', true)
-      .where('deleted_at' as any, 'is', null)
-      .orderBy('tenant_id' as any, 'asc')
-      .orderBy('organization_id' as any, 'asc')
-      .orderBy('created_at' as any, 'asc')
-      .orderBy('id' as any, 'asc')
-      .execute() as EncryptionMapRow[]
+      .where('entity_id', '=', entityId)
+      .where('is_active', '=', true)
+      .where('deleted_at', 'is', null)
+      .orderBy('tenant_id', 'asc')
+      .orderBy('organization_id', 'asc')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute()
 
     return mergeEncryptionMapEntries(Array.isArray(rows) ? rows : [])
   }

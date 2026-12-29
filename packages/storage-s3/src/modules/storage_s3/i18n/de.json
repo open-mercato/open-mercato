@@ -44,6 +44,7 @@
   "storage_s3.errors.quotaTargetExists": "Der Ziel-Speicherschlüssel existiert bereits.",
   "storage_s3.errors.quotaUnavailable": "Die Kontingentabrechnung des Speichers ist nicht verfügbar.",
   "storage_s3.errors.readFailed": "Der Anhang konnte nicht gelesen werden.",
+  "storage_s3.errors.reservedPartitionDenied": "Zugriff verweigert: Diese Speicherpartition ist für die Systemnutzung reserviert.",
   "storage_s3.errors.reservedSizeExceeded": "Der Anhang überschreitet die reservierte Upload-Größe.",
   "storage_s3.errors.unauthorized": "Nicht autorisiert",
   "storage_s3.errors.uploadTokenInvalid": "Das Upload-Token ist ungültig oder abgelaufen.",

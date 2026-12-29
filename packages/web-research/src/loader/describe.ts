@@ -145,6 +145,46 @@ export function describeOptionsSchema(module: AdapterModule<unknown>): OptionFie
 /** Placeholder returned instead of a stored secret, and accepted back unchanged. */
 export const SECRET_PLACEHOLDER = '__om_secret_unchanged__'
 
+const FORBIDDEN_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function allowedOptionNames(fields: readonly OptionField[]): Set<string> {
+  const allowed = new Set<string>()
+  for (const field of fields) {
+    if (!FORBIDDEN_OPTION_KEYS.has(field.name)) allowed.add(field.name)
+  }
+  return allowed
+}
+
+/**
+ * Returns every own key in `values` that is not declared as a tenant-configurable
+ * field by `describeOptionsSchema`. Host capabilities (`z.custom`), unknown keys,
+ * and prototype keys are reported so write paths can reject them.
+ */
+export function findUndescribedOptionKeys(
+  values: Record<string, unknown>,
+  fields: readonly OptionField[],
+): string[] {
+  const allowed = allowedOptionNames(fields)
+  return Object.keys(values).filter((key) => !allowed.has(key))
+}
+
+/**
+ * Keeps only own keys declared as tenant-configurable by `describeOptionsSchema`.
+ * Used on read/load and instantiation so stored rows carrying host-only or
+ * unknown keys can never reach an adapter.
+ */
+export function filterDescribedOptions(
+  values: Record<string, unknown>,
+  fields: readonly OptionField[],
+): Record<string, unknown> {
+  const allowed = allowedOptionNames(fields)
+  const filtered: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (allowed.has(key)) filtered[key] = value
+  }
+  return filtered
+}
+
 export function maskSecrets(
   values: Record<string, unknown>,
   fields: readonly OptionField[],

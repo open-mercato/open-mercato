@@ -6,7 +6,6 @@ import { useRefusedUndoTokens } from '@open-mercato/ui/backend/operations/store'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -26,9 +25,10 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { resolveCountryName } from '@open-mercato/shared/lib/location/countries'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { useEudrPermissions } from '../../../components/useEudrPermissions'
 import type { EudrCommodity, EudrSubmissionStatus } from '../../../data/validators'
 import { commodityOptions, statusBadgeVariant, submissionStatusOptions, type CompanySnapshot } from '../../../components/formConfig'
+import { loadSubmissionStatements } from '../../../lib/load-submission-statements'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 type EvidenceSubmissionRow = {
@@ -38,6 +38,7 @@ type EvidenceSubmissionRow = {
   commodity: EudrCommodity
   productMappingId: string | null
   statementId: string | null
+  readOnly?: boolean
   originCountry: string | null
   geolocation?: Record<string, unknown> | null
   quantityKg: number | string | null
@@ -72,22 +73,12 @@ function formatSupplier(row: EvidenceSubmissionRow, unavailableLabel: string): s
   return displayName ?? unavailableLabel
 }
 
-function formatQuantityKg(value: number | string | null, emptyLabel: string): string {
-  if (value === null || value === undefined) return emptyLabel
-  if (typeof value === 'string' && !value.trim()) return emptyLabel
-  return String(value)
-}
-
 export default function EudrEvidenceSubmissionsPage() {
   const translate = useT()
   const locale = useLocale()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
-  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
-  const canManageSubmissions = backendChromeReady && hasFeature(
-    backendChromePayload?.grantedFeatures,
-    'eudr.submissions.manage',
-  )
+  const { canManageSubmissions } = useEudrPermissions()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<EvidenceSubmissionRow[]>([])
   const [page, setPage] = React.useState(1)
@@ -148,7 +139,13 @@ export default function EudrEvidenceSubmissionsPage() {
         }
         const payload = call.result ?? fallback
         if (cancelled) return
-        setRows(Array.isArray(payload.items) ? payload.items : [])
+        const items = Array.isArray(payload.items) ? payload.items : []
+        const statements = await loadSubmissionStatements(items.flatMap((item) => item.statementId ? [item.statementId] : []))
+        if (cancelled) return
+        setRows(items.map((item) => ({
+          ...item,
+          readOnly: Boolean(item.statementId && statements.get(item.statementId)?.status !== 'draft'),
+        })))
         setTotal(typeof payload.total === 'number' ? payload.total : 0)
         setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
         setTotalIsCapped(payload?.totalIsCapped === true)
@@ -209,21 +206,26 @@ export default function EudrEvidenceSubmissionsPage() {
     }
   }, [confirm, mutationContextId, refreshRows, retryLastMutation, runMutation, translate])
 
+  const massFormat = React.useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }), [locale])
   const columns = React.useMemo<ColumnDef<EvidenceSubmissionRow>[]>(() => [
     {
       accessorKey: 'supplierEntityId',
       header: translate('eudr.evidenceSubmissions.list.columns.supplier'),
       cell: ({ row }) => (
-        <Link href={`/backend/eudr/evidence-submissions/${row.original.id}`} className="font-medium hover:underline">
-          {formatSupplier(row.original, translate('eudr.common.recordUnavailable'))}
-        </Link>
+        <div className="w-40 max-w-full md:w-60">
+          <div className="truncate">
+            {canManageSubmissions ? (
+              <Link href={`/backend/eudr/evidence-submissions/${row.original.id}`} className="font-medium hover:underline">
+                {formatSupplier(row.original, translate('eudr.common.recordUnavailable'))}
+              </Link>
+            ) : formatSupplier(row.original, translate('eudr.common.recordUnavailable'))}
+          </div>
+          {row.original.batchNumber ? (
+            <span className="block truncate text-xs font-normal text-muted-foreground">{row.original.batchNumber}</span>
+          ) : null}
+        </div>
       ),
-      meta: { maxWidth: '240px', truncate: true },
-    },
-    {
-      accessorKey: 'commodity',
-      header: translate('eudr.evidenceSubmissions.list.columns.commodity'),
-      cell: ({ row }) => translate(`eudr.commodity.${row.original.commodity}`),
+      meta: { truncate: false },
     },
     {
       accessorKey: 'status',
@@ -233,6 +235,11 @@ export default function EudrEvidenceSubmissionsPage() {
           {translate(`eudr.submissionStatus.${row.original.status}`)}
         </StatusBadge>
       ),
+    },
+    {
+      accessorKey: 'commodity',
+      header: translate('eudr.evidenceSubmissions.list.columns.commodity'),
+      cell: ({ row }) => translate(`eudr.commodity.${row.original.commodity}`),
     },
     {
       accessorKey: 'completenessScore',
@@ -263,14 +270,18 @@ export default function EudrEvidenceSubmissionsPage() {
     {
       accessorKey: 'quantityKg',
       header: translate('eudr.evidenceSubmissions.list.columns.quantityKg'),
-      cell: ({ row }) => formatQuantityKg(row.original.quantityKg, translate('eudr.common.empty')),
+      cell: ({ row }) => (
+        <span className="block text-right tabular-nums">
+          {row.original.quantityKg == null ? translate('eudr.common.empty') : massFormat.format(Number(row.original.quantityKg))}
+        </span>
+      ),
     },
     {
       accessorKey: 'updatedAt',
       header: translate('eudr.evidenceSubmissions.list.columns.updatedAt'),
       cell: ({ row }) => formatDateTime(row.original.updatedAt, translate('eudr.common.empty'), locale),
     },
-  ], [locale, translate])
+  ], [canManageSubmissions, locale, massFormat, translate])
 
   const filterDefs = React.useMemo<FilterDef[]>(() => [
     {
@@ -297,8 +308,9 @@ export default function EudrEvidenceSubmissionsPage() {
     <Page>
       <PageBody>
         <DataTable<EvidenceSubmissionRow>
-        title={translate('eudr.evidenceSubmissions.list.title')}
-        titleHeadingLevel={1}
+          title={translate('eudr.evidenceSubmissions.list.title')}
+          titleHeadingLevel={1}
+          stickyFirstColumn
           columns={columns}
           data={rows}
           searchValue={search}
@@ -325,27 +337,27 @@ export default function EudrEvidenceSubmissionsPage() {
               </Link>
             </Button>
           ) : undefined}
-          rowActions={(row) => (
+          rowActions={canManageSubmissions ? (row) => (
             <RowActions
               items={[
                 {
-                  id: 'edit',
-                  label: translate('eudr.evidenceSubmissions.list.actions.edit'),
+                  id: row.readOnly ? 'open' : 'edit',
+                  label: translate(row.readOnly ? 'eudr.evidenceSubmissions.list.actions.view' : 'eudr.evidenceSubmissions.list.actions.edit'),
                   href: `/backend/eudr/evidence-submissions/${row.id}`,
                 },
-                {
+                ...(row.readOnly ? [] : [{
                   id: 'delete',
                   label: translate('eudr.evidenceSubmissions.list.actions.delete'),
                   destructive: true,
                   onSelect: () => {
                     void handleDelete(row)
                   },
-                },
+                }]),
               ]}
             />
-          )}
-          onRowClick={(row) => router.push(`/backend/eudr/evidence-submissions/${row.id}`)}
-          rowClickActionIds={['edit']}
+          ) : undefined}
+          onRowClick={canManageSubmissions ? (row) => router.push(`/backend/eudr/evidence-submissions/${row.id}`) : undefined}
+          rowClickActionIds={['edit', 'open']}
           emptyState={(
             <ListEmptyState
               entityName={translate('eudr.evidenceSubmissions.list.entityName')}

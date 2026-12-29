@@ -88,7 +88,7 @@ type OrderEventPayload = {
 
 type PromotedOrder = { tenantId: string; organizationId: string; orderId: string; promotionId: string; codeId: string }
 
-type SubscriberCtx = { resolve: <T>(name: string) => T }
+type SubscriberCtx = { resolve: <T>(name: string) => T; hasRegistration: (name: string) => boolean }
 
 type Pause = { reached: Promise<void>; release: () => void }
 
@@ -213,7 +213,7 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
   }
 
   function subscriberCtx(): SubscriberCtx {
-    return { resolve: <T,>(name: string): T => container.resolve<T>(name) }
+    return { resolve: <T,>(name: string): T => container.resolve<T>(name), hasRegistration: (name: string) => container.hasRegistration(name) }
   }
 
   beforeAll(async () => {
@@ -561,7 +561,7 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
       driverOptions: { connectionTimeoutMillis: 1_500 },
     })
     const tightContainer = buildContainer(tight.em)
-    const tightCtx: SubscriberCtx = { resolve: <T,>(name: string): T => tightContainer.resolve<T>(name) }
+    const tightCtx: SubscriberCtx = { resolve: <T,>(name: string): T => tightContainer.resolve<T>(name), hasRegistration: (name: string) => tightContainer.hasRegistration(name) }
 
     let signalAcquired: () => void = () => undefined
     let signalRelease: () => void = () => undefined
@@ -856,7 +856,7 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
       driverOptions: { connectionTimeoutMillis: 1_500 },
     })
     const tightContainer = buildContainer(tight.em)
-    const tightCtx: SubscriberCtx = { resolve: <T,>(name: string): T => tightContainer.resolve<T>(name) }
+    const tightCtx: SubscriberCtx = { resolve: <T,>(name: string): T => tightContainer.resolve<T>(name), hasRegistration: (name: string) => tightContainer.hasRegistration(name) }
 
     let signalAcquired: () => void = () => undefined
     let signalRelease: () => void = () => undefined

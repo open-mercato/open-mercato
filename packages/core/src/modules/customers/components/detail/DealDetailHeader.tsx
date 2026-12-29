@@ -8,6 +8,7 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
+import { Badge } from '@open-mercato/ui/primitives/badge'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 import { ObjectHistoryButton } from './ObjectHistoryButton'
@@ -19,6 +20,7 @@ import { formatCalendarDay } from '../../lib/displayDate'
 import { StageSelectMenu, type StageSelectOption } from './StageSelectMenu'
 import { CreatedByFact } from './CreatedByFact'
 import { LastContactedFact } from './LastContactedFact'
+import { dealValueSource, type DealLineParent } from '../dealLines/dealLineRows'
 
 type DealAssociation = {
   id: string
@@ -36,6 +38,8 @@ type DealDetailHeaderProps = {
     pipelineStage: string | null
     valueAmount: string | null
     valueCurrency: string | null
+    valueMode?: DealLineParent['valueMode']
+    calculatedValue?: DealLineParent['calculatedValue']
     expectedCloseAt: string | null
     lastContactedAt?: string | null
     createdAt: string
@@ -67,6 +71,9 @@ type DealDetailHeaderProps = {
   /** @deprecated See `stageOptions`. */
   isStageSaving?: boolean
   canManage?: boolean
+  canSendMessage?: boolean
+  canViewHistory?: boolean
+  canViewCompanies?: boolean
   onSave: () => void
   onDelete: () => Promise<void> | void
   isDirty: boolean
@@ -148,6 +155,9 @@ export function DealDetailHeader({
   onStageChange,
   isStageSaving = false,
   canManage = true,
+  canSendMessage = true,
+  canViewHistory = true,
+  canViewCompanies = true,
   onSave,
   onDelete,
   isDirty,
@@ -160,6 +170,8 @@ export function DealDetailHeader({
     () => formatCurrency(deal.valueAmount, deal.valueCurrency),
     [deal.valueAmount, deal.valueCurrency],
   )
+  const valueSource = dealValueSource(deal)
+  const usesLines = valueSource !== null || Boolean(deal.calculatedValue)
   const createdAtLabel = React.useMemo(() => formatDate(deal.createdAt, locale), [deal.createdAt, locale])
   const expectedCloseLabel = React.useMemo(() => formatCalendarDay(deal.expectedCloseAt, locale), [deal.expectedCloseAt, locale])
   const { data: statusDictionary } = useCustomerDictionary('deal-statuses', 0, deal.organizationId ?? null)
@@ -202,15 +214,26 @@ export function DealDetailHeader({
           </h1>
           <dl className="flex flex-wrap gap-x-10 gap-y-3 pt-1">
             {amountLabel ? (
-              <HeaderFact label={t('customers.deals.detail.facts.value', 'Value')}>
-                <span className="text-xl leading-tight tabular-nums">{amountLabel}</span>
+              <HeaderFact label={usesLines ? t('customers.deals.lineItems.netValue') : t('customers.deals.detail.facts.value', 'Value')}>
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-xl leading-tight tabular-nums">{amountLabel}</span>
+                  {valueSource ? (
+                    <Badge variant={valueSource === 'override' ? 'warning' : 'muted'}>
+                      {t(`customers.deals.lineItems.source.${valueSource}`)}
+                    </Badge>
+                  ) : null}
+                </span>
               </HeaderFact>
             ) : null}
             {primaryCompany ? (
               <HeaderFact label={t('customers.deals.detail.facts.company', 'Company')}>
-                <Link href={`/backend/customers/companies-v2/${primaryCompany.id}`} className="hover:underline">
-                  {companyLabel}
-                </Link>
+                {canViewCompanies ? (
+                  <Link href={`/backend/customers/companies-v2/${primaryCompany.id}`} className="hover:underline">
+                    {companyLabel}
+                  </Link>
+                ) : (
+                  <span>{companyLabel}</span>
+                )}
               </HeaderFact>
             ) : null}
             {owner ? (
@@ -269,28 +292,32 @@ export function DealDetailHeader({
           {extraActions}
           {actions}
           {legacyStageMenu}
-          <SendObjectMessageDialog
-            object={{
-              entityModule: 'customers',
-              entityType: 'deal',
-              entityId: deal.id,
-              previewData: {
-                title: deal.title || t('customers.deals.detail.untitled', 'Untitled deal'),
-                subtitle: messageSubtitle,
-              },
-            }}
-            viewHref={`/backend/customers/deals/${deal.id}`}
-            buttonVariant="outline"
-            buttonSize="icon"
-            buttonClassName={HEADER_ICON_BUTTON_CLASS}
-            buttonLabel={t('customers.deals.detail.actions.sendMessage', 'Send message')}
-          />
-          <ObjectHistoryButton
-            resourceKind="customers.deal"
-            resourceId={deal.id}
-            organizationId={deal.organizationId ?? undefined}
-            includeRelated
-          />
+          {canSendMessage ? (
+            <SendObjectMessageDialog
+              object={{
+                entityModule: 'customers',
+                entityType: 'deal',
+                entityId: deal.id,
+                previewData: {
+                  title: deal.title || t('customers.deals.detail.untitled', 'Untitled deal'),
+                  subtitle: messageSubtitle,
+                },
+              }}
+              viewHref={`/backend/customers/deals/${deal.id}`}
+              buttonVariant="outline"
+              buttonSize="icon"
+              buttonClassName={HEADER_ICON_BUTTON_CLASS}
+              buttonLabel={t('customers.deals.detail.actions.sendMessage', 'Send message')}
+            />
+          ) : null}
+          {canViewHistory ? (
+            <ObjectHistoryButton
+              resourceKind="customers.deal"
+              resourceId={deal.id}
+              organizationId={deal.organizationId ?? undefined}
+              includeRelated
+            />
+          ) : null}
           {canManage ? (
             <>
               <IconButton

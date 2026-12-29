@@ -25,7 +25,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({ tenantId, orgId, sub: null }),
+  getAuthFromRequest: async () => ({ tenantId, orgId, sub: 'user-1' }),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async () => orgId,
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({

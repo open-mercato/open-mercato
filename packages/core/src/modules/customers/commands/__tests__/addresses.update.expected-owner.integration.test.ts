@@ -74,12 +74,15 @@ describeWithPostgres('customers.addresses.update with an expected owner on real 
       auth: { sub: randomUUID(), tenantId: fixture.tenantId, orgId: fixture.organizationId, roles: [] },
       selectedOrganizationId: fixture.organizationId,
       organizationIds: [fixture.organizationId],
-      container: { resolve: (name: string) => {
-        if (name === 'em') return orm.em.fork()
-        if (name === 'dataEngine') return {}
-        if (name === 'tenantEncryptionService') return undefined
-        throw new Error(`[internal] Unexpected service ${name}`)
-      } },
+      container: {
+        hasRegistration: (name: string) => name === 'em' || name === 'dataEngine' || name === 'tenantEncryptionService',
+        resolve: (name: string) => {
+          if (name === 'em') return orm.em.fork()
+          if (name === 'dataEngine') return {}
+          if (name === 'tenantEncryptionService') return undefined
+          throw new Error(`[internal] Unexpected service ${name}`)
+        },
+      },
     } as unknown as CommandRuntimeContext
     return new CommandBus().execute('customers.addresses.update', {
       input: { id: fixture.addressId, tenantId: fixture.tenantId, organizationId: fixture.organizationId, ...input },

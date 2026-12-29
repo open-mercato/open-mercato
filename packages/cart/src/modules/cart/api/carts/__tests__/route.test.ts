@@ -8,6 +8,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
+const mockResolveFeatureScopedOrganizationIds = jest.fn()
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveFeatureScopedOrganizationIds: (...args: unknown[]) => mockResolveFeatureScopedOrganizationIds(...args),
+}))
+
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { CART_ADMIN_LIST_FIELDS, cartAdminListCrud, cartAdminListQuerySchema, metadata, toCartAdminListRow } from '../route'
 import { CartLine } from '../../../data/entities'
@@ -29,26 +34,51 @@ class FakeCustomerEntity {}
 
 const PROPOSED_TO = '33333333-3333-4333-8333-333333333333'
 
-function makeCtx(options: { customerEntity?: boolean; granted?: boolean; tenantId?: string | null } = {}) {
+function makeCtx(options: {
+  customerEntity?: boolean
+  tenantId?: string | null
+  orgId?: string | null
+  selectedOrganizationId?: string | null
+  organizationIds?: string[] | null
+  organizationScope?: {
+    selectedId: string | null
+    filterIds: string[] | null
+    allowedIds: string[] | null
+    tenantId: string | null
+  } | null
+  hasResolveFeatureOrganizationAccess?: boolean
+  hasEm?: boolean
+} = {}) {
   const em = { fork: jest.fn() }
   em.fork.mockReturnValue(em)
-  const userHasAllFeatures = jest.fn(async () => options.granted ?? false)
-  const registry: Record<string, unknown> = { em, rbacService: { userHasAllFeatures } }
+  const resolveFeatureOrganizationAccess = jest.fn()
+  const rbacService =
+    options.hasResolveFeatureOrganizationAccess === false
+      ? {}
+      : { resolveFeatureOrganizationAccess }
+  const registry: Record<string, unknown> = { rbacService }
+  if (options.hasEm !== false) registry.em = em
   if (options.customerEntity !== false) registry.CustomerEntity = FakeCustomerEntity
   return {
     ctx: {
       container: { resolve: (name: string) => registry[name] },
-      auth: { sub: 'user-1', tenantId: options.tenantId === undefined ? 'tenant-1' : options.tenantId, orgId: 'org-1' },
-      selectedOrganizationId: 'org-1',
-      organizationIds: ['org-1'],
-      organizationScope: null,
+      auth: {
+        sub: 'user-1',
+        tenantId: options.tenantId === undefined ? 'tenant-1' : options.tenantId,
+        orgId: options.orgId === undefined ? 'org-1' : options.orgId,
+      },
+      selectedOrganizationId: options.selectedOrganizationId === undefined ? 'org-1' : options.selectedOrganizationId,
+      organizationIds: options.organizationIds === undefined ? ['org-1'] : options.organizationIds,
+      organizationScope: options.organizationScope === undefined ? null : options.organizationScope,
     },
-    userHasAllFeatures,
+    em,
+    rbacService,
   }
 }
 
 async function listFilters(query: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const { ctx } = makeCtx({ granted: true })
+  mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-1'])
+  const { ctx } = makeCtx()
   await opts.hooks.beforeList(query, ctx)
   return opts.list.buildFilters(query, ctx)
 }
@@ -65,6 +95,8 @@ async function capture(promise: Promise<unknown>): Promise<unknown> {
 beforeEach(() => {
   mockFindWithDecryption.mockReset()
   mockFindWithDecryption.mockResolvedValue([])
+  mockResolveFeatureScopedOrganizationIds.mockReset()
+  mockResolveFeatureScopedOrganizationIds.mockResolvedValue([])
 })
 
 describe('cart admin list — metadata and fields', () => {
@@ -149,7 +181,8 @@ describe('cart admin list — buildFilters', () => {
   })
 
   it.each(['basket', 'proposal'])('keeps the authorized %s kind when a full export drops the query filters', async (kind) => {
-    const { ctx } = makeCtx({ granted: true })
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-1'])
+    const { ctx } = makeCtx()
     await opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind }), ctx)
 
     expect(opts.list.buildFilters({}, ctx)).toEqual({ kind: { $eq: kind } })
@@ -160,51 +193,141 @@ describe('cart admin list — buildFilters', () => {
   })
 })
 
-describe('cart admin list — kind=proposal needs cart.proposals.view (D-R5-CA4)', () => {
-  it('answers 403 without the feature', async () => {
-    const { ctx, userHasAllFeatures } = makeCtx({ granted: false })
+describe('cart admin list — kind=proposal needs per-organization cart.proposals.view (D-R5-CA4)', () => {
+  it('answers 403 when no organizations in scope grant cart.proposals.view', async () => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue([])
+    const { ctx, em, rbacService } = makeCtx()
     const error = await capture(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx))
     expect(isCrudHttpError(error)).toBe(true)
     expect((error as { status: number }).status).toBe(403)
-    expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['cart.proposals.view'], { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(mockResolveFeatureScopedOrganizationIds).toHaveBeenCalledWith({
+      em,
+      rbac: rbacService,
+      subject: 'user-1',
+      tenantId: 'tenant-1',
+      organizationIds: ['org-1'],
+      requiredFeatures: ['cart.proposals.view'],
+    })
   })
 
-  it('lets a caller holding the feature through', async () => {
-    const { ctx } = makeCtx({ granted: true })
+  it('lets a caller holding cart.proposals.view in the selected organization through', async () => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-1'])
+    const { ctx } = makeCtx({
+      selectedOrganizationId: 'org-1',
+      organizationIds: ['org-1'],
+      organizationScope: { selectedId: 'org-1', filterIds: ['org-1'], allowedIds: ['org-1', 'org-2'], tenantId: 'tenant-1' },
+    })
     await expect(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx)).resolves.toBeUndefined()
+    expect(ctx.organizationIds).toEqual(['org-1'])
+    expect(ctx.organizationScope).toEqual({
+      selectedId: 'org-1',
+      filterIds: ['org-1'],
+      allowedIds: ['org-1'],
+      tenantId: 'tenant-1',
+    })
   })
 
-  it('returns only organizations that grant the proposal view when all organizations are selected', async () => {
-    const resolveFeatureOrganizationAccess = jest.fn(async () => ({
-      unrestricted: false,
-      filterOrganizationIds: (candidates: Array<{ id: string }>) => (
-        candidates.filter(({ id }) => id === 'org-b').map(({ id }) => id)
-      ),
-    }))
-    const registry: Record<string, unknown> = {
-      em: { find: async () => [{ id: 'org-a', ancestorIds: [] }, { id: 'org-b', ancestorIds: [] }] },
-      rbacService: { userHasAllFeatures: async () => true, resolveFeatureOrganizationAccess },
-    }
-    const ctx = {
-      container: { resolve: (name: string) => registry[name] },
-      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+  it('preserves existing organizationIds when cart.proposals.view is unrestricted across the tenant', async () => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(null)
+    const { ctx } = makeCtx({
+      selectedOrganizationId: null,
+      organizationIds: null,
+      organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId: 'tenant-1' },
+    })
+    await expect(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx)).resolves.toBeUndefined()
+    expect(ctx.organizationIds).toBeNull()
+    expect(ctx.organizationScope).toEqual({ selectedId: null, filterIds: null, allowedIds: null, tenantId: 'tenant-1' })
+  })
+
+  it('narrows All-organizations proposal scope to only organizations granting cart.proposals.view (prevents org-B leak)', async () => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-a'])
+    const { ctx } = makeCtx({
+      orgId: 'org-a',
       selectedOrganizationId: null,
       organizationIds: ['org-a', 'org-b'],
-      organizationScope: null,
-    }
-
-    await opts.hooks.beforeList(cartAdminListQuerySchema.parse({}), ctx)
-    expect(ctx.organizationIds).toEqual(['org-a', 'org-b'])
-
-    await opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx)
-    expect(ctx.organizationIds).toEqual(['org-b'])
-    expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith('user-1', ['cart.proposals.view'], { tenantId: 'tenant-1' })
+      organizationScope: { selectedId: null, filterIds: ['org-a', 'org-b'], allowedIds: ['org-a', 'org-b'], tenantId: 'tenant-1' },
+    })
+    await expect(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx)).resolves.toBeUndefined()
+    expect(mockResolveFeatureScopedOrganizationIds).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationIds: ['org-a', 'org-b'],
+        requiredFeatures: ['cart.proposals.view'],
+      }),
+    )
+    expect(ctx.organizationIds).toEqual(['org-a'])
+    expect(ctx.organizationScope).toEqual({
+      selectedId: null,
+      filterIds: ['org-a'],
+      allowedIds: ['org-a'],
+      tenantId: 'tenant-1',
+    })
   })
 
-  it('does not check the feature for baskets', async () => {
-    const { ctx, userHasAllFeatures } = makeCtx({ granted: false })
+  it('allows All-organizations proposal list when cart.proposals.view is granted only in a non-home organization', async () => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-b'])
+    const { ctx } = makeCtx({
+      orgId: 'org-a',
+      selectedOrganizationId: null,
+      organizationIds: ['org-a', 'org-b'],
+      organizationScope: { selectedId: null, filterIds: ['org-a', 'org-b'], allowedIds: ['org-a', 'org-b'], tenantId: 'tenant-1' },
+    })
+    await expect(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx)).resolves.toBeUndefined()
+    expect(ctx.organizationIds).toEqual(['org-b'])
+    expect(ctx.organizationScope).toEqual({
+      selectedId: null,
+      filterIds: ['org-b'],
+      allowedIds: ['org-b'],
+      tenantId: 'tenant-1',
+    })
+  })
+
+  it('narrows unrestricted All-organizations cart.carts.view scope down to the organizations granting cart.proposals.view', async () => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-b'])
+    const { ctx } = makeCtx({
+      orgId: 'org-a',
+      selectedOrganizationId: null,
+      organizationIds: null,
+      organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId: 'tenant-1' },
+    })
+    await expect(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx)).resolves.toBeUndefined()
+    expect(ctx.organizationIds).toEqual(['org-b'])
+    expect(ctx.organizationScope).toEqual({
+      selectedId: null,
+      filterIds: ['org-b'],
+      allowedIds: ['org-b'],
+      tenantId: 'tenant-1',
+    })
+  })
+
+  it('answers 403 when a selected parent organization lacks cart.proposals.view even if a descendant grants it', async () => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-child'])
+    const { ctx } = makeCtx({
+      orgId: 'org-parent',
+      selectedOrganizationId: 'org-parent',
+      organizationIds: ['org-parent', 'org-child'],
+    })
+    const error = await capture(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx))
+    expect(isCrudHttpError(error)).toBe(true)
+    expect((error as { status: number }).status).toBe(403)
+  })
+
+  it('fails closed with 403 when organizationIds is empty or RBAC lacks resolveFeatureOrganizationAccess', async () => {
+    const emptyScope = makeCtx({ organizationIds: [] })
+    const emptyError = await capture(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), emptyScope.ctx))
+    expect(isCrudHttpError(emptyError)).toBe(true)
+    expect((emptyError as { status: number }).status).toBe(403)
+    expect(mockResolveFeatureScopedOrganizationIds).not.toHaveBeenCalled()
+
+    const noRbacMethod = makeCtx({ hasResolveFeatureOrganizationAccess: false })
+    const rbacError = await capture(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), noRbacMethod.ctx))
+    expect(isCrudHttpError(rbacError)).toBe(true)
+    expect((rbacError as { status: number }).status).toBe(403)
+  })
+
+  it('does not check cart.proposals.view for baskets', async () => {
+    const { ctx } = makeCtx()
     await expect(opts.hooks.beforeList(cartAdminListQuerySchema.parse({}), ctx)).resolves.toBeUndefined()
-    expect(userHasAllFeatures).not.toHaveBeenCalled()
+    expect(mockResolveFeatureScopedOrganizationIds).not.toHaveBeenCalled()
   })
 })
 

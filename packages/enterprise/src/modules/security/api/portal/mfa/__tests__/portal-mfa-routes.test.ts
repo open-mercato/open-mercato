@@ -137,6 +137,11 @@ function createHarness(options: HarnessOptions = {}) {
     createChallenge: jest.fn(async () => ({ challengeId: 'challenge-1', availableMethods: [] })),
     prepareChallenge: jest.fn(async () => ({ clientData: { challenge: 'test-challenge' } })),
     verifyChallenge: jest.fn(async (_id: string, _type: string, payload: Record<string, unknown>) => payload.code === '123456'),
+    expirePendingEnrollmentChallenges: jest.fn(async () => 0),
+    runWithEnrollmentConfirmationLock: jest.fn(async (_principal: unknown, _tenantId: string, work: () => Promise<unknown>) => ({
+      acquired: true as const,
+      value: await work(),
+    })),
   }
   const mfaEnforcementService = {
     resolveEffectivePolicy: jest.fn(async () => policy),
@@ -723,11 +728,21 @@ describe('PUT /portal/mfa/provider/[providername]', () => {
       expect.anything(),
     )
     expect(harness.mfaService.generateRecoveryCodes).toHaveBeenCalledWith({ type: 'customer_user', id: CUSTOMER_ID })
+    expect(harness.mfaVerificationService.runWithEnrollmentConfirmationLock).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      TENANT_ID,
+      expect.any(Function),
+      { mode: 'wait' },
+    )
+    expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID, invalidatePendingSetups: true },
+    )
     expect(harness.sessionService.revokeOtherUserSessions).toHaveBeenCalledWith(CUSTOMER_ID, SESSION_ID)
     expect(await readBody(response)).toEqual({ ok: true, recoveryCodes: ['AAAAA11111', 'BBBBB22222'] })
   })
 
-  test('additional methods neither return recovery codes nor revoke sessions', async () => {
+  test('additional methods neither return recovery codes nor revoke sessions, preserve concurrent setups when an allowed method exists, and still expire pending enrolment challenges', async () => {
     const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
 
     const response = await confirmProvider(
@@ -737,8 +752,30 @@ describe('PUT /portal/mfa/provider/[providername]', () => {
 
     expect(response.status).toBe(200)
     expect(await readBody(response)).toEqual({ ok: true })
+    expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID, invalidatePendingSetups: false },
+    )
     expect(harness.mfaService.generateRecoveryCodes).not.toHaveBeenCalled()
     expect(harness.sessionService.revokeOtherUserSessions).not.toHaveBeenCalled()
+  })
+
+  test('confirming an allowed method when only a disallowed method existed invalidates stale pending setups', async () => {
+    const harness = createHarness({
+      methods: [buildMethod(METHOD_ID, { type: 'totp' })],
+      policy: { isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: null },
+    })
+
+    const response = await confirmProvider(
+      buildRequest('/provider/passkey', 'PUT', { setupId: 'setup-2', payload: { credential: {} } }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID, invalidatePendingSetups: true },
+    )
   })
 
   test('rejects confirming a provider outside an enforced portal policy', async () => {

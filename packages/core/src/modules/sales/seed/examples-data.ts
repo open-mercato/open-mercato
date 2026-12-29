@@ -112,7 +112,6 @@ export const EXAMPLE_PAYMENT_METHODS: ExamplePaymentSeed[] = [
     terms: 'Charge is captured on shipment.',
     providerSettings: {
       publishableKey: 'pk_test_example',
-      secretKey: 'sk_test_example',
       applicationFeePercent: 2.9,
       applicationFeeFlat: 0.3,
       captureMethod: 'automatic',

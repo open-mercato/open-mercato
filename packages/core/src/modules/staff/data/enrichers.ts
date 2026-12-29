@@ -193,6 +193,9 @@ const portfolioEnricher: ResponseEnricher<EntityRecord, StaffEnrichment> = {
   timeout: 3000,
   critical: false,
   fallback: FALLBACK,
+  // Rate and budget fields are gated per caller on `staff.timesheets.rates.view`
+  // and `hoursTrend` / `totalMinutes` read `staff_time_entries`, so recompute on every hit.
+  cacheableOnListHit: false,
 
   async enrichOne(record, context) {
     const enriched = await this.enrichMany!([record], context)
@@ -276,17 +279,17 @@ const portfolioEnricher: ResponseEnricher<EntityRecord, StaffEnrichment> = {
           ?? (project?.customerId ? customerNameById.get(project.customerId) ?? null : null),
         totalMinutes: financials?.totalMinutes ?? 0,
         billableMinutes: financials?.billableMinutes ?? 0,
-        budget: {
-          kind: project?.budgetKind ?? 'none',
-          value: toNullableNumber(project?.budgetValue),
-          warnAtPercent: project?.budgetWarnAtPercent ?? null,
-        },
       }
       if (hasManage && members) {
         enrichment.members = members.preview
         enrichment.memberCount = members.total
       }
       if (hasRates) {
+        enrichment.budget = {
+          kind: project?.budgetKind ?? 'none',
+          value: toNullableNumber(project?.budgetValue),
+          warnAtPercent: project?.budgetWarnAtPercent ?? null,
+        }
         enrichment.hourlyRate = toNullableNumber(project?.hourlyRate)
         enrichment.hourlyRateExact = toNullableExact(project?.hourlyRate)
         enrichment.cost = financials?.cost ?? null

@@ -5,7 +5,7 @@ import { getEmailDeliveryMaxHours, getEmailDeliveryRetryDelaySeconds } from '@op
 import { Message, MessageExternalParticipant } from '../data/entities'
 import { emitMessagesEvent } from '../events'
 import type { ExternalParticipantDeliveryStatus, ExternalParticipantRole } from '../data/entities'
-import type { ExternalParticipantInput } from '../data/validators'
+import type { ExternalParticipantInput, UpdateDraftInput } from '../data/validators'
 
 export type PlannedExternalParticipant = {
   email: string
@@ -18,6 +18,14 @@ export type PlannedExternalParticipant = {
 export type ComposeExternalParticipantsPlan = {
   externalEmail: string | undefined
   participants: PlannedExternalParticipant[]
+}
+
+export function resolveDraftRouting(message: Pick<Message, 'visibility' | 'senderChannelId'>, input: UpdateDraftInput) {
+  if (message.visibility === 'public' && input.visibility === 'internal') {
+    return { switchingToInternal: true, senderChannelId: null, externalEmail: undefined, externalEmails: [] }
+  }
+  const senderChannelId = input.senderChannelId === undefined ? message.senderChannelId ?? null : input.senderChannelId
+  return { switchingToInternal: false, senderChannelId, externalEmail: input.externalEmail, externalEmails: input.externalEmails }
 }
 
 type ComposeExternalAddressing = {
@@ -121,7 +129,12 @@ export type ExternalParticipantSettlement = {
   retry?: Array<{ id: string; error: string; nextAttemptAt: Date }>
 }
 
-export type ExternalDeliveryTarget = { messageId: string; tenantId: string; organizationId: string | null }
+export type ExternalDeliveryTarget = {
+  messageId: string
+  tenantId: string
+  organizationId: string | null
+  senderUserId?: string | null
+}
 
 /**
  * Writes participant outcomes and emits `messages.message.delivery_finished` when
@@ -170,15 +183,34 @@ export async function settleExternalParticipants(
     }
     if (settled === 0) return null
     if ((await tx.count(MessageExternalParticipant, { ...scope, deliveryStatus: 'pending' })) > 0) return null
+    const senderUserId = target.senderUserId ?? (
+      typeof tx.findOne === 'function'
+        ? (await tx.findOne(
+            Message,
+            { id: target.messageId, tenantId: target.tenantId, organizationId: target.organizationId },
+            { fields: ['senderUserId'] },
+          ))?.senderUserId ?? null
+        : null
+    )
     return {
       sentCount: await tx.count(MessageExternalParticipant, { ...scope, deliveryStatus: 'sent' }),
       failedCount: await tx.count(MessageExternalParticipant, { ...scope, deliveryStatus: 'failed' }),
+      senderUserId,
     }
   })
   if (!counts) return { finished: false }
+  const { sentCount, failedCount, senderUserId } = counts
   await emitMessagesEvent(
     'messages.message.delivery_finished',
-    { messageId: target.messageId, ...counts, tenantId: target.tenantId, organizationId: target.organizationId },
+    {
+      messageId: target.messageId,
+      sentCount,
+      failedCount,
+      // Delivery counts include external BCC participants, so scope SSE strictly to the author.
+      ...(senderUserId ? { recipientUserId: senderUserId } : {}),
+      tenantId: target.tenantId,
+      organizationId: target.organizationId,
+    },
     { persistent: true },
   )
   return { finished: true }

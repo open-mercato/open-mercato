@@ -1,3 +1,4 @@
+import { asValue, createContainer } from 'awilix'
 import handler, {
   OUTBOUND_DELIVERY_MAX_ATTEMPTS,
   metadata,
@@ -18,7 +19,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 // Mock the queue helper so the worker doesn't actually re-enqueue to a real queue
 // in unit tests. We assert the helper is invoked with the right shape.
-const enqueueMock = jest.fn(async () => 'next-job-id')
+type OutboundEnqueue = ReturnType<typeof import('../../lib/queue').getCommunicationChannelsQueue>['enqueue']
+const enqueueMock = jest.fn<ReturnType<OutboundEnqueue>, Parameters<OutboundEnqueue>>(async () => 'next-job-id')
 jest.mock('../../lib/queue', () => {
   const actual = jest.requireActual('../../lib/queue')
   return {
@@ -64,15 +66,14 @@ describe('outbound-delivery worker behaviour', () => {
   }
 
   function makeCtx(execute: jest.Mock, em?: unknown) {
+    const container = createContainer()
+    container.register({ commandBus: asValue({ execute }), em: asValue({ fork: () => em }) })
     return {
       jobId: 'job-1',
       attemptNumber: 1,
       queueName: 'communication-channels-outbound',
-      resolve: ((name: string) => {
-        if (name === 'commandBus') return { execute }
-        if (name === 'em') return { fork: () => em }
-        return null
-      }) as <T>(name: string) => T,
+      container,
+      resolve: container.resolve.bind(container),
     }
   }
 
@@ -152,6 +153,23 @@ describe('outbound-delivery worker behaviour', () => {
     const [payload, options] = enqueueMock.mock.calls[0]
     expect((payload as OutboundDeliveryPayload).attempt).toBe(2)
     expect((options as { delayMs: number })?.delayMs).toBeGreaterThan(0)
+  })
+
+  it('honors a 60-second Graph deadline on a legacy link without participants', async () => {
+    const now = Date.now()
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const execute = jest.fn().mockResolvedValue({
+        result: {
+          status: 'failed', providerKey: 'ms365', error: 'rate limited', transient: true,
+          retryAt: new Date(now + 60_000).toISOString(),
+        },
+      })
+      await handler(makeJob(), makeCtx(execute))
+      expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), { delayMs: 60_000 })
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('does NOT re-enqueue on permanent failure', async () => {

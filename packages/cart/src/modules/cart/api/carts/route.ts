@@ -99,36 +99,56 @@ export function toCartAdminListRow(item: unknown): ListRow {
 
 const authorizedCartKinds = new WeakMap<CrudCtx, CartAdminListQuery['kind']>()
 
-async function assertProposalsViewGranted(ctx: CrudCtx): Promise<void> {
-  const auth = ctx.auth
-  const rbac = tryResolve<RbacService>(ctx.container, 'rbacService')
-  const granted =
-    !!auth?.sub &&
-    !!rbac &&
-    (await rbac.userHasAllFeatures(auth.sub, [CART_PROPOSALS_VIEW_FEATURE], {
-      tenantId: auth.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
-    }))
-  if (granted) return
+async function throwProposalsViewForbidden(): Promise<never> {
   const { translate } = await resolveTranslations()
   throw new CrudHttpError(403, {
     error: translate('cart.admin.errors.proposalsViewRequired', 'Viewing proposal carts requires the proposal view permission.'),
   })
 }
 
-async function narrowProposalOrganizations(ctx: CrudCtx): Promise<void> {
+async function assertProposalsViewGranted(ctx: CrudCtx): Promise<void> {
   const auth = ctx.auth
-  if (ctx.selectedOrganizationId || auth?.orgId) return
-  ctx.organizationIds = auth?.sub && auth.tenantId
-    ? await resolveFeatureScopedOrganizationIds({
-        em: ctx.container.resolve<EntityManager>('em'),
-        rbac: ctx.container.resolve<RbacService>('rbacService'),
-        subject: auth.sub,
-        tenantId: auth.tenantId,
-        organizationIds: ctx.organizationIds,
-        requiredFeatures: [CART_PROPOSALS_VIEW_FEATURE],
-      }) ?? ctx.organizationIds
-    : []
+  const tenantId = auth?.tenantId ?? null
+  const rbac = tryResolve<RbacService>(ctx.container, 'rbacService')
+  const em = tryResolve<EntityManager>(ctx.container, 'em')
+  if (!auth?.sub || !tenantId || !rbac || !em || typeof rbac.resolveFeatureOrganizationAccess !== 'function') {
+    return await throwProposalsViewForbidden()
+  }
+  if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) {
+    return await throwProposalsViewForbidden()
+  }
+
+  const approvedOrganizationIds = await resolveFeatureScopedOrganizationIds({
+    em,
+    rbac,
+    subject: auth.sub,
+    tenantId,
+    organizationIds: ctx.organizationIds ?? null,
+    requiredFeatures: [CART_PROPOSALS_VIEW_FEATURE],
+  })
+  if (approvedOrganizationIds === null) return
+
+  const approvedSet = new Set(approvedOrganizationIds)
+  const selectedOrganizationId = ctx.selectedOrganizationId ?? null
+  if (
+    (selectedOrganizationId !== null && !approvedSet.has(selectedOrganizationId))
+    || approvedOrganizationIds.length === 0
+  ) {
+    return await throwProposalsViewForbidden()
+  }
+
+  ctx.organizationIds = approvedOrganizationIds
+  if (ctx.organizationScope) {
+    const baseAllowedIds = ctx.organizationScope.allowedIds
+    const nextAllowedIds = Array.isArray(baseAllowedIds)
+      ? baseAllowedIds.filter((id) => approvedSet.has(id))
+      : [...approvedOrganizationIds]
+    ctx.organizationScope = {
+      ...ctx.organizationScope,
+      filterIds: [...approvedOrganizationIds],
+      allowedIds: nextAllowedIds,
+    }
+  }
 }
 
 function groupIdsByOrganization(items: ListRow[], readId: (row: ListRow) => string | null): Map<string, Set<string>> {
@@ -236,10 +256,7 @@ export const cartAdminListCrud = makeCrudRoute<never, never, CartAdminListQuery>
   },
   hooks: {
     beforeList: async (query, ctx) => {
-      if (query.kind === 'proposal') {
-        await assertProposalsViewGranted(ctx)
-        await narrowProposalOrganizations(ctx)
-      }
+      if (query.kind === 'proposal') await assertProposalsViewGranted(ctx)
       authorizedCartKinds.set(ctx, query.kind)
     },
     afterList: async (res, ctx) => {

@@ -53,7 +53,15 @@ function mockService(currentUpdatedAt: string | null) {
     return { settings: VALID_SETTINGS, updatedAt: SAVED_AT }
   })
   jest.mocked(resolveRecordLocksApiContext).mockResolvedValue({
-    auth: { tenantId: TENANT_ID },
+    auth: { sub: 'user-1', tenantId: TENANT_ID },
+    container: {
+      resolve: (name: string) => {
+        if (name === 'rbacService') {
+          return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+        }
+        throw new Error(`[internal] unexpected DI token ${name}`)
+      },
+    },
     recordLockService: { saveSettingsRecord },
   } as unknown as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>)
   return { saveSettingsRecord, persist }
@@ -177,7 +185,16 @@ describe('record_locks settings route', () => {
 
     const configService = container.resolve<ModuleConfigService>('moduleConfigService')
     const recordLockService = new RecordLockService({ em, moduleConfigService: configService })
-    const context = { auth: { tenantId: TENANT_ID }, recordLockService } as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>
+    container.register({
+      rbacService: asValue({
+        resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+      }),
+    })
+    const context = {
+      auth: { sub: 'user-1', tenantId: TENANT_ID },
+      container,
+      recordLockService,
+    } as unknown as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>
     jest.mocked(resolveRecordLocksApiContext).mockResolvedValue(context)
     const scope = { em, container, tenantId: TENANT_ID, organizationId: 'org-1' }
     const request = new Request('http://localhost/api/record_locks/settings')

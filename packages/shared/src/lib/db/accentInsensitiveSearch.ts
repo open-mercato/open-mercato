@@ -34,15 +34,35 @@ returns text as $$
   select public.unaccent('public.unaccent'::regdictionary, $1)
 $$ language sql immutable parallel safe strict;`
 
+const SQL_IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/
+
 /**
  * `unaccent`ed concatenation of `columns`, NULL-safe and space-separated.
  *
- * Column names are quoted but not table-qualified: the caller's query must
- * reference a single table, which is also what the index expression sees.
+ * When `tableAlias` is omitted, column names are quoted without table qualification
+ * (matching expression-index DDL). When `tableAlias` is supplied, every column is
+ * qualified as `"tableAlias"."column"` so the expression remains unambiguous in
+ * joined queries while still matching the base table's expression index in PostgreSQL.
  */
-export const buildAccentInsensitiveSearchExpression = (columns: readonly string[]): string => {
-  if (!columns.length) throw new Error('[internal] buildAccentInsensitiveSearchExpression requires at least one column')
-  const concatenated = columns.map((column) => `coalesce("${column}", '')`).join(` || ' ' || `)
+export const buildAccentInsensitiveSearchExpression = (
+  columns: readonly string[],
+  tableAlias?: string,
+): string => {
+  if (!columns.length) {
+    throw new Error('[internal] buildAccentInsensitiveSearchExpression requires at least one column')
+  }
+  if (tableAlias !== undefined && !SQL_IDENTIFIER_PATTERN.test(tableAlias)) {
+    throw new TypeError(`[internal] buildAccentInsensitiveSearchExpression: invalid SQL table alias "${tableAlias}"`)
+  }
+  const concatenated = columns
+    .map((column) => {
+      if (typeof column !== 'string' || !SQL_IDENTIFIER_PATTERN.test(column)) {
+        throw new TypeError(`[internal] buildAccentInsensitiveSearchExpression: invalid SQL column name "${String(column)}"`)
+      }
+      const qualified = tableAlias ? `"${tableAlias}"."${column}"` : `"${column}"`
+      return `coalesce(${qualified}, '')`
+    })
+    .join(` || ' ' || `)
   return `${IMMUTABLE_UNACCENT_FUNCTION}(${concatenated})`
 }
 

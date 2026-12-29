@@ -476,6 +476,14 @@ export class MfaAdminService {
     )
     if (!user) return null
 
+    if (scope.allowedOrganizationIds !== undefined) {
+      if (scope.allowedOrganizationIds === null) return user
+      if (!user.organizationId || !scope.allowedOrganizationIds.includes(user.organizationId)) {
+        return null
+      }
+      return user
+    }
+
     if (
       scope.organizationId !== undefined
       && scope.organizationId !== null

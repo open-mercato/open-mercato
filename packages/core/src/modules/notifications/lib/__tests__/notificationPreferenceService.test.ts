@@ -1,3 +1,4 @@
+import { NotificationPreference } from '../../data/entities'
 import { getNotificationType } from '../notification-type-registry'
 import { getNotificationTypeOverrides } from '../typeOverrides'
 import { createNotificationPreferenceService } from '../notificationPreferenceService'
@@ -162,5 +163,57 @@ describe('notificationPreferenceService.setPreferences', () => {
     ])
     expect(changed).toBe(1)
     expect(fork.create).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('notificationPreferenceService.listForUsersAndType', () => {
+  it('returns an empty array without querying when userIds is empty', async () => {
+    const find = jest.fn(async () => [])
+    const service = createNotificationPreferenceService({ em: { find } } as never)
+
+    await expect(service.listForUsersAndType(TENANT, [], 'sales.order.created')).resolves.toEqual([])
+    expect(find).not.toHaveBeenCalled()
+  })
+
+  it('fetches preferences in a single tenant-scoped query with deduplicated userIds', async () => {
+    const expected = [
+      { tenantId: TENANT, userId: 'u1', notificationTypeId: 'sales.order.created', channel: 'email', enabled: false },
+      { tenantId: TENANT, userId: 'u2', notificationTypeId: 'sales.order.created', channel: 'push', enabled: true },
+    ]
+    const find = jest.fn(async () => expected)
+    const service = createNotificationPreferenceService({ em: { find } } as never)
+
+    const result = await service.listForUsersAndType(TENANT, ['u1', 'u2', 'u1'], 'sales.order.created')
+
+    expect(result).toEqual(expected)
+    expect(find).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledWith(NotificationPreference, {
+      tenantId: TENANT,
+      userId: { $in: ['u1', 'u2'] },
+      notificationTypeId: 'sales.order.created',
+    })
+  })
+
+  it('chunks queries at 1000 unique userIds and merges all rows', async () => {
+    const userIds = Array.from({ length: 2250 }, (_, index) => `user-${index}`)
+    const find = jest.fn(async (_entity: unknown, where: { userId: { $in: string[] } }) => [
+      {
+        tenantId: TENANT,
+        userId: where.userId.$in[0],
+        notificationTypeId: 'sales.order.created',
+        channel: 'email',
+        enabled: false,
+      },
+    ])
+    const service = createNotificationPreferenceService({ em: { find } } as never)
+
+    const result = await service.listForUsersAndType(TENANT, userIds, 'sales.order.created')
+
+    expect(find).toHaveBeenCalledTimes(3)
+    expect((find.mock.calls[0]?.[1] as { userId: { $in: string[] } }).userId.$in).toHaveLength(1000)
+    expect((find.mock.calls[1]?.[1] as { userId: { $in: string[] } }).userId.$in).toHaveLength(1000)
+    expect((find.mock.calls[2]?.[1] as { userId: { $in: string[] } }).userId.$in).toHaveLength(250)
+    expect(result).toHaveLength(3)
+    expect(result.map((row) => row.userId)).toEqual(['user-0', 'user-1000', 'user-2000'])
   })
 })

@@ -8,7 +8,7 @@
 2. MUST keep exactly the 24 value exports in `src/index.ts`; new needs become variants or compound sub-components (`Input.Stepper`, `RadioGroup variant="card"`), or app compositions.
 3. MUST style with Tailwind utilities mapped in `src/theme.css`: `rounded-sf-*`, `h-sf-*`, `text-sf-*`, `bg-status-*`, semantic colours. No hardcoded Tailwind shades, no arbitrary values, no `dark:` overrides (`ds-rules.test.ts`).
 4. MUST take every user-facing string as a prop (`labels`, `closeLabel`, `dismissLabel`); the package has no i18n.
-5. MUST keep the keyboard and ARIA contracts: visible focus ring, 44 px targets at the default size, `aria-disabled` for `unavailable` options, `role="alert"` for error tone, Cmd/Ctrl+Enter plus Escape in Dialog and Sheet.
+5. MUST keep the keyboard and ARIA contracts: visible focus ring, 44 px targets at the default size, `aria-disabled` for `unavailable` options (a `RadioGroup.Item` with `unavailable="selectable"` is operable, so it carries a `description` instead), `role="alert"` for error tone, Cmd/Ctrl+Enter plus Escape in Dialog and Sheet.
 6. MUST add a story with every state and a jest test for every behaviour change; run `yarn workspace @open-mercato/storefront-ui test`, `yarn typecheck`, `yarn storefront-ui:budget`.
 
 ## Ask First

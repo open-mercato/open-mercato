@@ -15,6 +15,7 @@ type StatementRowStub = {
 }
 
 const mockApiCall = jest.fn()
+let mockSearchParams = new URLSearchParams()
 const mockRunMutation = jest.fn()
 const mockConfirm = jest.fn(async () => true)
 const mockFlash = jest.fn()
@@ -40,7 +41,7 @@ function statementRow(id: string, status: string): StatementRowStub {
 
 jest.mock('next/navigation', () => ({
   usePathname: () => '/backend',
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => mockSearchParams,
   useRouter: () => ({ push: jest.fn() }),
 }))
 
@@ -148,10 +149,23 @@ async function renderListWith(rows: StatementRowStub[]): Promise<void> {
   await waitFor(() => expect(screen.getByTestId(`row-${rows[0].id}`)).toBeTruthy())
 }
 
-describe('EUDR statements list delete affordance', () => {
+describe('EUDR statements list', () => {
   beforeEach(() => {
+    mockSearchParams = new URLSearchParams()
     jest.clearAllMocks()
     mockConfirm.mockResolvedValue(true)
+  })
+
+  it('loads available statements directly from the overview link', async () => {
+    mockSearchParams.set('status', 'available')
+    await renderListWith([statementRow('available-1', 'available')])
+    expect(mockApiCall.mock.calls[0][0]).toContain('status=available')
+  })
+
+  it('ignores unknown status values instead of sending invalid filters', async () => {
+    mockSearchParams.set('status', 'unknown')
+    await renderListWith([statementRow('draft-1', 'draft')])
+    expect(mockApiCall.mock.calls[0][0]).not.toContain('status=')
   })
 
   it('offers Delete for a statement that can still be deleted', async () => {

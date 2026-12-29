@@ -384,6 +384,7 @@
   "checkout.payPage.errors.loadTitle": "No se pudo cargar el enlace de pago",
   "checkout.payPage.errors.logoNotFound": "Logotipo no encontrado.",
   "checkout.payPage.errors.password": "No se pudo verificar la contraseña. Inténtalo de nuevo.",
+  "checkout.payPage.errors.payloadTooLarge": "Tu envío es demasiado grande para enviarlo. Acorta el texto en los campos del formulario e inténtalo de nuevo.",
   "checkout.payPage.errors.sessionStart": "No se pudo iniciar la sesión de pago. Inténtalo de nuevo.",
   "checkout.payPage.errors.submit": "No se pudo iniciar el pago. Inténtalo de nuevo.",
   "checkout.payPage.errors.tooManyRequests": "Demasiadas solicitudes a la página de pago. Vuelve a intentarlo más tarde.",

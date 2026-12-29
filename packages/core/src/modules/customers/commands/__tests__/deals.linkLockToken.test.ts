@@ -185,6 +185,8 @@ function makeEm(
       if (ctor === Organization) return { id: where.id }
       if (ctor === CustomerDeal && where.id === deal.id) return deal
       if (ctor === CustomerEntity) return known.get(where.id as string) ?? null
+      if (ctor === CustomerDealPersonLink && where.person) return personLinks.find((link) => link.person.id === (where.person as { id: string }).id) ?? null
+      if (ctor === CustomerDealCompanyLink && where.company) return companyLinks.find((link) => link.company.id === (where.company as { id: string }).id) ?? null
       if (ctor === CustomerDealPersonLink) return personLinks.find((link) => link.isPrimary) ?? null
       if (ctor === CustomerDealStageTransition) return null
       if (ctor === CustomerDictionaryEntry) return null
@@ -228,6 +230,8 @@ function makeEm(
 const SCOPE_TENANT_ID = '550e8400-e29b-41d4-a716-4466554400f1'
 const SCOPE_ORG_ID = '550e8400-e29b-41d4-a716-4466554400f2'
 
+const canViewCustomer = jest.fn(async () => true)
+
 function makeCtx(em: any, scope?: { tenantId: string; orgId: string }) {
   const engine: any = {
     setCustomFields: jest.fn(async () => {}),
@@ -244,6 +248,7 @@ function makeCtx(em: any, scope?: { tenantId: string; orgId: string }) {
   return {
     container: {
       resolve: (token: string) => {
+        if (token === 'rbacService') return { userHasAllFeaturesWithEntityManager: canViewCustomer }
         if (token === 'moduleConfigService') return undefined
         if (token === 'em') return em
         if (token === 'dataEngine') return engine as unknown as DataEngine
@@ -375,6 +380,43 @@ const COMBINED_NOTE =
 describe('customers.deals.update — deal lock token on link changes', () => {
   afterEach(() => {
     jest.clearAllMocks()
+  })
+
+  it.each([
+    { kind: 'person', entityId: BOB, model: CustomerDealPersonLink },
+    { kind: 'company', entityId: GLOBEX, model: CustomerDealCompanyLink },
+  ])('links and unlinks just the requested $kind without replacing the other rows', async ({ kind, entityId, model }) => {
+    const people = [{ personId: ADA, isPrimary: true }]
+    const added = await runUpdate({ people, companies: [ACME] }, { linkChange: { kind, entityId, action: 'link' } })
+    expect(added.em.create).toHaveBeenCalledWith(model, expect.objectContaining({ [kind]: expect.objectContaining({ id: entityId }) }))
+    expect(added.em.remove).not.toHaveBeenCalled()
+    expect(added.em.nativeDelete).not.toHaveBeenCalled()
+    expect(added.probe.primaryFlagWrites).toBe(0)
+    expectTokenAdvanced(added.deal, added.probe)
+    const both = { people: [...people, { personId: BOB }], companies: [ACME, GLOBEX] }
+    const removed = await runUpdate(both, { linkChange: { kind, entityId, action: 'unlink' } })
+    expect(removed.em.remove).toHaveBeenCalledTimes(1)
+    expect(removed.em.remove).toHaveBeenCalledWith(expect.objectContaining({ [kind]: { id: entityId } }))
+    expect(removed.em.nativeDelete).not.toHaveBeenCalled()
+    expect(removed.probe.primaryFlagWrites).toBe(0)
+    expectTokenAdvanced(removed.deal, removed.probe)
+    const noop = await runUpdate(both, { linkChange: { kind, entityId, action: 'link' } })
+    expect(noop.probe.touchTick).toBeNull()
+    expect(noop.em.persist).not.toHaveBeenCalled()
+  })
+
+  it('requires access to the selected customer before editing a link', async () => {
+    canViewCustomer.mockResolvedValueOnce(false)
+    await expect(runUpdate({}, { linkChange: { kind: 'company', entityId: ACME, action: 'link' } }))
+      .rejects.toMatchObject({ status: 404 })
+    expect(canViewCustomer).toHaveBeenLastCalledWith(
+      expect.anything(), expect.any(String), ['customers.companies.view'], { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+  })
+
+  it('rejects mixing targeted and whole-list changes', async () => {
+    await expect(runUpdate({}, { personIds: [], linkChange: { kind: 'company', entityId: ACME, action: 'link' } }))
+      .rejects.toMatchObject({ status: 400 })
   })
 
   it('advances the token when a person is added, after the last read', async () => {

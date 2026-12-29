@@ -3,7 +3,7 @@ import { AttachmentPartition } from '../data/entities'
 import { resolveDefaultAttachmentOcrEnabled } from './ocrConfig'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { E } from '#generated/entities.ids.generated'
-import { getDeclaredAttachmentAccessRequirements } from './access-protection'
+import { getDeclaredAttachmentAccessRequirements, getInitialLibraryExcludedEntities } from './access-protection'
 
 export type AttachmentPartitionSeed = {
   code: string
@@ -12,12 +12,15 @@ export type AttachmentPartitionSeed = {
   isPublic?: boolean
 }
 
-export const FORM_LOGO_PARTITION_CODE = 'formLogos'
-export const DATA_EXIT_PARTITION_CODE = 'data_exit'
-export const RESERVED_SYSTEM_PARTITION_CODES = new Set<string>([
+export {
   FORM_LOGO_PARTITION_CODE,
   DATA_EXIT_PARTITION_CODE,
-])
+  RESERVED_SYSTEM_PARTITION_CODES,
+  isReservedSystemPartitionCode,
+  extractPartitionCandidatesFromStoragePath,
+  isReservedStoragePath,
+  hasReservedStoragePartitionTarget,
+} from './reserved-partitions'
 
 export const DEFAULT_ATTACHMENT_PARTITIONS: AttachmentPartitionSeed[] = [
   {
@@ -59,6 +62,7 @@ export async function ensureDefaultPartitions(em: EntityManager): Promise<void> 
       storageDriver: 'local',
       isPublic: seed.isPublic ?? false,
       accessResolverRequirements: getDeclaredAttachmentAccessRequirements(seed.code),
+      libraryExcludedEntities: getInitialLibraryExcludedEntities(seed.code),
       requiresOcr: resolveDefaultAttachmentOcrEnabled(),
     })
     em.persist(record)

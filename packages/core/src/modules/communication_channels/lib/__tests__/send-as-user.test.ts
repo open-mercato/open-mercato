@@ -30,7 +30,11 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import polish from '../../i18n/pl.json'
-import { sendAsUser } from '../send-as-user'
+import {
+  MAX_SEND_AS_USER_HTML_BODY_CHARS,
+  MAX_SEND_AS_USER_PLAIN_BODY_CHARS,
+  sendAsUser,
+} from '../send-as-user'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../queue'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { composeMessageSchema } from '@open-mercato/core/modules/messages/data/validators'
@@ -110,6 +114,7 @@ function makeContainer() {
     resolve: (name: string) => {
       if (name === 'em') return em
       if (name === 'commandBus') return commandBus
+      if (name === 'channelAdapterRegistry') return { get: () => undefined }
       throw new Error(`unexpected resolve: ${name}`)
     },
   } as unknown as AppContainer
@@ -339,6 +344,51 @@ describe('sendAsUser: authorizing a different mailbox owner', () => {
     expect(enqueue).not.toHaveBeenCalled()
   })
 
+  it('refuses a legacy personal channel belonging to a tenant-scoped provider with 403', async () => {
+    const { container, commandBus } = makeContainer()
+    const baseResolve = container.resolve.bind(container)
+    container.resolve = ((name: string) => {
+      if (name === 'channelAdapterRegistry') {
+        return { get: () => ({ providerKey: 'ses', channelType: 'email', channelScope: 'tenant', capabilities: {} }) }
+      }
+      return baseResolve(name)
+    }) as typeof container.resolve
+    primeStore({
+      channels: [{ ...channel, providerKey: 'ses', userId: USER }],
+      conversations: [],
+      mappings: [],
+      links: [],
+    })
+
+    await expect(sendAsUser(container, actor, input)).resolves.toMatchObject({
+      ok: false,
+      status: 403,
+      code: 'provider_is_tenant_scoped',
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('propagates channelAdapterRegistry resolution errors instead of bypassing the tenant-scope guard', async () => {
+    const { container, commandBus } = makeContainer()
+    const baseResolve = container.resolve.bind(container)
+    const registryError = new Error('broken channelAdapterRegistry construction')
+    container.resolve = ((name: string) => {
+      if (name === 'channelAdapterRegistry') throw registryError
+      return baseResolve(name)
+    }) as typeof container.resolve
+    primeStore({
+      channels: [{ ...channel, providerKey: 'ses', userId: USER }],
+      conversations: [],
+      mappings: [],
+      links: [],
+    })
+
+    await expect(sendAsUser(container, actor, input)).rejects.toThrow(registryError)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('keeps the active and connected checks for an authorized non-owner', async () => {
     const { container, commandBus } = makeContainer()
     primeStore({ channels: [{ ...channel, isActive: false }], conversations: [], mappings: [], links: [] })
@@ -533,5 +583,78 @@ describe('sendAsUser external email admission', () => {
     expect(result).toMatchObject({ ok: false, status: 429, error: 'Budget exhausted', headers: { 'retry-after': '60' } })
     expect(created).toHaveLength(0)
     expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('rejects an HTML body over the send-as-user cap before looking up channels or running htmlToText', async () => {
+    const { container, commandBus } = makeContainer()
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { html: '<'.repeat(MAX_SEND_AS_USER_HTML_BODY_CHARS + 1) },
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 422,
+      fieldErrors: { body: expect.any(String) },
+    })
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('rejects a plain body over the send-as-user cap before looking up channels', async () => {
+    const { container, commandBus } = makeContainer()
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { plain: 'a'.repeat(MAX_SEND_AS_USER_PLAIN_BODY_CHARS + 1) },
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 422,
+      fieldErrors: { body: expect.any(String) },
+    })
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('rejects HTML whose extracted plaintext exceeds the 50,000-char message cap with 422 instead of failing in compose', async () => {
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+    const polishT = createTranslator(polish)
+    ;(resolveTranslations as jest.Mock).mockResolvedValueOnce({ t: polishT })
+
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { html: '<'.repeat(MAX_SEND_AS_USER_PLAIN_BODY_CHARS + 10_000) },
+    })
+
+    expect(result).toEqual({
+      ok: false,
+      status: 422,
+      error: 'Treść wiadomości przekracza maksymalną długość 50000 znaków.',
+      fieldErrors: {
+        body: 'Treść wiadomości przekracza maksymalną długość 50000 znaków.',
+      },
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('accepts HTML at the exact 100,000-char cap when its converted plaintext stays within 50,000 chars', async () => {
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+    const fillerTag = '<b></b>'
+    const padding = fillerTag.repeat(Math.floor((MAX_SEND_AS_USER_HTML_BODY_CHARS - 20) / fillerTag.length))
+    const htmlAtCap = `${padding}<p>ok</p>`.padEnd(MAX_SEND_AS_USER_HTML_BODY_CHARS, ' ')
+
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { html: htmlAtCap },
+    })
+
+    expect(result).toMatchObject({ ok: true })
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
   })
 })

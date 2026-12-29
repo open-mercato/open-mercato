@@ -97,6 +97,7 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-006.spec.ts': 90_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-007.spec.ts': 60_000,
   'packages/core/src/modules/dashboards/__integration__/TC-DASH-013-seed-defaults-tenant-role.spec.ts': 120_000,
+  'packages/core/src/modules/entities/__integration__/TC-ENTITIES-9106-relation-options-security.spec.ts': 60_000,
   'packages/core/src/modules/entities/__integration__/TC-KMS-READY-001.spec.ts': 120_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-055-recurrence-scope.spec.ts': 60_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-056-convert-canceled-quote.spec.ts': 60_000,
@@ -108,6 +109,7 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/documents/src/modules/documents/__integration__/TC-DOCUMENTS-032.spec.ts': 120_000,
   'packages/enterprise/src/modules/record_locks/__integration__/TC-LOCK-RECIPIENT-BUDGET.spec.ts': 60_000,
   'packages/enterprise/src/modules/record_locks/__integration__/TC-LOCK-ROW-PROVIDER-revocation.spec.ts': 180_000,
+  'packages/onboarding/src/modules/onboarding/__integration__/TC-ONB-008-integration-preset-tenant-scope.spec.ts': 300_000,
 };
 
 const specPathsByTimeout = new Map<number, string[]>();

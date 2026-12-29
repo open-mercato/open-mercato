@@ -1,7 +1,14 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from '@open-mercato/shared/lib/query/not-ilike'
+import {
+  assertAccentSearchColumnsExist,
+  assertSearchRelevanceColumnsExist,
+  buildAccentSearchPredicate,
+  buildSearchRelevanceOrderExpressions,
+  validateAccentSearchPredicate,
+} from '@open-mercato/shared/lib/query/accent-search'
 import { isReadReplicaEligible, replicaFallbackReason, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
-import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, FilterOp, Filter, QueryCustomFieldSource, PartialIndexWarning, QueryExtensionsConfig, Sort } from '@open-mercato/shared/lib/query/types'
+import type { AccentSearchPredicate, QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, FilterOp, Filter, QueryCustomFieldSource, PartialIndexWarning, QueryExtensionsConfig, SearchRelevanceOrder, Sort } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -416,6 +423,8 @@ function resolveDebugVerbosity(): boolean {
 }
 
 type AnyDb = Kysely<any>
+const DEFERRED_PAGE_ALIAS = '__om_page'
+const DEFERRED_PAGE_ORDER_ALIAS = '__om_page_ord'
 type CoverageReadObservation = { sequence: number; executor?: AnyDb }
 type AnyBuilder = any
 type IndexDocSource = {
@@ -924,6 +933,16 @@ export class HybridQueryEngine implements QueryEngine {
       const columns = await this.getBaseColumnsForEntity(entity)
 
       if (!opts.tenantId) throw new Error('QueryEngine: tenantId is required')
+
+      for (const filter of normalizedFilters) {
+        if (filter.op === 'accent_search') {
+          const payload = filter.value as AccentSearchPredicate
+          await assertAccentSearchColumnsExist(payload.columns, (col) => columns.has(col))
+        }
+      }
+      const validatedPreferredSearchOrder: SearchRelevanceOrder | null = opts.preferredSearchOrder
+        ? await assertSearchRelevanceColumnsExist(opts.preferredSearchOrder, (col) => columns.has(col))
+        : null
 
       const resolvedJoinsConfig = resolveJoins(
         baseTable,
@@ -1494,6 +1513,11 @@ export class HybridQueryEngine implements QueryEngine {
       const applyRegularBaseFilters = (q: AnyBuilder): AnyBuilder => {
         let next = q
         for (const filter of regularBaseFilters) {
+          if (filter.op === 'accent_search') {
+            const payload = filter.value as AccentSearchPredicate
+            next = next.where(buildAccentSearchPredicate(payload.columns, payload.term, 'b'))
+            continue
+          }
           const fieldName = String(filter.field)
           const baseField = resolveBaseColumn(fieldName)
           if (!baseField) {
@@ -1701,6 +1725,7 @@ export class HybridQueryEngine implements QueryEngine {
       // DISTINCT or GROUP BY, and an outer LIMIT actually bounds the scan (no
       // blocking aggregate between the LIMIT and the scan).
       const isRowsetDependentFilter = (filter: BaseFilter): boolean => {
+        if (filter.op === 'accent_search') return false
         const baseField = resolveBaseColumn(String(filter.field))
         if (!baseField) return true
         // Token search may probe joined sources' record ids, which only exist
@@ -1731,6 +1756,11 @@ export class HybridQueryEngine implements QueryEngine {
       const applyCountShape = async (q: AnyBuilder): Promise<AnyBuilder> => {
         let next = applyBaseScope(q)
         for (const filter of outerRegularFilters) {
+          if (filter.op === 'accent_search') {
+            const payload = filter.value as AccentSearchPredicate
+            next = next.where(buildAccentSearchPredicate(payload.columns, payload.term, 'b'))
+            continue
+          }
           const baseField = resolveBaseColumn(String(filter.field))
           if (!baseField) continue
           next = this.applyColumnFilter(next, qualify(baseField), filter, {
@@ -1828,6 +1858,13 @@ export class HybridQueryEngine implements QueryEngine {
             (join: any) => join.on(sql`_om_id_order._id = (${sql.ref(qualify('id'))})::text`),
           )
           next = next.orderBy(sql`_om_id_order._pos asc nulls last`)
+          next = next.orderBy(qualify('id'), SortDir.Asc)
+          return next
+        }
+        if (validatedPreferredSearchOrder && validatedPreferredSearchOrder.term.trim().length > 0) {
+          const { rankExpr, tiebreakExpr } = buildSearchRelevanceOrderExpressions(validatedPreferredSearchOrder, qualify)
+          next = next.orderBy(rankExpr, SortDir.Asc)
+          next = next.orderBy(tiebreakExpr, SortDir.Asc)
           next = next.orderBy(qualify('id'), SortDir.Asc)
           return next
         }
@@ -2064,15 +2101,70 @@ export class HybridQueryEngine implements QueryEngine {
         }
       } else {
         const dataRoot = db.selectFrom(`${baseTable} as b` as any)
-        let dataBuilder = await applyQueryShape(dataRoot)
-        dataBuilder = applySelection(dataBuilder)
-        if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
-        dataBuilder = applySort(dataBuilder)
-        dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        const hasCfSelect = selectFields.some((field) => field.startsWith('cf:'))
+        const canDeferEntityIndexes =
+          cfSortKeys.length === 0
+          && !needsIndexRowset
+          && preparedCfSources.length === 0
+        const canUseDeferredJoin =
+          canDeferEntityIndexes
+          && hasCfSelect
+          && hasOrganizationColumn
+          && columns.has('id')
+          && !columns.has(DEFERRED_PAGE_ORDER_ALIAS)
+
+        let dataShape: 'pruned' | 'deferred' | 'legacy'
+        let dataBuilder: AnyBuilder
+
+        if (canDeferEntityIndexes && !hasCfSelect) {
+          // Path A — projection pruning: no cf:* fields requested and no index-dependent
+          // filters/sorts, so omit LEFT JOIN entity_indexes completely.
+          dataShape = 'pruned'
+          dataBuilder = await applyCountShape(dataRoot)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = applySort(dataBuilder)
+          dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        } else if (canUseDeferredJoin) {
+          // Path B1 — deferred join (late materialization): compute the ordered, bounded
+          // page on the base table first, number the page with row_number() OVER () to
+          // preserve exact sort order across the outer LEFT JOIN entity_indexes, then
+          // hydrate cf:* fields and evaluate inlineCount in the outer SELECT.
+          dataShape = 'deferred'
+          const innerFieldSet = new Set<string>(
+            selectFields.filter((field) => !field.startsWith('cf:') && columns.has(field)),
+          )
+          innerFieldSet.add('id')
+          if (hasOrganizationColumn) innerFieldSet.add('organization_id')
+          if (hasTenantColumn) innerFieldSet.add('tenant_id')
+
+          let innerPage = await applyCountShape(dataRoot)
+          innerPage = applySelection(innerPage, Array.from(innerFieldSet))
+          innerPage = applySort(innerPage)
+          innerPage = innerPage.limit(pageSize).offset((page - 1) * pageSize)
+
+          const numberedPage = db
+            .selectFrom(innerPage.as(DEFERRED_PAGE_ALIAS) as any)
+            .selectAll(DEFERRED_PAGE_ALIAS as any)
+            .select(sql<number>`row_number() over ()`.as(DEFERRED_PAGE_ORDER_ALIAS))
+
+          dataBuilder = db.selectFrom(numberedPage.as('b') as any)
+          dataBuilder = applyEntityIndexesJoin(dataBuilder)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = dataBuilder.orderBy(qualify(DEFERRED_PAGE_ORDER_ALIAS), SortDir.Asc)
+        } else {
+          dataShape = 'legacy'
+          dataBuilder = await applyQueryShape(dataRoot)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = applySort(dataBuilder)
+          dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        }
 
         if (debugEnabled && sqlDebugEnabled) {
           const compiled = dataBuilder.compile()
-          this.debug('query:sql:data', { entity, sql: compiled.sql, bindings: compiled.parameters, page, pageSize })
+          this.debug('query:sql:data', { entity, sql: compiled.sql, bindings: compiled.parameters, page, pageSize, dataShape })
         }
         const itemsRaw = await this.captureSqlTiming(
           'query:sql:data', entity,
@@ -2085,7 +2177,7 @@ export class HybridQueryEngine implements QueryEngine {
             }
             return dataBuilder.execute()
           },
-          { page, pageSize }, profiler,
+          { page, pageSize, dataShape }, profiler,
         ) as Record<string, unknown>[]
         if (inlineCount) counted = inlineCount.result(takeListCount(itemsRaw) ?? await inlineCount.run())
         items = await mapWithConcurrency(itemsRaw, DECRYPT_CONCURRENCY, decryptRow)
@@ -2677,7 +2769,7 @@ export class HybridQueryEngine implements QueryEngine {
   ): AnyBuilder {
     if (authorizedCustomFields && !authorizedCustomFields.includes(key.slice(3))) return q.where(sql<boolean>`false`)
     const textExpr = this.cfTextExprAlias(alias, key, authorizedCustomFields !== undefined)
-    const arrExpr = sql<unknown>`(${sql.ref(alias + '.doc')} -> ${key})`
+    const arrExpr = this.jsonbSqlAlias(alias, key, authorizedCustomFields !== undefined)
     const arrContains = (val: unknown) => sql<boolean>`${arrExpr} @> ${JSON.stringify([val])}::jsonb`
 
     if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string' && !isPlaintextCfPolicyBypass(search, key)) {
@@ -2864,6 +2956,10 @@ export class HybridQueryEngine implements QueryEngine {
     entity: EntityId,
     searchRuntime: SearchRuntime,
   ): any {
+    if (filter.op === 'accent_search') {
+      const payload = filter.value as AccentSearchPredicate
+      return buildAccentSearchPredicate(payload.columns, payload.term, 'b')
+    }
     const fieldName = String(filter.field)
     const baseField = resolveBaseColumn(fieldName)
     if (!baseField) {
@@ -3034,6 +3130,9 @@ export class HybridQueryEngine implements QueryEngine {
 
     const authorizedCustomFields = opts.authorizedCustomFields ? opts.authorizedCustomFields[String(entity)] ?? [] : undefined
     const normalizedFilters = normalizeFilters(opts.filters)
+    if (normalizedFilters.some((filter) => filter.op === 'accent_search')) {
+      throw new TypeError('[internal] QueryEngine: $accentSearch is not supported on custom entity storage')
+    }
     const rowAccess = await prepareQueryRowAccess(
       resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver),
       String(entity),
@@ -4108,6 +4207,10 @@ export class HybridQueryEngine implements QueryEngine {
     const obj = filters as Record<string, unknown>
     const add = (field: string, op: FilterOp, value?: unknown) => out.push({ field, op, value })
     for (const [rawKey, rawVal] of Object.entries(obj)) {
+      if (rawKey === '$accentSearch') {
+        add('$accentSearch', 'accent_search', validateAccentSearchPredicate(rawVal))
+        continue
+      }
       const field = normalizeField(rawKey)
       if (rawVal !== null && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
         for (const [opKey, opVal] of Object.entries(rawVal as Record<string, unknown>)) {

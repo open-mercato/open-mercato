@@ -13,6 +13,7 @@ export async function POST(request: Request) {
     routePath: 'wms/putaway-tasks/create-from-balance',
     inputSchema: putawayTaskCreateFromBalanceSchema,
     commandId: 'wms.putaway-tasks.create-from-balance',
+    requiredFeatureSets: [['wms.manage_putaway']],
     describeResource: (input) => ({
       resourceKind: 'wms.putawayTask',
       resourceId: `${input.warehouseId}:${input.sourceLocationId}:${input.catalogVariantId}`,

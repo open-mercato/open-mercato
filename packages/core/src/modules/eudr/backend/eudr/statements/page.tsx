@@ -18,6 +18,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { Plus } from 'lucide-react'
 import type { SortingState } from '@tanstack/react-table'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -64,12 +65,6 @@ function formatDateTime(value: string | null | undefined, emptyLabel: string, lo
   return formatDisplayDateTime(value, locale || undefined) ?? emptyLabel
 }
 
-function formatQuantityKg(value: number | string | null, emptyLabel: string): string {
-  if (value === null || value === undefined) return emptyLabel
-  if (typeof value === 'string' && !value.trim()) return emptyLabel
-  return String(value)
-}
-
 export default function EudrStatementsPage() {
   const translate = useT()
   const locale = useLocale()
@@ -84,7 +79,18 @@ export default function EudrStatementsPage() {
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [search, setSearch] = useUrlSearchState()
   const [sorting, setSorting] = React.useState<SortingState>([])
-  const [filters, setFilters] = React.useState<FilterValues>({})
+  const [statusParam, setStatusParam] = useUrlSearchState({ paramName: 'status' })
+  const [otherFilters, setOtherFilters] = React.useState<FilterValues>({})
+  const statuses = React.useMemo(() => statementStatusOptions(translate), [translate])
+  const status = statuses.find((option) => option.value === statusParam)?.value
+  const filters = React.useMemo<FilterValues>(() => status ? { ...otherFilters, status } : otherFilters, [otherFilters, status])
+  const applyFilters = React.useCallback(({ status: nextStatus, ...rest }: FilterValues) => {
+    setOtherFilters(rest)
+    setStatusParam(typeof nextStatus === 'string' ? nextStatus : '')
+    setPage(1)
+  }, [setStatusParam])
+  const weightFormat = React.useMemo(() => new Intl.NumberFormat(locale, { style: 'unit', unit: 'kilogram', maximumFractionDigits: 3 }), [locale])
+  const massFormat = React.useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }), [locale])
   const [loading, setLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
   const refusedUndoTokens = useRefusedUndoTokens()
@@ -203,18 +209,23 @@ export default function EudrStatementsPage() {
   const columns = React.useMemo<ColumnDef<StatementRow>[]>(() => [
     {
       accessorKey: 'title',
+      meta: { truncate: false },
       header: translate('eudr.statements.list.columns.title'),
       cell: ({ row }) => (
-        <Link href={`/backend/eudr/statements/${row.original.id}`} className="font-medium hover:underline">
-          {row.original.title}
+        <Link
+          href={`/backend/eudr/statements/${row.original.id}`}
+          className="block w-40 max-w-full hover:underline md:w-60"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <span className="line-clamp-2 whitespace-normal font-medium md:block md:truncate" title={row.original.title}>{row.original.title}</span>
+          {row.original.quantityKg != null ? (
+            <span className="block text-xs tabular-nums text-muted-foreground md:hidden">{weightFormat.format(Number(row.original.quantityKg))}</span>
+          ) : null}
+          {row.original.referenceNumber ? (
+            <span className="block truncate text-xs text-muted-foreground">{row.original.referenceNumber}</span>
+          ) : null}
         </Link>
       ),
-      meta: { maxWidth: '260px', truncate: true },
-    },
-    {
-      accessorKey: 'commodity',
-      header: translate('eudr.statements.list.columns.commodity'),
-      cell: ({ row }) => translate(`eudr.commodity.${row.original.commodity}`),
     },
     {
       accessorKey: 'status',
@@ -226,7 +237,29 @@ export default function EudrStatementsPage() {
       ),
     },
     {
+      accessorKey: 'commodity',
+      header: translate('eudr.statements.list.columns.commodity'),
+      cell: ({ row }) => (
+        <>
+          {translate(`eudr.commodity.${row.original.commodity}`)}
+          {row.original.activityType ? (
+            <span className="block text-xs text-muted-foreground">{translate(`eudr.activityType.${row.original.activityType}`)}</span>
+          ) : null}
+        </>
+      ),
+    },
+    {
+      accessorKey: 'quantityKg',
+      header: translate('eudr.statements.list.columns.quantityKg'),
+      cell: ({ row }) => (
+        <span className="block text-right tabular-nums">
+          {row.original.quantityKg == null ? translate('eudr.common.empty') : massFormat.format(Number(row.original.quantityKg))}
+        </span>
+      ),
+    },
+    {
       accessorKey: 'activityType',
+      meta: { hidden: true },
       header: translate('eudr.statements.list.columns.activityType'),
       cell: ({ row }) => row.original.activityType
         ? translate(`eudr.activityType.${row.original.activityType}`)
@@ -234,6 +267,7 @@ export default function EudrStatementsPage() {
     },
     {
       id: 'latestRiskConclusion',
+      enableSorting: false,
       header: translate('eudr.statements.list.columns.latestRiskConclusion'),
       cell: ({ row }) => row.original.latestRisk ? (
         <StatusBadge variant={riskConclusionBadgeVariant(row.original.latestRisk.conclusion)}>
@@ -243,6 +277,7 @@ export default function EudrStatementsPage() {
     },
     {
       id: 'latestRiskTier',
+      enableSorting: false,
       header: translate('eudr.statements.list.columns.latestRiskTier'),
       cell: ({ row }) => row.original.latestRisk ? (
         <StatusBadge variant={riskTierBadgeVariant(row.original.latestRisk.overallTier)}>
@@ -252,20 +287,17 @@ export default function EudrStatementsPage() {
     },
     {
       accessorKey: 'referenceNumber',
+      meta: { hidden: true },
       header: translate('eudr.statements.list.columns.referenceNumber'),
       cell: ({ row }) => row.original.referenceNumber || translate('eudr.common.empty'),
     },
     {
-      accessorKey: 'quantityKg',
-      header: translate('eudr.statements.list.columns.quantityKg'),
-      cell: ({ row }) => formatQuantityKg(row.original.quantityKg, translate('eudr.common.empty')),
-    },
-    {
       accessorKey: 'updatedAt',
+      meta: { hidden: true },
       header: translate('eudr.statements.list.columns.updatedAt'),
       cell: ({ row }) => formatDateTime(row.original.updatedAt, translate('eudr.common.empty'), locale),
     },
-  ], [locale, translate])
+  ], [locale, massFormat, translate, weightFormat])
 
   const filterDefs = React.useMemo<FilterDef[]>(() => [
     {
@@ -283,17 +315,18 @@ export default function EudrStatementsPage() {
       type: 'select',
       options: [
         { value: '', label: translate('eudr.statements.list.filters.allStatuses') },
-        ...statementStatusOptions(translate),
+        ...statuses,
       ],
     },
-  ], [locale, translate])
+  ], [statuses, translate])
 
   return (
     <Page>
       <PageBody>
         <DataTable<StatementRow>
-        title={translate('eudr.statements.list.title')}
-        titleHeadingLevel={1}
+          stickyFirstColumn
+          title={translate('eudr.statements.list.title')}
+          titleHeadingLevel={1}
           columns={columns}
           data={rows}
           searchValue={search}
@@ -304,27 +337,35 @@ export default function EudrStatementsPage() {
           searchPlaceholder={translate('eudr.statements.list.searchPlaceholder')}
           filters={filterDefs}
           filterValues={filters}
-          onFiltersApply={(nextFilters) => {
-            setFilters(nextFilters)
-            setPage(1)
-          }}
-          onFiltersClear={() => {
-            setFilters({})
-            setPage(1)
-          }}
+          onFiltersApply={applyFilters}
+          onFiltersClear={() => applyFilters({})}
           actions={(
-            <Button asChild>
-              <Link href="/backend/eudr/statements/create">
-                <Plus className="mr-2 h-4 w-4" aria-hidden />
-                {translate('eudr.statements.list.actions.create')}
-              </Link>
-            </Button>
+            <>
+              <SegmentedControl
+                className="h-auto max-w-full flex-wrap whitespace-nowrap"
+                size="sm"
+                aria-label={translate('eudr.statements.list.filters.status')}
+                value={status ?? 'all'}
+                onValueChange={(next) => applyFilters({ ...otherFilters, status: next === 'all' ? '' : next })}
+              >
+                <SegmentedControlItem value="all">{translate('eudr.statements.list.filters.allStatuses')}</SegmentedControlItem>
+                {statuses.map((option) => (
+                  <SegmentedControlItem key={option.value} value={option.value}>{option.label}</SegmentedControlItem>
+                ))}
+              </SegmentedControl>
+              <Button asChild>
+                <Link href="/backend/eudr/statements/create">
+                  <Plus className="size-4" aria-hidden />
+                  {translate('eudr.statements.list.actions.create')}
+                </Link>
+              </Button>
+            </>
           )}
           rowActions={(row) => {
             const items: RowActionItem[] = [
               {
                 id: 'edit',
-                label: translate('eudr.statements.list.actions.edit'),
+                label: translate(row.status === 'draft' ? 'eudr.statements.list.actions.edit' : 'eudr.statements.list.actions.view'),
                 href: `/backend/eudr/statements/${row.id}`,
               },
               {

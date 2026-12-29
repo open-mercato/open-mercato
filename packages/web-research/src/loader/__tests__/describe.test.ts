@@ -2,7 +2,14 @@ import { z } from 'zod'
 import { defineAdapterModule, type AdapterModule } from '../../contract/adapter'
 import { CONTRACT_VERSION } from '../../contract/version'
 import { createFakeAdapter } from '../../testing/fakeAdapter'
-import { SECRET_PLACEHOLDER, describeOptionsSchema, maskSecrets, unmaskSecrets } from '../describe'
+import {
+  SECRET_PLACEHOLDER,
+  describeOptionsSchema,
+  filterDescribedOptions,
+  findUndescribedOptionKeys,
+  maskSecrets,
+  unmaskSecrets,
+} from '../describe'
 
 const moduleWith = (schema: z.ZodType<Record<string, unknown>>): AdapterModule<unknown> =>
   defineAdapterModule({
@@ -172,5 +179,44 @@ describe('describeOptionsSchema declared defaults', () => {
     expect(describeOptionsSchema(moduleWith(foreignSchema as never))).toEqual([
       { name: 'flag', kind: 'boolean', required: true, secret: false },
     ])
+  })
+})
+
+describe('described option filtering and rejection', () => {
+  const fields = describeOptionsSchema(
+    moduleWith(
+      z.object({
+        userAgent: z.string().optional(),
+        timeoutMs: z.number().int().optional(),
+        sidecar: z.custom<Record<string, unknown>>((value) => typeof value === 'object' && value !== null).optional(),
+        resolveModel: z.custom<() => void>((value) => typeof value === 'function').optional(),
+      }),
+    ),
+  )
+
+  it('reports host-only z.custom keys, unknown keys, and prototype keys as undescribed', () => {
+    const payload = JSON.parse(
+      '{"userAgent":"CustomUA","sidecar":{"sidecarPath":"--eval=evil"},"resolveModel":"x","unknown":1,"__proto__":{"polluted":true},"constructor":"bad"}',
+    ) as Record<string, unknown>
+
+    expect(findUndescribedOptionKeys(payload, fields)).toEqual([
+      'sidecar',
+      'resolveModel',
+      'unknown',
+      '__proto__',
+      'constructor',
+    ])
+  })
+
+  it('keeps only described tenant-configurable keys when filtering stored options', () => {
+    const stored = JSON.parse(
+      '{"userAgent":"CustomUA","timeoutMs":15000,"sidecar":{"sidecarPath":"--eval=evil"},"resolveModel":"x","__proto__":{"polluted":true}}',
+    ) as Record<string, unknown>
+
+    const filtered = filterDescribedOptions(stored, fields)
+
+    expect(filtered).toEqual({ userAgent: 'CustomUA', timeoutMs: 15000 })
+    expect(Object.prototype.hasOwnProperty.call(filtered, 'sidecar')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(filtered, '__proto__')).toBe(false)
   })
 })

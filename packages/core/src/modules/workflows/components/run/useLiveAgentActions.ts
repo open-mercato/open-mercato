@@ -36,6 +36,7 @@ export function useLiveAgentActions({
   instanceId,
   enabled = true,
 }: UseLiveAgentActionsOptions): LiveAgentAction[] {
+  const sequence = React.useRef(0)
   const [actions, setActions] = React.useState<LiveAgentAction[]>([])
 
   useAppEvent(
@@ -53,10 +54,11 @@ export function useLiveAgentActions({
       const toolCallCount = typeof record.toolCallCount === 'number' ? record.toolCallCount : 0
       const kind = typeof record.kind === 'string' ? record.kind : 'step_finish'
       const name = typeof record.name === 'string' ? record.name : undefined
+      const key = `${stepIndex}-${sequence.current++}`
       setActions((prev) => {
         const next = [
           ...prev,
-          { key: `${stepIndex}-${prev.length}`, kind, name, stepIndex, toolCallCount },
+          { key, kind, name, stepIndex, toolCallCount },
         ]
         return next.length > MAX_LIVE_AGENT_ACTIONS
           ? next.slice(next.length - MAX_LIVE_AGENT_ACTIONS)

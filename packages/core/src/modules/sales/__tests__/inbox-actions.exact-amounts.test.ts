@@ -3,8 +3,8 @@
 import type { InboxActionDefinition, InboxActionExecutionContext } from '@open-mercato/shared/modules/inbox-actions'
 import { inboxActions } from '../inbox-actions'
 
-jest.mock('../../inbox_ops/lib/executionHelpers', () => ({
-  ...jest.requireActual('../../inbox_ops/lib/executionHelpers'),
+jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionHelpers', () => ({
+  ...jest.requireActual('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionHelpers'),
   resolveEffectiveDocumentKind: jest.fn(async () => 'order'),
 }))
 

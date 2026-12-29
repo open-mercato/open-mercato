@@ -38,11 +38,12 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
+  container?: CommandRuntimeContext['container']
 }
 
 function buildCommandContext(ctx: HandlerContext, organizationId: string, tenantId: string): CommandRuntimeContext {
   return {
-    container: { resolve: ctx.resolve } as unknown as CommandRuntimeContext['container'],
+    container: (ctx.container ?? { resolve: ctx.resolve }) as unknown as CommandRuntimeContext['container'],
     auth: null,
     tenantId,
     organizationScope: null,

@@ -87,8 +87,6 @@ test.describe('TC-ONBOARDING-EMAIL-001: Onboarding emails use system channel', (
           firstName: 'QA',
           lastName: 'Onboarding',
           organizationName: `QA Onboarding ${stamp}`,
-          password: `Valid1!Pass${stamp}`,
-          confirmPassword: `Valid1!Pass${stamp}`,
           termsAccepted: true,
           marketingConsent: false,
         },

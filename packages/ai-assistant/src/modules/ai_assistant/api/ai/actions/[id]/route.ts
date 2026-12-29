@@ -3,8 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { AiPendingActionRepository } from '../../../../data/repositories/AiPendingActionRepository'
 import { hasRequiredFeatures } from '../../../../lib/auth'
@@ -13,6 +12,7 @@ import { evaluateExecutingReconciliation } from '../../../../lib/pending-action-
 import { AI_PENDING_ACTION_APPROVE_FEATURE } from '../../../../lib/pending-action-types'
 import { ensureModuleToolsLoaded } from '../../../../lib/tool-loader'
 import { toolRegistry } from '../../../../lib/tool-registry'
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -85,7 +85,7 @@ function jsonError(
 }
 
 export async function GET(req: NextRequest, context: RouteContext): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -100,7 +100,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
   const pendingActionId = paramResult.data.id
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -166,10 +166,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     return NextResponse.json(action)
   } catch (error) {
     logger.error('AI Pending Action GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to load pending action.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.pending_action_load_failed')
+    return jsonError(500, 'Failed to load pending action.', 'internal_error')
   }
 }

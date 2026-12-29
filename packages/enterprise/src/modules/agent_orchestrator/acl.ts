@@ -34,6 +34,16 @@ export const features = [
     module: 'agent_orchestrator',
     dependsOn: ['agent_orchestrator.proposals.view'],
   },
+  {
+    // Overrides a workflow-named reviewer on a proposal's linked review task
+    // (audited on the disposition entry). Default-OFF for narrower roles
+    // (`employee`, `operator`, `engineer`); held by `admin`/`superadmin` via
+    // `agent_orchestrator.*` or granted explicitly.
+    id: 'agent_orchestrator.proposals.dispose_override',
+    title: 'Override named reviewer when disposing proposals',
+    module: 'agent_orchestrator',
+    dependsOn: ['agent_orchestrator.proposals.dispose'],
+  },
   // Trace + eval overlay.
   { id: 'agent_orchestrator.trace.view', title: 'View agent run traces', module: 'agent_orchestrator' },
   {

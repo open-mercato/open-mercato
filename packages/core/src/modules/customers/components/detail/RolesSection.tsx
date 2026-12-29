@@ -35,6 +35,7 @@ interface RolesSectionProps {
   entityType: 'company' | 'person'
   entityId: string
   entityName?: string | null
+  readOnly?: boolean
 }
 
 type GuardedMutationRunner = <T,>(
@@ -80,17 +81,17 @@ async function resolveRosterNames(roles: RoleAssignment[], signal: AbortSignal) 
 }
 
 export function RolesSection(props: RolesSectionProps) {
-  const { payload } = useBackendChrome()
+  const { payload, isReady: isChromeReady = true } = useBackendChrome()
   const staffEnabled = useModuleEnabled('staff')
   const features = payload?.grantedFeatures ?? []
-  if (!hasFeature(features, 'customers.roles.view')) return null
+  if (!isChromeReady || !hasFeature(features, 'customers.roles.view')) return null
 
   return (
     <RolesSectionContent
       {...props}
       canReadRoleTypes={hasFeature(features, 'customers.people.view')}
       canManageRoleTypes={hasFeature(features, 'customers.settings.manage')}
-      canManageRoles={hasFeature(features, 'customers.roles.manage')}
+      canManageRoles={!props.readOnly && hasFeature(features, 'customers.roles.manage')}
       canReadRoster={staffEnabled !== false && (hasFeature(features, 'customers.roles.manage') || hasFeature(features, 'customers.activities.manage'))}
       organizationId={payload?.currentOrganization?.id ?? null}
     />
@@ -417,10 +418,10 @@ function RolesSectionContent({
       : t('customers.roles.groupTitle.person', 'My roles with {{name}}', { name: resolvedEntityName })
 
   return (
-    <div ref={sectionRef} className="space-y-4">
-      <div className="space-y-1">
-        <div className="text-sm font-semibold">{groupTitle}</div>
-        <p className="text-xs text-muted-foreground">
+    <div ref={sectionRef} className="min-w-0 space-y-4">
+      <div className="min-w-0 space-y-1">
+        <div className="min-w-0 wrap-anywhere text-sm font-semibold">{groupTitle}</div>
+        <p className="min-w-0 break-words text-xs text-muted-foreground">
           {entityType === 'company'
             ? t('customers.roles.subtitle.company', 'Who is responsible for this company on your side')
             : t('customers.roles.subtitle.person', 'Who owns the relationship on your side')}
@@ -444,6 +445,7 @@ function RolesSectionContent({
                   entityId={entityId}
                   onRemoved={loadRoles}
                   onUpdated={loadRoles}
+                  readOnly={!canManageRoles}
                   onChangeUser={canManageRoles ? () => openReassignDialog(assignment) : undefined}
                 />
               </div>

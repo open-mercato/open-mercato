@@ -1,5 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { resolveCommunicationChannelsSystemUserId } from './system-user'
+import {
+  COMMUNICATION_CHANNELS_SYSTEM_USER_ID,
+  resolveCommunicationChannelsSystemUserId,
+} from './system-user'
 import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 
 export { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE }
@@ -53,6 +56,7 @@ export async function isIngestedInboundMessage(
   if (message.sourceEntityType !== EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE) return false
   if (existingLink?.direction === 'inbound') return true
   if (typeof message.idempotencyKey === 'string' && message.idempotencyKey.startsWith('cc:')) return true
-  const systemUserId = await resolveCommunicationChannelsSystemUserId(em, tenantId)
+  if (message.senderUserId === COMMUNICATION_CHANNELS_SYSTEM_USER_ID) return true
+  const systemUserId = await resolveCommunicationChannelsSystemUserId(em, tenantId, null)
   return message.senderUserId === systemUserId
 }

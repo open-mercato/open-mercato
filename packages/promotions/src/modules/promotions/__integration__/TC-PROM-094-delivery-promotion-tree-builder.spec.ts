@@ -74,10 +74,7 @@ test.describe('TC-PROM-094: delivery promotion tree-builder round trip', () => {
       await expect(valueField).toHaveCount(1);
       await valueField.locator('input').fill('5');
 
-      await page.getByRole('combobox', { name: 'Locale code (e.g. en)' }).click();
-      await page.getByRole('option', { name: 'en', exact: true }).click();
-      await page.getByRole('button', { name: 'Add locale' }).click();
-      await page.getByPlaceholder('Label text').fill('Cheaper delivery');
+      await page.getByLabel('Promotion name shown to the buyer').fill('Cheaper delivery');
       await expect(page.getByText(/off — the delivery charge$/)).toBeVisible();
 
       const treePut = page.waitForRequest(

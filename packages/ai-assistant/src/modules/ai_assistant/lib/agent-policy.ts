@@ -32,6 +32,8 @@ export type AgentPolicyDenyCode =
   | 'loop_runtime_override_disabled'
   /** agent.allowRuntimeOverride is false and per-call callSettings were supplied. */
   | 'runtime_override_disabled'
+  /** Tenant model allowlist lookup failed; failing closed rather than bypassing tenant restrictions. */
+  | 'tenant_allowlist_unavailable'
 
 export type AgentPolicyDecision =
   | { ok: true; agent: AiAgentDefinition; tool?: AiToolDefinition }
@@ -44,6 +46,12 @@ export interface AgentPolicyAuthContext {
 
 export interface AgentPolicyCheckInput {
   agentId: string
+  /**
+   * Optional server-only ephemeral definition for trusted internal callers
+   * (e.g. org-scoped DB-backed UI agents executed by `NativeAgentRunner`).
+   * Never deserialize from HTTP requests and never register in `agentsById`.
+   */
+  agentDefinition?: AiAgentDefinition
   authContext: AgentPolicyAuthContext
   toolName?: string
   attachmentMediaTypes?: string[]
@@ -60,11 +68,12 @@ export interface AgentPolicyCheckInput {
 
 /**
  * Restrictiveness ranking of `AiAgentMutationPolicy` (most restrictive first).
- * `read-only` blocks all mutation tools. `destructive-confirm-required` forces
- * confirmation only for destructive writes; non-destructive writes run directly
- * on the in-process agent channel (on `mcp` / `tools-api` in approval mode every
- * write is still queued). `confirm-required` gates every write through a single
- * confirmation.
+ * `read-only` blocks all mutation tools. `confirm-required` gates every write
+ * through a human confirmation. `destructive-confirm-required` forces
+ * confirmation for destructive and unmarked writes while allowing writes
+ * explicitly marked non-destructive (`isDestructive: false` or a predicate
+ * returning `false`) to run directly on the in-process agent channel (on `mcp`
+ * / `tools-api` in approval mode every write is still queued).
  *
  * This ordering is load-bearing for both the runtime's effective-policy
  * computation AND the route-layer escalation guard. Changing the order is a
@@ -72,8 +81,8 @@ export interface AgentPolicyCheckInput {
  */
 const POLICY_RESTRICTIVENESS: Record<AiAgentMutationPolicy, number> = {
   'read-only': 0,
-  'destructive-confirm-required': 1,
-  'confirm-required': 2,
+  'confirm-required': 1,
+  'destructive-confirm-required': 2,
 }
 
 export function isKnownMutationPolicy(value: unknown): value is AiAgentMutationPolicy {
@@ -161,6 +170,7 @@ function agentExecutionMode(agent: AiAgentDefinition): 'chat' | 'object' {
 export function checkAgentPolicy(input: AgentPolicyCheckInput): AgentPolicyDecision {
   const {
     agentId,
+    agentDefinition,
     authContext,
     toolName,
     attachmentMediaTypes,
@@ -168,7 +178,7 @@ export function checkAgentPolicy(input: AgentPolicyCheckInput): AgentPolicyDecis
     mutationPolicyOverride,
   } = input
 
-  const agent = getAgent(agentId)
+  const agent = agentDefinition ?? getAgent(agentId)
   if (!agent) {
     return {
       ok: false,

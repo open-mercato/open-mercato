@@ -149,7 +149,7 @@ describe('executePendingActionConfirm — stale rows never reach the handler', (
     expect(calls[0].input).toEqual({ records: [{ recordId: P1, title: 'AI title 1' }] })
     expect(calls[0].ctx.expectedRecordVersions).toEqual({ [P1]: V1 })
     expect(calls[0].ctx.approvedPendingActionId).toBe(action.id)
-    const finalExtra = repo.setStatus.mock.calls[2][3] as Record<string, unknown>
+    const finalExtra = repo.setStatus.mock.calls[1][3] as Record<string, unknown>
     expect(finalExtra.failedRecords).toEqual(staleP2)
     expect(repo.current.failedRecords).toEqual(staleP2)
   })
@@ -178,7 +178,7 @@ describe('executePendingActionConfirm — stale rows never reach the handler', (
 
     expect(result.ok).toBe(true)
     expect(calls[0].input).toEqual({ records: [{ recordId: P1, title: 'AI title 1' }] })
-    const merged = (repo.setStatus.mock.calls[2][3] as Record<string, unknown>).failedRecords as Array<{
+    const merged = (repo.setStatus.mock.calls[1][3] as Record<string, unknown>).failedRecords as Array<{
       recordId: string
       error: { code: string }
     }>

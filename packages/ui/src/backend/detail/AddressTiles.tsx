@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 import { Loader2, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -28,19 +29,19 @@ export type Translator = (
 ) => string
 
 export type AddressInput = {
-  name?: string
+  name?: string | null
   recipientName?: string | null
   phone?: string | null
-  purpose?: string
-  companyName?: string
+  purpose?: string | null
+  companyName?: string | null
   addressLine1: string
-  addressLine2?: string
-  buildingNumber?: string
-  flatNumber?: string
-  city?: string
-  region?: string
-  postalCode?: string
-  country?: string
+  addressLine2?: string | null
+  buildingNumber?: string | null
+  flatNumber?: string | null
+  city?: string | null
+  region?: string | null
+  postalCode?: string | null
+  country?: string | null
   latitude?: number | null
   longitude?: number | null
   isPrimary?: boolean
@@ -191,7 +192,7 @@ export function AddressTiles<C = unknown>({
   t,
   emptyLabel,
   isSubmitting = false,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   gridClassName = 'grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2 sm:gap-4',
   hideAddButton = false,
   onAddActionChange,
@@ -207,6 +208,7 @@ export function AddressTiles<C = unknown>({
   formatContext,
   customFields,
 }: AddressTilesProps<C>) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const scopeVersion = useOrganizationScopeVersion()
   const [isFormOpen, setIsFormOpen] = React.useState(false)
   const [editingId, setEditingId] = React.useState<string | null>(null)
@@ -329,7 +331,14 @@ export function AddressTiles<C = unknown>({
     setIsFormOpen(false)
   }, [resetForm])
 
+  React.useEffect(() => {
+    if (!readOnly || !isFormOpen) return
+    resetForm()
+    setIsFormOpen(false)
+  }, [isFormOpen, readOnly, resetForm])
+
   const handleEdit = React.useCallback((value: AddressValue) => {
+    if (readOnly) return
     resetCustomValues(value.customValues ?? {})
     setDraft({
       name: value.name ?? '',
@@ -353,7 +362,7 @@ export function AddressTiles<C = unknown>({
     setIsFormOpen(true)
     setFieldErrors({})
     setGeneralError(null)
-  }, [resetCustomValues])
+  }, [readOnly, resetCustomValues])
 
   const validate = React.useCallback((): boolean => {
     const errors: Partial<Record<DraftFieldKey, string>> = {}
@@ -385,10 +394,15 @@ export function AddressTiles<C = unknown>({
     setSaving(true)
     setGeneralError(null)
     try {
+      const previous = editingId ? addresses.find(address => address.id === editingId) : undefined
+      const optionalText = (key: 'name' | 'purpose' | 'companyName' | 'addressLine2' | 'buildingNumber'
+        | 'flatNumber' | 'city' | 'region' | 'postalCode' | 'country') =>
+        normalizeOptional(draft[key]) ?? (previous?.[key] ? null : undefined)
+      const country = optionalText('country')
       const payload: AddressInput = {
-        name: normalizeOptional(draft.name),
-        purpose: normalizeOptional(draft.purpose),
-        companyName: normalizeOptional(draft.companyName),
+        name: optionalText('name'),
+        purpose: optionalText('purpose'),
+        companyName: optionalText('companyName'),
         // An emptied contact field must be sent as `null` on edit to clear the stored value; only
         // send it when the host actually renders that field, so a host without the input cannot
         // wipe contact data it never showed. On create nothing is stored yet, so omit empties.
@@ -399,13 +413,13 @@ export function AddressTiles<C = unknown>({
           ? (normalizeOptional(draft.phone) ?? (editingId ? null : undefined))
           : undefined,
         addressLine1: draft.addressLine1.trim(),
-        addressLine2: normalizeOptional(draft.addressLine2),
-        buildingNumber: normalizeOptional(draft.buildingNumber),
-        flatNumber: normalizeOptional(draft.flatNumber),
-        city: normalizeOptional(draft.city),
-        region: normalizeOptional(draft.region),
-        postalCode: normalizeOptional(draft.postalCode),
-        country: normalizeOptional(draft.country)?.toUpperCase(),
+        addressLine2: optionalText('addressLine2'),
+        buildingNumber: optionalText('buildingNumber'),
+        flatNumber: optionalText('flatNumber'),
+        city: optionalText('city'),
+        region: optionalText('region'),
+        postalCode: optionalText('postalCode'),
+        country: country?.toUpperCase() ?? country,
         // On edit, an emptied coordinate must be sent as `null` to clear the stored value; omitting
         // it (undefined) makes the partial-update handler keep the old coordinate. On create there is
         // nothing to clear, so leave it undefined (omitted).
@@ -451,11 +465,11 @@ export function AddressTiles<C = unknown>({
     } finally {
       setSaving(false)
     }
-  }, [draft, editingId, showRecipientNameField, showPhoneField, fieldLabels, label, labelPrefix, line1FieldLabel, onCreate, onUpdate, prepareCustomValues, readOnly, resetForm, showCustomErrors, t, validate])
+  }, [addresses, draft, editingId, showRecipientNameField, showPhoneField, fieldLabels, label, labelPrefix, line1FieldLabel, onCreate, onUpdate, prepareCustomValues, readOnly, resetForm, showCustomErrors, t, validate])
 
   const handleDelete = React.useCallback(
     async (id: string) => {
-      if (!onDelete) return
+      if (readOnly || !onDelete) return
       setDeletingId(id)
       try {
         await onDelete(id)
@@ -473,7 +487,7 @@ export function AddressTiles<C = unknown>({
         setDeletingId(null)
       }
     },
-    [editingId, label, onDelete, resetForm]
+    [editingId, label, onDelete, readOnly, resetForm]
   )
 
   const disableActions = saving || isSubmitting || deletingId !== null

@@ -94,6 +94,7 @@ const validate = jest.fn(({ config }: { config: Readonly<Record<string, unknown>
 function mockResolve<T>(key: string): T {
   const values: Record<string, unknown> = {
     em: mockEm, dataEngine: null, attachmentQuotaService: quota,
+    rateLimiterService: { consume: async () => ({ allowed: true }) },
     rbacService: {
       loadAcl: async () => ({ isSuperAdmin: false, organizations: ['org-test'] }),
       getEffectiveFeatures: async () => ['attachments.view', 'attachments.manage'],

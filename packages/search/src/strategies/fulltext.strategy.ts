@@ -3,6 +3,7 @@ import type {
   SearchStrategyId,
   SearchOptions,
   SearchResult,
+  SearchResultPresenter,
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -18,6 +19,17 @@ import type {
   IndexStats,
 } from '../fulltext/types'
 
+function projectPresenter(
+  presenter: SearchResultPresenter | null | undefined,
+): SearchResultPresenter | undefined {
+  if (!presenter) return undefined
+  return {
+    title: presenter.title,
+    ...(presenter.subtitle != null ? { subtitle: presenter.subtitle } : {}),
+    ...(presenter.icon != null ? { icon: presenter.icon } : {}),
+  }
+}
+
 /**
  * FullTextSearchStrategy provides full-text fuzzy search using a pluggable driver.
  * Default driver is Meilisearch, but can be swapped for Algolia, Elasticsearch, etc.
@@ -26,6 +38,10 @@ export class FullTextSearchStrategy implements SearchStrategy {
   readonly id: SearchStrategyId = 'fulltext'
   readonly name = 'Full-Text Search'
   readonly priority = 30 // Highest priority when available
+
+  get supportsFieldFilter(): boolean {
+    return this.driver.supportsFieldFilter === true
+  }
 
   constructor(
     private readonly driver: FullTextSearchDriver,
@@ -50,6 +66,16 @@ export class FullTextSearchStrategy implements SearchStrategy {
   async search(query: string, options: SearchOptions): Promise<SearchResult[]> {
     if (options.indexDocFilter) return []
     if (options.accessRestrictions?.length) return []
+    const allowedFields = options.fields !== undefined
+      ? Array.from(new Set(
+          options.fields
+            .map((value) => (typeof value === 'string' ? value.trim() : ''))
+            .filter((value) => value.length > 0),
+        ))
+      : undefined
+    if (allowedFields !== undefined) {
+      if (!this.supportsFieldFilter || allowedFields.length === 0) return []
+    }
     if (Array.isArray(options.organizationIds)) {
       const organizationIds = options.organizationIds
         .map((value) => (typeof value === 'string' ? value.trim() : ''))
@@ -64,6 +90,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
       entityTypes: options.entityTypes,
       limit: options.limit,
       offset: options.offset,
+      ...(allowedFields !== undefined ? { fields: allowedFields } : {}),
     })
 
     return hits.map((hit) => this.mapHitToResult(hit))
@@ -247,7 +274,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
       score: hit.score,
       source: this.id,
       organizationId: hit.organizationId ?? null,
-      presenter: hit.presenter,
+      presenter: projectPresenter(hit.presenter),
       url: hit.url,
       links: hit.links,
       metadata: hit.metadata,

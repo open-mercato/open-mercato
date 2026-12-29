@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
@@ -26,9 +27,13 @@ const MASK = '••••'
 const GOVERNED_ROLE_PREFIX = 'RAF-GOVERNED-'
 const VISIBLE_AMOUNT = 424242.17
 const HIDDEN_AMOUNT = 535353.29
+const LINE_AMOUNT = '313.37'
 const SEARCH_POLL_TIMEOUT_MS = 30_000
 
-type DealRow = { id?: string; title?: string; value_amount?: unknown; valueAmount?: unknown }
+type DealRow = {
+  id?: string; title?: string; updatedAt?: string; value_amount?: unknown; valueAmount?: unknown
+  calculated_value_amount?: unknown; calculatedValue?: unknown
+}
 type ListBody = { items?: DealRow[] }
 type DetailBody = { deal?: DealRow & { _access?: { fields?: Record<string, string> } } }
 type SearchBody = { results?: Array<{ entityId?: string; recordId?: string }> }
@@ -141,17 +146,30 @@ test.describe('TC-CRM-RAF-001: record access provider enforced on customers deal
     try {
       const fixture = await createFixture(request, cleanup)
       const scopedQuery = { search: fixture.stamp }
+      const linesPath = '/api/customers/deal-line-items'
+      const reviewed = await readJsonSafe<DetailBody>(
+        await apiRequest(request, 'GET', `/api/customers/deals/${fixture.visibleDealId}`, { token: fixture.adminToken }),
+      )
+      const line = await apiRequest(request, 'POST', linesPath, { token: fixture.adminToken, data: {
+        dealId: fixture.visibleDealId, clientMutationId: randomUUID(), expectedDealUpdatedAt: reviewed?.deal?.updatedAt,
+        name: 'RAF line', quantity: '1', unitPrice: { amount: LINE_AMOUNT, currencyCode: 'USD' },
+      } })
+      expect(line.status(), await line.text()).toBe(201)
 
       const adminList = await listDeals(request, fixture.adminToken, scopedQuery)
       expect(adminList.status).toBe(200)
       expect(idsOf(adminList.body.items)).toEqual([fixture.visibleDealId, fixture.hiddenDealId].sort())
       const adminVisibleRow = (adminList.body.items ?? []).find((row) => row.id === fixture.visibleDealId)
       expect(String(adminVisibleRow?.value_amount ?? '')).not.toBe(MASK)
+      expect(Number(adminVisibleRow?.calculated_value_amount)).toBe(Number(LINE_AMOUNT))
 
       const governedList = await listDeals(request, fixture.governedToken, scopedQuery)
       expect(governedList.status).toBe(200)
       expect(idsOf(governedList.body.items)).toEqual([fixture.visibleDealId])
       expect(governedList.body.items?.[0]?.value_amount).toBe(MASK)
+      expect(JSON.stringify(governedList.body), 'line totals must not reveal a masked amount').not.toContain(LINE_AMOUNT)
+      const governedLines = await apiRequest(request, 'GET', `${linesPath}?dealId=${fixture.visibleDealId}`, { token: fixture.governedToken })
+      expect(governedLines.status()).toBe(404)
 
       const hiddenDetail = await apiRequest(request, 'GET', `/api/customers/deals/${fixture.hiddenDealId}`, { token: fixture.governedToken })
       expect(hiddenDetail.status(), 'an unreadable deal must answer 404').toBe(404)
@@ -159,6 +177,7 @@ test.describe('TC-CRM-RAF-001: record access provider enforced on customers deal
       expect(visibleDetail.status()).toBe(200)
       const visibleBody = (await readJsonSafe<DetailBody>(visibleDetail)) ?? {}
       expect(visibleBody.deal?.valueAmount).toBe(MASK)
+      expect(visibleBody.deal?.calculatedValue).toBeNull()
       expect(visibleBody.deal?._access?.fields?.valueAmount).toBe('masked')
       const adminDetail = await apiRequest(request, 'GET', `/api/customers/deals/${fixture.hiddenDealId}`, { token: fixture.adminToken })
       expect(adminDetail.status(), 'an ungoverned principal keeps reading the deal').toBe(200)
@@ -169,6 +188,7 @@ test.describe('TC-CRM-RAF-001: record access provider enforced on customers deal
       expect(exportText).toContain(fixture.visibleDealId)
       expect(exportText).not.toContain(fixture.hiddenDealId)
       expect(exportText).not.toContain(String(VISIBLE_AMOUNT))
+      expect(exportText).not.toContain(LINE_AMOUNT)
       const fullExport = await listDeals(request, fixture.governedToken, { format: 'json', exportScope: 'full' })
       expect(fullExport.status).toBe(200)
       expect(await fullExport.response.text()).not.toContain(fixture.hiddenDealId)
@@ -180,6 +200,12 @@ test.describe('TC-CRM-RAF-001: record access provider enforced on customers deal
       })
       expect(filterDenied.status, 'filtering by a masked field must be rejected').toBe(403)
       expect((filterDenied.body as { code?: string }).code).toBe('ACCESS_FIELD_QUERY_DENIED')
+      const calculatedFilter = await listDeals(request, fixture.governedToken, {
+        'filter[conditions][0][field]': 'calculated_value_amount',
+        'filter[conditions][0][op]': 'greater_than',
+        'filter[conditions][0][value]': '0',
+      })
+      expect(calculatedFilter.status, 'the calculated amount must not be filterable either').toBe(400)
       const sortDenied = await listDeals(request, fixture.governedToken, { sortField: 'value', sortDir: 'desc' })
       expect(sortDenied.status, 'sorting by a masked field must be rejected').toBe(403)
       const adminSort = await listDeals(request, fixture.adminToken, { ...scopedQuery, sortField: 'value', sortDir: 'desc' })

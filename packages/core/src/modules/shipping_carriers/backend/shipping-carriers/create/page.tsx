@@ -67,6 +67,7 @@ const CreateCarrierShipmentPage = () => {
           ))
           .with('confirm', () => (
             <ConfirmStep
+              hasOrderId={wizard.hasOrderId}
               rates={wizard.rates}
               ratesError={wizard.ratesError}
               selectedRate={wizard.selectedRate}
@@ -79,8 +80,15 @@ const CreateCarrierShipmentPage = () => {
               receiverContact={wizard.receiverContact}
               targetPoint={wizard.targetPoint}
               c2cSendingMethod={wizard.c2cSendingMethod}
+              historyStatus={wizard.historyStatus}
+              existingShipmentCount={wizard.existingShipmentCount}
+              historyError={wizard.historyError}
+              repeatAcknowledged={wizard.repeatAcknowledged}
+              historyChangedNotice={wizard.historyChangedNotice}
               isSubmitting={wizard.isSubmitting}
               onRateSelect={wizard.setSelectedRate}
+              onRepeatAcknowledgedChange={wizard.setRepeatAcknowledged}
+              onRetryHistory={wizard.retryExistingShipments}
               onBack={() => wizard.goToStep('configure')}
               onSubmit={wizard.handleSubmit}
             />

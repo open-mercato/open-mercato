@@ -9,10 +9,12 @@
  * outcome come back together, so they can no longer disagree.
  */
 
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import ProcessDetailPage from '../backend/processes/[id]/page'
+import { ProcessOutcomeLink } from '../components/ProcessOutcomeLink'
+import { mapProcessListRow } from '../components/processTypes'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn(), back: jest.fn() }) }))
@@ -107,5 +109,60 @@ describe('the execution outcome', () => {
     // No follow-up list read for the outcome: a second source is a second chance
     // to disagree with the first.
     expect(urls.filter((url) => url.startsWith('/api/agent_orchestrator/executions?'))).toHaveLength(0)
+  })
+})
+
+describe('processes list outcome mapping and link propagation (G28)', () => {
+  it('maps outcome columns and outcome_href in mapProcessListRow', () => {
+    const withOutcome = mapProcessListRow({
+      workflow_instance_id: PROCESS_ID,
+      status: 'completed',
+      outcome_type: 'sales:order',
+      outcome_id: 'ord-42',
+      outcome_label: 'SO-2026-0042',
+      outcome_href: '/backend/sales/orders/ord-42',
+    })
+    expect(withOutcome?.outcome).toEqual({
+      type: 'sales:order',
+      id: 'ord-42',
+      label: 'SO-2026-0042',
+    })
+    expect(withOutcome?.outcomeHref).toBe('/backend/sales/orders/ord-42')
+
+    const withoutOutcome = mapProcessListRow({
+      workflow_instance_id: PROCESS_ID,
+      status: 'running',
+    })
+    expect(withoutOutcome?.outcome).toBeNull()
+    expect(withoutOutcome?.outcomeHref).toBeNull()
+  })
+
+  it('stops row-click propagation on linked ProcessOutcomeLink and preserves bubbling when unlinked', () => {
+    const onRowClick = jest.fn()
+    const t = ((key: string) => key) as never
+
+    const { rerender } = renderWithProviders(
+      <div onClick={onRowClick}>
+        <ProcessOutcomeLink
+          outcome={{ type: 'sales:order', id: 'ord-42', label: 'SO-2026-0042' }}
+          href="/backend/sales/orders/ord-42"
+          t={t}
+        />
+      </div>,
+    )
+    fireEvent.click(screen.getByTestId('process-outcome'))
+    expect(onRowClick).not.toHaveBeenCalled()
+
+    rerender(
+      <div onClick={onRowClick}>
+        <ProcessOutcomeLink
+          outcome={{ type: 'sales:order', id: 'ord-42', label: 'SO-2026-0042' }}
+          href={null}
+          t={t}
+        />
+      </div>,
+    )
+    fireEvent.click(screen.getByTestId('process-outcome'))
+    expect(onRowClick).toHaveBeenCalledTimes(1)
   })
 })

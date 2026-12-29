@@ -1,7 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { User } from '../../auth/data/entities'
 import { Message, MessageRecipient } from '../data/entities'
+import { resolveTechnicalSenderMessageIds } from './technicalSender'
 
 const FORWARD_MARKER = '---------- Forwarded message ----------'
 const MAX_FORWARD_BODY_LENGTH = 50_000
@@ -21,6 +23,7 @@ type MessageScope = {
  */
 type ForwardThreadSliceOptions = {
   includePublicThreadMessages?: boolean
+  container?: SoftResolver
 }
 
 type ForwardMessageBlock = {
@@ -159,8 +162,14 @@ export async function buildForwardThreadSlice(
       })
       : []
     const recipientMessageIds = new Set(recipientRows.map((row) => row.messageId))
+    const technicalSenderIds = await resolveTechnicalSenderMessageIds(
+      options.container,
+      em,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      threadSlice.filter((item) => item.senderUserId === scope.userId),
+    )
     const visibleSlice = threadSlice.filter(
-      (item) => item.senderUserId === scope.userId
+      (item) => (item.senderUserId === scope.userId && !technicalSenderIds.has(item.id))
         || recipientMessageIds.has(item.id)
         || (options.includePublicThreadMessages === true && item.visibility === 'public'),
     )
@@ -194,22 +203,23 @@ export async function buildForwardPreviewFromThreadSlice(
   const allSenderIds = Array.from(new Set(threadSlice.map((item) => item.senderUserId)))
 
   const recipients = allMessageIds.length > 0
-    ? await em.find(MessageRecipient, {
+    ? (await em.find(MessageRecipient, {
       messageId: { $in: allMessageIds },
+      recipientType: { $ne: 'bcc' },
       deletedAt: null,
-    })
+    })).filter((recipient) => recipient.recipientType !== 'bcc')
     : []
 
   const allRecipientUserIds = Array.from(new Set(recipients.map((item) => item.recipientUserId)))
   const allUserIds = Array.from(new Set([...allSenderIds, ...allRecipientUserIds]))
   const users = allUserIds.length > 0
-    ? await findWithDecryption(
+    ? (await findWithDecryption(
       em,
       User,
-      { id: { $in: allUserIds } },
+      { id: { $in: allUserIds }, tenantId: scope.tenantId },
       undefined,
       { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    )
+    )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
     : []
 
   const userById = new Map(users.map((user) => [user.id, user]))

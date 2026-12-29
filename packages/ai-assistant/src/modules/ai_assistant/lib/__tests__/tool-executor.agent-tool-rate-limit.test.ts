@@ -123,6 +123,27 @@ describe('executeTool agent-tool rate limit (C-3)', () => {
     expect(plainHandler).toHaveBeenCalledTimes(2)
   })
 
+  it('limits direct Code Mode execute before calling its sandbox handler', async () => {
+    mockRegisteredTools.set('execute', {
+      name: 'execute',
+      description: 'Execute API calls in sandbox',
+      inputSchema: z.object({ code: z.string() }),
+      handler: plainHandler,
+    })
+    const context = buildContext(buildContainer({ registered: true, limiter: enabledLimiter() }))
+    const options: ExecuteToolOptions = {
+      channel: 'mcp',
+      mutationMode: 'direct',
+      requester: { userId: 'user-1', apiKeyId: null },
+    }
+    await executeTool('execute', { code: 'async () => 1' }, context, options)
+    await executeTool('execute', { code: 'async () => 2' }, context, options)
+    const third = await executeTool('execute', { code: 'async () => 3' }, context, options)
+
+    expect(third).toMatchObject({ success: false, errorCode: 'RATE_LIMITED' })
+    expect(plainHandler).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps separate buckets per API key, per session user and per tenant', async () => {
     const limiter = enabledLimiter()
     const context = buildContext(buildContainer({ registered: true, limiter }))

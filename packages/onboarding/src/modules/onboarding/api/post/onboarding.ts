@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -11,8 +16,8 @@ import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { defaultLocale, locales, type Locale } from '@open-mercato/shared/lib/i18n/config'
 import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
-import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { onboardingStartSchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
+import { screenOnboardingJurisdiction } from '@open-mercato/onboarding/modules/onboarding/lib/jurisdiction-screening'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
 import { resolveOnboardingLegalEntity, resolveOnboardingTermsSnapshot } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
 import { renderOnboardingMarketingLabel } from '../../lib/marketing-label'
@@ -23,7 +28,6 @@ import {
 import { enqueueOnboardingSignupEmail } from '@open-mercato/onboarding/modules/onboarding/lib/signup-email-queue'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { formatPasswordRequirements, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -54,8 +58,9 @@ export async function POST(req: Request) {
   }
   let payload: unknown
   try {
-    payload = await req.json()
-  } catch {
+    payload = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid payload' }, { status: 400 })
   }
 
@@ -69,11 +74,6 @@ export async function POST(req: Request) {
   const locale = locales.includes(servedLocale) ? servedLocale : defaultLocale
   const dict = await loadDictionary(locale)
   const translate = createFallbackTranslator(dict)
-  const passwordRequirements = formatPasswordRequirements(
-    getPasswordPolicy(),
-    translate,
-    'onboarding.password.requirements',
-  )
 
   const parsed = onboardingStartSchema.safeParse(payload)
   if (!parsed.success) {
@@ -81,31 +81,47 @@ export async function POST(req: Request) {
     for (const issue of parsed.error.issues) {
       const path = issue.path[0]
       if (!path) continue
+      const isInvalidText = issue.code === 'custom' || issue.code === 'too_big'
       switch (path) {
         case 'email':
-          fieldErrors.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+          if (!fieldErrors.email) {
+            fieldErrors.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+          }
           break
         case 'firstName':
-          fieldErrors.firstName = translate('onboarding.errors.firstNameRequired', 'First name is required.')
+          if (!fieldErrors.firstName) {
+            fieldErrors.firstName = isInvalidText
+              ? translate(
+                  'onboarding.errors.firstNameInvalid',
+                  'Enter a valid first name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.firstNameRequired', 'First name is required.')
+          }
           break
         case 'lastName':
-          fieldErrors.lastName = translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+          if (!fieldErrors.lastName) {
+            fieldErrors.lastName = isInvalidText
+              ? translate(
+                  'onboarding.errors.lastNameInvalid',
+                  'Enter a valid last name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+          }
           break
         case 'organizationName':
-          fieldErrors.organizationName = translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
-          break
-        case 'password':
-          fieldErrors.password = translate(
-            'onboarding.errors.passwordRequired',
-            'Password must meet the requirements: {requirements}.',
-            { requirements: passwordRequirements },
-          )
-          break
-        case 'confirmPassword':
-          fieldErrors.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
+          if (!fieldErrors.organizationName) {
+            fieldErrors.organizationName = isInvalidText
+              ? translate(
+                  'onboarding.errors.organizationNameInvalid',
+                  'Enter a valid organization name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+          }
           break
         case 'termsAccepted':
-          fieldErrors.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+          if (!fieldErrors.termsAccepted) {
+            fieldErrors.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+          }
           break
         default:
           break
@@ -116,6 +132,17 @@ export async function POST(req: Request) {
       error: translate('onboarding.form.genericError', 'Please check the form and try again.'),
       fieldErrors,
     }, { status: 400 })
+  }
+
+  const screening = await screenOnboardingJurisdiction({
+    email: parsed.data.email,
+    phase: 'signup',
+  })
+  if (!screening.allowed) {
+    return NextResponse.json(
+      { ok: false, error: screening.message },
+      { status: screening.status, headers: screening.headers },
+    )
   }
 
   // An unauthenticated caller must not be able to tell whether the submitted address
@@ -169,10 +196,8 @@ export async function POST(req: Request) {
         ],
       }))
       if (existingUser) {
-        // Equalize password-hashing cost with the new-address branch (OnboardingService.createOrUpdateRequest)
-        // so neither outbound mail latency nor password hashing separates the two branches (#5693).
-        await getPasswordHasher().hash(parsed.data.password)
-
+        // Signup collects no password (the verified email owner sets it on the verify step),
+        // so neither branch performs password hashing and outbound mail is queued out of band (#5693, #13918).
         // Never create an onboarding request for an address that already has an account —
         // the submitter's name and organization must not reach the account owner's inbox.
         // The neutral notice is queued out of band with userId + trusted scope only, and
@@ -305,7 +330,7 @@ const onboardingErrorSchema = z.object({
 
 const onboardingPostDoc: OpenApiMethodDoc = {
   summary: 'Submit onboarding request',
-  description: 'Accepts a self-service onboarding form submission and queues outbound verification and admin notification emails. The response never reveals whether the submitted address already has an account: an address that does receives a queued out-of-band notice email instead of a verification link, and the caller sees the same accepted response either way (and the same 502 error if enqueueing fails). Outbound mail delivery is decoupled from the HTTP request via the `onboarding-signup-email` queue and password hashing runs on both branches, removing the SMTP latency and bcrypt cost timing channels (minor database write-path and lookup differences may remain, so this endpoint does not claim strict constant-time responses). The per-address ten-minute anti-spam window on the existing-account notice is persisted in Postgres (`onboarding_existing_account_notices`), so it is shared across replicas and enforced even when rate limiting is disabled; if the throttle store errors, the notice fails open to preserve HTTP response parity.',
+  description: 'Accepts a self-service onboarding form submission (without collecting a password — password selection happens after email verification) and queues outbound verification and admin notification emails. The response never reveals whether the submitted address already has an account: an address that does receives a queued out-of-band notice email instead of a verification link, and the caller sees the same accepted response either way (and the same 502 error if enqueueing fails). Outbound mail delivery is decoupled from the HTTP request via the `onboarding-signup-email` queue and neither branch runs password hashing, removing the SMTP latency and bcrypt cost timing channels (minor database write-path and lookup differences may remain, so this endpoint does not claim strict constant-time responses). The per-address ten-minute anti-spam window on the existing-account notice is persisted in Postgres (`onboarding_existing_account_notices`), so it is shared across replicas and enforced even when rate limiting is disabled; if the throttle store errors, the notice fails open to preserve HTTP response parity.',
   tags: [onboardingTag],
   requestBody: {
     contentType: 'application/json',
@@ -317,10 +342,13 @@ const onboardingPostDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 400, description: 'Validation failed', schema: onboardingErrorSchema },
+    { status: 403, description: 'Signup blocked by operator jurisdiction screening policy', schema: onboardingErrorSchema },
     { status: 404, description: 'Self-service onboarding disabled', schema: onboardingErrorSchema },
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many onboarding submissions from this IP', schema: rateLimitErrorSchema },
     { status: 500, description: 'Unexpected server error', schema: onboardingErrorSchema },
     { status: 502, description: 'Outbound email could not be queued for delivery', schema: onboardingErrorSchema },
+    { status: 503, description: 'Jurisdiction screening policy is misconfigured or unavailable', schema: onboardingErrorSchema },
   ],
 }
 

@@ -26,6 +26,12 @@ import {
   type StorageDriverErrorCode,
   type StorageDriverInstance,
 } from '@open-mercato/shared/lib/storage/storage-driver'
+import {
+  isAmbientAuthAllowed,
+  isBucketAllowedForOperatorCredentials,
+  isEndpointAllowedForOperatorCredentials,
+  readAllowedCredentialPrefixes,
+} from '@open-mercato/shared/lib/storage/storage-host'
 import type {
   PrepareFilePayload,
   StorageDriver,
@@ -44,6 +50,7 @@ import {
   assertS3KeyScopedToTenant,
   assertS3ListPrefixScopedToTenant,
   filterS3ObjectsToTenant,
+  normalizeS3PathPrefix,
   type S3TenantScope,
 } from './key-scope'
 import { tenantS3AuthenticationSchema } from '../data/validators'
@@ -72,6 +79,12 @@ export type S3DriverConfig = {
   tenantId?: string | null
   /** Explicit provenance for credential policy enforcement. */
   credentialSource?: 'operator' | 'tenant_integration'
+  /** Optional operator-configured default bucket from deployment settings */
+  operatorDefaultBucket?: string
+  /** Optional operator-configured default endpoint from deployment settings */
+  operatorDefaultEndpoint?: string
+  /** Optional operator-configured bucket allowlist */
+  allowedBuckets?: readonly string[]
   /** Optional env map override for credentialsEnvPrefix resolution */
   env?: Record<string, string | undefined>
 }
@@ -186,12 +199,18 @@ function sanitizeFileName(fileName: string): string {
 }
 
 function resolveOrgSegment(orgId: string | null | undefined): string {
-  if (typeof orgId === 'string' && orgId.trim().length > 0) return `org_${orgId}`
+  if (typeof orgId === 'string') {
+    const trimmed = orgId.trim()
+    if (trimmed.length > 0) return `org_${trimmed}`
+  }
   return 'org_shared'
 }
 
 function resolveTenantSegment(tenantId: string | null | undefined): string {
-  if (typeof tenantId === 'string' && tenantId.trim().length > 0) return `tenant_${tenantId}`
+  if (typeof tenantId === 'string') {
+    const trimmed = tenantId.trim()
+    if (trimmed.length > 0) return `tenant_${trimmed}`
+  }
   return 'tenant_shared'
 }
 
@@ -239,44 +258,148 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
 
   constructor(config: Record<string, unknown>) {
     const cfg = config as S3DriverConfig
-    const env = cfg.env ?? process.env
-    this.bucket = cfg.bucket
+    const hasOwn = (key: keyof S3DriverConfig): boolean =>
+      Object.prototype.hasOwnProperty.call(cfg, key)
+    const ownEnv = hasOwn('env') ? cfg.env : undefined
+    const ownCredentialSource = hasOwn('credentialSource') ? cfg.credentialSource : undefined
+    const ownOperatorDefaultBucket = hasOwn('operatorDefaultBucket') ? cfg.operatorDefaultBucket : undefined
+    const ownOperatorDefaultEndpoint = hasOwn('operatorDefaultEndpoint') ? cfg.operatorDefaultEndpoint : undefined
+    const ownAllowedBuckets = hasOwn('allowedBuckets') ? cfg.allowedBuckets : undefined
+
+    const env = ownEnv ?? process.env
+    this.bucket = typeof cfg.bucket === 'string' ? cfg.bucket.trim() : cfg.bucket
     this.endpoint = cfg.endpoint
-    this.pathPrefix = cfg.pathPrefix ?? ''
+    this.pathPrefix = normalizeS3PathPrefix(cfg.pathPrefix)
     this.scope = cfg.organizationId && cfg.tenantId
       ? { organizationId: cfg.organizationId, tenantId: cfg.tenantId }
       : null
 
-    if (cfg.credentialSource === 'tenant_integration') {
-      if (cfg.credentialsEnvPrefix !== undefined || !tenantS3AuthenticationSchema.safeParse(cfg).success) {
+    const isScoped = Boolean(cfg.organizationId || cfg.tenantId)
+    const isOperatorAuthorized = ownCredentialSource === 'operator'
+
+    if (ownCredentialSource === 'tenant_integration') {
+      if (
+        cfg.credentialsEnvPrefix !== undefined
+        || cfg.authMode === 'ambient'
+        || !tenantS3AuthenticationSchema.safeParse(cfg).success
+      ) {
         throw new Error('[internal] Tenant S3 storage requires explicit access keys')
       }
     }
 
-    const authMode = cfg.authMode
-    const shouldUseAccessKeys =
-      authMode === 'access_keys'
-      || (
-        authMode !== 'ambient'
-        && ((cfg.accessKeyId && cfg.secretAccessKey) || Boolean(cfg.credentialsEnvPrefix))
-      )
+    const authMode = typeof cfg.authMode === 'string' ? cfg.authMode.trim() : undefined
+    const credentialsEnvPrefix =
+      typeof cfg.credentialsEnvPrefix === 'string' && cfg.credentialsEnvPrefix.trim().length > 0
+        ? cfg.credentialsEnvPrefix.trim()
+        : undefined
+    const directAccessKeyId =
+      typeof cfg.accessKeyId === 'string' && cfg.accessKeyId.trim().length > 0
+        ? cfg.accessKeyId
+        : undefined
+    const directSecretAccessKey =
+      typeof cfg.secretAccessKey === 'string' && cfg.secretAccessKey.trim().length > 0
+        ? cfg.secretAccessKey
+        : undefined
+    const directSessionToken =
+      typeof cfg.sessionToken === 'string' && cfg.sessionToken.trim().length > 0
+        ? cfg.sessionToken
+        : undefined
+
+    const bucketPolicyOptions = {
+      defaultBucket: ownOperatorDefaultBucket,
+      allowedBuckets: ownAllowedBuckets,
+    }
+    const endpointPolicyOptions = {
+      defaultEndpoint: ownOperatorDefaultEndpoint,
+    }
 
     let credentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | undefined
-    if (shouldUseAccessKeys) {
-      if (cfg.credentialsEnvPrefix) {
-        const prefix = cfg.credentialsEnvPrefix
-        const accessKeyId = env[`${prefix}_ACCESS_KEY_ID`]
-        const secretAccessKey = env[`${prefix}_SECRET_ACCESS_KEY`]
-        const sessionToken = env[`${prefix}_SESSION_TOKEN`]
-        if (accessKeyId && secretAccessKey) {
-          credentials = { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }
+
+    if (authMode === 'ambient') {
+      if (isScoped && !isOperatorAuthorized) {
+        if (!isAmbientAuthAllowed('s3', env)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] Ambient AWS credentials are not allowed for scoped S3 storage',
+          )
         }
-      } else if (cfg.accessKeyId && cfg.secretAccessKey) {
-        credentials = {
-          accessKeyId: cfg.accessKeyId,
-          secretAccessKey: cfg.secretAccessKey,
-          ...(cfg.sessionToken ? { sessionToken: cfg.sessionToken } : {}),
+        if (!this.bucket || !isBucketAllowedForOperatorCredentials('s3', this.bucket, env, bucketPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 bucket is not allowed with operator credentials',
+          )
         }
+        if (cfg.endpoint && !isEndpointAllowedForOperatorCredentials('s3', cfg.endpoint, env, endpointPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 endpoint override is not allowed with operator credentials',
+          )
+        }
+      }
+    } else if (credentialsEnvPrefix) {
+      if (isScoped && !isOperatorAuthorized) {
+        if (!readAllowedCredentialPrefixes('s3', env).includes(credentialsEnvPrefix)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 credentialsEnvPrefix requires superadmin privileges or an operator-declared allowlist',
+          )
+        }
+        if (!this.bucket || !isBucketAllowedForOperatorCredentials('s3', this.bucket, env, bucketPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 bucket is not allowed with operator credentials',
+          )
+        }
+        if (cfg.endpoint && !isEndpointAllowedForOperatorCredentials('s3', cfg.endpoint, env, endpointPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 endpoint override is not allowed with operator credentials',
+          )
+        }
+      }
+      const accessKeyId = env[`${credentialsEnvPrefix}_ACCESS_KEY_ID`]?.trim()
+      const secretAccessKey = env[`${credentialsEnvPrefix}_SECRET_ACCESS_KEY`]?.trim()
+      const sessionToken = env[`${credentialsEnvPrefix}_SESSION_TOKEN`]?.trim()
+      if (!accessKeyId || !secretAccessKey) {
+        throw new StorageDriverError(
+          'invalid_config',
+          '[internal] S3 credentialsEnvPrefix requires configured access key environment variables',
+        )
+      }
+      credentials = { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }
+    } else if (cfg.accessKeyId !== undefined || cfg.secretAccessKey !== undefined) {
+      if (!directAccessKeyId || !directSecretAccessKey) {
+        throw new StorageDriverError(
+          'invalid_config',
+          '[internal] S3 requires both non-blank accessKeyId and secretAccessKey',
+        )
+      }
+      credentials = {
+        accessKeyId: directAccessKeyId,
+        secretAccessKey: directSecretAccessKey,
+        ...(directSessionToken ? { sessionToken: directSessionToken } : {}),
+      }
+    } else if (authMode === 'access_keys') {
+      throw new StorageDriverError(
+        'invalid_config',
+        '[internal] S3 access_keys mode requires explicit accessKeyId and secretAccessKey',
+      )
+    } else if (authMode) {
+      throw new StorageDriverError(
+        'invalid_config',
+        '[internal] Unsupported S3 authMode',
+      )
+    } else if (isScoped && !isOperatorAuthorized) {
+      if (
+        !isAmbientAuthAllowed('s3', env) ||
+        !this.bucket ||
+        !isBucketAllowedForOperatorCredentials('s3', this.bucket, env, bucketPolicyOptions) ||
+        (cfg.endpoint && !isEndpointAllowedForOperatorCredentials('s3', cfg.endpoint, env, endpointPolicyOptions))
+      ) {
+        throw new StorageDriverError(
+          'permission_denied',
+          '[internal] Scoped S3 storage requires explicit access keys and cannot use the default AWS credential chain',
+        )
       }
     }
 
@@ -548,6 +671,10 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
 
   getBucket(): string {
     return this.bucket
+  }
+
+  getPathPrefix(): string {
+    return this.pathPrefix
   }
 
   async listObjects(input: {

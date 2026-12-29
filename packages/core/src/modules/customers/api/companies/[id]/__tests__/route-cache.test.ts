@@ -250,7 +250,7 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
     expect(lookupKey).toContain('filter:org-1')
     expect(lookupKey).toContain('super:0')
     expect(lookupKey).toContain('viewer:user-1')
-    expect(lookupKey).toMatch(/^customers:companies:detail:v4\|/)
+    expect(lookupKey).toMatch(/^customers:companies:detail:v5\|/)
     expect(lookupKey).toContain('version:2026-04-10T08:00:00.000Z')
     expect(lookupKey).toContain('mode:legacy')
 
@@ -264,10 +264,11 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
         'crud:customers.person.company.link:tenant:tenant-1:org:org-1:collection',
         'crud:customers.interaction:tenant:tenant-1:org:org-1:collection',
         'crud:customers.activity:tenant:tenant-1:org:org-1:collection',
+        'crud:customers.deal:tenant:tenant-1:org:org-1:collection',
         'crud:customers.deal.status.vocabulary:tenant:tenant-1:org:null:collection',
       ]),
     )
-    expect(storeOptions.tags).toHaveLength(8)
+    expect(storeOptions.tags).toHaveLength(9)
   })
 
   it.each([false, true])('skips restricted related reads when unified interactions are %s', async (unified) => {
@@ -438,7 +439,7 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
     expect(mockBaseCurrencyService.resolveBaseCurrency).not.toHaveBeenCalled()
   })
 
-  it('applies the base-currency fallback to a cached won total with one lookup', async () => {
+  it('only applies the base-currency fallback to the empty active pipeline', async () => {
     cacheEnabled = true
     const cachedPayload = {
       interactionMode: 'legacy',
@@ -455,7 +456,7 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
     const kpis = (await response.json()).kpis
 
     expect(kpis.dealCurrency).toBe('USD')
-    expect(kpis.ltvCurrency).toBe('USD')
+    expect(kpis.ltvCurrency).toBeNull()
     expect(mockBaseCurrencyService.resolveBaseCurrency).toHaveBeenCalledTimes(1)
     expect(cachedPayload.kpis.ltvCurrency).toBeNull()
   })

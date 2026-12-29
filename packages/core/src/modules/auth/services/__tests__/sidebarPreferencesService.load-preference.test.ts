@@ -8,14 +8,9 @@
  * every role-level hide and the role group order. The loader therefore has to return `null`
  * when no row exists — otherwise that guard can never take its else-branch and role-level
  * layout is lost for every user who has not personally customised their sidebar.
- *
- * `loadSidebarPreference` is the deprecated bridge that preserves the old non-nullable contract
- * for third-party callers; its behaviour is pinned here too so the compatibility promise itself
- * stays under test until the removal in 0.9.0.
  */
 import {
   findSidebarPreference,
-  loadSidebarPreference,
 } from '@open-mercato/core/modules/auth/services/sidebarPreferencesService'
 import * as encryptionFind from '@open-mercato/shared/lib/encryption/find'
 
@@ -90,37 +85,5 @@ describe('findSidebarPreference', () => {
     const [, , filter, , decryptionScope] = findOneMock.mock.calls[0]
     expect(filter).toMatchObject({ user: userA, tenantId: tenantA, organizationId: orgA })
     expect(decryptionScope).toEqual({ tenantId: tenantA, organizationId: orgA })
-  })
-})
-
-describe('loadSidebarPreference (deprecated bridge)', () => {
-  beforeEach(() => {
-    findOneMock.mockReset()
-  })
-
-  it('still returns non-null default settings when no row exists', async () => {
-    // The compatibility promise: a third-party caller written against the pre-0.7.1 contract
-    // reads `.hiddenItems` off this result without a null check and must keep working.
-    findOneMock.mockResolvedValueOnce(null)
-
-    const settings = await loadSidebarPreference(makeMockEm(), scopeA)
-
-    expect(settings).not.toBeNull()
-    expect(settings.hiddenItems).toEqual([])
-    expect(settings.groupOrder).toEqual([])
-    expect(settings.groupLabels).toEqual({})
-    expect(settings.itemLabels).toEqual({})
-    expect(settings.itemOrder).toEqual({})
-  })
-
-  it('passes a saved row through unchanged', async () => {
-    findOneMock.mockResolvedValueOnce({
-      id: 'pref-1',
-      settingsJson: { version: 2, hiddenItems: ['catalog-products'] },
-    })
-
-    const settings = await loadSidebarPreference(makeMockEm(), scopeA)
-
-    expect(settings).toMatchObject({ version: 2, hiddenItems: ['catalog-products'] })
   })
 })

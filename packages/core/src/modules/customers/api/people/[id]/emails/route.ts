@@ -25,6 +25,9 @@ export const metadata = {
   },
 }
 
+const MAX_COMPOSE_PLAIN_BODY_CHARS = 50_000
+const MAX_COMPOSE_HTML_BODY_CHARS = 100_000
+
 const composeSchema = z
   .object({
     userChannelId: z.string().uuid(),
@@ -32,7 +35,7 @@ const composeSchema = z
     cc: z.array(z.string().email()).max(50).optional(),
     bcc: z.array(z.string().email()).max(50).optional(),
     subject: z.string().min(1).max(500),
-    body: z.string().min(1).max(200_000),
+    body: z.string().min(1).max(MAX_COMPOSE_HTML_BODY_CHARS),
     bodyFormat: z.enum(['text', 'html']).default('html'),
     visibility: z.enum(['private', 'shared']).default('private'),
     inReplyTo: z.string().max(500).optional(),
@@ -41,6 +44,24 @@ const composeSchema = z
     scheduledAt: z.coerce.date().optional(),
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.bodyFormat === 'text' && data.body.length > MAX_COMPOSE_PLAIN_BODY_CHARS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['body'],
+        message: `Plain-text email body must contain at most ${MAX_COMPOSE_PLAIN_BODY_CHARS} characters`,
+      })
+    }
+  })
+
+const emailRequestSchema = z.union([
+  composeSchema,
+  z.object({
+    userChannelId: z.string().uuid(),
+    retryMessageId: z.string().uuid(),
+    deliveryFailureId: z.string().uuid(),
+  }).strict(),
+])
 
 type RbacService = {
   userHasAllFeatures: (
@@ -80,9 +101,9 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  let body: z.infer<typeof composeSchema>
+  let body: z.infer<typeof emailRequestSchema>
   try {
-    body = composeSchema.parse(await readJsonSafe(req, null))
+    body = emailRequestSchema.parse(await readJsonSafe(req, null))
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Invalid request body' },
@@ -163,9 +184,9 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     }
     return null
   }
-  const parentError = await validateParent(body.parentMessageId)
+  const originalParentMessageId = 'parentMessageId' in body ? body.parentMessageId : undefined
+  const parentError = await validateParent(originalParentMessageId)
   if (parentError) return parentError
-  const originalParentMessageId = body.parentMessageId
 
   const guardResult = await runRouteMutationGuards({
     container,
@@ -183,13 +204,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return guardResult.response
   }
   if (guardResult.modifiedPayload) {
-    const guarded = composeSchema.safeParse(guardResult.modifiedPayload)
+    const guarded = emailRequestSchema.safeParse(guardResult.modifiedPayload)
     if (!guarded.success) {
       return NextResponse.json({ error: guarded.error.message }, { status: 422 })
     }
     body = guarded.data
   }
-  if (body.parentMessageId !== originalParentMessageId) {
+  if ('parentMessageId' in body && body.parentMessageId !== originalParentMessageId) {
     const rewrittenParentError = await validateParent(body.parentMessageId)
     if (rewrittenParentError) return rewrittenParentError
   }
@@ -206,7 +227,15 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const sendResult = await sendAsUserService(
     container,
     { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId, auth },
-    {
+    'retryMessageId' in body ? {
+      userChannelId: body.userChannelId,
+      messageId: body.retryMessageId,
+      retryFailed: {
+        personId,
+        requiredPolicyId: CRM_OUTREACH_POLICY_ID,
+        deliveryFailureId: body.deliveryFailureId,
+      },
+    } : {
       userChannelId: body.userChannelId,
       to: body.to,
       cc: body.cc,
@@ -267,7 +296,8 @@ export const openApi = {
   tags: ['Customers', 'Email'],
   methods: {
     POST: {
-      summary: 'Compose + send an email anchored to a Person',
+      summary: 'Compose an email for a Person or retry failed recipients of a previous send',
+      description: 'To retry, send only userChannelId, retryMessageId and the current deliveryFailureId. The original outreach policy and recipients are preserved.',
       tags: ['Customers', 'Email'],
       responses: [
         { status: 200, description: 'Email queued for send, or scheduled when `scheduledAt` is set (response carries `scheduledAt` instead of `queuedAt`)' },
@@ -275,7 +305,7 @@ export const openApi = {
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Missing customers.email.compose feature or mutation guard rejection' },
         { status: 404, description: 'Person or channel not found, or the reply parent is not an email the caller can see on this Person' },
-        { status: 409, description: 'Channel not connected or CRM outreach suppressed (do_not_contact / do_not_email)' },
+        { status: 409, description: 'Channel not connected, CRM outreach suppressed, or delivery no longer eligible for retry' },
         { status: 422, description: 'Invalid request body, or `scheduledAt` set while scheduled sending is unavailable' },
         { status: 500, description: 'Send failed' },
       ],

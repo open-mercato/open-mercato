@@ -20,6 +20,12 @@ export type UseLiveRunUpdatesOptions = {
   /** Turn the subscription off entirely (e.g. before the instance has loaded). */
   enabled?: boolean
   throttleMs?: number
+  /**
+   * Also refresh on `workflows.step.changed` — every step state transition and
+   * every reported step progress change. Opt-in: the run detail needs it, a run
+   * list does not and would otherwise refetch on every step of every run.
+   */
+  includeStepEvents?: boolean
 }
 
 /**
@@ -37,6 +43,7 @@ export function useLiveRunUpdates({
   onRefresh,
   enabled = true,
   throttleMs = LIVE_REFRESH_THROTTLE_MS,
+  includeStepEvents = false,
 }: UseLiveRunUpdatesOptions): void {
   const onRefreshRef = React.useRef(onRefresh)
   onRefreshRef.current = onRefresh
@@ -73,6 +80,19 @@ export function useLiveRunUpdates({
       scheduleRefresh()
     },
     [enabled, instanceId, scheduleRefresh]
+  )
+
+  useAppEvent(
+    'workflows.step.changed',
+    (event) => {
+      if (!enabled || !includeStepEvents) return
+      if (instanceId) {
+        const payloadInstanceId = event.payload?.instanceId
+        if (typeof payloadInstanceId !== 'string' || payloadInstanceId !== instanceId) return
+      }
+      scheduleRefresh()
+    },
+    [enabled, includeStepEvents, instanceId, scheduleRefresh]
   )
 
   useAppEvent(

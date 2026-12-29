@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import { matchFeature } from '@open-mercato/shared/lib/auth/featureMatch';
-import { apiRequest, getAuthToken } from './api';
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from './api';
 import { setAuthSessionCookies } from './auth';
 import {
   createOrganizationFixture,
@@ -31,10 +31,15 @@ export type ScopedActor = {
 export type CreateMinimalRoleUserInput = {
   features: string[];
   label: string;
-  organizations?: 'home' | 'home+other';
+  organizations?: 'home' | 'home+other' | 'fresh';
 };
 
 export type CreateMultiOrgAdminInput = {
+  features: string[];
+  label: string;
+};
+
+export type CreateFreshOrgActorInput = {
   features: string[];
   label: string;
 };
@@ -89,11 +94,12 @@ export async function createMinimalRoleUser(
   const adminToken = await getAuthToken(request, 'admin');
   const adminContext = getTokenContext(adminToken);
   const tenantId = adminContext.tenantId;
-  const homeOrgId = adminContext.organizationId;
+  const adminHomeOrgId = adminContext.organizationId;
 
   expect(tenantId.length > 0, 'Admin token should include tenantId').toBe(true);
-  expect(homeOrgId.length > 0, 'Admin token should include organizationId').toBe(true);
+  expect(adminHomeOrgId.length > 0, 'Admin token should include organizationId').toBe(true);
 
+  let freshOrgId: string | null = null;
   let otherOrgId: string | null = null;
   let roleId: string | null = null;
   let userId: string | null = null;
@@ -102,17 +108,26 @@ export async function createMinimalRoleUser(
     const currentUserId = userId;
     const currentRoleId = roleId;
     const currentOtherOrgId = otherOrgId;
+    const currentFreshOrgId = freshOrgId;
     userId = null;
     roleId = null;
     otherOrgId = null;
+    freshOrgId = null;
 
     await deleteUserIfExists(request, superadminToken, currentUserId);
     await deleteRoleIfExists(request, superadminToken, currentRoleId);
-    await deleteOrganizationIfExists(request, superadminToken, currentOtherOrgId);
+    await deleteOrganizationIfExists(request, superadminToken, currentOtherOrgId ?? currentFreshOrgId);
   };
 
   try {
-    if (organizationsMode === 'home+other') {
+    let homeOrgId = adminHomeOrgId;
+    if (organizationsMode === 'fresh') {
+      freshOrgId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA Fresh Org ${safeLabel} ${suffix}`,
+        tenantId,
+      });
+      homeOrgId = freshOrgId;
+    } else if (organizationsMode === 'home+other') {
       otherOrgId = await createOrganizationFixture(request, superadminToken, {
         name: `QA Scoped Org ${safeLabel} ${suffix}`,
         tenantId,
@@ -139,7 +154,10 @@ export async function createMinimalRoleUser(
       name: `QA ${safeLabel}`,
     });
 
-    const token = await getAuthToken(request, email, password);
+    const token =
+      organizationsMode === 'fresh'
+        ? await withCredentialIsolatedRequest((isolatedReq) => getAuthToken(isolatedReq, email, password))
+        : await getAuthToken(request, email, password);
     const selectedOrgId = otherOrgId ?? homeOrgId;
     const selectedOrgHeaders: Record<string, string> = {
       Cookie: `om_selected_org=${selectedOrgId}`,
@@ -208,5 +226,21 @@ export async function createMultiOrgAdmin(
     features: input.features,
     label: input.label,
     organizations: 'home+other',
+  });
+}
+
+/**
+ * Shorthand for {@link createMinimalRoleUser} with `organizations: 'fresh'`.
+ * Creates a brand-new organization as the actor's home organization so shared
+ * integration fixture helpers target an isolated empty org automatically.
+ */
+export async function createFreshOrgActor(
+  request: APIRequestContext,
+  input: CreateFreshOrgActorInput,
+): Promise<ScopedActor> {
+  return createMinimalRoleUser(request, {
+    features: input.features,
+    label: input.label,
+    organizations: 'fresh',
   });
 }
