@@ -251,6 +251,45 @@ it('enforces the lane-wide upper limit across many distinct tenants', async () =
   // At 50% duty cycle over 60s with 350ms checks (700ms per check) + 2250ms burst: <= 90 checks.
   expect(mockCompare.mock.calls.length).toBeLessThanOrEqual(90)
   expect(mockCompare.mock.calls.length * 350).toBeLessThanOrEqual(32_000)
+
+  // 3) Concurrent flood across 20 distinct tenants is still capped at lane.maxConcurrent (4).
+  const concurrentVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 31) })
+  const resolvers: Array<(valid: boolean) => void> = []
+  mockNow = 0
+  mockCompare.mockReset().mockImplementation(() => new Promise<boolean>((resolve) => { resolvers.push(resolve) }))
+  const flood = Array.from({ length: 20 }, (_, index) => {
+    const keyHash = '$2b$12$' + `c${String(index).padStart(52, '0')}`
+    return concurrentVerify(`omk_c_${index}.wrong`, keyHash, { tenantId: `tenant-c-${index}` })
+      .then(() => 'admitted')
+      .catch((error: Error) => error.name)
+  })
+  await Promise.resolve()
+  expect(resolvers).toHaveLength(4)
+  for (const resolve of resolvers) resolve(false)
+  const concurrentOutcomes = await Promise.all(flood)
+  expect(concurrentOutcomes.filter((o) => o === 'admitted')).toHaveLength(4)
+  expect(concurrentOutcomes.filter((o) => o === 'ApiKeyVerificationRateLimitError')).toHaveLength(16)
+})
+
+it('keeps the oauth lane limits unchanged even when tenantId is provided', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 37) })
+  let admitted = 0
+  let throttled = 0
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      await deterministicVerify(`omk_oauth_${attempt}.wrong`, oauthDummyHash, {
+        lane: 'oauth',
+        partitionKey: `99999999-9999-4999-8999-${String(attempt).padStart(12, '0')}`,
+        tenantId: `tenant-${attempt}`,
+      })
+      admitted += 1
+    } catch (error) {
+      expect((error as Error).name).toBe('ApiKeyVerificationRateLimitError')
+      throttled += 1
+    }
+  }
+  expect(admitted).toBe(2)
+  expect(throttled).toBe(18)
 })
 
 it('normalizes tenantId case/whitespace and shares one bucket for tenantless keys without starving named tenants', async () => {

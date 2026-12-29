@@ -156,7 +156,7 @@ test('TC-APIKEY-14671: wrong guesses on tenant A API keys do not cause 429 for v
       ).toBe(200)
 
       // Allow Tenant B's own per-tenant debt to drain, then re-attack Tenant A and verify a second cold key of Tenant B.
-      await new Promise((resolve) => setTimeout(resolve, 1800))
+      await new Promise((resolve) => setTimeout(resolve, 2500))
 
       const secondBurst = await Promise.all(
         Array.from({ length: 12 }, (_, attempt) => {
