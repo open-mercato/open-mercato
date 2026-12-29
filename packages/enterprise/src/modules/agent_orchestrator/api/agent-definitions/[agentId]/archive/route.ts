@@ -19,6 +19,7 @@ import { isReservedCustomAgentId } from '../../../../lib/sdk/agentDefinitionSour
 import {
   agentDefErrorSchema,
   agentDefinitionErrorResponse,
+  agentDefinitionValidationErrorResponse,
   buildAgentDefinitionCommandContext,
   resolveAgentDefinitionRequestScope,
   type AgentDefParamHandlerContext,
@@ -48,10 +49,7 @@ export async function POST(req: Request, ctx: AgentDefParamHandlerContext) {
     body && typeof body === 'object' && !Array.isArray(body) ? body : {},
   )
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Validation failed', code: 'validation_failed', fieldErrors: parsed.error.flatten().fieldErrors },
-      { status: 422 },
-    )
+    return agentDefinitionValidationErrorResponse(parsed.error)
   }
 
   const guardResult = await runRouteMutationGuards({

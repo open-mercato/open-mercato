@@ -14,6 +14,11 @@ import {
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  translateAuthoringFieldErrors,
+  translateAuthoringValidationMessage,
+} from '../../lib/authoring/validationMessages'
 import {
   agentDefinitionLifecycleSchema,
   agentDefinitionResultKindSchema,
@@ -91,6 +96,21 @@ export function buildAgentDefinitionCommandContext(
   }
 }
 
+export async function agentDefinitionValidationErrorResponse(
+  error: z.ZodError,
+  topMessage: 'Validation failed' | 'Invalid query parameters' = 'Validation failed',
+): Promise<NextResponse> {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json(
+    {
+      error: translateAuthoringValidationMessage(topMessage, translate),
+      code: 'validation_failed',
+      fieldErrors: translateAuthoringFieldErrors(error.flatten().fieldErrors, translate),
+    },
+    { status: 422 },
+  )
+}
+
 export async function agentDefinitionErrorResponse(err: unknown): Promise<NextResponse> {
   if (isCrudHttpError(err)) {
     return crudHttpErrorResponse(err)
@@ -100,14 +120,7 @@ export async function agentDefinitionErrorResponse(err: unknown): Promise<NextRe
     return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
   }
   if (err instanceof z.ZodError) {
-    return NextResponse.json(
-      {
-        error: 'Validation failed',
-        code: 'validation_failed',
-        fieldErrors: err.flatten().fieldErrors,
-      },
-      { status: 422 },
-    )
+    return agentDefinitionValidationErrorResponse(err)
   }
   throw err
 }

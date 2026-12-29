@@ -24,6 +24,10 @@ import {
 } from './types'
 import { extractProposalPayloadSchema, validateOutcomeSchemaClient } from './schemaValidation'
 import type { AuthoringConfirmKind } from './AuthoringConfirmDialog'
+import {
+  translateAuthoringFieldErrors,
+  translateAuthoringValidationMessage,
+} from '../../lib/authoring/validationMessages'
 
 const EMPTY_CATALOG: AuthoringCatalogDto = { tools: [], skills: [], allowedActions: [], providers: [], resolvedDefault: null }
 
@@ -167,7 +171,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         parsedSample = JSON.parse(form.sampleInputText)
       } catch {
         showError(t('agent_orchestrator.authoring.errors.invalidSampleJson', 'Sample input must be valid JSON'), {
-          sampleInput: ['Invalid JSON'],
+          sampleInput: [t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON')],
         })
         return
       }
@@ -208,8 +212,21 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       }
     } catch (err) {
       if (surfaceRecordConflict(err, t)) { setReloadKey((k) => k + 1); return }
-      const errObj = err as { message?: string; fieldErrors?: Record<string, string[]>; body?: { error?: string; fieldErrors?: Record<string, string[]> } }
-      showError(errObj?.body?.error ?? errObj?.message ?? t('agent_orchestrator.authoring.errors.saveFailed', 'Save failed'), errObj?.fieldErrors ?? errObj?.body?.fieldErrors)
+      const errObj = err as {
+        message?: string
+        fieldErrors?: Record<string, string[]>
+        body?: { error?: string; code?: string; fieldErrors?: Record<string, string[]> }
+      }
+      const rawMessage =
+        errObj?.body?.code === 'validation_failed'
+          ? t('agent_orchestrator.errors.validation_failed', 'Validation failed')
+          : errObj?.body?.error ?? errObj?.message ?? t('agent_orchestrator.authoring.errors.saveFailed', 'Save failed')
+      const localizedMessage = translateAuthoringValidationMessage(rawMessage, t)
+      const localizedFieldErrors = translateAuthoringFieldErrors(
+        errObj?.fieldErrors ?? errObj?.body?.fieldErrors,
+        t,
+      )
+      showError(localizedMessage, localizedFieldErrors)
     } finally { setBusy(false) }
   }
 

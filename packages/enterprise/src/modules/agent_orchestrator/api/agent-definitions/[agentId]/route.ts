@@ -29,6 +29,7 @@ import { isReservedCustomAgentId } from '../../../lib/sdk/agentDefinitionSource'
 import {
   agentDefErrorSchema,
   agentDefinitionErrorResponse,
+  agentDefinitionValidationErrorResponse,
   agentDefinitionRecordSchema,
   buildAgentDefinitionCommandContext,
   resolveAgentDefinitionRequestScope,
@@ -112,10 +113,7 @@ export async function PUT(req: Request, ctx: AgentDefParamHandlerContext) {
   const body = await readJsonSafe<unknown>(req, {})
   const parsed = agentDefinitionUpdateSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Validation failed', code: 'validation_failed', fieldErrors: parsed.error.flatten().fieldErrors },
-      { status: 422 },
-    )
+    return agentDefinitionValidationErrorResponse(parsed.error)
   }
 
   const guardResult = await runRouteMutationGuards({
@@ -140,10 +138,7 @@ export async function PUT(req: Request, ctx: AgentDefParamHandlerContext) {
     ? agentDefinitionUpdateSchema.safeParse(guardResult.modifiedPayload)
     : parsed
   if (!finalParsed.success) {
-    return NextResponse.json(
-      { error: 'Validation failed', code: 'validation_failed', fieldErrors: finalParsed.error.flatten().fieldErrors },
-      { status: 422 },
-    )
+    return agentDefinitionValidationErrorResponse(finalParsed.error)
   }
 
   try {

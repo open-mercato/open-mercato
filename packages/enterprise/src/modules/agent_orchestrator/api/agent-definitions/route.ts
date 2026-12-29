@@ -24,6 +24,7 @@ import { CUSTOM_AGENT_ID_PREFIX } from '../../lib/sdk/agentDefinitionSource'
 import {
   agentDefErrorSchema,
   agentDefinitionErrorResponse,
+  agentDefinitionValidationErrorResponse,
   agentDefinitionRecordSchema,
   agentDefinitionSummarySchema,
   buildAgentDefinitionCommandContext,
@@ -117,10 +118,7 @@ export async function GET(req: Request, ctx: AgentDefHandlerContext = {}) {
     search: url.searchParams.get('search') ?? undefined,
   })
   if (!parsedQuery.success) {
-    return NextResponse.json(
-      { error: 'Invalid query parameters', code: 'validation_failed', fieldErrors: parsedQuery.error.flatten().fieldErrors },
-      { status: 422 },
-    )
+    return agentDefinitionValidationErrorResponse(parsedQuery.error, 'Invalid query parameters')
   }
 
   const { page, pageSize, lifecycle, search } = parsedQuery.data
@@ -173,10 +171,7 @@ export async function POST(req: Request, ctx: AgentDefHandlerContext = {}) {
   const body = await readJsonSafe<unknown>(req, {})
   const parsed = agentDefinitionCreateSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: 'Validation failed', code: 'validation_failed', fieldErrors: parsed.error.flatten().fieldErrors },
-      { status: 422 },
-    )
+    return agentDefinitionValidationErrorResponse(parsed.error)
   }
 
   const guardResult = await runRouteMutationGuards({
@@ -201,10 +196,7 @@ export async function POST(req: Request, ctx: AgentDefHandlerContext = {}) {
     ? agentDefinitionCreateSchema.safeParse(guardResult.modifiedPayload)
     : parsed
   if (!finalParsed.success) {
-    return NextResponse.json(
-      { error: 'Validation failed', code: 'validation_failed', fieldErrors: finalParsed.error.flatten().fieldErrors },
-      { status: 422 },
-    )
+    return agentDefinitionValidationErrorResponse(finalParsed.error)
   }
 
   try {

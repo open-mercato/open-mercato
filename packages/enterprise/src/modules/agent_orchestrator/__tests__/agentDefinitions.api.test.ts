@@ -30,10 +30,12 @@ jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
   resolveCrudMutationGuardService: () => null,
 }))
 
+const mockTranslate = jest.fn((_key: string, fallback?: string) => fallback ?? _key)
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
-    t: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (key: string, fallback?: string) => mockTranslate(key, fallback),
+    t: (key: string, fallback?: string) => mockTranslate(key, fallback),
   }),
 }))
 
@@ -96,7 +98,8 @@ jest.mock('../lib/guardrails/publicEndpointRateLimit', () => ({
 }))
 
 import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
-import { GET as listAgentDefs } from '../api/agent-definitions/route'
+import plDict from '../i18n/pl.json'
+import { GET as listAgentDefs, POST as createAgentDef } from '../api/agent-definitions/route'
 import { PUT as updateAgentDef, DELETE as deleteAgentDef } from '../api/agent-definitions/[agentId]/route'
 import { POST as publishAgentDef } from '../api/agent-definitions/[agentId]/publish/route'
 import { POST as archiveAgentDef } from '../api/agent-definitions/[agentId]/archive/route'
@@ -137,6 +140,7 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
     mockSkillsList.length = 0
     mockGetAllowlistSnapshot.mockResolvedValue(null)
     mockGetRuntimeOverrideDefault.mockResolvedValue(null)
+    mockTranslate.mockImplementation((_key: string, fallback?: string) => fallback ?? _key)
     mockResolveModel.mockImplementation(() => {
       throw new Error('No provider configured')
     })
@@ -617,5 +621,40 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
     )
     expect(staleRerun.status).toBe(503)
     expect(await staleRerun.json()).toMatchObject({ code: 'agent_definition_stale_reference' })
+  })
+
+  it('POST /agent-definitions localizes validation banner and fieldErrors using the active locale', async () => {
+    const pl = plDict as Record<string, string>
+    mockTranslate.mockImplementation((key: string, fallback?: string) => pl[key] ?? fallback ?? key)
+    mockCreateRequestContainer.mockResolvedValue({ resolve: () => null })
+
+    const res = await createAgentDef(
+      new Request('http://localhost/api/agent_orchestrator/agent-definitions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'INVALID',
+          label: '',
+          description: '',
+          agentType: 'researcher',
+          resultKind: 'research',
+          instructions: '',
+          tools: [],
+          skills: [],
+          outcomeSchema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] },
+        }),
+      }),
+      { auth: AUTH },
+    )
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({
+      error: pl['agent_orchestrator.errors.validation_failed'],
+      code: 'validation_failed',
+      fieldErrors: {
+        slug: [pl['agent_orchestrator.authoring.errors.slugInvalid']],
+        label: [pl['agent_orchestrator.authoring.errors.labelRequired']],
+        instructions: [pl['agent_orchestrator.authoring.errors.instructionsRequired']],
+      },
+    })
   })
 })
