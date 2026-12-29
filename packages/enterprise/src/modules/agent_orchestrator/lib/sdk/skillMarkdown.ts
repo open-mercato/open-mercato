@@ -110,7 +110,7 @@ export type AgentLocalSkill = {
  * Unlike module-level skills (`parseSkillMarkdown`), agent-local skills MAY omit
  * `moduleId` (they are scoped to one agent, not a module registry) and MAY omit
  * the frontmatter `id` (the skill DIR NAME is then authoritative). This mirrors
- * the OpenCode native-skill shape (`name` + `description` + body) more closely
+ * the standard file-skill shape (`name` + `description` + body) more closely
  * than the module-skill shape. Resolution rules:
  *
  *  - `id`   ← frontmatter `id` when present, else `fallbackId` (the dir name).
