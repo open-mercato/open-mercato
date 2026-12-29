@@ -659,7 +659,7 @@ function listScripts(scriptsDir: string): DiscoveredScript[] {
   const scripts: DiscoveredScript[] = []
   for (const name of fs
     .readdirSync(scriptsDir)
-    .filter((entry) => entry.endsWith('.ts') || entry.endsWith('.js'))
+    .filter((entry) => (entry.endsWith('.ts') || entry.endsWith('.js')) && !entry.endsWith('.d.ts'))
     .sort((a, b) => a.localeCompare(b))) {
     const file = path.join(scriptsDir, name)
     const source = fs.readFileSync(file, 'utf8')
@@ -690,7 +690,7 @@ function discoverToolFiles(agentDir: string): { refs: string[]; scripts: Discove
   const scripts: DiscoveredScript[] = []
   for (const name of fs
     .readdirSync(toolsBase)
-    .filter((entry) => entry.endsWith('.ts') || entry.endsWith('.js'))
+    .filter((entry) => (entry.endsWith('.ts') || entry.endsWith('.js')) && !entry.endsWith('.d.ts'))
     .sort((a, b) => a.localeCompare(b))) {
     const file = path.join(toolsBase, name)
     const source = fs.readFileSync(file, 'utf8')
