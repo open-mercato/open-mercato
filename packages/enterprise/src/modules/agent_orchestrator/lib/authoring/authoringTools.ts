@@ -628,6 +628,10 @@ export async function loadAuthoringBaseDraft(
     }
   }
 
+  if (validExistingAgentId) {
+    return null
+  }
+
   if (cardCandidate) {
     return {
       source: 'conversation',
@@ -718,6 +722,7 @@ export const authorInspectCatalogTool: AiToolDefinition = {
       }
     }
 
+    // Forked read-only EM isolates concurrent authoring queries from the caller's identity map.
     const em = (container.resolve('em') as EntityManager).fork()
     const catalog = await loadAuthoringCatalog({
       container,
@@ -1057,6 +1062,7 @@ export const authorProposeDraftTool: AiToolDefinition = {
       }
     }
 
+    // Forked read-only EM isolates concurrent authoring queries from the caller's identity map.
     const em = (container.resolve('em') as EntityManager).fork()
 
     // 1. Resolve base draft (conversation card or DB row) using existing ctx.sessionId (= conversationId).
@@ -1070,6 +1076,18 @@ export const authorProposeDraftTool: AiToolDefinition = {
       existingAgentId: input.existingAgentId,
       callerAcl,
     })
+
+    if (input.existingAgentId && !base) {
+      return formatValidationFailureForLlm({
+        code: 'agent_definition_not_found',
+        message: `Agent definition "${input.existingAgentId}" was not found in the active organization`,
+        fieldErrors: {
+          existingAgentId: [
+            `Agent "${input.existingAgentId}" does not exist or is no longer accessible in the active organization.`,
+          ],
+        },
+      })
+    }
 
     const patch = input.draft
 
@@ -1221,6 +1239,20 @@ export const authorProposeDraftTool: AiToolDefinition = {
           fieldErrors: {
             proposalPayloadSchema: [
               'proposalPayloadSchema is only valid when resultKind is "proposal"; use outcomeSchema for "research" agents.',
+            ],
+          },
+        })
+      }
+      if (
+        Array.isArray(patch.allowedActions) &&
+        patch.allowedActions.some((action) => action.trim().length > 0)
+      ) {
+        return formatValidationFailureForLlm({
+          code: 'agent_definition_allowed_actions_not_permitted',
+          message: 'allowedActions is not allowed for research agents',
+          fieldErrors: {
+            allowedActions: [
+              'allowedActions is only valid when resultKind is "proposal"; omit allowedActions or pass null/[] for "research" agents.',
             ],
           },
         })

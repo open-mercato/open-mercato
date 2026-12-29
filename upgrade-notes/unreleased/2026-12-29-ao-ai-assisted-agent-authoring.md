@@ -1,6 +1,5 @@
 ---
 pr: 14879
-spec: .ai/specs/enterprise/agent-orchestrator/2026-12-29-ai-assisted-ui-agent-authoring.md
 ---
 
 ## Agent Orchestrator: AI-assisted UI-defined agent authoring backend & OSS AI seams (#14879)

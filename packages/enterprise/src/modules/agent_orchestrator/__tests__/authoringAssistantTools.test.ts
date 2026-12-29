@@ -1214,5 +1214,104 @@ describe('authoringAssistantTools', () => {
       expect(widenedTypeNode.properties.type.const).toBeUndefined()
       expect(widenedTypeNode.properties.type.enum).toBeUndefined()
     })
+
+    it('fails closed in Edit mode when existingAgentId does not exist in DB (no stale conversation card fallback)', async () => {
+      const { container, em } = createMockContainer()
+      const staleCard = buildDraftCardPayload({
+        organizationId: 'org-1',
+        generatedAt: '2026-12-29T12:00:00.000Z',
+        isPatch: false,
+        changedFields: [],
+        summary: 'Stale card from before agent deletion',
+        gaps: [],
+        warnings: [],
+        inheritedTools: [],
+        merged: {
+          slug: 'deleted_agent',
+          label: 'Deleted Agent',
+          description: 'Previously existed',
+          agentType: 'researcher',
+          resultKind: 'research',
+          instructions: 'Old prompt',
+          tools: [],
+          skills: [],
+          allowedActions: null,
+          facts: null,
+          outcomeSchema: defaultResearchSchema(),
+          defaultProvider: null,
+          defaultModel: null,
+          modelSettings: null,
+          maxSteps: null,
+          sampleInput: null,
+          requiredFeatures: ['agent_orchestrator.agents.run'],
+        },
+      })
+
+      mockGetTranscript.mockResolvedValue({
+        conversation: { ownerUserId: 'user-1', agentId: AGENT_AUTHOR_ID },
+        messages: [
+          {
+            role: 'assistant',
+            createdAt: new Date('2026-12-29T12:00:05.000Z'),
+            uiParts: [{ componentId: AGENT_DRAFT_CARD_COMPONENT_ID, payload: staleCard }],
+          },
+        ],
+        nextCursor: null,
+      })
+
+      // loadAuthoringBaseDraft must return null in Edit mode when DB has no row for existingAgentId.
+      const base = await loadAuthoringBaseDraft({
+        container,
+        em: em as never,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        conversationId: 'conv-deleted',
+        existingAgentId: 'custom.deleted_agent',
+      })
+      expect(base).toBeNull()
+
+      // Even when all 6 creation fields are supplied, Edit mode must fail closed with agent_definition_not_found.
+      const result = (await authorProposeDraftTool.handler(
+        {
+          summary: 'Attempt edit on deleted agent',
+          existingAgentId: 'custom.deleted_agent',
+          draft: {
+            slug: 'deleted_agent',
+            label: 'Deleted Agent',
+            description: 'Attempt to recreate via edit',
+            agentType: 'researcher',
+            resultKind: 'research',
+            instructions: 'Should not succeed',
+          },
+        },
+        makeCtx(container, { sessionId: 'conv-deleted' }),
+      )) as { ok: boolean; code?: string; error?: string }
+
+      expect(result.ok).toBe(false)
+      expect(result.code).toBe('agent_definition_not_found')
+    })
+
+    it('rejects explicit non-empty allowedActions on research drafts instead of silently dropping them', async () => {
+      const { container } = createMockContainer()
+      const result = (await authorProposeDraftTool.handler(
+        {
+          summary: 'Research draft with stray allowedActions',
+          draft: {
+            slug: 'research_with_actions',
+            label: 'Research With Actions',
+            description: 'Should be rejected',
+            agentType: 'researcher',
+            resultKind: 'research',
+            instructions: 'Summarize pipeline health.',
+            allowedActions: ['set_stage'],
+          },
+        },
+        makeCtx(container),
+      )) as { ok: boolean; code?: string; error?: string }
+
+      expect(result.ok).toBe(false)
+      expect(result.code).toBe('agent_definition_allowed_actions_not_permitted')
+    })
   })
 })

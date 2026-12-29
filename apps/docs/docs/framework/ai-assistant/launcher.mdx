@@ -69,9 +69,9 @@ GET /api/ai_assistant/ai/agents   → { agents: [...] }   (already filtered by A
 
 | Result | Outcome |
 |--------|---------|
-| Health 2xx + ≥1 agent | Trigger renders, shortcut is bound |
+| Health 2xx + ≥1 launcher-visible agent (`showInLauncher !== false`) | Trigger renders, shortcut is bound |
 | Health non-2xx | Trigger never renders; shortcut is not bound |
-| Health 2xx + 0 agents | Trigger never renders (the user has access to no agents) |
+| Health 2xx + 0 launcher-visible agents | Trigger never renders (the user has access to no launcher-visible agents) |
 | Network error on either | Trigger never renders |
 
 This is intentional: an operator without `ai_assistant.view` (or a tenant whose admin removed every agent feature) should not see a dead AI button.
