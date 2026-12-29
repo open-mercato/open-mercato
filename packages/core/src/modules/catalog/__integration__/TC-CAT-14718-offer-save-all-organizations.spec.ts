@@ -25,10 +25,12 @@ export const integrationMeta = { dependsOnModules: ['catalog', 'sales', 'attachm
  *    Reloading / reopening the edit page preserves the newly chosen tile as "Active", and
  *    an untouched home-organization offer stays unchanged.
  * 2. Direct API `PUT /api/catalog/offers` with `om_selected_org=__all__` and no
- *    `organizationId` in the body succeeds for an authorized actor, enforces optimistic
- *    locking (409 on stale header), and rejects a restricted actor targeting a foreign
- *    organization (404 without leaking a 409 oracle when omitting `organizationId`, and
- *    403 when passing the foreign `organizationId`).
+ *    `organizationId` in the body succeeds for an authorized tenant admin and superadmin,
+ *    enforces optimistic locking (409 on stale header), and blocks unauthorized callers:
+ *    restricted actors receive 404 without a lock header, identical 409 echoing their own
+ *    `expectedUpdatedAt` with a lock header (matching a nonexistent UUID, zero oracle),
+ *    403 when passing a foreign `organizationId`, 422 on invalid org selection, and 403
+ *    for an empty-organization scope.
  */
 
 const ALL_ORGANIZATIONS = '__all__'
@@ -208,26 +210,20 @@ test.describe('TC-CAT-14718: Save sales channel offer under All organizations (#
         channelId,
       })
 
-      // Also attach a price override to verify price-override sync works under All organizations.
-      const priceKindsRes = await apiRequest(request, 'GET', '/api/catalog/price-kinds?pageSize=10', {
-        token: superadminToken,
+      // Also attach a price override using a dedicated disposable price kind so the test
+      // never relies on seeded kinds and verifies price-override sync under All organizations.
+      priceKindId = await createInOrg(request, superadminToken, otherOrgId, '/api/catalog/price-kinds', {
+        code: `qa-14718-pk-${marker}`,
+        title: `QA 14718 Kind ${marker}`,
+        displayMode: 'excluding-tax',
+        currencyCode: 'USD',
       })
-      const priceKindsBody = await readJsonSafe<{ items?: Array<{ id?: string; currencyCode?: string }> }>(priceKindsRes)
-      priceKindId = priceKindsBody?.items?.[0]?.id ?? null
-      if (!priceKindId) {
-        priceKindId = await createInOrg(request, superadminToken, otherOrgId, '/api/catalog/price-kinds', {
-          code: `qa-14718-pk-${marker}`,
-          title: `QA 14718 Kind ${marker}`,
-          displayMode: 'excluding-tax',
-          currencyCode: 'USD',
-        })
-      }
       offerPriceId = await createInOrg(request, superadminToken, otherOrgId, '/api/catalog/prices', {
         offerId: offerOther,
         productId: productOther,
         channelId,
         priceKindId,
-        currencyCode: priceKindsBody?.items?.[0]?.currencyCode || 'USD',
+        currencyCode: 'USD',
         unitPriceNet: 42,
       })
 
@@ -318,6 +314,7 @@ test.describe('TC-CAT-14718: Save sales channel offer under All organizations (#
     } finally {
       if (actor) {
         await deleteInOrg(request, superadminToken, otherOrgId, '/api/catalog/prices', offerPriceId)
+        await deleteInOrg(request, superadminToken, otherOrgId, '/api/catalog/price-kinds', priceKindId)
         await deleteInOrg(request, superadminToken, otherOrgId, '/api/catalog/offers', offerOther)
         await deleteInOrg(request, superadminToken, actor.homeOrgId, '/api/catalog/offers', offerHome)
         await deleteInOrg(request, superadminToken, otherOrgId, '/api/attachments', mediaFirst)
@@ -341,6 +338,7 @@ test.describe('TC-CAT-14718: Save sales channel offer under All organizations (#
 
     let owner: ScopedActor | null = null
     let restricted: ScopedActor | null = null
+    let emptyScopeActor: ScopedActor | null = null
     let otherOrgId: string | null = null
     let channelId: string | null = null
     let productId: string | null = null
@@ -393,8 +391,19 @@ test.describe('TC-CAT-14718: Save sales channel offer under All organizations (#
       })
       expect(staleUpdate.status(), 'Stale optimistic-lock header must return 409').toBe(409)
 
-      // 3. Restricted actor (home org only) cannot update or learn the foreign offer's
-      //    real updatedAt timestamp under All organizations.
+      // 3. Superadmin positive control under All organizations without organizationId.
+      const superadminTitle = `Superadmin Updated ${marker}`
+      const superadminUpdate = await apiRequestWithSelectedOrg(request, 'PUT', '/api/catalog/offers', {
+        token: superadminToken,
+        selectedOrgId: ALL_ORGANIZATIONS,
+        data: { id: offerId, title: superadminTitle },
+      })
+      expect(superadminUpdate.status(), await superadminUpdate.text()).toBe(200)
+      const afterSuperadmin = await readOfferInOrg(request, superadminToken, otherOrgId, offerId)
+      expect(afterSuperadmin.title).toBe(superadminTitle)
+
+      // 4. Restricted actor cannot update or learn the foreign offer's real updatedAt
+      //    under All organizations, and invalid org selection is rejected with 422.
       restricted = await createMinimalRoleUser(request, {
         features,
         organizations: 'home+other',
@@ -419,13 +428,23 @@ test.describe('TC-CAT-14718: Save sales channel offer under All organizations (#
         },
         data: { id: offerId, title: `Forbidden Probe ${marker}` },
       })
-      expect([404, 409]).toContain(probeWithoutOrg.status())
-      if (probeWithoutOrg.status() === 409) {
-        const probeBody = await readJsonSafe<{ currentUpdatedAt?: string }>(probeWithoutOrg)
-        // Record-gone conflict echoes the caller's own expected timestamp, never the foreign record's updatedAt.
-        expect(probeBody?.currentUpdatedAt).toBe(probeTimestamp)
-        expect(probeBody?.currentUpdatedAt).not.toBe(updated.updatedAt)
-      }
+      expect(probeWithoutOrg.status(), 'Record-gone conflict must answer 409').toBe(409)
+      const probeBody = await readJsonSafe<{ currentUpdatedAt?: string }>(probeWithoutOrg)
+      // Must echo the caller's own expected timestamp, matching a nonexistent UUID (zero oracle).
+      expect(probeBody?.currentUpdatedAt).toBe(probeTimestamp)
+      expect(probeBody?.currentUpdatedAt).not.toBe(afterSuperadmin.updatedAt)
+
+      const probeMissingUuid = await apiRequest(request, 'PUT', '/api/catalog/offers', {
+        token: restricted.token,
+        headers: {
+          Cookie: `om_selected_org=${ALL_ORGANIZATIONS}`,
+          [OPTIMISTIC_LOCK_HEADER]: probeTimestamp,
+        },
+        data: { id: randomUUID(), title: `Missing Probe ${marker}` },
+      })
+      expect(probeMissingUuid.status(), 'Nonexistent UUID with lock header must match foreign-org response').toBe(409)
+      const missingBody = await readJsonSafe<{ currentUpdatedAt?: string }>(probeMissingUuid)
+      expect(missingBody?.currentUpdatedAt).toBe(probeTimestamp)
 
       const probeWithForeignOrg = await apiRequestWithSelectedOrg(request, 'PUT', '/api/catalog/offers', {
         token: restricted.token,
@@ -434,9 +453,38 @@ test.describe('TC-CAT-14718: Save sales channel offer under All organizations (#
       })
       expect(probeWithForeignOrg.status(), 'Passing unauthorized organizationId must return 403').toBe(403)
 
+      const invalidOrgSelection = await apiRequestWithSelectedOrg(request, 'PUT', '/api/catalog/offers', {
+        token: restricted.token,
+        selectedOrgId: otherOrgId,
+        data: { id: offerId, title: `Invalid Selection ${marker}` },
+      })
+      expect(invalidOrgSelection.status(), 'Selecting a foreign org cookie must return 422').toBe(422)
+      const invalidSelectionBody = await readJsonSafe<{ code?: string }>(invalidOrgSelection)
+      expect(invalidSelectionBody?.code).toBe('organization_selection_invalid')
+
+      // 5. Empty-organization-scope actor is rejected with 403.
+      emptyScopeActor = await createMinimalRoleUser(request, {
+        features,
+        label: `cat-14718-empty-${marker}`,
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: emptyScopeActor.roleId,
+        features,
+        organizations: [],
+      })
+      const emptyScopeUpdate = await apiRequestWithSelectedOrg(request, 'PUT', '/api/catalog/offers', {
+        token: emptyScopeActor.token,
+        selectedOrgId: ALL_ORGANIZATIONS,
+        data: { id: offerId, title: `Empty Scope ${marker}` },
+      })
+      expect(emptyScopeUpdate.status(), 'Empty organization scope must return 403').toBe(403)
+
       const afterDenied = await readOfferInOrg(request, superadminToken, otherOrgId, offerId)
-      expect(afterDenied.title).toBe(updateTitle)
+      expect(afterDenied.title).toBe(superadminTitle)
     } finally {
+      if (emptyScopeActor) {
+        await emptyScopeActor.cleanup().catch(() => undefined)
+      }
       if (restricted) {
         await restricted.cleanup().catch(() => undefined)
       }

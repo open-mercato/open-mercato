@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CatalogOffer, CatalogProduct, CatalogProductPrice, CatalogProductVariant } from '../../data/entities'
 import { offerCreateSchema, offerUpdateSchema } from '../../data/validators'
 import { parseScopedCommandInput, resolveCrudRecordId } from '../utils'
@@ -453,8 +454,17 @@ export async function ensureOfferUpdateTargetInScope(
   }
   const allowedIds = scope.allowedIds
   if (!Array.isArray(allowedIds)) return
+  if (allowedIds.length === 0) {
+    throw new CrudHttpError(403, {
+      error: translate('api.errors.forbidden', 'Forbidden'),
+    })
+  }
   const tenantId = ctx.auth?.tenantId ?? scope.tenantId ?? null
-  if (!tenantId) return
+  if (!tenantId) {
+    throw new CrudHttpError(403, {
+      error: translate('catalog.errors.tenant_required', 'Tenant context is required.'),
+    })
+  }
   const em = ctx.container.resolve('em') as EntityManager
   const row = await em.findOne(
     CatalogOffer,
@@ -462,6 +472,11 @@ export async function ensureOfferUpdateTargetInScope(
     { fields: ['id', 'organizationId'] },
   )
   if (row && !allowedIds.includes(row.organizationId)) {
+    enforceRecordGoneIsConflict({
+      resourceKind: 'catalog.offer',
+      resourceId: offerId,
+      request: ctx.request,
+    })
     throw new CrudHttpError(404, {
       error: translate('api.errors.notFound', 'Catalog offer not found'),
     })
