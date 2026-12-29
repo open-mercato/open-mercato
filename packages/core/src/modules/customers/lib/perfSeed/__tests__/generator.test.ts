@@ -1,5 +1,13 @@
 import { hashPersonPhoneDigits } from '../../personPhoneLookup'
-import { buildBatch, buildEntityBundle, isCompanyIndex, planEntity, resolveEntityCount } from '../generator'
+import {
+  buildBatch,
+  buildEntityBundle,
+  isCompanyIndex,
+  legacySeedRecordId,
+  planEntity,
+  resolveEntityCount,
+  seedRecordId,
+} from '../generator'
 import { PERF_V1, PERF_V2 } from '../profile'
 import type { SqlRow } from '../types'
 import { buildTestContext, TEST_ANCHOR } from './fixtures'
@@ -11,25 +19,37 @@ describe('perf seed generator determinism', () => {
     const ctx = buildTestContext()
     const company = buildEntityBundle(ctx, 0)
     expect(company.plan).toMatchObject({
-      id: '547afff3-f7f6-5807-b520-2ab1c37a61cf',
+      id: '52caf59d-83f7-5eda-b5a2-397fe39eb2d8',
       kind: 'company',
       bucket: 'medium',
       interactionCount: 6,
-      displayName: 'Onyxa Logistics Group',
+      displayName: 'Cobalt Partners SA',
     })
     expect(company.rows.customer_entities[0]).toMatchObject({
-      display_name: 'Onyxa Logistics Group',
-      primary_email: 'hello@onyxalogistics-0.example',
-      primary_phone: '+48 500 451 696',
-      status: 'active',
-      next_interaction_name: 'Review contract',
-      next_interaction_ref_id: '852a6109-f5f5-55f0-8900-113c2e537416',
+      display_name: 'Cobalt Partners SA',
+      primary_email: 'hello@cobaltpartners-0.example',
+      primary_phone: '+48 500 146 612',
+      status: 'inactive',
+      next_interaction_name: 'Review audit',
+      next_interaction_ref_id: '999113a4-723c-5629-a0ee-24a7d865d49c',
     })
-    const loner = buildEntityBundle(ctx, 1)
-    expect(loner.plan).toMatchObject({ kind: 'person', bucket: 'light', interactionCount: 1, companyIndex: null, displayName: 'Maron Ashkford' })
-    expect(loner.rows.customer_entities[0].primary_email).toBe('maron.ashkford.1@perf-mail.example')
-    const employee = planEntity(ctx, 2)
-    expect(employee).toMatchObject({ kind: 'person', bucket: 'medium', interactionCount: 7, companyIndex: 0, displayName: 'Viniel Hartford' })
+    const employee = buildEntityBundle(ctx, 1)
+    expect(employee.plan).toMatchObject({ kind: 'person', bucket: 'light', interactionCount: 1, companyIndex: 0, displayName: 'Gilon Zellridge' })
+    expect(employee.rows.customer_entities[0].primary_email).toBe('gilon.zellridge.1@cobaltpartners-0.example')
+    const secondEmployee = planEntity(ctx, 2)
+    expect(secondEmployee).toMatchObject({ kind: 'person', bucket: 'medium', interactionCount: 6, companyIndex: 0, displayName: 'Cora Wickley' })
+    const loner = buildEntityBundle(ctx, 17)
+    expect(loner.plan).toMatchObject({ kind: 'person', bucket: 'light', interactionCount: 1, companyIndex: null, displayName: 'Kaliel Unibabababaro' })
+    expect(loner.rows.customer_entities[0].primary_email).toBe('kaliel.unibabababaro.h@perf-mail.example')
+  })
+
+  it('retains the legacy SHA-1 entity-0 pin for cross-upgrade collision detection', () => {
+    const ctx = buildTestContext()
+    const legacyId = legacySeedRecordId(ctx, 'entity', 0)
+    const currentId = seedRecordId(ctx, 'entity', 0)
+    expect(legacyId).toBe('547afff3-f7f6-5807-b520-2ab1c37a61cf')
+    expect(currentId).toBe('52caf59d-83f7-5eda-b5a2-397fe39eb2d8')
+    expect(legacyId).not.toBe(currentId)
   })
 
   it('produces identical output for identical inputs and different output for another seed', () => {

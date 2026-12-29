@@ -23,6 +23,7 @@
 // via `buildLog`, so any such correction is itself fully traceable.
 // =============================================================================
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { snapshotsEqual } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -185,7 +186,11 @@ function resolveOrganizationId(ctx: CommandRuntimeContext, tenantId: string): st
  * invalidation. Reporting one half at `debug` and the other at `error` would
  * hide a nav cache still serving revoked grants.
  */
-async function deleteCacheTags(ctx: CommandRuntimeContext, tags: string[]): Promise<void> {
+async function deleteCacheTags(
+  ctx: CommandRuntimeContext,
+  tags: string[],
+  tenantId?: string | null,
+): Promise<void> {
   let cache: TaggableCache | undefined
   try {
     cache = ctx.container.resolve('cache') as TaggableCache | undefined
@@ -194,7 +199,12 @@ async function deleteCacheTags(ctx: CommandRuntimeContext, tags: string[]): Prom
     return
   }
   if (!cache?.deleteByTags) return
-  await cache.deleteByTags(tags)
+  const targetTenant = tenantId ?? getCurrentCacheTenant()
+  if (targetTenant === getCurrentCacheTenant()) {
+    await cache.deleteByTags(tags)
+  } else {
+    await runWithCacheTenant(targetTenant, () => cache!.deleteByTags!(tags))
+  }
 }
 
 type AclCommandValues = {
@@ -496,7 +506,7 @@ const updateRoleAclCommand = createAclUpdateCommand<RoleAclUpdateInput>({
     const rbacService = ctx.container.resolve('rbacService') as RbacService
     await rbacService.invalidateTenantCache(input.tenantId)
     // Sidebar nav caches depend on RBAC; invalidate tenant scope nav caches
-    await deleteCacheTags(ctx, [`rbac:tenant:${input.tenantId}`])
+    await deleteCacheTags(ctx, [`rbac:tenant:${input.tenantId}`], input.tenantId)
     await pruneChannelInboxStatesAfterAclChange(ctx, input.tenantId)
   },
   snapshotWhenAbsent: () => null,
@@ -552,8 +562,8 @@ const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
   },
   invalidate: async ({ ctx, input }) => {
     const rbacService = ctx.container.resolve('rbacService') as RbacService
-    await rbacService.invalidateUserCache(input.userId)
-    await deleteCacheTags(ctx, [`rbac:user:${input.userId}`])
+    await rbacService.invalidateUserCache(input.userId, input.tenantId)
+    await deleteCacheTags(ctx, [`rbac:user:${input.userId}`], input.tenantId)
     await pruneChannelInboxStatesAfterAclChange(ctx, input.tenantId, input.userId)
   },
   // Clearing removes the row, so an absent row is the real post-state here.
