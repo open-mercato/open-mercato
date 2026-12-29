@@ -202,6 +202,40 @@ describe('evalRuns.start', () => {
       ),
     ).resolves.toBeDefined()
   })
+
+  it.each([
+    ['0', 0, 0],
+    ['0.85', 0.85, 0.85],
+    ['1', 1, 1],
+    ['null', null, null],
+    ['omitted', undefined, null],
+  ])('persists minPassScore when %s', async (_label, minPassScore, expected) => {
+    const { em, storeFor } = createFakeEm({ cases: [evalCase(CASE_A)] })
+    await startEvalRunCommand.execute(
+      {
+        ...SCOPE,
+        agentDefinitionId: 'deals.health_check',
+        evalCaseIds: [CASE_A],
+        repeatCount: 1,
+        ...(minPassScore !== undefined ? { minPassScore } : {}),
+      },
+      ctxFor(em),
+    )
+    expect(storeFor(AgentEvalSuiteRun)[0].minPassScore).toBe(expected)
+  })
+
+  it.each([-0.01, 1.01, Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects out-of-range or non-finite minPassScore (%s)',
+    async (minPassScore) => {
+      const { em } = createFakeEm({ cases: [evalCase(CASE_A)] })
+      await expect(
+        startEvalRunCommand.execute(
+          { ...SCOPE, agentDefinitionId: 'deals.health_check', evalCaseIds: [CASE_A], repeatCount: 1, minPassScore },
+          ctxFor(em),
+        ),
+      ).rejects.toThrow()
+    },
+  )
 })
 
 describe('evalRuns.complete — outcome', () => {
@@ -269,6 +303,81 @@ describe('evalRuns.complete — outcome', () => {
     })
     const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
     expect(result).toMatchObject({ status: 'completed', outcome: 'advisory' })
+  })
+
+  it('fails a pinned run when passScore is below minPassScore', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: 'v1', minPassScore: 0.8 })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.passScore).toBe(0.5)
+    expect(result.outcome).toBe('failed')
+  })
+
+  it('fails an unpinned run when passScore is below minPassScore', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: null, minPassScore: 0.75 })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.passScore).toBe(0.5)
+    expect(result.outcome).toBe('failed')
+  })
+
+  it.each([
+    ['at exact boundary', 0.5],
+    ['above threshold', 0.25],
+  ])('passes a pinned run when passScore meets minPassScore (%s)', async (_label, minPassScore) => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: 'v1', minPassScore })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.passScore).toBe(0.5)
+    expect(result.outcome).toBe('passed')
+  })
+
+  it('keeps an unpinned run advisory when passScore meets minPassScore', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: null, minPassScore: 0.5 })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.passScore).toBe(0.5)
+    expect(result.outcome).toBe('advisory')
+  })
+
+  it('preserves existing behavior when minPassScore is explicitly null', async () => {
+    const pinned = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: 'v1', minPassScore: null })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    expect((await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(pinned.em))).outcome).toBe('passed')
+
+    const unpinned = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: null, minPassScore: null })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    expect((await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(unpinned.em))).outcome).toBe('advisory')
   })
 })
 

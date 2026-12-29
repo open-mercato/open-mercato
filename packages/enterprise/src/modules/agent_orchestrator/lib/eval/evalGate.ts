@@ -49,6 +49,11 @@ export type EvalGateInput = {
    */
   callSettings?: AiAgentCallSettings
   /**
+   * Optional per-suite minimum pass score threshold (0..1). Omitted/null leaves
+   * threshold gating disabled so existing callers keep their own policy.
+   */
+  minPassScore?: number | null
+  /**
    * In-process tool record/replay for every case run (CLI `--record`/`--replay`).
    * The resulting tool mode is stored in the suite run's `tool_summary`.
    */
@@ -133,6 +138,7 @@ export async function runEvalGate(
         releaseId: input.releaseId ?? null,
         evalSetVersion: input.evalSetVersion ?? null,
         triggeredBy,
+        ...(input.minPassScore !== undefined ? { minPassScore: input.minPassScore } : {}),
         ...(input.callSettings ? { callSettings: input.callSettings } : {}),
       },
       ctx: commandCtx,

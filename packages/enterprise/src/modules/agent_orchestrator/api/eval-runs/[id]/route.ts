@@ -115,6 +115,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       error_count: suiteRun.errorCount,
       eval_set_version: suiteRun.evalSetVersion ?? null,
       pass_score: suiteRun.passScore ?? null,
+      min_pass_score: suiteRun.minPassScore ?? null,
       score_variance: suiteRun.scoreVariance ?? null,
       safety_regressions: suiteRun.safetyRegressions ?? null,
       // The run this one was compared against. Without it the UI can show THAT a

@@ -61,6 +61,7 @@ beforeEach(() => {
     caseCount: 2,
     errorCount: 0,
     evalSetVersion: 'release-1',
+    minPassScore: 0.9,
     evalSetSnapshotId: SNAPSHOT_ID,
     manifestHash: 'sha256:abc',
     agentVersion: 'v7',
@@ -82,6 +83,7 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
     expect(response.status).toBe(200)
     const payload = (await response.json()) as { run: Record<string, unknown> }
     expect(payload.run).toMatchObject({
+      min_pass_score: 0.9,
       eval_set_snapshot_id: SNAPSHOT_ID,
       manifest_hash: 'sha256:abc',
       agent_version: 'v7',
@@ -111,6 +113,7 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
     })
     const payload = (await response.json()) as { run: Record<string, unknown> }
     expect(payload.run.eval_set).toBeNull()
+    expect(payload.run.min_pass_score).toBeNull()
     expect(payload.run.summary).toEqual({ passed: 1 })
     expect(snapshotFindOne).not.toHaveBeenCalled()
   })

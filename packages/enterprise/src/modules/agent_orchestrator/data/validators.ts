@@ -2467,6 +2467,8 @@ export const evalRunCreateSchema = z.object({
    * case run. HTTP caps apply and `providerOptions` is rejected.
    */
   callSettings: aiAgentHttpCallSettingsSchema.optional(),
+  /** Optional minimum pass score (0..1); runs finishing below it resolve to `outcome: 'failed'`. */
+  minPassScore: z.number().finite().min(0).max(1).nullable().optional(),
 }).superRefine((value, ctx) => {
   if (!value.snapshot && !value.evalCaseIds) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['evalCaseIds'], message: 'evalCaseIds is required without snapshot' })

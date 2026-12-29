@@ -53,6 +53,7 @@ const startEvalRunCommandSchema = z.object({
   evalSetVersion: z.string().max(100).nullable().optional(),
   triggeredBy: z.string().max(100).nullable().optional(),
   callSettings: aiAgentCallSettingsSchema.optional(),
+  minPassScore: z.number().finite().min(0).max(1).nullable().optional(),
 }).superRefine((value, ctx) => {
   const hasEvalSet = value.evalSet !== undefined
   if (!value.snapshot && !hasEvalSet && !value.evalCaseIds) {
@@ -216,6 +217,7 @@ const startEvalRunCommand: CommandHandler<StartEvalRunCommandInput, StartEvalRun
       repeatCount: input.repeatCount,
       caseCount: caseRunCount,
       evalSetVersion,
+      minPassScore: input.minPassScore ?? null,
       evalSetSnapshotId: snapshot.id,
       manifestHash: frozen.version,
       callSettings: normalizeEvalRunCallSettings(input.callSettings),
@@ -387,15 +389,17 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
             suiteRun.baselineSuiteRunId = comparison.baselineSuiteRunId
             suiteRun.safetyRegressions = comparison.safetyRegressions.length ? comparison.safetyRegressions : null
             suiteRun.finishedAt = new Date()
-            // Spec §3.6, in order: no dataset pin => advisory; unmeasurable => failed
-            // (an unmeasurable gate is a failed gate, never a pass); otherwise passed.
-            // Deliberately NO absolute threshold here — `requiredPassScore` is the
-            // caller's ADDITIONAL, narrower block. Hardcoding one would make every
-            // configured threshold below it dead and fail a 99%-passing suite.
-            // Phase 5 inserts the safety-regression check ahead of the pass branch.
+            // Spec §3.6, in order: an explicit per-suite `minPassScore` fails
+            // any measurable run below it; otherwise no dataset pin => advisory,
+            // safety regressions or unmeasurable gate => failed, else passed.
+            // When `minPassScore` is null/omitted no absolute threshold is applied.
+            const belowMinPassScore =
+              suiteRun.minPassScore != null &&
+              aggregate.passScore !== null &&
+              aggregate.passScore < suiteRun.minPassScore
             suiteRun.outcome = !suiteRun.evalSetVersion
-              ? 'advisory'
-              : comparison.safetyRegressions.length
+              ? (belowMinPassScore ? 'failed' : 'advisory')
+              : comparison.safetyRegressions.length || belowMinPassScore
                 ? 'failed'
                 : aggregate.passScore === null
                   ? 'failed'
