@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   createCustomerCompanyFixture,
   createCustomerRoleFixture,
@@ -90,15 +91,9 @@ test('TC-CACC-14661: staff SSE stream omits portal user email and customerEntity
   request,
 }) => {
   const adminToken = await getAuthToken(request, 'admin')
-  const employeeToken = await getAuthToken(request, 'employee')
   const { tenantId, organizationId } = getTokenContext(adminToken)
 
-  // Control: employee without customer_accounts.view gets 403 on the portal users list.
-  const forbiddenUsersRes = await apiRequest(request, 'GET', '/api/customer_accounts/admin/users', {
-    token: employeeToken,
-  })
-  expect(forbiddenUsersRes.status(), 'employee without customer_accounts.view cannot list portal users').toBe(403)
-
+  let observer: ScopedActor | null = null
   let stream: StaffEventStream | null = null
   let createdUserId: string | null = null
   let invitedId: string | null = null
@@ -106,7 +101,16 @@ test('TC-CACC-14661: staff SSE stream omits portal user email and customerEntity
   let roleId: string | null = null
 
   try {
-    stream = await openStaffEventStream(employeeToken)
+    observer = await createMinimalRoleUser(request, {
+      features: [],
+      label: 'cacc-event-stream-observer',
+    })
+    const forbiddenUsersRes = await apiRequest(request, 'GET', '/api/customer_accounts/admin/users', {
+      token: observer.token,
+    })
+    expect(forbiddenUsersRes.status(), 'staff without customer_accounts.view cannot list portal users').toBe(403)
+
+    stream = await openStaffEventStream(observer.token)
 
     const suffix = uniqueSuffix()
     const createdEmail = `qa-sse-created-${suffix}@example.com`
@@ -198,5 +202,6 @@ test('TC-CACC-14661: staff SSE stream omits portal user email and customerEntity
     await deleteCustomerUserFixture(request, adminToken, createdUserId)
     await deleteCustomerCompanyFixture(request, adminToken, companyId)
     await deleteCustomerRoleFixture(request, adminToken, roleId)
+    if (observer) await observer.cleanup()
   }
 })
