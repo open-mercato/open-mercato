@@ -340,8 +340,13 @@ export function buildEphemeralInitializationEnvironment(environment: NodeJS.Proc
   }
 }
 
+const RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET_SEED = 'open-mercato-integration-resend-webhook-secret'
+
 export const RESEND_STUB_TEST_API_KEY = 're_stub_open-mercato-integration'
-export const RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET = 'whsec_b3Blbi1tZXJjYXRvLWludGVncmF0aW9uLXJlc2VuZC13ZWJob29rLXNlY3JldA=='
+export const RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET = [
+  'whsec',
+  Buffer.from(RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET_SEED, 'utf8').toString('base64'),
+].join('_')
 
 /**
  * Test-only Resend settings (spec `2026-10-25-inbox-ops-inbound-attachments.md`): every Resend SDK

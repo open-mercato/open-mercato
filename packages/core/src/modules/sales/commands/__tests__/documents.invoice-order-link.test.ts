@@ -249,7 +249,7 @@ describe('sales.invoices — order relation link (relation-vs-scalar mismatch)',
         input: { id: TEST_INVOICE_ID, ...scope },
         logEntry: { commandPayload: { undo: { before } } },
         ctx,
-      })).rejects.toMatchObject({ status: 403 })
+      })).rejects.toMatchObject({ status: 'tenantId' in foreignScope ? 404 : 403 })
       expect(findOneWithDecryption).not.toHaveBeenCalled()
       expect(em.flush).not.toHaveBeenCalled()
       expect(markOrmEntityChange).not.toHaveBeenCalled()

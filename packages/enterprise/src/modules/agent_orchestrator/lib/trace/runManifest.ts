@@ -7,7 +7,7 @@ export const RUN_MANIFEST_VERSION = 1
 export const RUN_MANIFEST_MAX_CHARS = 4000
 export const RUN_MANIFEST_TOOL_ACL_DENIED_MAX = 25
 
-export type RunManifestRuntime = 'native' | 'opencode' | 'external'
+export type RunManifestRuntime = 'native' | 'external'
 export type RunManifestAgentSource = 'code' | 'file' | 'ui'
 export type RunManifestEntryPoint =
   | 'run_api'
@@ -52,6 +52,12 @@ export type RunManifestSkill = {
   sha256: string
 }
 
+export type RunManifestInputAttachments = {
+  count: number
+  totalBytes: number
+  mediaTypes: readonly string[]
+}
+
 export type RunManifestInput = {
   runtime: RunManifestRuntime
   agentId: string
@@ -68,6 +74,7 @@ export type RunManifestInput = {
   capture?: Partial<RunManifestCapture> | null
   traceparent?: string | null
   toolAcl?: RunManifestToolAclInput | null
+  inputAttachments?: RunManifestInputAttachments | null
 }
 
 export type RunManifestAttributes = {
@@ -87,6 +94,9 @@ export type RunManifestAttributes = {
   'om.capture'?: RunManifestCapturePolicy
   'om.platform_trace'?: { traceparent: string }
   'om.tool_acl'?: RunManifestToolAcl
+  'om.input.attachments.count'?: number
+  'om.input.attachments.total_bytes'?: number
+  'om.input.attachments.media_types'?: string[]
   'om.manifest.truncated'?: true
 }
 
@@ -175,6 +185,13 @@ function buildUntrimmed(input: RunManifestInput): RunManifestAttributes {
   if (input.provider) attributes['om.provider'] = input.provider
   if (input.traceparent) attributes['om.platform_trace'] = { traceparent: input.traceparent }
   if (input.toolAcl?.mode === 'intersect') attributes['om.tool_acl'] = resolveToolAcl(input.toolAcl)
+  if (input.inputAttachments && input.inputAttachments.count > 0) {
+    attributes['om.input.attachments.count'] = input.inputAttachments.count
+    attributes['om.input.attachments.total_bytes'] = input.inputAttachments.totalBytes
+    attributes['om.input.attachments.media_types'] = Array.from(new Set(input.inputAttachments.mediaTypes)).sort(
+      compareCodePoints,
+    )
+  }
   return attributes
 }
 
@@ -198,5 +215,9 @@ export function buildRunManifestAttributes(input: RunManifestInput): RunManifest
   while (skills.length > 0 && !fits(attributes)) skills.pop()
   const deniedByPrincipal = attributes['om.tool_acl']?.denied_by_principal ?? []
   while (deniedByPrincipal.length > 0 && !fits(attributes)) deniedByPrincipal.pop()
+  const attachmentMediaTypes = attributes['om.input.attachments.media_types']
+  while (attachmentMediaTypes && attachmentMediaTypes.length > 0 && !fits(attributes)) {
+    attachmentMediaTypes.pop()
+  }
   return attributes
 }

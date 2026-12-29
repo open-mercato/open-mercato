@@ -612,10 +612,10 @@ describe('mapAgentRunToOtlp', () => {
     expect(chatSpan.endTime).toEqual(chatSpan.startTime)
   })
 
-  test('OpenCode run with tool spans only parents every tool to the run span', () => {
+  test('external run with tool spans only parents every tool to the run span', () => {
     const output = mapAgentRunToOtlp(
       buildBundle({
-        run: buildRun({ runtime: 'opencode', model: null, inputTokens: null, outputTokens: null }),
+        run: buildRun({ runtime: 'external', model: null, inputTokens: null, outputTokens: null }),
         spans: [
           buildSpan({ id: TOOL_SPAN_ID, kind: 'tool', name: 'read_file', attributes: { input: FREE_TEXT_SENTINEL } }),
           buildSpan({
@@ -635,7 +635,7 @@ describe('mapAgentRunToOtlp', () => {
       expect(spanByName(output, name).parentSpanId).toBe(runSpanId(RUN_ID))
     }
     expect(attr(spanByName(output, 'execute_tool write_file'), 'om.tool.latency_ms')).toBeUndefined()
-    expect(attr(spanByName(output, 'invoke_agent sales.quote_drafter'), 'om.run.runtime')).toBe('opencode')
+    expect(attr(spanByName(output, 'invoke_agent sales.quote_drafter'), 'om.run.runtime')).toBe('external')
   })
 
   test('dispositions become om.proposal.disposition spans with om.proposal.execute children; pending proposals are skipped', () => {

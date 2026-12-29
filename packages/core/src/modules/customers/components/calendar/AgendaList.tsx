@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from 'react'
-import { TZDate } from '@date-fns/tz'
 import { addDays } from 'date-fns/addDays'
 import { format } from 'date-fns/format'
 import { isToday } from 'date-fns/isToday'
@@ -12,6 +11,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useDateLocaleSettings, useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
+import { groupCalendarItemsByDay } from '../../lib/calendar/range'
 import { eventDisplayTitle, pluralCategory } from '../../lib/calendar/labels'
 import { formatTimeLabel, formatTimeRangeLabel } from '../../lib/calendar/format'
 import type { AgendaListProps, CalendarCategory, CalendarItem } from './types'
@@ -62,18 +62,11 @@ function participantLabel(participant: CalendarItem['participants'][number]): st
 }
 
 function buildDayGroups(anchor: Date, horizonDays: number, items: CalendarItem[], timeZone: string): AgendaDayGroup[] {
-  const sorted = [...items].sort((first, second) => first.start.getTime() - second.start.getTime())
-  const byDay = new Map<string, CalendarItem[]>()
-  for (const item of sorted) {
-    const key = dayKeyOf(new TZDate(item.start.getTime(), timeZone))
-    const bucket = byDay.get(key)
-    if (bucket) bucket.push(item)
-    else byDay.set(key, [item])
-  }
   const firstDay = startOfDay(anchor)
+  const days = Array.from({ length: horizonDays + 1 }, (_, index) => addDays(firstDay, index))
+  const byDay = groupCalendarItemsByDay(items, timeZone, days)
   const groups: AgendaDayGroup[] = []
-  for (let offset = 0; offset <= horizonDays; offset += 1) {
-    const day = addDays(firstDay, offset)
+  for (const day of days) {
     const dayItems = byDay.get(dayKeyOf(day))
     if (dayItems && dayItems.length > 0) groups.push({ date: day, items: dayItems })
   }

@@ -39,7 +39,7 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view', 'customers.activities.view'] },
 }
 
-const mapSortFields = ['createdAt', 'updatedAt', 'title', 'value', 'probability', 'expectedCloseAt'] as const
+const mapSortFields = ['createdAt', 'updatedAt', 'title', 'value', 'probability', 'expectedCloseAt', 'closedAt'] as const
 
 const sortFieldMap: Record<(typeof mapSortFields)[number], string> = {
   createdAt: 'created_at',
@@ -48,6 +48,7 @@ const sortFieldMap: Record<(typeof mapSortFields)[number], string> = {
   value: 'value_amount',
   probability: 'probability',
   expectedCloseAt: 'expected_close_at',
+  closedAt: 'closed_at',
 }
 
 const querySchema = dealListQuerySchema.extend({
@@ -82,6 +83,7 @@ const dealMapItemSchema = z.object({
   valueCurrency: z.string().nullable(),
   probability: z.number().nullable(),
   expectedCloseAt: z.string().nullable(),
+  closedAt: z.string().datetime({ offset: true }).nullable(),
   ownerUserId: z.string().uuid().nullable(),
   updatedAt: z.string().nullable(),
   companies: z.array(dealMapAssociationSchema),
@@ -246,6 +248,8 @@ export async function GET(req: Request) {
     valueCurrency: readArrayParam(params, 'valueCurrency') ?? undefined,
     expectedCloseAtFrom: params.get('expectedCloseAtFrom') ?? undefined,
     expectedCloseAtTo: params.get('expectedCloseAtTo') ?? undefined,
+    closedAtFrom: params.get('closedAtFrom') ?? undefined,
+    closedAtTo: params.get('closedAtTo') ?? undefined,
     isStuck: params.get('isStuck') ?? undefined,
     isOverdue: params.get('isOverdue') ?? undefined,
     sortField: params.get('sortField') ?? undefined,
@@ -420,6 +424,7 @@ export async function GET(req: Request) {
       'value_currency',
       'probability',
       'expected_close_at',
+      'closed_at',
       'owner_user_id',
       'updated_at',
     ],
@@ -542,6 +547,7 @@ export async function GET(req: Request) {
         valueCurrency: toStringOrNull(row.value_currency),
         probability: toFiniteNumberOrNull(row.probability),
         expectedCloseAt: toIsoStringOrNull(row.expected_close_at),
+        closedAt: toIsoStringOrNull(row.closed_at),
         ownerUserId: toStringOrNull(row.owner_user_id),
         updatedAt: toIsoStringOrNull(row.updated_at),
         companies: companiesByDeal.get(id) ?? [],

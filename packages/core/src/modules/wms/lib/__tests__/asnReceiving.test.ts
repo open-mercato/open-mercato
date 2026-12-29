@@ -113,6 +113,16 @@ describe('asnReceiving QC helpers', () => {
     ).toBe(false)
   })
 
+  it('returns an exact four-place delta for a partial receipt', () => {
+    const attempt = resolveAsnReceiveAttempt({
+      lineId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      priorReceivedQty: 0.1,
+      receivedQty: 0.2,
+      targetReceivedQty: 0.3,
+    })
+    expect(attempt.applyQty).toBe(0.2)
+  })
+
   it('resolves stable attempt keys from absolute target for post-success retries', () => {
     const lineId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
     const first = resolveAsnReceiveAttempt({

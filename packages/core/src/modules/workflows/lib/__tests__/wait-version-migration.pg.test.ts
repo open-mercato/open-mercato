@@ -129,7 +129,8 @@ maybe('wait_version migration up/down against PostgreSQL (#7185)', () => {
           { stepId: WAIT_STEP, stepName: 'Wait for approval', stepType: 'WAIT_FOR_SIGNAL', signalConfig: { signalName: SIGNAL } },
           { stepId: 'end', stepName: 'End', stepType: 'END' },
         ],
-        transitions: [],
+        // A manual continuation keeps the migrated run active after delivery.
+        transitions: [{ transitionId: 'wait-end', fromStepId: WAIT_STEP, toStepId: 'end', trigger: 'manual' }],
       },
       tenantId: TENANT_ID,
       organizationId: ORG_ID,

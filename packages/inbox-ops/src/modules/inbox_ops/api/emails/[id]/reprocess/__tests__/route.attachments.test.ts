@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { __resetRateLimiterFallback } from '../../../../../lib/rateLimiter'
 import { InboxProposal, InboxProposalAction } from '../../../../../data/entities'
 import { FakeInboxDb, ORG_ID, TENANT_ID, type Row } from '../../../../../lib/__tests__/support/fakeInboxDb'
 
@@ -100,6 +101,7 @@ function emittedEvents(): unknown[] {
 }
 
 beforeEach(() => {
+  __resetRateLimiterFallback()
   jest.clearAllMocks()
   mockEnqueue.mockImplementation(async () => 'job-id')
   mockEmit.mockResolvedValue(undefined)

@@ -4,6 +4,7 @@ type ZodIssueLite = {
 }
 
 type ApiErrorBody = {
+  code?: string
   error?: string
   details?: ZodIssueLite[]
 }
@@ -80,7 +81,11 @@ export function humanizeDefinitionIssuePath(path: ReadonlyArray<PropertyKey>): s
 export function formatWorkflowValidationError(
   body: ApiErrorBody | null | undefined,
   fallback: string,
+  translate?: (key: string, fallback?: string) => string,
 ): string {
+  if (body?.code === 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' && translate) {
+    return translate('workflows.errors.executionAuthorRequired', 'Only the original author can change this workflow’s execution without an authorized grant.')
+  }
   const issue = body?.details?.[0]
   if (issue?.message) {
     const path = (issue.path ?? []).join('.')

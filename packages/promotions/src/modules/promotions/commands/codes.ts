@@ -415,9 +415,9 @@ async function executeCodeUpdate(
   const parsed = promotionCodeUpdateSchema.parse(rawInput)
   const em = replayBefore ? resolveCommandEm(ctx) : (ctx.container.resolve('em') as EntityManager).fork()
   const existingCode = await loadCode(em, parsed.id)
-  if (!existingCode) throw notFound('Promotion code not found')
+  if (!existingCode) throw notFound('promotions.errors.code_not_found')
   let code = existingCode
-  assertPromotionScopeOrNotFound(ctx, code)
+  assertPromotionScopeOrNotFound(ctx, code, 'promotions.errors.code_not_found')
   validateCodeUpdateAgainstStored(code, parsed)
 
   await runCrudCommandWrite({
@@ -439,8 +439,8 @@ async function executeCodeUpdate(
           { id: code.id, tenantId: code.tenantId, organizationId: code.organizationId, deletedAt: null },
           { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         )
-        if (!lockedCode) throw notFound('Promotion code not found')
-        assertPromotionScopeOrNotFound(ctx, lockedCode)
+        if (!lockedCode) throw notFound('promotions.errors.code_not_found')
+        assertPromotionScopeOrNotFound(ctx, lockedCode, 'promotions.errors.code_not_found')
         code = lockedCode
       }] : []),
       () => {
@@ -591,8 +591,8 @@ const deleteCodeCommand: CommandHandler<PromotionCodeDeleteInput, { codeId: stri
     const parsed = promotionCodeDeleteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const code = await loadCode(em, parsed.id)
-    if (!code) throw notFound('Promotion code not found')
-    assertPromotionScopeOrNotFound(ctx, code)
+    if (!code) throw notFound('promotions.errors.code_not_found')
+    assertPromotionScopeOrNotFound(ctx, code, 'promotions.errors.code_not_found')
 
     // §Data Models / §API Contracts: soft-delete the `Code` row AND explicitly
     // deactivate its already-generated codes. Decision (documented, not left implicit):

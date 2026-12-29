@@ -16,6 +16,7 @@ import type {
   LlmModelInfo,
   LlmProvider,
 } from '@open-mercato/shared/lib/ai/llm-provider'
+import { createHardenedAiFetch } from '../llm-fetch'
 
 const DEFAULT_MODEL = 'claude-haiku-4-5-20251001'
 
@@ -25,18 +26,21 @@ const DEFAULT_MODELS: readonly LlmModelInfo[] = [
     name: 'Claude Haiku 4.5',
     contextWindow: 200000,
     tags: ['budget'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
   {
     id: 'claude-sonnet-4-6',
     name: 'Claude Sonnet 4.6',
     contextWindow: 200000,
     tags: ['flagship'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
   {
     id: 'claude-opus-4-6',
     name: 'Claude Opus 4.6',
     contextWindow: 1000000,
     tags: ['flagship', 'reasoning'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
 ] as const
 
@@ -52,7 +56,7 @@ const DEFAULT_MODELS: readonly LlmModelInfo[] = [
  * use the OpenAI / OpenRouter presets.
  */
 export function createAnthropicAdapter(): LlmProvider {
-  const envKeys = ['ANTHROPIC_API_KEY', 'OPENCODE_ANTHROPIC_API_KEY'] as const
+  const envKeys = ['ANTHROPIC_API_KEY'] as const
 
   function resolveApiKey(env?: EnvLookup): string | null {
     const lookup = env ?? process.env
@@ -104,6 +108,7 @@ export function createAnthropicAdapter(): LlmProvider {
       const anthropic = createAnthropic({
         apiKey: options.apiKey,
         ...(options.baseURL ? { baseURL: options.baseURL } : {}),
+        fetch: createHardenedAiFetch(),
       })
       return anthropic(options.modelId)
     },

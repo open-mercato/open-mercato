@@ -70,13 +70,15 @@ describeWithPostgres('scheduler execution history on PostgreSQL', () => {
       select ?, 'queue:background-' || run, ?, ?, 'organization', 'background-' || run, 'scheduled',
              now(), now(), 1, 'failed', gen_random_uuid()
       from generate_series(1, 100) run`, [randomUUID(), scope.tenantId, scope.organizationId])
+    // Persist one unknown result so mixed-history ordering does not depend on a live broker.
     await em.execute(`insert into scheduled_job_executions
       (scheduled_job_id, run_id, tenant_id, organization_id, scope_type, queue_job_id, trigger_source,
-       started_at, finished_at, attempts_made, outcome, write_token)
+       started_at, finished_at, attempts_made, outcome, reason, write_token)
       select ?, 'queue:requested-' || lpad(run::text, 2, '0'), ?, ?, 'organization',
              'requested-' || lpad(run::text, 2, '0'), 'scheduled',
              now() - (run / 2) * interval '1 minute', case when run % 4 <> 3 then now() end, 1,
-             (array['dispatched', 'failed', 'skipped', null::text])[run % 4 + 1], gen_random_uuid()
+             (array['dispatched', 'failed', 'skipped', null::text])[run % 4 + 1],
+             case when run = 3 then 'execution_result_unknown' end, gen_random_uuid()
       from generate_series(0, 10) run`, [schedule.id, scope.tenantId, scope.organizationId])
     await em.execute(`insert into scheduled_job_occurrences
       (scheduled_job_id, tenant_id, organization_id, scope_type, trigger_revision, scheduled_at)
@@ -96,6 +98,7 @@ describeWithPostgres('scheduler execution history on PostgreSQL', () => {
       'requested-04', 'requested-07', 'requested-06', 'requested-09', 'requested-08',
     ])
     expect(first.items.map((row) => row.outcome)).toEqual(expect.arrayContaining(['failed', 'dispatched', 'skipped', 'attention_required']))
+    expect(first.items[2]).toMatchObject({ outcome: 'attention_required', reasonCode: 'execution_result_unknown' })
     const second = await listScheduleExecutionHistory(em, schedule, 2, 10)
     expect(second.total).toBe(11)
     expect(second.items.map((row) => row.id)).toEqual(['requested-10'])

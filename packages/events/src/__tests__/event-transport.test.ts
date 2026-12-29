@@ -509,4 +509,236 @@ describe('OSS browser event transport host seam', () => {
       roundTripVerified: true,
     })
   })
+
+  it('EVT-04: clears cached initialization and manifest rejections on transient failure so retry recovers', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/transient-transport'
+    let manifestAttempts = 0
+    let createAttempts = 0
+    const stub = createStubTransport({
+      id: 'test/transient-transport',
+      packageName: '@test/transient-transport',
+    })
+    const originalLoad = stub.registration.load
+    stub.registration.load = async () => {
+      const def = await originalLoad()
+      return {
+        ...def,
+        createTransport: (opts) => {
+          createAttempts += 1
+          if (createAttempts === 1) {
+            throw new EventTransportError('unavailable', 'broker still booting')
+          }
+          return def.createTransport(opts)
+        },
+      }
+    }
+
+    setEventTransportManifestLoader(async () => {
+      manifestAttempts += 1
+      if (manifestAttempts === 1) {
+        throw new Error('transient manifest load failure')
+      }
+      return { eventTransportProviders: [stub.registration] }
+    })
+
+    // 1st attempt fails on manifest load -> must clear host.manifestPromise & host.initialization
+    await expect(initializeEventTransports()).rejects.toMatchObject({ code: 'load_failed' })
+    // 2nd attempt loads manifest, fails transiently in createTransport -> must clear host.initialization
+    await expect(initializeEventTransports()).rejects.toMatchObject({ code: 'unavailable' })
+    // 3rd attempt succeeds and recovers cleanly!
+    await expect(initializeEventTransports()).resolves.toBeUndefined()
+    expect(manifestAttempts).toBe(2)
+    expect(createAttempts).toBe(2)
+
+    const unsub = registerCrossProcessEventListener(jest.fn(), { lane: 'browser' })
+    try {
+      expect(await waitForBrowserEventTransportReady()).toBe(true)
+      expect(getBrowserEventTransportState()).toBe('ready')
+    } finally {
+      unsub()
+    }
+  })
+
+  it('EVT-04: retries transient browser transport subscription failures with bounded exponential backoff and recovers', async () => {
+    jest.useFakeTimers()
+    try {
+      process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/backoff-transport'
+      const stub = createStubTransport({
+        id: 'test/backoff-transport',
+        packageName: '@test/backoff-transport',
+      })
+      let subscribeAttempts = 0
+      const baseSubscribe = stub.subscribeMock.getMockImplementation()!
+      stub.subscribeMock.mockImplementation(async (args) => {
+        subscribeAttempts += 1
+        if (subscribeAttempts <= 2) {
+          throw new EventTransportError('unavailable', 'broker booting')
+        }
+        return baseSubscribe(args)
+      })
+      await initializeEventTransports([stub.registration])
+
+      const unsub = registerCrossProcessEventListener(jest.fn(), { lane: 'browser' })
+      try {
+        // Attempt 1 fails immediately -> schedules 2000ms retry
+        await jest.advanceTimersByTimeAsync(0)
+        expect(subscribeAttempts).toBe(1)
+        expect(getBrowserEventTransportState()).toBe('unavailable')
+
+        // Before 2000ms -> still 1 attempt
+        await jest.advanceTimersByTimeAsync(1999)
+        expect(subscribeAttempts).toBe(1)
+
+        // At 2000ms -> Attempt 2 fails -> schedules 4000ms retry (exponential backoff)
+        await jest.advanceTimersByTimeAsync(1)
+        expect(subscribeAttempts).toBe(2)
+        expect(getBrowserEventTransportState()).toBe('unavailable')
+
+        // After only 2000ms more -> must NOT have retried yet (backoff is 4000ms)
+        await jest.advanceTimersByTimeAsync(2000)
+        expect(subscribeAttempts).toBe(2)
+
+        // At +4000ms total -> Attempt 3 succeeds!
+        await jest.advanceTimersByTimeAsync(2000)
+        expect(subscribeAttempts).toBe(3)
+        expect(getBrowserEventTransportState()).toBe('ready')
+      } finally {
+        unsub()
+      }
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('EVT-09: closes late-resolving browser transport when closeEventTransports races in-flight initialization or deadline times out', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/slow-init'
+    const lateClose = jest.fn(async () => undefined)
+    const initGate = Promise.withResolvers<EventTransportRuntime>()
+    const started = Promise.withResolvers<void>()
+    const registration = defineEventTransportRegistration({
+      packageMetadata: {
+        name: '@test/slow-init',
+        version: '1.0.0',
+        openMercato: {
+          eventTransport: {
+            contractVersion: EVENT_TRANSPORT_CONTRACT_VERSION,
+            id: 'test/slow-init',
+            edition: 'oss',
+          },
+        },
+      },
+      load: async () => ({
+        id: 'test/slow-init',
+        packageName: '@test/slow-init',
+        contractVersion: EVENT_TRANSPORT_CONTRACT_VERSION,
+        packageVersion: '1.0.0',
+        edition: 'oss',
+        createTransport: () => {
+          started.resolve()
+          return initGate.promise
+        },
+      }),
+    })
+
+    const initPromise = initializeEventTransports([registration], { timeoutMs: 5_000 })
+    await started.promise
+
+    const closePromise = closeEventTransports()
+    initGate.resolve({
+      id: 'test/slow-init',
+      namespace: 'prod',
+      publish: async () => undefined,
+      subscribe: async () => ({ state: 'ready', unsubscribe: async () => undefined }),
+      healthcheck: async () => ({ state: 'ready' }),
+      close: lateClose,
+    })
+
+    await expect(initPromise).rejects.toMatchObject({ code: 'unavailable' })
+    await closePromise
+    expect(lateClose).toHaveBeenCalledTimes(1)
+    expect(getBrowserEventTransportState()).toBe('unavailable')
+  })
+
+  it('EVT-09: closes a timed-out createTransport runtime when it resolves after deadline', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/timeout-leak'
+    const lateClose = jest.fn(async () => undefined)
+    const gate = Promise.withResolvers<EventTransportRuntime>()
+    const registration = defineEventTransportRegistration({
+      packageMetadata: {
+        name: '@test/timeout-leak',
+        version: '1.0.0',
+        openMercato: {
+          eventTransport: {
+            contractVersion: EVENT_TRANSPORT_CONTRACT_VERSION,
+            id: 'test/timeout-leak',
+            edition: 'oss',
+          },
+        },
+      },
+      load: async () => ({
+        id: 'test/timeout-leak',
+        packageName: '@test/timeout-leak',
+        contractVersion: EVENT_TRANSPORT_CONTRACT_VERSION,
+        packageVersion: '1.0.0',
+        edition: 'oss',
+        createTransport: () => gate.promise,
+      }),
+    })
+
+    await expect(initializeEventTransports([registration], { timeoutMs: 20 })).rejects.toMatchObject({ code: 'timeout' })
+    gate.resolve({
+      id: 'test/timeout-leak',
+      namespace: 'prod',
+      publish: async () => undefined,
+      subscribe: async () => ({ state: 'ready', unsubscribe: async () => undefined }),
+      healthcheck: async () => ({ state: 'ready' }),
+      close: lateClose,
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(lateClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('EVT-09 & EVT-12: retries PostgreSQL cross-process listener init failures with backoff and reports telemetry', async () => {
+    jest.useFakeTimers()
+    const report = jest.fn()
+    const unregisterTelemetry = registerTelemetryErrorReporter(report)
+    const pgSubscribe = jest.fn()
+      .mockRejectedValueOnce(new Error('pg init failed'))
+      .mockResolvedValueOnce({ state: 'ready', unsubscribe: jest.fn(async () => undefined) })
+    setEventTransportManifestLoader(async () => ({
+      eventTransportProviders: [
+        defineEventTransportRegistration({
+          packageMetadata: postgresEventTransportMetadata,
+          load: async () => ({
+            ...postgresEventTransport,
+            createTransport: () => ({
+              id: 'open-mercato/postgres',
+              namespace: 'postgres',
+              publish: async () => undefined,
+              subscribe: pgSubscribe,
+              healthcheck: async () => ({ state: 'ready' }),
+              close: async () => undefined,
+            }),
+          }),
+        }),
+      ],
+    }))
+    const unsub = registerCrossProcessEventListener(jest.fn(), { lane: 'private' })
+    try {
+      await jest.advanceTimersByTimeAsync(0)
+      expect(pgSubscribe).toHaveBeenCalledTimes(1)
+      expect(report).toHaveBeenCalledWith(
+        new Error('Cross-process event bridge listener failed'),
+        { module: 'events', code: 'events.postgres_listener_init_failed' },
+      )
+
+      // Retries after 2000ms backoff and recovers
+      await jest.advanceTimersByTimeAsync(2000)
+      expect(pgSubscribe).toHaveBeenCalledTimes(2)
+    } finally {
+      unsub()
+      unregisterTelemetry()
+      jest.useRealTimers()
+    }
+  })
 })

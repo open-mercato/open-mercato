@@ -77,6 +77,23 @@ describe('DealForm — exact deal value', () => {
     expect(props.initialValues?.valueAmount).toBe('1500.5')
   })
 
+  it('clears only submitted manual values and distinguishes zero from an empty field', async () => {
+    const onSubmit = jest.fn(async () => {})
+    const props = renderForm(
+      { id: 'deal-1', title: 'Renewal', valueAmountExact: EXACT_VALUE, valueCurrency: 'ETH', probability: 0 },
+      onSubmit,
+    )
+    await props.onSubmit({ title: 'Changed' })
+    await props.onSubmit({ title: 'Renewal', valueAmount: '', probability: '', valueCurrency: '' })
+    await props.onSubmit({ title: 'Renewal', valueAmount: '0', probability: 0 })
+    const [omitted, cleared, zero] = onSubmit.mock.calls.map(([payload]) => payload.base)
+    expect(omitted.valueAmount).toBeUndefined()
+    expect(omitted.probability).toBeUndefined()
+    expect(omitted.valueCurrency).toBeUndefined()
+    expect(cleared).toMatchObject({ valueAmount: null, valueAmountExact: null, probability: null, valueCurrency: null })
+    expect(zero).toMatchObject({ valueAmount: 0, valueAmountExact: '0', probability: 0 })
+  })
+
   it('rejects a negative value', async () => {
     const onSubmit = jest.fn(async () => {})
     const props = renderForm({ id: 'deal-1', title: 'Renewal' }, onSubmit)

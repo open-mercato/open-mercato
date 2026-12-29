@@ -62,8 +62,7 @@ test('stale executing actions require execution lease release before reconciliat
       now: claimTime,
       ttlSeconds: 300,
     }, scope)
-    await repo().setStatus(notAppliedRow.id, 'confirmed', scope, { expectedStatus: 'pending', now: claimTime })
-    const executingRow = await repo().setStatus(notAppliedRow.id, 'executing', scope, { expectedStatus: 'confirmed', now: claimTime })
+    const executingRow = await repo().setStatus(notAppliedRow.id, 'executing', scope, { expectedStatus: 'pending', now: claimTime })
 
     // Fresh executing row refuses reconciliation, cancel, and re-proposal even past expiresAt.
     expect(await executePendingActionReconcile({
@@ -79,7 +78,7 @@ test('stale executing actions require execution lease release before reconciliat
 
     await expect(executePendingActionCancel({
       action: executingRow,
-      ctx: { tenantId: scope.tenantId, organizationId: scope.organizationId, userId: approverId, container },
+      ctx: { ...approverScope, canApproveAny: true, container },
       repo: repo(),
       emitEvent: async () => {},
       now: staleCheck,
@@ -177,8 +176,7 @@ test('stale executing actions require execution lease release before reconciliat
       now: claimTime,
       ttlSeconds: 3600,
     }, scope)
-    await repo().setStatus(appliedSeed.id, 'confirmed', scope, { expectedStatus: 'pending', now: claimTime })
-    const appliedExecuting = await repo().setStatus(appliedSeed.id, 'executing', scope, { expectedStatus: 'confirmed', now: claimTime })
+    const appliedExecuting = await repo().setStatus(appliedSeed.id, 'executing', scope, { expectedStatus: 'pending', now: claimTime })
     const reconciledApplied = await executePendingActionReconcile({
       action: appliedExecuting,
       ctx: { tenantId: scope.tenantId, organizationId: scope.organizationId, userId: approverId, container },
@@ -319,8 +317,7 @@ test('stale executing actions require execution lease release before reconciliat
       now: claimTime,
       ttlSeconds: 300,
     }, scope)
-    await repo().setStatus(crossPodSeed.id, 'confirmed', scope, { expectedStatus: 'pending', now: claimTime })
-    const crossPodExecuting = await repo().setStatus(crossPodSeed.id, 'executing', scope, { expectedStatus: 'confirmed', now: claimTime })
+    const crossPodExecuting = await repo().setStatus(crossPodSeed.id, 'executing', scope, { expectedStatus: 'pending', now: claimTime })
     const crossPodLockKey = buildPendingActionExecutionLockKey({
       tenantId: scope.tenantId,
       pendingActionId: crossPodExecuting.id,

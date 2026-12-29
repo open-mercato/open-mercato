@@ -46,7 +46,7 @@ describe('extraction recovery', () => {
       status: i === 2 ? 'received' : 'processing',
       metadata: { extractionOwner: 'expired', source: 'text_extract' },
     }))
-    mockFind.mockResolvedValueOnce(jobs)
+    mockFind.mockResolvedValueOnce(jobs).mockResolvedValueOnce([])
     mockFindOne.mockResolvedValueOnce(rows[0]).mockResolvedValueOnce({ id: 'existing' })
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(rows[2]).mockResolvedValueOnce(null)
@@ -79,7 +79,7 @@ describe('extraction recovery', () => {
     expect(rows[0].status).toBe('needs_review')
     expect(rows[2].status).toBe('received')
     expect(rows[3].status).toBe('received')
-    expect(rows[3].metadata).toEqual({ source: 'text_extract' })
+    expect(rows[3].metadata).toEqual({ source: 'text_extract', extractionRetries: 1 })
     expect(mockEmit.mock.calls.map(([, event]) => event.emailId)).toEqual(['queued', 'abandoned'])
   })
 })

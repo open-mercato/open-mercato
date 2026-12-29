@@ -33,11 +33,11 @@ import { CRM_OUTREACH_POLICY_ID } from '../../../../../lib/outreachSuppression'
 const PERSON_ID = '44444444-4444-4444-8444-444444444444'
 const CHANNEL_ID = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
 
-function request() {
+function request(body: Record<string, unknown> = { userChannelId: CHANNEL_ID, to: ['x@y.io'], subject: 'hi', body: 'hello' }) {
   return new Request(`http://localhost/api/customers/people/${PERSON_ID}/emails`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ userChannelId: CHANNEL_ID, to: ['x@y.io'], subject: 'hi', body: 'hello' }),
+    body: JSON.stringify(body),
   })
 }
 
@@ -89,6 +89,34 @@ describe('POST person emails — organization scoping', () => {
     expect(response.status).toBe(404)
     expect(mockValidateMutation).not.toHaveBeenCalled()
     expect(mockSendAsUser).not.toHaveBeenCalled()
+  })
+
+  it('retries only the original delivery in the person scope and rejects changed recipients', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-9',
+    })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+      selectedId: 'org-9', filterIds: ['org-9'], allowedIds: ['org-9'], tenantId: 'tenant-1',
+    })
+    const retry = {
+      userChannelId: CHANNEL_ID,
+      retryMessageId: 'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb',
+      deliveryFailureId: 'cccccccc-cccc-4ccc-accc-cccccccccccc',
+    }
+    const params = { id: PERSON_ID }
+    expect((await POST(request({ ...retry, to: ['new@example.com'] }), { params })).status).toBe(422)
+    expect((await POST(request(retry), { params })).status).toBe(200)
+    expect(mockValidateMutation).toHaveBeenCalledTimes(1)
+    expect(mockSendAsUser).toHaveBeenCalledTimes(1)
+    expect(mockSendAsUser).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ userId: 'user-1', tenantId: 'tenant-1', organizationId: 'org-9' }),
+      {
+        userChannelId: CHANNEL_ID,
+        messageId: retry.retryMessageId,
+        retryFailed: { personId: PERSON_ID, requiredPolicyId: CRM_OUTREACH_POLICY_ID, deliveryFailureId: retry.deliveryFailureId },
+      },
+    )
   })
 
   it('rejects an oversized HTML body (> 100,000 chars) with 422', async () => {

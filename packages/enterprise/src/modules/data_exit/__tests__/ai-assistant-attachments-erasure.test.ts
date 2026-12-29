@@ -11,6 +11,7 @@ import {
 } from '@open-mercato/ai-assistant/modules/ai_assistant/data/entities'
 import { createAiAssistantPrivacyHandler } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/privacy'
 import { Attachment, AttachmentPrivacyCleanup } from '@open-mercato/core/modules/attachments/data/entities'
+import { withUploadProvenance } from '@open-mercato/core/modules/attachments/lib/uploadProvenance'
 import { DefaultAttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
 import { createAttachmentsPrivacyHandler } from '@open-mercato/core/modules/attachments/lib/privacy'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -88,6 +89,7 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
       createdByUserId: OTHER_USER_ID,
     })
 
+    const uploader = { sub: TARGET_USER_ID, tenantId: TENANT_ID, orgId: ORG_ID }
     // Actual Attachment rows as persisted by packages/ui/src/ai/upload-adapter.ts (entityId = 'ai-chat-draft', per-batch recordId)
     const attachments: Attachment[] = [
       Object.assign(new Attachment(), {
@@ -102,7 +104,7 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
         fileSize: 128,
         storagePath: 'ai/target-chat.png',
         url: `/api/attachments/file/${targetDraftAttId}`,
-        storageMetadata: { assignments: [{ type: 'ai-chat-draft', id: 'batch-target-msg' }] },
+        storageMetadata: withUploadProvenance({ assignments: [{ type: 'ai-chat-draft', id: 'batch-target-msg' }] }, uploader),
         createdAt: new Date('2026-01-01T00:00:00Z'),
       }),
       Object.assign(new Attachment(), {
@@ -117,7 +119,7 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
         fileSize: 256,
         storagePath: 'ai/pending-chat.pdf',
         url: `/api/attachments/file/${pendingDraftAttId}`,
-        storageMetadata: {},
+        storageMetadata: withUploadProvenance({}, uploader),
         createdAt: new Date('2026-01-01T00:01:00Z'),
       }),
       Object.assign(new Attachment(), {
@@ -132,12 +134,12 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
         fileSize: 512,
         storagePath: 'ai/shared-chat.pdf',
         url: `/api/attachments/file/${sharedDraftAttId}`,
-        storageMetadata: {
+        storageMetadata: withUploadProvenance({
           assignments: [
             { type: 'ai-chat-draft', id: 'batch-shared' },
             { type: 'sales:sales_order', id: 'order-untouched-1' },
           ],
-        },
+        }, uploader),
         createdAt: new Date('2026-01-01T00:02:00Z'),
       }),
       Object.assign(new Attachment(), {
@@ -172,20 +174,25 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
     }
 
     const matchesOrClauses = (
-      row: { createdByUserId?: string | null; conversationId?: string | null },
+      row: { createdByUserId?: string | null; conversationId?: string | null; organizationId?: string | null },
       where: Record<string, unknown>,
     ): boolean => {
       const orClauses = (where.$or as Array<Record<string, unknown>> | undefined) ?? [where]
       return orClauses.some((clause) => {
         if (typeof clause.createdByUserId === 'string' && row.createdByUserId === clause.createdByUserId) return true
-        const convIds = (clause.conversationId as { $in?: string[] } | undefined)?.$in
-        if (convIds && row.conversationId && convIds.includes(row.conversationId)) return true
-        return false
+        return typeof clause.conversationId === 'string'
+          && row.conversationId === clause.conversationId
+          && row.organizationId === clause.organizationId
       })
     }
 
     const aiEm = {
       find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === Attachment) {
+          const ids = (where.id as { $in: string[] }).$in
+          return attachments.filter(row => row.tenantId === where.tenantId
+            && row.organizationId === where.organizationId && ids.includes(row.id))
+        }
         if (entity === AiChatConversation) {
           return [targetConv, otherUserConv].filter((c) => c.ownerUserId === where.ownerUserId)
         }
@@ -207,6 +214,7 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
         }
         return []
       }),
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(aiEm)),
       nativeDelete: jest.fn(async () => 1),
     }
 
@@ -281,6 +289,10 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
     )
 
     // Verify ai_assistant emitted ai-chat-draft attachment IDs without emitting ai-chat-draft in touched refs
+    expect(aiEm.transactional).toHaveBeenCalledTimes(1)
+    expect(aiEm.nativeDelete).toHaveBeenCalledWith(AiChatMessage, {
+      ...scope, id: { $in: [targetMsg.id] },
+    })
     expect(aiEraseResult.filesToDelete.sort()).toEqual(
       [targetDraftAttId, pendingDraftAttId, sharedDraftAttId].sort(),
     )

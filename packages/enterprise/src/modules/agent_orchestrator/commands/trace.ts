@@ -42,9 +42,7 @@ const ingestTraceCommand: CommandHandler<IngestTraceCommandInput, IngestTraceRes
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await assertTraceIngestOrganization(em, scope)
     const result = await ingestTrace(em, scope, input.payload, {
-      assertRunScope: (run) => assertTraceIngestRun(
-        em, ctx.container, scope, input.payload, run, authority?.source === 'opencode' ? authority.runId : undefined,
-      ),
+      assertRunScope: (run) => assertTraceIngestRun(em, ctx.container, scope, input.payload, run),
       offloadArtifactResult: createArtifactResultOffloader(ctx.container, scope),
       resolveCostCurrency: createCostCurrencyResolver(ctx.container),
       ...(await resolveIngestContentCapture(ctx.container, scope, input.payload)),
