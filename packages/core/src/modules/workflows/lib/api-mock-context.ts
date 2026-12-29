@@ -449,31 +449,84 @@ export function summarizeWorkflowApiRequest(input: {
 // Pattern Compilation & Matching
 // ============================================================================
 
-const REGEX_META_CHAR = /[.+^${}()|[\]\\?]/
+type GlobToken =
+  | { kind: 'char'; value: string }
+  | { kind: 'segmentWildcard' }
+  | { kind: 'anyWildcard' }
 
-function compileGlobPattern(pattern: string): RegExp {
+function tokenizeGlobPattern(pattern: string): GlobToken[] {
   const wildcardCount = (pattern.match(/\*/g) ?? []).length
   if (wildcardCount > 16) {
     throw new Error('Workflow API mock urlPattern may contain at most 16 wildcards')
   }
-  let regexSource = '^'
+  const tokens: GlobToken[] = []
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i]
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
-        regexSource += '.*'
-        i += 1
-      } else {
-        regexSource += '[^/]*'
+        // Collapse adjacent `**` runs to avoid redundant work.
+        while (pattern[i + 1] === '*') i += 1
+        if (tokens[tokens.length - 1]?.kind !== 'anyWildcard') {
+          tokens.push({ kind: 'anyWildcard' })
+        }
+      } else if (tokens[tokens.length - 1]?.kind !== 'segmentWildcard') {
+        tokens.push({ kind: 'segmentWildcard' })
       }
-    } else if (REGEX_META_CHAR.test(ch)) {
-      regexSource += `\\${ch}`
     } else {
-      regexSource += ch
+      tokens.push({ kind: 'char', value: ch })
     }
   }
-  regexSource += '$'
-  return new RegExp(regexSource)
+  return tokens
+}
+
+/**
+ * Linear-space, worst-case O(N * M) glob matcher (`*` matches non-`/` runs,
+ * `**` matches any characters). Avoids dynamic RegExp construction on
+ * user-supplied patterns so ReDoS is impossible by construction.
+ */
+function compileGlobMatcher(pattern: string): (value: string) => boolean {
+  const tokens = tokenizeGlobPattern(pattern)
+  const tokenCount = tokens.length
+  return (value: string): boolean => {
+    const len = value.length
+    let prev = new Uint8Array(len + 1)
+    let curr = new Uint8Array(len + 1)
+    prev[0] = 1
+
+    for (let t = 0; t < tokenCount; t += 1) {
+      const token = tokens[t]
+      curr.fill(0)
+      if (token.kind === 'anyWildcard') {
+        let matched = false
+        for (let i = 0; i <= len; i += 1) {
+          if (prev[i] === 1) matched = true
+          if (matched) curr[i] = 1
+        }
+      } else if (token.kind === 'segmentWildcard') {
+        for (let i = 0; i <= len; i += 1) {
+          if (prev[i] === 1) {
+            curr[i] = 1
+          } else if (i > 0 && curr[i - 1] === 1 && value[i - 1] !== '/') {
+            curr[i] = 1
+          }
+        }
+      } else {
+        for (let i = 1; i <= len; i += 1) {
+          if (prev[i - 1] === 1 && value[i - 1] === token.value) {
+            curr[i] = 1
+          }
+        }
+      }
+      const swap = prev
+      prev = curr
+      curr = swap
+    }
+    return prev[len] === 1
+  }
+}
+
+function redactUrlsInMessage(message: string): string {
+  return message.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => redactWorkflowApiUrl(match))
 }
 
 function defaultStatusText(status: number): string {
@@ -613,14 +666,14 @@ function buildUrlMatcher(rule: WorkflowApiMockRule): {
       checks.push((target) => regex.test(target.fullUrl) || regex.test(target.pathWithSearch))
     } else {
       const pattern = rule.urlPattern
-      const regex = compileGlobPattern(pattern)
+      const matchGlob = compileGlobMatcher(pattern)
       const patternIsAbsolute = /^https?:\/\//i.test(pattern)
       const patternHasQuery = pattern.includes('?')
       labels.push(`pattern:${pattern}`)
       checks.push((target) => {
-        if (patternIsAbsolute) return regex.test(target.fullUrl)
-        if (patternHasQuery) return regex.test(target.pathWithSearch)
-        return regex.test(target.pathWithSearch) || regex.test(target.pathnameOnly)
+        if (patternIsAbsolute) return matchGlob(target.fullUrl)
+        if (patternHasQuery) return matchGlob(target.pathWithSearch)
+        return matchGlob(target.pathWithSearch) || matchGlob(target.pathnameOnly)
       })
     }
   }
@@ -1228,7 +1281,7 @@ export function recordWorkflowApiCallFixture(
           status: null,
           body: null,
           error: {
-            message: outcome.error.message,
+            message: redactUrlsInMessage(outcome.error.message),
             ...(outcome.error.retriable !== undefined ? { retriable: outcome.error.retriable } : {}),
           },
           ...(descriptor.stepId ? { stepId: descriptor.stepId } : {}),

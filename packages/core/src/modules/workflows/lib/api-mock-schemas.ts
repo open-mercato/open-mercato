@@ -26,7 +26,7 @@ export const workflowApiMockResponseSchema = z.object({
   statusText: z.string().max(128).optional(),
   headers: z.record(z.string(), z.string()).optional(),
   body: z.unknown().optional(),
-})
+}).strict()
 export type WorkflowApiMockResponse = z.infer<typeof workflowApiMockResponseSchema>
 
 const workflowApiMockRuleBaseSchema = z.object({
@@ -47,7 +47,7 @@ const workflowApiMockRuleBaseSchema = z.object({
   body: z.unknown().optional(),
   error: z.string().trim().min(1).max(1000).optional(),
   retriable: z.boolean().optional(),
-})
+}).strict()
 
 export const workflowApiMockRuleSchema = workflowApiMockRuleBaseSchema.superRefine((rule, ctx) => {
   const hasUrlMatcher =

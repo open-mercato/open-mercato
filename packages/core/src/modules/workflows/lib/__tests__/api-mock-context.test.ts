@@ -799,6 +799,57 @@ describe('workflow API record & replay round-trip + secret redaction', () => {
     ])
   })
 
+  it('honors an aborted AbortSignal before resolving a mocked CALL_API call', async () => {
+    const { em } = makeDryRunEm()
+    const instance = makeInstance()
+    const controller = new AbortController()
+    controller.abort(new Error('Cancelled by caller'))
+
+    await expect(
+      withWorkflowApiMockContext(
+        {
+          mode: 'mock',
+          mocks: [{ method: 'GET', url: '/api/sales/orders', status: 200, body: { ok: true } }],
+        },
+        () =>
+          executeCallApi(
+            em,
+            { endpoint: '/api/sales/orders', method: 'GET' },
+            makeContext(instance),
+            makeForbiddenContainer(),
+            controller.signal,
+          ),
+      ),
+    ).rejects.toThrow(/Cancelled by caller/)
+  })
+
+  it('redacts sensitive query parameters inside recorded error messages', async () => {
+    const { mockEm, mockContainer } = makeLiveHarness()
+    const instance = makeInstance()
+    const recorded: WorkflowApiRecordedFixture[] = []
+
+    mockFetch.mockRejectedValueOnce(
+      new Error('connect ECONNREFUSED https://localhost:3000/api/sales/orders?token=leak-me&page=1'),
+    )
+
+    await expect(
+      withWorkflowApiMockContext(
+        { mode: 'record', fixtures: recorded },
+        () =>
+          executeCallApi(
+            mockEm,
+            { endpoint: '/api/sales/orders?token=leak-me&page=1', method: 'GET' },
+            makeContext(instance),
+            mockContainer,
+          ),
+      ),
+    ).rejects.toThrow(/ECONNREFUSED/)
+
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0].error?.message).not.toContain('leak-me')
+    expect(recorded[0].error?.message).toContain(WORKFLOW_API_MOCK_REDACTED_VALUE)
+  })
+
   it('preserves SSRF prevention during record mode', async () => {
     const { mockEm, mockContainer } = makeLiveHarness()
     const instance = makeInstance()
@@ -1012,6 +1063,16 @@ describe('Zod schema validation & client bundle safety', () => {
         url: '/api/x',
         status: 200,
         error: 'conflict',
+      }).success,
+    ).toBe(false)
+
+    // Unknown fields rejected (.strict())
+    expect(
+      workflowApiMockRuleSchema.safeParse({
+        method: 'GET',
+        url: '/api/x',
+        status: 200,
+        unknownKey: 'rejected',
       }).success,
     ).toBe(false)
 

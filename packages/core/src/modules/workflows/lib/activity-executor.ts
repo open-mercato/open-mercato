@@ -1065,6 +1065,7 @@ async function executeActivityByType(
       activeApiMockContext &&
       (activeApiMockContext.mode === 'mock' || activeApiMockContext.mode === 'replay')
     ) {
+      throwIfAborted(signal)
       const simulated = await executeCallApiWithActiveMockContext(
         interpolatedConfig,
         context,
@@ -2402,6 +2403,7 @@ export async function executeCallApi(
 
   // 2b. Consult an active AsyncLocalStorage mock/record-replay context before
   //     minting credentials or issuing any outbound HTTP request.
+  throwIfAborted(signal)
   const isDryRun = isDryRunInstance(context.workflowInstance)
   const mockDecision = resolveActiveWorkflowApiMockCall(descriptor, { isDryRun })
   if (mockDecision.kind === 'mocked') {
