@@ -33,7 +33,12 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({ sub: 'admin-1', tenantId: 'tenant-1', orgId: 'org-1' }),
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => mockService }),
+  createRequestContainer: async () => ({
+    resolve: (name: string) => {
+      if (name === 'ssoConfigService') return mockService
+      throw new Error(`Unexpected dependency: ${name}`)
+    },
+  }),
 }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: () => null }))
 jest.mock('../../events', () => ({ emitSsoEvent: jest.fn().mockResolvedValue(undefined) }))
@@ -52,7 +57,7 @@ function buildService(existingConfig: SsoConfig | null): SsoConfigService {
   return new SsoConfigService(
     em as unknown as EntityManager,
     { resolve: jest.fn() } as unknown as SsoProviderRegistry,
-    { assertConfiguration: jest.fn() } as unknown as SsoAuthorizationService,
+    { assertConfiguration: jest.fn(), assertFeature: jest.fn() } as unknown as SsoAuthorizationService,
   )
 }
 

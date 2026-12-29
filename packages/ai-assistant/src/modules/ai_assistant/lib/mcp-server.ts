@@ -1,3 +1,4 @@
+import { loadEffectiveMcpPolicyContext, resolveLiveToolMutationMode } from './mcp-tool-policies'
 import { createMcpRequestScope } from './mcp-request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -180,8 +181,15 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
       const registry = getToolRegistry()
       const tools = Array.from(registry.getTools().values())
 
+      const listPolicy = await loadEffectiveMcpPolicyContext(requestScope, {
+        tenantId,
+        organizationId,
+        envConfig: exposureConfig,
+        bypassCache: false,
+      })
+
       const accessibleTools = await filterRunnableAgentTools(
-        filterToolsForCaller(tools, exposureConfig, { features: requestContext.userFeatures ?? [], isSuperAdmin: requestContext.isSuperAdmin ?? false }),
+        filterToolsForCaller(tools, listPolicy.policy.envConfig, { features: requestContext.userFeatures ?? [], isSuperAdmin: requestContext.isSuperAdmin ?? false }, listPolicy.policy),
         requestScope
       )
 
@@ -249,7 +257,14 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
         })
 
       const registeredTool = getToolRegistry().getTool(name)
-      if (!registeredTool || !isToolExposed(registeredTool, exposureConfig)) {
+      const livePolicy = registeredTool
+        ? await resolveLiveToolMutationMode(requestScope, registeredTool, {
+            tenantId,
+            organizationId,
+            envConfig: exposureConfig,
+          })
+        : null
+      if (!registeredTool || !livePolicy || !isToolExposed(registeredTool, livePolicy.policy.envConfig, livePolicy.policy)) {
         await audit('denied', 'NOT_FOUND')
         return attachCorrelationMeta(
           {
@@ -269,8 +284,8 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
       try {
         result = await executeTool(name, toolArgs, requestContext, {
           channel: 'mcp',
-          mutationMode: exposureConfig.mutationMode,
-          explicitDirectMode: exposureConfig.explicitDirectMode,
+          mutationMode: livePolicy.effectiveModeForExecutor,
+          ...(livePolicy.explicitDirectMode ? { explicitDirectMode: true } : {}),
           requester: {
             userId: resolveAuditActorUserId(auditIdentity),
             apiKeyId: auditIdentity.apiKeyId,
