@@ -100,6 +100,26 @@ it('propagates CrudHttpError from organization scope resolution on GET/PUT/DELET
   expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
 })
 
+it('reports unexpected RBAC errors during tenant-wide write check as generic 500', async () => {
+  const failure = new Error('Transient RBAC DB error')
+  resolveFeatureOrganizationAccess.mockRejectedValueOnce(failure)
+
+  const request = new Request('http://localhost/api/ai_assistant/ai/agents/catalog.assistant/loop-override', {
+    method: 'PUT',
+    body: JSON.stringify({ loopDisabled: true }),
+  })
+  const response = await PUT(request as Parameters<typeof PUT>[0], {
+    params: Promise.resolve({ agentId: 'catalog.assistant' }),
+  })
+
+  expect(response.status).toBe(500)
+  expect(await response.json()).toEqual({
+    error: 'Failed to save loop override.',
+    code: 'internal_error',
+  })
+  expect(reportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.loop_override_save_failed')
+})
+
 it.each([
   ['GET', GET, getExact, 'load'],
   ['PUT', PUT, upsertDefault, 'save'],

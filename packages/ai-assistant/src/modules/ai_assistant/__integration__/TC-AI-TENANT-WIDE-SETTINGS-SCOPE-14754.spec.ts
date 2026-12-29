@@ -11,6 +11,7 @@ import {
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/shared/lib/scope/cookies'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
@@ -231,6 +232,40 @@ test.describe('TC-AI-TENANT-WIDE-SETTINGS-SCOPE-14754: Tenant-wide write access 
           selectedOrgId: orgBId!,
         })
         expect(rejectedOrgGet.status(), 'Unauthorized selected org GET /settings must fail closed with 422').toBe(422)
+
+        // Selecting "All organizations" (__all__) still refuses org-restricted writes with 403.
+        const deniedAllOrgsSettings = await apiRequestWithSelectedOrg(isolated, 'PUT', SETTINGS_PATH, {
+          token: restrictedToken,
+          selectedOrgId: ALL_ORGANIZATIONS_COOKIE_VALUE,
+          data: { agentId, inputModeration: false },
+        })
+        expect(deniedAllOrgsSettings.status(), 'Org-restricted admin with __all__ cookie must still get 403').toBe(403)
+      })
+
+      // 2b. Non-superadmin tenant-wide admin selecting org B (selectedOrg !== homeOrg) succeeds and scopes to org B.
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const putOrgBSettings = await apiRequestWithSelectedOrg(isolated, 'PUT', SETTINGS_PATH, {
+          token: tenantWideToken,
+          selectedOrgId: orgBId!,
+          data: { agentId, inputModeration: false },
+        })
+        expect(putOrgBSettings.status(), 'Tenant-wide admin selecting non-home org B PUT /settings should return 200').toBe(200)
+        expect((await readJsonSafe<{ organizationId?: string | null }>(putOrgBSettings))?.organizationId).toBe(orgBId)
+
+        const putOrgBAllowlist = await apiRequestWithSelectedOrg(isolated, 'PUT', ALLOWLIST_PATH, {
+          token: tenantWideToken,
+          selectedOrgId: orgBId!,
+          data: { allowedProviders: ['openai'] },
+        })
+        expect(putOrgBAllowlist.status(), 'Tenant-wide admin selecting non-home org B PUT /allowlist should return 200').toBe(200)
+        expect((await readJsonSafe<{ organizationId?: string | null }>(putOrgBAllowlist))?.organizationId).toBe(orgBId)
+
+        const superadminPut = await apiRequestWithSelectedOrg(isolated, 'PUT', SETTINGS_PATH, {
+          token: superadminToken,
+          selectedOrgId: orgBId!,
+          data: { agentId, inputModeration: true },
+        })
+        expect(superadminPut.status(), 'Superadmin PUT /settings should return 200').toBe(200)
       })
 
       // 3. Verify tenant-wide admin's persisted values were untouched and DELETEs succeed (200).
@@ -277,6 +312,7 @@ test.describe('TC-AI-TENANT-WIDE-SETTINGS-SCOPE-14754: Tenant-wide write access 
         expect(delSettings.status(), 'Tenant-wide admin DELETE /settings should return 200').toBe(200)
       })
     } finally {
+      await cleanupOrgScopedAiOverrides(tenantId, orgBId).catch(() => undefined)
       await cleanupOrgScopedAiOverrides(tenantId, orgAId).catch(() => undefined)
       await deleteUserIfExists(request, superadminToken, restrictedUserId).catch(() => undefined)
       await deleteUserIfExists(request, superadminToken, tenantWideUserId).catch(() => undefined)

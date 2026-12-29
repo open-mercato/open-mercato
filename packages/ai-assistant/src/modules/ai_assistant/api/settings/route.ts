@@ -572,7 +572,7 @@ export async function PUT(req: NextRequest) {
     logger.error('AI Settings — PUT error', { err: error })
     return NextResponse.json({ error: 'Failed to save runtime override.' }, { status: 500 })
   }
-  const { auth, t } = authorized
+  const { auth, container, t } = authorized
 
   let parsedBody: unknown
   try {
@@ -620,12 +620,11 @@ export async function PUT(req: NextRequest) {
   let putEffectiveAllowlist: ReturnType<typeof intersectAllowlists> | null = null
   if (providerId || modelId || hasRuntimeOverrideAllowlistWrite) {
     try {
-      const previewContainer = await getAiRequestContainer(req)
       const knownIdsForCheck = llmProviderRegistry.list().map((p) => p.id)
       let snapshot: TenantAllowlistSnapshot | null = null
       if (auth.tenantId) {
         try {
-          const em = previewContainer.resolve<EntityManager>('em')
+          const em = container.resolve<EntityManager>('em')
           const allowlistRepo = new AiTenantModelAllowlistRepository(em)
           snapshot = await allowlistRepo.getSnapshot({
             tenantId: auth.tenantId,
@@ -745,7 +744,6 @@ export async function PUT(req: NextRequest) {
   }
 
   try {
-    const container = await getAiRequestContainer(req)
     const em = container.resolve<EntityManager>('em')
     const repo = new AiAgentRuntimeOverrideRepository(em, container, req)
     const scope = { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null }

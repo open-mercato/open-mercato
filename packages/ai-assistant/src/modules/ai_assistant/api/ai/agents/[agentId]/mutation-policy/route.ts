@@ -228,18 +228,18 @@ function codeDeclaredPolicy(agent: AiAgentDefinition): AiAgentMutationPolicy {
 }
 
 export async function GET(req: NextRequest, context: RouteContext): Promise<Response> {
-  const authResult = await resolveAuthOrRespond(req, VIEW_FEATURE)
-  if (authResult instanceof NextResponse) return authResult
-
-  const rawParams = await context.params
-  const paramResult = agentIdParamSchema.safeParse(rawParams)
-  if (!paramResult.success) {
-    return jsonError(400, 'Invalid agent id.', 'validation_error', {
-      issues: paramResult.error.issues,
-    })
-  }
-
   try {
+    const authResult = await resolveAuthOrRespond(req, VIEW_FEATURE)
+    if (authResult instanceof NextResponse) return authResult
+
+    const rawParams = await context.params
+    const paramResult = agentIdParamSchema.safeParse(rawParams)
+    if (!paramResult.success) {
+      return jsonError(400, 'Invalid agent id.', 'validation_error', {
+        issues: paramResult.error.issues,
+      })
+    }
+
     await loadAgentRegistry()
     const agent = getAgent(paramResult.data.agentId)
     if (!agent) {
@@ -290,34 +290,34 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
 }
 
 export async function POST(req: NextRequest, context: RouteContext): Promise<Response> {
-  const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE, {
-    requireTenantWideWrite: true,
-  })
-  if (authResult instanceof NextResponse) return authResult
-
-  const rawParams = await context.params
-  const paramResult = agentIdParamSchema.safeParse(rawParams)
-  if (!paramResult.success) {
-    return jsonError(400, 'Invalid agent id.', 'validation_error', {
-      issues: paramResult.error.issues,
-    })
-  }
-
-  let parsedBody: unknown
   try {
-    parsedBody = await req.json()
-  } catch {
-    return jsonError(400, 'Request body must be valid JSON.', 'validation_error')
-  }
-
-  const bodyResult = mutationPolicyRequestSchema.safeParse(parsedBody)
-  if (!bodyResult.success) {
-    return jsonError(400, 'Invalid request body.', 'validation_error', {
-      issues: bodyResult.error.issues,
+    const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE, {
+      requireTenantWideWrite: true,
     })
-  }
+    if (authResult instanceof NextResponse) return authResult
 
-  try {
+    const rawParams = await context.params
+    const paramResult = agentIdParamSchema.safeParse(rawParams)
+    if (!paramResult.success) {
+      return jsonError(400, 'Invalid agent id.', 'validation_error', {
+        issues: paramResult.error.issues,
+      })
+    }
+
+    let parsedBody: unknown
+    try {
+      parsedBody = await req.json()
+    } catch {
+      return jsonError(400, 'Request body must be valid JSON.', 'validation_error')
+    }
+
+    const bodyResult = mutationPolicyRequestSchema.safeParse(parsedBody)
+    if (!bodyResult.success) {
+      return jsonError(400, 'Invalid request body.', 'validation_error', {
+        issues: bodyResult.error.issues,
+      })
+    }
+
     await loadAgentRegistry()
     const agent = getAgent(paramResult.data.agentId)
     if (!agent) {
@@ -375,20 +375,20 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
 }
 
 export async function DELETE(req: NextRequest, context: RouteContext): Promise<Response> {
-  const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE, {
-    requireTenantWideWrite: true,
-  })
-  if (authResult instanceof NextResponse) return authResult
-
-  const rawParams = await context.params
-  const paramResult = agentIdParamSchema.safeParse(rawParams)
-  if (!paramResult.success) {
-    return jsonError(400, 'Invalid agent id.', 'validation_error', {
-      issues: paramResult.error.issues,
-    })
-  }
-
   try {
+    const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE, {
+      requireTenantWideWrite: true,
+    })
+    if (authResult instanceof NextResponse) return authResult
+
+    const rawParams = await context.params
+    const paramResult = agentIdParamSchema.safeParse(rawParams)
+    if (!paramResult.success) {
+      return jsonError(400, 'Invalid agent id.', 'validation_error', {
+        issues: paramResult.error.issues,
+      })
+    }
+
     await loadAgentRegistry()
     const agent = getAgent(paramResult.data.agentId)
     if (!agent) {
