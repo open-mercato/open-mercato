@@ -106,6 +106,45 @@ describe('agentDefinitionActionLogRedactor', () => {
     expect((result.snapshotBefore as Record<string, unknown>).instructions).toBe('SECRET BEFORE PROMPT')
   })
 
+  it('masks complete sample snapshots independently of their property names', async () => {
+    const { ctx } = makeCtx({ hasAuthorByOrg: { [ORG_A]: false } })
+    const sample = { from: 'source', to: 'destination', details: { label: 'private sample' } }
+    const entry = makeEntry({
+      snapshotBefore: { sampleInput: sample },
+      snapshotAfter: { rows: [{ sample_input: sample }] },
+    })
+
+    const [redacted] = await agentDefinitionActionLogRedactor.redact([entry], ctx)
+
+    expect(redacted.snapshotBefore).toEqual({ sampleInput: '[REDACTED]' })
+    expect(redacted.snapshotAfter).toEqual({ rows: [{ sample_input: '[REDACTED]' }] })
+    expect(entry.snapshotBefore).toEqual({ sampleInput: sample })
+  })
+
+  it('masks complete sensitive change values when they contain additional properties', async () => {
+    const { ctx } = makeCtx({ hasAuthorByOrg: { [ORG_A]: false } })
+    const entry = makeEntry({
+      changesJson: {
+        sampleInput: { from: 'source', to: 'destination', details: { label: 'private sample' } },
+      },
+    })
+
+    const [redacted] = await agentDefinitionActionLogRedactor.redact([entry], ctx)
+
+    expect(redacted.changesJson).toEqual({ sampleInput: '[REDACTED]' })
+  })
+
+  it('preserves null endpoints while masking sensitive change pairs', async () => {
+    const { ctx } = makeCtx({ hasAuthorByOrg: { [ORG_A]: false } })
+    const entry = makeEntry({
+      changesJson: { sampleInput: { from: null, to: { label: 'private sample' } } },
+    })
+
+    const [redacted] = await agentDefinitionActionLogRedactor.redact([entry], ctx)
+
+    expect(redacted.changesJson).toEqual({ sampleInput: { from: null, to: '[REDACTED]' } })
+  })
+
   it('memoizes RBAC lookups per organization across a batch and leaves unrelated resources untouched', async () => {
     const { ctx, userHasAllFeatures } = makeCtx({ hasAuthorByOrg: { [ORG_A]: true, [ORG_B]: false } })
     const otherEntry = makeEntry({ id: 'log-other', resourceKind: 'customers.person' })

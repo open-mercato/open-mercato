@@ -70,11 +70,19 @@ export async function POST(req: Request, ctx: AgentDefParamHandlerContext) {
   })
   if (!guardResult.ok) return guardResult.response
 
+  const finalParsed = agentDefinitionArchiveSchema.safeParse({
+    ...parsed.data,
+    ...guardResult.modifiedPayload,
+  })
+  if (!finalParsed.success) {
+    return agentDefinitionValidationErrorResponse(finalParsed.error)
+  }
+
   try {
     const commandBus = resolved.container.resolve('commandBus') as CommandBus
     const commandInput: ArchiveAgentDefinitionCommandInput = {
       agentId,
-      includeDraft: parsed.data.includeDraft,
+      includeDraft: finalParsed.data.includeDraft,
       tenantId: resolved.tenantId,
       organizationId: resolved.organizationId,
     }

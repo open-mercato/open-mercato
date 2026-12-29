@@ -17,7 +17,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)
 }
 
-function redactSensitiveKeysDeep(value: unknown, seen = new WeakSet<object>()): unknown {
+function redactSensitiveKeysDeep(
+  value: unknown,
+  mode: 'snapshot' | 'changes' = 'snapshot',
+  seen = new WeakSet<object>(),
+): unknown {
   if (value === null || value === undefined || typeof value !== 'object' || value instanceof Date) {
     return value
   }
@@ -25,12 +29,17 @@ function redactSensitiveKeysDeep(value: unknown, seen = new WeakSet<object>()): 
   seen.add(value)
   try {
     if (Array.isArray(value)) {
-      return value.map((item) => redactSensitiveKeysDeep(item, seen))
+      return value.map((item) => redactSensitiveKeysDeep(item, mode, seen))
     }
     const out: Record<string, unknown> = {}
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
       if (SENSITIVE_FIELD_KEYS.has(key)) {
-        if (isPlainRecord(child) && ('from' in child || 'to' in child)) {
+        if (
+          mode === 'changes' &&
+          isPlainRecord(child) &&
+          ('from' in child || 'to' in child) &&
+          Object.keys(child).every((field) => field === 'from' || field === 'to')
+        ) {
           out[key] = {
             ...child,
             ...('from' in child ? { from: child.from == null ? child.from : REDACTED_PLACEHOLDER } : {}),
@@ -41,7 +50,7 @@ function redactSensitiveKeysDeep(value: unknown, seen = new WeakSet<object>()): 
         }
         continue
       }
-      out[key] = redactSensitiveKeysDeep(child, seen)
+      out[key] = redactSensitiveKeysDeep(child, mode, seen)
     }
     return out
   } finally {
@@ -113,7 +122,7 @@ export const agentDefinitionActionLogRedactor: ActionLogRedactor = {
         ...entry,
         snapshotBefore: redactSensitiveKeysDeep(entry.snapshotBefore) as ActionLog['snapshotBefore'],
         snapshotAfter: redactSensitiveKeysDeep(entry.snapshotAfter) as ActionLog['snapshotAfter'],
-        changesJson: redactSensitiveKeysDeep(entry.changesJson) as ActionLog['changesJson'],
+        changesJson: redactSensitiveKeysDeep(entry.changesJson, 'changes') as ActionLog['changesJson'],
       })
     }
     return result

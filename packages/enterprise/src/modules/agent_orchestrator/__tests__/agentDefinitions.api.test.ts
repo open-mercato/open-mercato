@@ -2,6 +2,7 @@
 import { OPTIMISTIC_LOCK_ENV_VAR, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const mockCreateRequestContainer = jest.fn()
+const mockRunRouteMutationGuards = jest.fn()
 const mockResolveOrganizationScopeForRequest = jest.fn()
 const mockLoadAllModuleTools = jest.fn(async () => undefined)
 const mockToolsMap = new Map<string, Record<string, unknown>>()
@@ -24,6 +25,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScopeForRequest(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
+  runRouteMutationGuards: (...args: unknown[]) => mockRunRouteMutationGuards(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
@@ -136,6 +141,7 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess: jest.fn(async () => undefined) })
     mockToolsMap.clear()
     mockSkillsList.length = 0
     mockGetAllowlistSnapshot.mockResolvedValue(null)
@@ -241,6 +247,117 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
       { params, auth: AUTH },
     )
     expect(pubWithHeader.status).toBe(200)
+  })
+
+  it('archives with the validated guard payload while retaining the path agent identity', async () => {
+    const execute = jest.fn(async () => ({ result: { archivedVersions: [1] } }))
+    const runAfterSuccess = jest.fn(async () => undefined)
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (token: string) => token === 'commandBus' ? { execute } : null,
+    })
+    mockRunRouteMutationGuards.mockResolvedValue({
+      ok: true,
+      modifiedPayload: { includeDraft: false, agentId: 'custom.other' },
+      runAfterSuccess,
+    })
+    const response = await archiveAgentDef(
+      new Request('http://localhost/api/agent_orchestrator/agent-definitions/custom.demo/archive', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-12-29T10:00:00.000Z' },
+        body: JSON.stringify({ includeDraft: true }),
+      }),
+      { params: Promise.resolve({ agentId: 'custom.demo' }), auth: AUTH },
+    )
+    expect(response.status).toBe(200)
+    expect(execute).toHaveBeenCalledWith('agent_orchestrator.agent_definition.archive', expect.objectContaining({
+      input: { agentId: 'custom.demo', tenantId: TENANT, organizationId: ORG, includeDraft: false },
+    }))
+    expect(runAfterSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects invalid archive data supplied by a mutation guard', async () => {
+    const execute = jest.fn()
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (token: string) => token === 'commandBus' ? { execute } : null,
+    })
+    mockRunRouteMutationGuards.mockResolvedValue({
+      ok: true,
+      modifiedPayload: { includeDraft: 'false' },
+      runAfterSuccess: jest.fn(),
+    })
+    const response = await archiveAgentDef(
+      new Request('http://localhost/api/agent_orchestrator/agent-definitions/custom.demo/archive', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-12-29T10:00:00.000Z' },
+        body: JSON.stringify({ includeDraft: true }),
+      }),
+      { params: Promise.resolve({ agentId: 'custom.demo' }), auth: AUTH },
+    )
+    expect(response.status).toBe(422)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('counts and pages scoped agent families in SQL with primary-version search and literal substrings', async () => {
+    const execute = jest.fn()
+      .mockResolvedValueOnce([{ total: '4' }])
+      .mockResolvedValueOnce([{
+        agentId: 'custom.paged_bot',
+        slug: 'paged_bot',
+        label: 'Draft label',
+        description: 'Latest authored draft',
+        agentType: 'researcher',
+        resultKind: 'research',
+        publishedVersion: 8,
+        draftVersion: 9,
+        status: 'published_with_draft',
+        updatedAt: new Date('2026-12-29T10:00:00.000Z'),
+      }])
+    const em = { getConnection: () => ({ execute }) }
+    mockCreateRequestContainer.mockResolvedValue({ resolve: () => ({ fork: () => em }) })
+    const response = await listAgentDefs(
+      new Request('http://localhost/api/agent_orchestrator/agent-definitions?page=2&pageSize=1&lifecycle=draft&search=100%25_test'),
+      { auth: AUTH },
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      total: 4,
+      page: 2,
+      pageSize: 1,
+      items: [{ agentId: 'custom.paged_bot', label: 'Draft label', publishedVersion: 8, draftVersion: 9, updatedAt: '2026-12-29T10:00:00.000Z' }],
+    })
+    expect(execute).toHaveBeenCalledTimes(2)
+    const [countQuery, countBindings] = execute.mock.calls[0] as [string, unknown[]]
+    const [pageQuery, pageBindings] = execute.mock.calls[1] as [string, unknown[]]
+    for (const query of [countQuery, pageQuery]) {
+      expect(query).toContain('tenant_id = ? and organization_id = ? and deleted_at is null')
+      expect(query).toContain('group by agent_id')
+      expect(query).toContain('max(updated_at) as updated_at')
+      expect(query).toContain("case lifecycle when 'draft' then 0 when 'published' then 1 else 2 end, version desc")
+      expect(query).toContain('"draftVersion" is not null')
+      expect(query).toContain('strpos(lower(label), lower(?)) > 0')
+      expect(query).not.toMatch(/instructions|sample_input|outcome_schema/)
+    }
+    expect(countQuery).toContain('select count(*) as total from summaries')
+    expect(countBindings).toEqual([TENANT, ORG, '100%_test', '100%_test', '100%_test', '100%_test'])
+    expect(pageQuery).toContain('order by "updatedAt" desc, "agentId" asc limit ? offset ?')
+    expect(pageBindings).toEqual([...countBindings, 1, 1])
+  })
+
+  it.each([
+    ['published', '"publishedVersion" is not null'],
+    ['archived', "status = 'archived'"],
+  ])('filters %s families before pagination and retains counts on an empty page', async (lifecycle, predicate) => {
+    const execute = jest.fn().mockResolvedValueOnce([{ total: '2' }]).mockResolvedValueOnce([])
+    const em = { getConnection: () => ({ execute }) }
+    mockCreateRequestContainer.mockResolvedValue({ resolve: () => ({ fork: () => em }) })
+    const response = await listAgentDefs(
+      new Request(`http://localhost/api/agent_orchestrator/agent-definitions?page=10&pageSize=1&lifecycle=${lifecycle}`),
+      { auth: AUTH },
+    )
+    expect(await response.json()).toEqual({ items: [], total: 2, page: 10, pageSize: 1 })
+    expect(execute.mock.calls[0][0]).toContain(`from summaries where ${predicate}`)
+    expect(execute.mock.calls[1][0]).toContain(`from summaries where ${predicate}`)
+    expect(execute.mock.calls[1][1]).toEqual([TENANT, ORG, 1, 9])
   })
 
   it('catalog excludes mutation tools, agentRef tools, INTERNAL_AO_TOOL_IDS, and unauthorized tools', async () => {

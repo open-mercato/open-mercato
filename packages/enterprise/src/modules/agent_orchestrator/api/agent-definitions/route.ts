@@ -5,7 +5,6 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { AgentDefinition } from '../../data/entities'
 import {
   agentDefinitionCreateSchema,
   agentDefinitionListQuerySchema,
@@ -37,74 +36,42 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: [AGENTS_AUTHOR_FEATURE] },
 }
 
-const LIST_PROJECTION_FIELDS = [
-  'id',
-  'agentId',
-  'slug',
-  'version',
-  'lifecycle',
-  'label',
-  'description',
-  'agentType',
-  'resultKind',
-  'updatedAt',
-] as const
-
-type ProjectedListRow = Pick<AgentDefinition, (typeof LIST_PROJECTION_FIELDS)[number]>
-
-function groupRowsIntoSummaries(rows: readonly ProjectedListRow[]): AgentDefinitionSummary[] {
-  const byAgent = new Map<string, ProjectedListRow[]>()
-  for (const row of rows) {
-    const list = byAgent.get(row.agentId) ?? []
-    list.push(row)
-    byAgent.set(row.agentId, list)
-  }
-
-  const summaries: AgentDefinitionSummary[] = []
-  for (const [agentId, group] of byAgent.entries()) {
-    const published = group.find((r) => r.lifecycle === 'published') ?? null
-    const draft = group.find((r) => r.lifecycle === 'draft') ?? null
-    const latestArchived = group
-      .filter((r) => r.lifecycle === 'archived')
-      .sort((a, b) => b.version - a.version)[0] ?? null
-
-    const primary = draft ?? published ?? latestArchived
-    if (!primary) continue
-
-    let status: AgentDefinitionSummary['status']
-    if (published && draft) {
-      status = 'published_with_draft'
-    } else if (published) {
-      status = 'published'
-    } else if (draft) {
-      status = 'draft'
-    } else {
-      status = 'archived'
-    }
-
-    let latestUpdatedMs = 0
-    for (const r of group) {
-      const ms = r.updatedAt instanceof Date ? r.updatedAt.getTime() : Date.parse(String(r.updatedAt))
-      if (Number.isFinite(ms) && ms > latestUpdatedMs) latestUpdatedMs = ms
-    }
-
-    summaries.push({
-      agentId,
-      slug: primary.slug,
-      label: primary.label,
-      description: primary.description,
-      agentType: primary.agentType,
-      resultKind: primary.resultKind,
-      publishedVersion: published ? published.version : null,
-      draftVersion: draft ? draft.version : null,
-      status,
-      updatedAt: new Date(latestUpdatedMs).toISOString(),
-    })
-  }
-
-  summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-  return summaries
+type AgentDefinitionSummaryRow = Omit<AgentDefinitionSummary, 'updatedAt'> & {
+  updatedAt: Date | string
 }
+
+const SUMMARY_QUERY = `
+  with scoped_versions as (
+    select agent_id, slug, version, lifecycle, label, description, agent_type, result_kind, updated_at
+    from agent_definitions
+    where tenant_id = ? and organization_id = ? and deleted_at is null
+  ), families as (
+    select agent_id,
+      max(version) filter (where lifecycle = 'published') as published_version,
+      max(version) filter (where lifecycle = 'draft') as draft_version,
+      max(updated_at) as updated_at
+    from scoped_versions
+    group by agent_id
+  ), primary_versions as (
+    select distinct on (agent_id) agent_id, slug, label, description, agent_type, result_kind
+    from scoped_versions
+    order by agent_id, case lifecycle when 'draft' then 0 when 'published' then 1 else 2 end, version desc
+  ), summaries as (
+    select primary_versions.agent_id as "agentId", primary_versions.slug,
+      primary_versions.label, primary_versions.description,
+      primary_versions.agent_type as "agentType", primary_versions.result_kind as "resultKind",
+      families.published_version as "publishedVersion", families.draft_version as "draftVersion",
+      case
+        when families.published_version is not null and families.draft_version is not null then 'published_with_draft'
+        when families.published_version is not null then 'published'
+        when families.draft_version is not null then 'draft'
+        else 'archived'
+      end as status,
+      families.updated_at as "updatedAt"
+    from families
+    join primary_versions on primary_versions.agent_id = families.agent_id
+  )
+`
 
 export async function GET(req: Request, ctx: AgentDefHandlerContext = {}) {
   const resolved = await resolveAgentDefinitionRequestScope(req, ctx)
@@ -123,43 +90,40 @@ export async function GET(req: Request, ctx: AgentDefHandlerContext = {}) {
 
   const { page, pageSize, lifecycle, search } = parsedQuery.data
   const em = (resolved.container.resolve('em') as EntityManager).fork()
-  const rows = await em.find(
-    AgentDefinition,
-    {
-      tenantId: resolved.tenantId,
-      organizationId: resolved.organizationId,
-      deletedAt: null,
-    },
-    {
-      fields: LIST_PROJECTION_FIELDS,
-      orderBy: { updatedAt: 'desc' },
-    },
-  )
-
-  let summaries = groupRowsIntoSummaries(rows)
-
-  if (lifecycle) {
-    summaries = summaries.filter((item) => {
-      if (lifecycle === 'draft') return item.draftVersion !== null
-      if (lifecycle === 'published') return item.publishedVersion !== null
-      return item.status === 'archived'
-    })
+  const conditions: string[] = []
+  const bindings: unknown[] = [resolved.tenantId, resolved.organizationId]
+  if (lifecycle === 'draft') {
+    conditions.push('"draftVersion" is not null')
+  } else if (lifecycle === 'published') {
+    conditions.push('"publishedVersion" is not null')
+  } else if (lifecycle === 'archived') {
+    conditions.push("status = 'archived'")
   }
-
-  if (search && search.length > 0) {
-    const needle = search.toLowerCase()
-    summaries = summaries.filter(
-      (item) =>
-        item.agentId.toLowerCase().includes(needle) ||
-        item.slug.toLowerCase().includes(needle) ||
-        item.label.toLowerCase().includes(needle) ||
-        item.description.toLowerCase().includes(needle),
-    )
+  if (search) {
+    conditions.push(`(
+      strpos(lower("agentId"), lower(?)) > 0 or strpos(lower(slug), lower(?)) > 0
+      or strpos(lower(label), lower(?)) > 0 or strpos(lower(description), lower(?)) > 0
+    )`)
+    bindings.push(search, search, search, search)
   }
-
-  const total = summaries.length
-  const start = (page - 1) * pageSize
-  const items = summaries.slice(start, start + pageSize)
+  const where = conditions.length > 0 ? `where ${conditions.join(' and ')}` : ''
+  const connection = em.getConnection()
+  const [counts, rows] = await Promise.all([
+    connection.execute<Array<{ total: string | number }>>(
+      `${SUMMARY_QUERY} select count(*) as total from summaries ${where}`,
+      bindings,
+    ),
+    connection.execute<AgentDefinitionSummaryRow[]>(
+      `${SUMMARY_QUERY} select * from summaries ${where}
+       order by "updatedAt" desc, "agentId" asc limit ? offset ?`,
+      [...bindings, pageSize, (page - 1) * pageSize],
+    ),
+  ])
+  const total = Number(counts[0]?.total ?? 0)
+  const items = rows.map((row) => ({
+    ...row,
+    updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : new Date(row.updatedAt).toISOString(),
+  }))
 
   return NextResponse.json({ items, total, page, pageSize })
 }

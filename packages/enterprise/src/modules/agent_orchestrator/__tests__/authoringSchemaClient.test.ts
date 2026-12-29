@@ -3,6 +3,8 @@ import { buildManagedProposalSchema, defaultResearchSchema } from '../components
 import {
   extractProposalPayloadSchema,
   objectSchemaToVisualFields,
+  outcomeSchemaToVisualFields,
+  updateProposalAllowedActions,
   validateOutcomeSchemaClient,
   visualFieldsToObjectSchema,
 } from '../components/authoring/schemaValidation'
@@ -61,6 +63,43 @@ describe('UI-defined agents client helpers (Phase 3)', () => {
     expect(
       validateOutcomeSchemaClient(unrestrictedEnvelope, 'proposal', ['customers.notes.create']).length,
     ).toBeGreaterThan(0)
+  })
+
+  it.each([
+    { type: 'string', const: 'approved' },
+    { type: 'string', minLength: 3 },
+    { type: 'array', minItems: 1, items: { type: 'string' } },
+    { type: 'array', items: { type: 'string', enum: ['a', 'b'] } },
+    { type: 'string', enum: ['one,two', 'three'] },
+  ])('keeps constraints outside the visual representation in JSON-only mode: %j', (field) => {
+    const schema = {
+      type: 'object',
+      properties: { value: field },
+      required: ['value'],
+      additionalProperties: false,
+    }
+    expect(objectSchemaToVisualFields(schema)).toBeNull()
+    expect(schema.properties.value).toEqual(field)
+  })
+
+  it('keeps root metadata and customized proposal envelopes in JSON-only mode', () => {
+    expect(objectSchemaToVisualFields({ ...defaultResearchSchema(), description: 'Preserve this contract' })).toBeNull()
+    const envelope = buildManagedProposalSchema(defaultResearchSchema(), [])
+    expect(outcomeSchemaToVisualFields(envelope, 'proposal', [])).not.toBeNull()
+    expect(outcomeSchemaToVisualFields({ ...envelope, description: 'Reviewed envelope' }, 'proposal', [])).toBeNull()
+  })
+
+  it('updates proposal action constraints without rebuilding customized schema nodes', () => {
+    const schema = {
+      ...buildManagedProposalSchema(defaultResearchSchema(), ['old.action']),
+      description: 'Preserved contract',
+    }
+    const updated = updateProposalAllowedActions(schema, ['new.action', 'other.action'])
+    expect(updated.description).toBe('Preserved contract')
+    expect(extractProposalPayloadSchema(updated)).toEqual(defaultResearchSchema())
+    expect(JSON.stringify(updated)).not.toContain('old.action')
+    expect(validateOutcomeSchemaClient(updated, 'proposal', ['new.action', 'other.action'])).toEqual([])
+    expect(JSON.stringify(schema)).toContain('old.action')
   })
 
   it('preserves source=ui, version, stale, and instructionsRedacted in mapAgent / mapAgentDetail and draft in mapRun / tracesUrlFilters', () => {

@@ -347,38 +347,6 @@ async function lockAgentRowsDecrypted(
   )
 }
 
-/**
- * Transaction-aware read for `buildLog()` / `captureAfter()`:
- * - When `ctx.transactionalEm` is present (atomic replay redo), reads through
- *   `ctx.transactionalEm` with `{ refresh: true }` so the uncommitted mutation
- *   is visible inside the active transaction.
- * - When `ctx.transactionalEm` is absent (normal `execute()`), reads via a
- *   fresh `em.fork()` to avoid stale identity-map snapshots.
- */
-async function readRowsForSnapshotAfter(
-  ctx: CommandRuntimeContext,
-  scope: { tenantId: string; organizationId: string },
-  ids: readonly string[],
-): Promise<AgentDefinitionRowSnapshot[]> {
-  if (ids.length === 0) return []
-  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-  const rows = await findWithDecryption(
-    em,
-    AgentDefinition,
-    {
-      id: { $in: [...ids] },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    },
-    {
-      refresh: Boolean(ctx.transactionalEm),
-      orderBy: { id: 'asc' },
-    },
-    scope,
-  )
-  return rows.map(snapshotRow)
-}
-
 async function restoreRowTimestamp(
   tx: EntityManager,
   row: AgentDefinition,
@@ -387,6 +355,7 @@ async function restoreRowTimestamp(
   const exactDate = toDate(recordedUpdatedAt)
   await tx.nativeUpdate(AgentDefinition, { id: row.id }, { updatedAt: exactDate })
   row.updatedAt = exactDate
+  tx.getUnitOfWork().merge(row)
 }
 
 async function assertReplayAuthorized(
@@ -501,6 +470,7 @@ export const createAgentDefinitionCommand: CommandHandler<
   id: CREATE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
   atomicReplay: true,
+  atomicWrite: true,
 
   async execute(rawInput, ctx) {
     const input = createCommandInputSchema.parse(rawInput)
@@ -630,15 +600,10 @@ export const createAgentDefinitionCommand: CommandHandler<
     return created
   },
 
-  async buildLog({ result, ctx }) {
+  async buildLog({ result }) {
     const { translate } = await resolveTranslations()
-    const freshAfter = await readRowsForSnapshotAfter(
-      ctx,
-      { tenantId: result.undo.tenantId, organizationId: result.undo.organizationId },
-      [result.undo.createdDraftId],
-    )
-    const afterSnap = freshAfter[0] ?? result.undo.after
-    const undo: CreateUndoPayload = { ...result.undo, after: afterSnap }
+    const afterSnap = result.undo.after
+    const undo = result.undo
     return {
       actionLabel: translate('agent_orchestrator.audit.agentDefinition.create', 'Create UI agent draft'),
       resourceKind: AGENT_DEFINITION_RESOURCE_KIND,
@@ -746,6 +711,7 @@ export const updateAgentDefinitionCommand: CommandHandler<
   id: UPDATE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
   atomicReplay: true,
+  atomicWrite: true,
 
   async execute(rawInput, ctx) {
     const input = updateCommandInputSchema.parse(rawInput)
@@ -917,15 +883,10 @@ export const updateAgentDefinitionCommand: CommandHandler<
     })
   },
 
-  async buildLog({ result, ctx }) {
+  async buildLog({ result }) {
     const { translate } = await resolveTranslations()
-    const freshAfter = await readRowsForSnapshotAfter(
-      ctx,
-      { tenantId: result.undo.tenantId, organizationId: result.undo.organizationId },
-      [result.undo.after.id],
-    )
-    const afterSnap = freshAfter[0] ?? result.undo.after
-    const undo: UpdateUndoPayload = { ...result.undo, after: afterSnap }
+    const afterSnap = result.undo.after
+    const undo = result.undo
     return {
       actionLabel: translate('agent_orchestrator.audit.agentDefinition.update', 'Update UI agent draft'),
       resourceKind: AGENT_DEFINITION_RESOURCE_KIND,
@@ -1069,6 +1030,7 @@ export const publishAgentDefinitionCommand: CommandHandler<
   id: PUBLISH_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
   atomicReplay: true,
+  atomicWrite: true,
 
   async execute(rawInput, ctx) {
     const input = publishCommandInputSchema.parse(rawInput)
@@ -1181,30 +1143,13 @@ export const publishAgentDefinitionCommand: CommandHandler<
     })
   },
 
-  async buildLog({ result, ctx }) {
+  async buildLog({ result }) {
     const { translate } = await resolveTranslations()
-    const ids = [
-      result.undo.draftAfter.id,
-      ...(result.undo.priorPublishedAfter ? [result.undo.priorPublishedAfter.id] : []),
-    ]
-    const freshAfter = await readRowsForSnapshotAfter(
-      ctx,
-      { tenantId: result.undo.tenantId, organizationId: result.undo.organizationId },
-      ids,
-    )
-    const freshDraftAfter = freshAfter.find((s) => s.id === result.undo.draftAfter.id) ?? result.undo.draftAfter
-    const freshPriorAfter = result.undo.priorPublishedAfter
-      ? (freshAfter.find((s) => s.id === result.undo.priorPublishedAfter!.id) ?? result.undo.priorPublishedAfter)
-      : null
-    const undo: PublishUndoPayload = {
-      ...result.undo,
-      draftAfter: freshDraftAfter,
-      priorPublishedAfter: freshPriorAfter,
-    }
+    const undo = result.undo
     return {
       actionLabel: translate('agent_orchestrator.audit.agentDefinition.publish', 'Publish UI agent definition'),
       resourceKind: AGENT_DEFINITION_RESOURCE_KIND,
-      resourceId: freshDraftAfter.id,
+      resourceId: undo.draftAfter.id,
       tenantId: result.undo.tenantId,
       organizationId: result.undo.organizationId,
       snapshotBefore: {
@@ -1212,8 +1157,8 @@ export const publishAgentDefinitionCommand: CommandHandler<
         priorPublished: result.undo.priorPublishedBefore,
       },
       snapshotAfter: {
-        published: freshDraftAfter,
-        archivedPrior: freshPriorAfter,
+        published: undo.draftAfter,
+        archivedPrior: undo.priorPublishedAfter,
       },
       payload: { undo },
     }
@@ -1352,6 +1297,7 @@ export const archiveAgentDefinitionCommand: CommandHandler<
   id: ARCHIVE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
   atomicReplay: true,
+  atomicWrite: true,
 
   async execute(rawInput, ctx) {
     const input = archiveCommandInputSchema.parse(rawInput)
@@ -1433,31 +1379,13 @@ export const archiveAgentDefinitionCommand: CommandHandler<
     })
   },
 
-  async buildLog({ result, ctx }) {
+  async buildLog({ result }) {
     const { translate } = await resolveTranslations()
-    const ids = [
-      result.undo.publishedAfter.id,
-      ...(result.undo.draftAfter ? [result.undo.draftAfter.id] : []),
-    ]
-    const freshAfter = await readRowsForSnapshotAfter(
-      ctx,
-      { tenantId: result.undo.tenantId, organizationId: result.undo.organizationId },
-      ids,
-    )
-    const freshPublishedAfter =
-      freshAfter.find((s) => s.id === result.undo.publishedAfter.id) ?? result.undo.publishedAfter
-    const freshDraftAfter = result.undo.draftAfter
-      ? (freshAfter.find((s) => s.id === result.undo.draftAfter!.id) ?? result.undo.draftAfter)
-      : null
-    const undo: ArchiveUndoPayload = {
-      ...result.undo,
-      publishedAfter: freshPublishedAfter,
-      draftAfter: freshDraftAfter,
-    }
+    const undo = result.undo
     return {
       actionLabel: translate('agent_orchestrator.audit.agentDefinition.archive', 'Archive UI agent definition'),
       resourceKind: AGENT_DEFINITION_RESOURCE_KIND,
-      resourceId: freshPublishedAfter.id,
+      resourceId: undo.publishedAfter.id,
       tenantId: result.undo.tenantId,
       organizationId: result.undo.organizationId,
       snapshotBefore: {
@@ -1465,8 +1393,8 @@ export const archiveAgentDefinitionCommand: CommandHandler<
         draft: result.undo.draftBefore,
       },
       snapshotAfter: {
-        archivedPublished: freshPublishedAfter,
-        archivedDraft: freshDraftAfter,
+        archivedPublished: undo.publishedAfter,
+        archivedDraft: undo.draftAfter,
       },
       payload: { undo },
     }
@@ -1597,6 +1525,7 @@ export const deleteAgentDefinitionCommand: CommandHandler<
   id: DELETE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
   atomicReplay: true,
+  atomicWrite: true,
 
   async execute(rawInput, ctx) {
     const input = deleteCommandInputSchema.parse(rawInput)
@@ -1681,20 +1610,9 @@ export const deleteAgentDefinitionCommand: CommandHandler<
     })
   },
 
-  async buildLog({ result, ctx }) {
+  async buildLog({ result }) {
     const { translate } = await resolveTranslations()
-    const ids = result.undo.afterRows.map((r) => r.id)
-    const freshAfter = await readRowsForSnapshotAfter(
-      ctx,
-      { tenantId: result.undo.tenantId, organizationId: result.undo.organizationId },
-      ids,
-    )
-    const afterById = new Map(freshAfter.map((row) => [row.id, row]))
-    const mergedAfter = result.undo.afterRows.map((row) => afterById.get(row.id) ?? row)
-    const undo: DeleteUndoPayload = {
-      ...result.undo,
-      afterRows: mergedAfter,
-    }
+    const undo = result.undo
     return {
       actionLabel: translate('agent_orchestrator.audit.agentDefinition.delete', 'Delete UI agent definition'),
       resourceKind: AGENT_DEFINITION_RESOURCE_KIND,
@@ -1702,7 +1620,7 @@ export const deleteAgentDefinitionCommand: CommandHandler<
       tenantId: result.undo.tenantId,
       organizationId: result.undo.organizationId,
       snapshotBefore: { rows: result.undo.beforeRows },
-      snapshotAfter: { rows: mergedAfter },
+      snapshotAfter: { rows: undo.afterRows },
       payload: { undo },
     }
   },

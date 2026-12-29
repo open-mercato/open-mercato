@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Request as PlaywrightRequest } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -92,9 +92,32 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
 
       // 3. Visual Field Builder -> add field and verify JSON Schema tab reflects it
       await page.getByTestId('visual-field-add').click()
+      const fieldName = page.getByRole('textbox', { name: 'Field name', exact: true }).last()
+      await fieldName.fill('')
+      await expect(fieldName).toBeFocused()
+      await fieldName.pressSequentially('customer_summary')
+      await expect(fieldName).toHaveValue('customer_summary')
+      await expect(fieldName).toBeFocused()
+      const fieldDescription = page.getByPlaceholder('Description (optional)', { exact: true }).last()
+      await fieldDescription.pressSequentially('Detailed summary text')
+      await expect(fieldDescription).toHaveValue('Detailed summary text')
+      await expect(fieldDescription).toBeFocused()
       await page.getByTestId('outcome-tab-json').click()
       const jsonVal = await page.getByTestId('outcome-json-textarea').inputValue()
-      expect(jsonVal).toContain('field_2')
+      expect(jsonVal).toContain('customer_summary')
+      expect(jsonVal).toContain('Detailed summary text')
+      let invalidSchemaWrites = 0
+      const trackInvalidSchemaWrite = (request: PlaywrightRequest) => {
+        if (['POST', 'PUT'].includes(request.method()) && new URL(request.url()).pathname.startsWith(BASE_PATH)) invalidSchemaWrites += 1
+      }
+      page.on('request', trackInvalidSchemaWrite)
+      await page.getByTestId('outcome-json-textarea').fill('{"type":')
+      await page.getByTestId('save-draft-button').click()
+      await expect(page.getByTestId('outcome-schema-errors')).toBeVisible()
+      await page.waitForTimeout(250)
+      expect(invalidSchemaWrites).toBe(0)
+      page.off('request', trackInvalidSchemaWrite)
+      await page.getByTestId('outcome-json-textarea').fill(jsonVal)
       await page.getByTestId('outcome-tab-visual').click()
 
       // 4. Open ToolPickerDrawer, open nested module filter select, verify first Escape only closes select and second closes drawer
@@ -223,4 +246,49 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
       await cleanupAgentDefinition(request, adminToken, agentId)
     }
   })
+})
+
+
+test('TC-AGENT-UIDEF-002: keeps constrained schemas JSON-only and preserves hidden model settings on label save', async ({ page, request }) => {
+  const token = await getAuthToken(request, 'admin')
+  const slug = uniqueSlug('ui_lossless')
+  const agentId = `custom.${slug}`
+  const outcomeSchema = {
+    type: 'object',
+    properties: {
+      summary: { type: 'string', minLength: 3 },
+      kind: { type: 'string', const: 'summary' },
+      tags: { type: 'array', minItems: 1, items: { type: 'string', enum: ['kept'] } },
+    },
+    required: ['summary', 'kind', 'tags'],
+    additionalProperties: false,
+  }
+  const modelSettings = { topP: 0.65, seed: 42, stopSequences: ['COMPLETE'], temperature: 0.25 }
+  try {
+    const created = await apiRequest(request, 'POST', BASE_PATH, {
+      token,
+      data: { slug, label: 'Lossless schema fixture', agentType: 'researcher', resultKind: 'research', instructions: 'Return the requested schema.', tools: [], skills: [], outcomeSchema, modelSettings },
+    })
+    expect(created.status(), await created.text()).toBe(201)
+    await login(page, 'admin')
+    await page.goto(`/backend/agents/${encodeURIComponent(agentId)}/edit`, { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('#agent-def-label')).toHaveValue('Lossless schema fixture')
+    await expect(page.getByText('Advanced schema (JSON-only mode)', { exact: true })).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Field name', exact: true })).toHaveCount(0)
+    await page.getByTestId('outcome-tab-json').click()
+    expect(JSON.parse(await page.getByTestId('outcome-json-textarea').inputValue())).toEqual(outcomeSchema)
+    await page.locator('#agent-def-label').fill('Only the label changed')
+    const [saved] = await Promise.all([
+      page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === `${BASE_PATH}/${encodeURIComponent(agentId)}`),
+      page.getByTestId('save-draft-button').click(),
+    ])
+    expect(saved.status(), await saved.text()).toBe(200)
+    const detail = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token })
+    const body = await readJsonSafe<{ draft: { label: string; outcomeSchema: unknown; modelSettings: unknown } }>(detail)
+    expect(body?.draft.label).toBe('Only the label changed')
+    expect(body?.draft.outcomeSchema).toEqual(outcomeSchema)
+    expect(body?.draft.modelSettings).toEqual(modelSettings)
+  } finally {
+    await cleanupAgentDefinition(request, token, agentId)
+  }
 })

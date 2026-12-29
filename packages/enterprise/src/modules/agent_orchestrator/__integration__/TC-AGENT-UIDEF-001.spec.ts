@@ -1,5 +1,9 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { randomUUID } from 'node:crypto'
+import { createFreshOrgActor, createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { createOrganizationFixture, createRoleFixture, createUserFixture, deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
+import { redoByLogId, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   AGENT_RUN_FEATURE,
@@ -376,7 +380,7 @@ test.describe('TC-AGENT-UIDEF-001: UI-defined agent definitions API', () => {
           tools: [],
           skills: [],
           outcomeSchema: VALID_RESEARCH_SCHEMA,
-          sampleInput: { secretField: 'TOP_SECRET_SAMPLE_XYZ' },
+          sampleInput: { from: 'SAMPLE_FROM_PRIVATE', to: 'SAMPLE_TO_PRIVATE', label: 'SAMPLE_LABEL_PRIVATE', nested: { label: 'SAMPLE_NESTED_PRIVATE' } },
         },
       })
       expect(createRes.status()).toBe(201)
@@ -390,7 +394,7 @@ test.describe('TC-AGENT-UIDEF-001: UI-defined agent definitions API', () => {
       // Non-author viewer sees redacted instructions & no sampleInput on GET /agents/:id
       viewer = await createScopedAgentUser(request, adminToken, {
         label: 'uidef-viewer',
-        features: [VIEW_FEATURE, AGENT_RUN_FEATURE],
+        features: [VIEW_FEATURE, AGENT_RUN_FEATURE, 'audit_logs.view_self', 'audit_logs.view_tenant'],
       })
       const viewerDetailRes = await apiRequest(
         request,
@@ -403,6 +407,23 @@ test.describe('TC-AGENT-UIDEF-001: UI-defined agent definitions API', () => {
       expect(viewerDetail?.instructions).toBe('')
       expect(viewerDetail?.instructionsRedacted).toBe(true)
       expect('sampleInput' in (viewerDetail ?? {})).toBe(false)
+
+      const authorDetail = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token: adminToken })
+      const authorBody = await readJsonSafe<{ published: { id: string } }>(authorDetail)
+      const resourceId = authorBody!.published.id
+      const auditQuery = new URLSearchParams({ resourceId, pageSize: '100' })
+      const auditResponse = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?${auditQuery}`, { token: viewer.token })
+      expect(auditResponse.status()).toBe(200)
+      const audit = await readJsonSafe<{ items: Array<{ commandId: string; snapshotAfter: { sampleInput?: unknown } | null }> }>(auditResponse)
+      const creation = audit?.items.find((item) => item.commandId === 'agent_orchestrator.agent_definition.create')
+      expect(creation?.snapshotAfter?.sampleInput).toBe('[REDACTED]')
+      const exportResponse = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions/export?resourceId=${resourceId}`, { token: viewer.token })
+      expect(exportResponse.status()).toBe(200)
+      const exported = await exportResponse.text()
+      for (const marker of ['TOP_SECRET_PROMPT_XYZ', 'SAMPLE_FROM_PRIVATE', 'SAMPLE_TO_PRIVATE', 'SAMPLE_LABEL_PRIVATE', 'SAMPLE_NESTED_PRIVATE']) {
+        expect(JSON.stringify(audit)).not.toContain(marker)
+        expect(exported).not.toContain(marker)
+      }
 
       // Non-author trying draft run -> 403 agent_definition_draft_not_allowed
       const draftRunRes = await apiRequest(
@@ -445,6 +466,201 @@ test.describe('TC-AGENT-UIDEF-001: UI-defined agent definitions API', () => {
       await cleanupAgentDefinition(request, adminToken, agentId)
       await deleteScopedAgentUser(request, adminToken, viewer)
       await deleteScopedAgentUser(request, adminToken, limitedAuthor)
+    }
+  })
+})
+
+
+type DefinitionState = {
+  id: string
+  label: string
+  version: number
+  updatedAt: string
+  lifecycle: string
+}
+
+function researchDefinition(slug: string, label = 'Scoped regression agent') {
+  return {
+    slug,
+    label,
+    description: 'Self-contained authoring regression',
+    agentType: 'researcher',
+    resultKind: 'research',
+    instructions: 'Return a structured summary without external calls.',
+    tools: [],
+    skills: [],
+    outcomeSchema: VALID_RESEARCH_SCHEMA,
+  }
+}
+
+async function currentDraft(request: Parameters<typeof apiRequest>[0], token: string, agentId: string): Promise<DefinitionState> {
+  const response = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token })
+  expect(response.status()).toBe(200)
+  const body = await readJsonSafe<{ draft: DefinitionState }>(response)
+  expect(body?.draft).toBeTruthy()
+  return body!.draft
+}
+
+async function findAuditAction(
+  request: Parameters<typeof apiRequest>[0],
+  token: string,
+  resourceId: string,
+  command: string,
+  logId?: string,
+): Promise<{ id: string; undoToken: string }> {
+  const query = new URLSearchParams({ resourceId, pageSize: '100' })
+  const response = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?${query}`, { token })
+  expect(response.status()).toBe(200)
+  const body = await readJsonSafe<{ items: Array<{ id: string; commandId: string; undoToken: string | null }> }>(response)
+  const action = body?.items.find((item) => item.commandId === command && item.undoToken && (!logId || item.id === logId))
+  expect(action, `Expected undoable ${command} audit action`).toBeTruthy()
+  return { id: action!.id, undoToken: action!.undoToken! }
+}
+
+test.describe('TC-AGENT-UIDEF-001: scoped authoring and durable replay regressions', () => {
+  test('refuses authoring reads and writes across organizations/tenants and without the author feature', async ({ request }) => {
+    const superadmin = await getAuthToken(request, 'superadmin')
+    const owner = await createMinimalRoleUser(request, { label: 'uidef-owner', features: [VIEW_FEATURE, AUTHOR_FEATURE, AGENT_RUN_FEATURE] })
+    const actors: Array<{ token: string; cleanup: () => Promise<void> }> = [owner]
+    const slug = uniqueSlug('uidef_scope')
+    const agentId = `custom.${slug}`
+    let tenantId: string | null = null
+    let organizationId: string | null = null
+    let roleId: string | null = null
+    let userId: string | null = null
+    try {
+      const created = await apiRequest(request, 'POST', BASE_PATH, { token: owner.token, data: researchDefinition(slug) })
+      expect(created.status()).toBe(201)
+      const version = (await currentDraft(request, owner.token, agentId)).updatedAt
+      const otherOrganization = await createFreshOrgActor(request, { label: 'uidef-other-org', features: [VIEW_FEATURE, AUTHOR_FEATURE, AGENT_RUN_FEATURE] })
+      actors.push(otherOrganization)
+      const deniedAuthor = await createMinimalRoleUser(request, { label: 'uidef-view-only', features: [VIEW_FEATURE] })
+      actors.push(deniedAuthor)
+      const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', { token: superadmin, data: { name: `UIDEF ${randomUUID()}` } })
+      expect(tenantResponse.status()).toBe(201)
+      tenantId = (await readJsonSafe<{ id: string }>(tenantResponse))!.id
+      organizationId = await createOrganizationFixture(request, superadmin, { name: `UIDEF organization ${randomUUID()}`, tenantId })
+      roleId = await createRoleFixture(request, superadmin, { name: `uidef-${randomUUID()}`, tenantId })
+      await setRoleAclFeatures(request, superadmin, { roleId, features: [VIEW_FEATURE, AUTHOR_FEATURE, AGENT_RUN_FEATURE], organizations: [organizationId] })
+      const email = `uidef-${randomUUID()}@example.invalid`
+      const password = `Qa-${randomUUID()}Aa1!`
+      userId = await createUserFixture(request, superadmin, { email, password, organizationId, roles: [roleId] })
+      const foreignTenantToken = await getAuthToken(request, email, password)
+      for (const token of [otherOrganization.token, foreignTenantToken]) {
+        const list = await apiRequest(request, 'GET', `${BASE_PATH}?search=${encodeURIComponent(slug)}`, { token })
+        expect(list.status()).toBe(200)
+        expect((await readJsonSafe<{ items: unknown[] }>(list))?.items).toEqual([])
+        for (const [method, suffix, data] of [
+          ['GET', '', undefined],
+          ['PUT', '', researchDefinition(slug, 'Forbidden edit')],
+          ['POST', '/publish', undefined],
+          ['POST', '/archive', { includeDraft: true }],
+          ['DELETE', '', undefined],
+        ] as const) {
+          const response = await apiRequest(request, method, `${BASE_PATH}/${encodeURIComponent(agentId)}${suffix}`, { token, headers: { [LOCK_HEADER]: version }, data })
+          expect(response.status(), `${method} ${suffix} must not reach another scope`).toBe(404)
+        }
+      }
+      for (const [method, suffix, data] of [
+        ['GET', '', undefined],
+        ['GET', `/${encodeURIComponent(agentId)}`, undefined],
+        ['POST', '', researchDefinition(uniqueSlug('uidef_denied'))],
+        ['PUT', `/${encodeURIComponent(agentId)}`, researchDefinition(slug)],
+        ['POST', `/${encodeURIComponent(agentId)}/publish`, undefined],
+        ['POST', `/${encodeURIComponent(agentId)}/archive`, { includeDraft: true }],
+        ['DELETE', `/${encodeURIComponent(agentId)}`, undefined],
+      ] as const) {
+        const response = await apiRequest(request, method, `${BASE_PATH}${suffix}`, { token: deniedAuthor.token, headers: { [LOCK_HEADER]: version }, data })
+        expect(response.status(), `${method} authoring requires agents.author`).toBe(403)
+      }
+      expect(await currentDraft(request, owner.token, agentId)).toMatchObject({ label: 'Scoped regression agent', updatedAt: version })
+    } finally {
+      await cleanupAgentDefinition(request, owner.token, agentId)
+      await deleteUserIfExists(request, superadmin, userId)
+      await deleteRoleIfExists(request, superadmin, roleId)
+      await deleteOrganizationIfExists(request, superadmin, organizationId)
+      if (tenantId) await apiRequest(request, 'DELETE', `/api/directory/tenants?id=${tenantId}`, { token: superadmin })
+      for (const actor of actors.reverse()) await actor.cleanup()
+    }
+  })
+
+  test('preserves exact versions through real audit undo, redo, and chained undo', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const slug = uniqueSlug('uidef_replay')
+    const agentId = `custom.${slug}`
+    const createCommand = 'agent_orchestrator.agent_definition.create'
+    const updateCommand = 'agent_orchestrator.agent_definition.update'
+    try {
+      const createdResponse = await apiRequest(request, 'POST', BASE_PATH, { token, data: researchDefinition(slug, 'Before edit') })
+      expect(createdResponse.status()).toBe(201)
+      const before = await currentDraft(request, token, agentId)
+      const createAction = await findAuditAction(request, token, before.id, createCommand)
+      const updatedResponse = await apiRequest(request, 'PUT', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token, headers: { [LOCK_HEADER]: before.updatedAt }, data: researchDefinition(slug, 'After edit') })
+      expect(updatedResponse.status()).toBe(200)
+      const after = await currentDraft(request, token, agentId)
+      const updateAction = await findAuditAction(request, token, before.id, updateCommand)
+      expect((await undoByToken(request, token, updateAction.undoToken)).status()).toBe(200)
+      expect(await currentDraft(request, token, agentId)).toEqual(before)
+      expect((await undoByToken(request, token, createAction.undoToken)).status()).toBe(200)
+      expect((await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token })).status()).toBe(404)
+      const redoCreate = await redoByLogId(request, token, createAction.id)
+      expect(redoCreate.status(), await redoCreate.text()).toBe(200)
+      expect(await currentDraft(request, token, agentId)).toEqual(before)
+      const redoUpdate = await redoByLogId(request, token, updateAction.id)
+      expect(redoUpdate.status(), await redoUpdate.text()).toBe(200)
+      expect(await currentDraft(request, token, agentId)).toEqual(after)
+      const redoneUpdateBody = await readJsonSafe<{ logId: string }>(redoUpdate)
+      const redoneCreateBody = await readJsonSafe<{ logId: string }>(redoCreate)
+      const currentUpdate = await findAuditAction(request, token, before.id, updateCommand, redoneUpdateBody?.logId)
+      const currentCreate = await findAuditAction(request, token, before.id, createCommand, redoneCreateBody?.logId)
+      expect((await undoByToken(request, token, currentUpdate.undoToken)).status()).toBe(200)
+      expect(await currentDraft(request, token, agentId)).toEqual(before)
+      expect((await undoByToken(request, token, currentCreate.undoToken)).status()).toBe(200)
+      expect((await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token })).status()).toBe(404)
+    } finally {
+      await cleanupAgentDefinition(request, token, agentId)
+    }
+  })
+
+  test('paginates logical agents independently of archived version history', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const prefix = uniqueSlug('uidef_pages')
+    const agentIds: string[] = []
+    try {
+      for (let index = 0; index < 3; index += 1) {
+        const slug = `${prefix}_${index}`
+        const response = await apiRequest(request, 'POST', BASE_PATH, { token, data: researchDefinition(slug, `${prefix} agent ${index}`) })
+        expect(response.status()).toBe(201)
+        agentIds.push(`custom.${slug}`)
+      }
+      const firstId = agentIds[0]
+      for (let version = 1; version <= 3; version += 1) {
+        const draft = await currentDraft(request, token, firstId)
+        const published = await apiRequest(request, 'POST', `${BASE_PATH}/${encodeURIComponent(firstId)}/publish`, { token, headers: { [LOCK_HEADER]: draft.updatedAt } })
+        expect(published.status()).toBe(200)
+        if (version < 3) {
+          const item = (await readJsonSafe<{ item: DefinitionState }>(published))!.item
+          const response = await apiRequest(request, 'PUT', `${BASE_PATH}/${encodeURIComponent(firstId)}`, { token, headers: { [LOCK_HEADER]: item.updatedAt }, data: researchDefinition(`${prefix}_0`, `${prefix} agent 0`) })
+          expect(response.status()).toBe(200)
+        }
+      }
+      const seen = new Set<string>()
+      for (let page = 1; page <= 3; page += 1) {
+        const response = await apiRequest(request, 'GET', `${BASE_PATH}?search=${prefix}&pageSize=1&page=${page}`, { token })
+        expect(response.status()).toBe(200)
+        const body = await readJsonSafe<{ items: Array<{ agentId: string }>; total: number }>(response)
+        expect(body?.total).toBe(3)
+        expect(body?.items).toHaveLength(1)
+        expect(seen.has(body!.items[0].agentId)).toBe(false)
+        seen.add(body!.items[0].agentId)
+      }
+      expect([...seen].sort((left, right) => left.localeCompare(right))).toEqual([...agentIds].sort((left, right) => left.localeCompare(right)))
+      const publishedList = await apiRequest(request, 'GET', `${BASE_PATH}?search=${prefix}&lifecycle=published&pageSize=1`, { token })
+      const body = await readJsonSafe<{ items: Array<{ agentId: string; publishedVersion: number }>; total: number }>(publishedList)
+      expect(body?.total).toBe(1)
+      expect(body?.items[0]).toMatchObject({ agentId: firstId, publishedVersion: 3 })
+    } finally {
+      for (const agentId of agentIds.reverse()) await cleanupAgentDefinition(request, token, agentId)
     }
   })
 })

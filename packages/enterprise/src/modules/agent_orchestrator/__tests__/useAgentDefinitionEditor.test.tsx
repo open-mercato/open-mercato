@@ -69,7 +69,9 @@ const DETAIL: AgentDefinitionDetailDto = {
     label: 'Original Agent Label',
     description: 'Original description',
     resultKind: 'research',
-    status: 'draft',
+    agentType: 'researcher',
+    lifecycle: 'draft',
+    definitionHash: 'test-hash',
     version: 1,
     instructions: 'Original instructions',
     tools: [],
@@ -83,14 +85,12 @@ const DETAIL: AgentDefinitionDetailDto = {
     },
     facts: null,
     sampleInput: null,
-    modelProvider: null,
-    modelName: null,
+    defaultProvider: null,
+    defaultModel: null,
+    modelSettings: null,
     maxSteps: 10,
-    temperature: null,
-    invocable: true,
     requiredFeatures: [],
     publishedAt: null,
-    archivedAt: null,
     createdAt: '2026-12-29T10:00:00.000Z',
     updatedAt: '2026-12-29T10:00:00.000Z',
   },
@@ -276,6 +276,61 @@ describe('useAgentDefinitionEditor', () => {
     })
 
     expect(getRecordConflictForTest()).toBeNull()
+  })
+
+  it('blocks saving visible invalid JSON or incomplete visual fields until corrected', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, result: { item: DETAIL.draft } })
+    const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    for (const raw of ['{broken', '[]', 'null']) {
+      act(() => result.current.updateField('outcomeSchemaText', raw))
+      await act(async () => {
+        await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+      })
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+      expect(result.current.errorMessage).toBe('Invalid JSON')
+      expect(result.current.form.outcomeSchemaText).toBe(raw)
+    }
+    act(() => {
+      result.current.updateOutcomeSchema(DETAIL.draft!.outcomeSchema)
+      result.current.setVisualFieldsValid(false)
+    })
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    act(() => result.current.setVisualFieldsValid(true))
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves unexposed model settings on unrelated edits and clears only an explicitly emptied control', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const modelSettings = {
+      temperature: 0.5, maxOutputTokens: 512, topP: 0.7, topK: 25, seed: 42,
+      stopSequences: ['STOP'], presencePenalty: 0.2, frequencyPenalty: -0.5,
+    }
+    apiCallMock.mockImplementation(async (url: string) => url.includes('/catalog')
+      ? respond(CATALOG)
+      : respond({ ...DETAIL, draft: { ...DETAIL.draft, modelSettings } }))
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, result: { item: DETAIL.draft } })
+    const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => {
+      result.current.updateField('label', 'New label')
+      result.current.updateField('temperature', '')
+      result.current.updateField('maxOutputTokens', '1024')
+    })
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body as string)
+    const { temperature: _temperature, ...preserved } = modelSettings
+    expect(payload.modelSettings).toEqual({ ...preserved, maxOutputTokens: 1024 })
+    expect(modelSettings.temperature).toBe(0.5)
   })
 
   it('clears an active record conflict banner when a confirm action succeeds', async () => {

@@ -193,9 +193,12 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
         </h2>
         <OutcomeSchemaEditor
           value={editor.form.outcomeSchema}
+          jsonText={editor.form.outcomeSchemaText}
           resultKind={editor.form.resultKind}
           allowedActions={editor.form.allowedActions}
-          onChange={(next) => editor.updateField('outcomeSchema', next)}
+          onChange={editor.updateOutcomeSchema}
+          onJsonTextChange={(text) => editor.updateField('outcomeSchemaText', text)}
+          onVisualValidityChange={editor.setVisualFieldsValid}
           disabled={editor.busy}
         />
       </section>

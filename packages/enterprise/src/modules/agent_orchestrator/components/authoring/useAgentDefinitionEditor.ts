@@ -22,7 +22,7 @@ import {
   type AuthoringCatalogDto,
   type AuthoringResultKind,
 } from './types'
-import { extractProposalPayloadSchema, validateOutcomeSchemaClient } from './schemaValidation'
+import { extractProposalPayloadSchema, updateProposalAllowedActions, validateOutcomeSchemaClient } from './schemaValidation'
 import type { AuthoringConfirmKind } from './AuthoringConfirmDialog'
 import {
   translateAuthoringFieldErrors,
@@ -50,6 +50,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string[]>>({})
   const [confirmKind, setConfirmKind] = React.useState<AuthoringConfirmKind | null>(null)
   const [reloadKey, setReloadKey] = React.useState(0)
+  const [visualFieldsValid, setVisualFieldsValid] = React.useState(true)
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.agent_definitions.editor',
@@ -106,7 +107,10 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         if (defCall.ok && defCall.result) {
           setDetail(defCall.result)
           const active = defCall.result.draft ?? defCall.result.published ?? defCall.result.latestArchived
-          if (active) setForm(recordToForm(active))
+          if (active) {
+            setForm(recordToForm(active))
+            setVisualFieldsValid(true)
+          }
         }
       }
       setLoading(false)
@@ -129,6 +133,10 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     setForm((prev) => ({ ...prev, [key]: value }))
   }
 
+  const updateOutcomeSchema = (outcomeSchema: Record<string, unknown>, jsonText?: string) => {
+    setForm((prev) => ({ ...prev, outcomeSchema, outcomeSchemaText: jsonText ?? JSON.stringify(outcomeSchema, null, 2) }))
+  }
+
   const handleResultKindChange = (nextKind: AuthoringResultKind) => {
     setForm((prev) => {
       if (nextKind === prev.resultKind) return prev
@@ -141,26 +149,39 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         resultKind: nextKind,
         allowedActions: nextKind === 'research' ? [] : prev.allowedActions,
         outcomeSchema: nextSchema,
+        outcomeSchemaText: JSON.stringify(nextSchema, null, 2),
       }
     })
   }
 
   const handleAllowedActionsChange = (nextActions: string[]) => {
-    setForm((prev) => ({
-      ...prev,
-      allowedActions: nextActions,
-      outcomeSchema:
-        prev.resultKind === 'proposal'
-          ? buildManagedProposalSchema(extractProposalPayloadSchema(prev.outcomeSchema) ?? {}, nextActions)
-          : prev.outcomeSchema,
-    }))
+    setForm((prev) => {
+      const outcomeSchema = prev.resultKind === 'proposal'
+        ? updateProposalAllowedActions(prev.outcomeSchema, nextActions)
+        : prev.outcomeSchema
+      return { ...prev, allowedActions: nextActions, outcomeSchema, outcomeSchemaText: JSON.stringify(outcomeSchema, null, 2) }
+    })
   }
 
   const handleSave = async (event: React.FormEvent) => {
     event.preventDefault()
     setErrorMessage(null)
     setFieldErrors({})
-    const schemaErrors = validateOutcomeSchemaClient(form.outcomeSchema, form.resultKind, form.allowedActions)
+    let outcomeSchema: Record<string, unknown>
+    try {
+      const parsed: unknown = JSON.parse(form.outcomeSchemaText)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('[internal] Invalid schema object')
+      outcomeSchema = parsed as Record<string, unknown>
+    } catch {
+      const message = t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON')
+      showError(message, { outcomeSchema: [message] })
+      return
+    }
+    if (!visualFieldsValid) {
+      showError(t('agent_orchestrator.errors.validation_failed', 'Validation failed'))
+      return
+    }
+    const schemaErrors = validateOutcomeSchemaClient(outcomeSchema, form.resultKind, form.allowedActions)
     if (schemaErrors.length > 0) {
       showError(schemaErrors[0], { outcomeSchema: schemaErrors })
       return
@@ -176,7 +197,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         return
       }
     }
-    const payload = serializeEditorPayload(mode, form, parsedSample)
+    const payload = serializeEditorPayload(mode, { ...form, outcomeSchema }, parsedSample)
     setBusy(true)
     try {
       if (mode === 'create') {
@@ -313,6 +334,8 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     errorBannerRef,
     inheritedTools,
     updateField,
+    updateOutcomeSchema,
+    setVisualFieldsValid,
     handleResultKindChange,
     handleAllowedActionsChange,
     handleSave,

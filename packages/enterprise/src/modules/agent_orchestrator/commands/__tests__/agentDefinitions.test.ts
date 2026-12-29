@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { CommandBus, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const mockEmitEvent = jest.fn(async () => undefined)
@@ -122,26 +122,40 @@ function createFakeDb() {
   }
 
   let pendingNew: StoredRow[] = []
+  let transactionSnapshot: StoredRow[] | null = null
+  let transactionCallbacksStart = 0
+  const managedSnapshots = new Map<StoredRow, StoredRow>()
 
   const em = {
     fork() {
       return em
     },
+    isInTransaction: () => transactionSnapshot !== null,
+    async begin() {
+      transactionSnapshot = rows.map((row) => ({ ...row }))
+      transactionCallbacksStart = mockAfterCommitCallbacks.length
+    },
+    async commit() {
+      transactionSnapshot = null
+      const callbacks = mockAfterCommitCallbacks.splice(transactionCallbacksStart)
+      for (const callback of callbacks) await callback()
+    },
+    async rollback() {
+      rows.splice(0, rows.length, ...(transactionSnapshot ?? []))
+      managedSnapshots.clear()
+      for (const row of rows) managedSnapshots.set(row, structuredClone(row))
+      pendingNew = []
+      mockAfterCommitCallbacks.splice(transactionCallbacksStart)
+      transactionSnapshot = null
+    },
     async transactional<T>(cb: (tx: EntityManager) => Promise<T>): Promise<T> {
-      const snapshotBeforeTx = rows.map((r) => ({ ...r }))
-      const savedCallbacksLen = mockAfterCommitCallbacks.length
+      await em.begin()
       try {
         const result = await cb(em as unknown as EntityManager)
-        // Run deferred post-commit callbacks ONLY when transaction succeeds
-        const toRun = mockAfterCommitCallbacks.splice(savedCallbacksLen)
-        for (const fn of toRun) {
-          await fn()
-        }
+        await em.commit()
         return result
       } catch (err) {
-        rows.splice(0, rows.length, ...snapshotBeforeTx)
-        pendingNew = []
-        mockAfterCommitCallbacks.splice(savedCallbacksLen)
+        await em.rollback()
         throw err
       }
     },
@@ -166,12 +180,26 @@ function createFakeDb() {
       }
       for (const row of pendingNew.splice(0)) {
         if (!rows.includes(row)) rows.push(row)
+        managedSnapshots.set(row, structuredClone(row))
       }
-      // Simulate MikroORM v7 `onUpdate` advancing `updatedAt` unconditionally on flush
       clockMs += 100
       for (const row of rows) {
+        if (JSON.stringify(row) === JSON.stringify(managedSnapshots.get(row))) continue
         const prev = row.updatedAt instanceof Date ? row.updatedAt.getTime() : 0
         row.updatedAt = new Date(Math.max(clockMs, prev + 1))
+        managedSnapshots.set(row, structuredClone(row))
+      }
+    },
+    getUnitOfWork() {
+      return {
+        computeChangeSets: () => undefined,
+        getChangeSets: () => [],
+        merge(row: StoredRow) {
+          managedSnapshots.set(row, structuredClone(row))
+        },
+        getOriginalEntityData(row: StoredRow) {
+          return managedSnapshots.get(row)
+        },
       }
     },
     async nativeUpdate(_entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) {
@@ -214,6 +242,7 @@ function makeCtx(params: {
   auth?: Record<string, unknown>
   expectedUpdatedAt?: string
   transactional?: boolean
+  log?: jest.Mock
 }): CommandRuntimeContext {
   const invalidate = params.invalidate ?? jest.fn(async () => undefined)
   const hasAuthor = params.hasAuthor ?? true
@@ -230,7 +259,9 @@ function makeCtx(params: {
     userHasAllFeaturesWithEntityManager: jest.fn(async () => hasAuthor),
   }
   const container = {
+    hasRegistration: () => false,
     resolve: (token: string) => {
+      if (token === 'actionLogService' && params.log) return { log: params.log }
       if (token === 'em') return params.em
       if (token === 'rbacService') return rbacService
       if (token === AGENT_REGISTRY_DI_KEY) return { get: jest.fn(), getDraft: jest.fn(), list: jest.fn(), invalidate }
@@ -258,7 +289,11 @@ async function runAtomicReplay<T>(
   work: () => Promise<T>,
 ): Promise<T> {
   return (em as unknown as { transactional: <R>(cb: (tx: EntityManager) => Promise<R>) => Promise<R> }).transactional(
-    async () => work(),
+    async () => {
+      const result = await work()
+      await em.flush()
+      return result
+    },
   )
 }
 
@@ -435,6 +470,178 @@ describe('commands/agentDefinitions — lifecycle, atomicReplay undo/redo, anti-
     expect(mockEmitEvent.mock.calls.length).toBe(eventCountBeforeReplay)
     // Cache invalidated after every committed mutation + replay
     expect(invalidate).toHaveBeenCalledTimes(8)
+  })
+
+  it.each(['create', 'update', 'publish', 'archive', 'delete'] as const)(
+    'rolls back %s and its commit effects when the command bus cannot persist the audit log',
+    async (operation) => {
+      const db = createFakeDb()
+      const invalidate = jest.fn(async () => undefined)
+      const fields = {
+        label: 'Atomic Bot',
+        description: '',
+        agentType: 'researcher' as const,
+        resultKind: 'research' as const,
+        instructions: 'Return a summary.',
+        tools: [],
+        skills: [],
+        outcomeSchema: RESEARCH_SCHEMA,
+      }
+      const createInput = { ...fields, tenantId: TENANT, organizationId: ORG, slug: 'atomic_bot' }
+      const agentInput = { tenantId: TENANT, organizationId: ORG, agentId: 'custom.atomic_bot' }
+      let updatedAt: string | undefined
+      if (operation !== 'create') {
+        const created = await createAgentDefinitionCommand.execute(createInput, makeCtx({ em: db.em, invalidate }))
+        updatedAt = created.item.updatedAt
+        if (operation === 'archive') {
+          const published = await publishAgentDefinitionCommand.execute(
+            agentInput,
+            makeCtx({ em: db.em, invalidate, expectedUpdatedAt: updatedAt }),
+          )
+          updatedAt = published.item.updatedAt
+        }
+      }
+      const beforeRows = structuredClone(db.rows)
+      invalidate.mockClear()
+      mockEmitEvent.mockClear()
+      const log = jest.fn(async (_payload: unknown, logEm: EntityManager) => {
+        expect(logEm).toBe(db.em)
+        expect(logEm.isInTransaction()).toBe(true)
+        throw new Error('Audit storage unavailable')
+      })
+      const commands = {
+        create: { command: createAgentDefinitionCommand, input: createInput },
+        update: { command: updateAgentDefinitionCommand, input: { ...fields, ...agentInput, label: 'Changed label' } },
+        publish: { command: publishAgentDefinitionCommand, input: agentInput },
+        archive: { command: archiveAgentDefinitionCommand, input: { ...agentInput, includeDraft: false } },
+        delete: { command: deleteAgentDefinitionCommand, input: agentInput },
+      }
+      const { command, input } = commands[operation]
+      await expect(new CommandBus().execute(command.id, {
+        input,
+        ctx: makeCtx({ em: db.em, invalidate, log, expectedUpdatedAt: updatedAt }),
+      })).rejects.toThrow('Audit storage unavailable')
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(db.rows).toEqual(beforeRows)
+      expect(db.em.isInTransaction()).toBe(false)
+      expect(invalidate).not.toHaveBeenCalled()
+      expect(mockEmitEvent).not.toHaveBeenCalled()
+      expect(mockAfterCommitCallbacks).toHaveLength(0)
+    },
+  )
+
+  it('keeps the locked create snapshot when another write publishes before log capture', async () => {
+    const db = createFakeDb()
+    const createInput = {
+      tenantId: TENANT,
+      organizationId: ORG,
+      slug: 'interleaved_bot',
+      label: 'Interleaved Bot',
+      description: '',
+      agentType: 'researcher' as const,
+      resultKind: 'research' as const,
+      instructions: 'Return a summary.',
+      tools: [],
+      skills: [],
+      outcomeSchema: RESEARCH_SCHEMA,
+    }
+    const createCtx = makeCtx({ em: db.em })
+    const created = await createAgentDefinitionCommand.execute(createInput, createCtx)
+    const published = await publishAgentDefinitionCommand.execute(
+      { tenantId: TENANT, organizationId: ORG, agentId: created.item.agentId },
+      makeCtx({ em: db.em, expectedUpdatedAt: created.item.updatedAt }),
+    )
+    const createLog = toLogEntry(await createAgentDefinitionCommand.buildLog!({
+      input: createInput,
+      result: created,
+      ctx: createCtx,
+      snapshots: {},
+    }))
+    expect(createLog.snapshotAfter).toMatchObject({ lifecycle: 'draft', updatedAt: created.item.updatedAt })
+    await expect(runAtomicReplay(db.em, async () => {
+      await createAgentDefinitionCommand.undo!({
+        input: createInput,
+        ctx: makeCtx({ em: db.em, transactional: true }),
+        logEntry: createLog,
+      })
+    })).rejects.toMatchObject({ status: 409, body: { code: 'agent_definition_undo_conflict' } })
+    expect(db.rows[0]).toMatchObject({ lifecycle: 'published', deletedAt: null })
+    expect((db.rows[0].updatedAt as Date).toISOString()).toBe(published.item.updatedAt)
+  })
+
+  it('keeps an update snapshot separate from an edit committed before its log capture', async () => {
+    const db = createFakeDb()
+    const fields = {
+      label: 'Initial Bot',
+      description: '',
+      agentType: 'researcher' as const,
+      resultKind: 'research' as const,
+      instructions: 'Return a summary.',
+      tools: [],
+      skills: [],
+      outcomeSchema: RESEARCH_SCHEMA,
+    }
+    const created = await createAgentDefinitionCommand.execute(
+      { ...fields, tenantId: TENANT, organizationId: ORG, slug: 'edited_bot' },
+      makeCtx({ em: db.em }),
+    )
+    const input = { ...fields, tenantId: TENANT, organizationId: ORG, agentId: created.item.agentId, label: 'First edit' }
+    const updateCtx = makeCtx({ em: db.em, expectedUpdatedAt: created.item.updatedAt })
+    const updated = await updateAgentDefinitionCommand.execute(input, updateCtx)
+    const later = await updateAgentDefinitionCommand.execute(
+      { ...input, label: 'Later edit' },
+      makeCtx({ em: db.em, expectedUpdatedAt: updated.item.updatedAt }),
+    )
+    const logEntry = toLogEntry(await updateAgentDefinitionCommand.buildLog!({
+      input,
+      result: updated,
+      ctx: updateCtx,
+      snapshots: {},
+    }))
+    expect(logEntry.snapshotAfter).toMatchObject({ label: 'First edit', updatedAt: updated.item.updatedAt })
+    await expect(runAtomicReplay(db.em, async () => {
+      await updateAgentDefinitionCommand.undo!({
+        input,
+        ctx: makeCtx({ em: db.em, transactional: true }),
+        logEntry,
+      })
+    })).rejects.toMatchObject({ status: 409, body: { code: 'agent_definition_undo_conflict' } })
+    expect(db.rows[0].label).toBe('Later edit')
+    expect((db.rows[0].updatedAt as Date).toISOString()).toBe(later.item.updatedAt)
+  })
+
+  it('keeps restored timestamps clean through the post-handler audit flush', async () => {
+    const db = createFakeDb()
+    const input = {
+      tenantId: TENANT,
+      organizationId: ORG,
+      slug: 'timestamp_bot',
+      label: 'Timestamp Bot',
+      description: '',
+      agentType: 'researcher' as const,
+      resultKind: 'research' as const,
+      instructions: 'Return a summary.',
+      tools: [],
+      skills: [],
+      outcomeSchema: RESEARCH_SCHEMA,
+    }
+    const ctx = makeCtx({ em: db.em })
+    const created = await createAgentDefinitionCommand.execute(input, ctx)
+    const logEntry = toLogEntry(await createAgentDefinitionCommand.buildLog!({ input, ctx, result: created, snapshots: {} }))
+    const replayCtx = makeCtx({ em: db.em, transactional: true })
+    await runAtomicReplay(db.em, async () => {
+      await createAgentDefinitionCommand.undo!({ input, ctx: replayCtx, logEntry })
+      const row = db.rows[0] as unknown as AgentDefinition
+      const original = db.em.getUnitOfWork().getOriginalEntityData(row)
+      expect(original?.updatedAt).toEqual(new Date(created.item.updatedAt))
+      await db.em.flush()
+      expect(row.updatedAt.toISOString()).toBe(created.item.updatedAt)
+    })
+    const redone = await runAtomicReplay(db.em, async () =>
+      createAgentDefinitionCommand.redo!({ input, ctx: replayCtx, logEntry }),
+    )
+    expect(redone.item.updatedAt).toBe(created.item.updatedAt)
+    expect((db.rows[0].updatedAt as Date).toISOString()).toBe(created.item.updatedAt)
   })
 
   it('covers publish (archive-before-promote), auto-create draft, archive (includeDraft), delete, and undo-after-redo across all remaining commands', async () => {

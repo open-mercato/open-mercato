@@ -1,4 +1,4 @@
-import type { AuthoringResultKind, VisualFieldRow, VisualFieldType } from './types'
+import { buildManagedProposalSchema, type AuthoringResultKind, type VisualFieldRow, type VisualFieldType } from './types'
 
 const UNSUPPORTED_KEYWORDS = new Set([
   'oneOf',
@@ -190,7 +190,57 @@ export function objectSchemaToVisualFields(
     }
     rows.push(row)
   }
-  return rows
+  return schemasEqual(schema, visualFieldsToObjectSchema(rows)) ? rows : null
+}
+
+function schemasEqual(left: unknown, right: unknown): boolean {
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((value, index) => schemasEqual(value, right[index]))
+  }
+  if (isRecord(left) && isRecord(right)) {
+    const keys = Object.keys(left)
+    return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && schemasEqual(left[key], right[key]))
+  }
+  return left === right
+}
+
+export function outcomeSchemaToVisualFields(
+  schema: Record<string, unknown>,
+  resultKind: AuthoringResultKind,
+  allowedActions: readonly string[],
+): VisualFieldRow[] | null {
+  if (resultKind === 'research') return objectSchemaToVisualFields(schema)
+  const payload = extractProposalPayloadSchema(schema)
+  if (!payload || !schemasEqual(schema, buildManagedProposalSchema(payload, allowedActions))) return null
+  return objectSchemaToVisualFields(payload)
+}
+
+export function areVisualFieldNamesValid(fields: readonly VisualFieldRow[]): boolean {
+  const names = fields.map((field) => field.name.trim())
+  return names.every(Boolean) && new Set(names).size === names.length && fields.every((field) =>
+    field.type !== 'object' || areVisualFieldNamesValid(field.children ?? []),
+  )
+}
+
+export function updateProposalAllowedActions(
+  schema: Record<string, unknown>,
+  allowedActions: readonly string[],
+): Record<string, unknown> {
+  const path = ['properties', 'options', 'items', 'properties', 'actions', 'items', 'properties', 'type']
+  function updateNode(node: Record<string, unknown>, depth: number): Record<string, unknown> {
+    if (depth === path.length) {
+      const next: Record<string, unknown> = { ...node, type: 'string' }
+      delete next.const
+      delete next.enum
+      if (allowedActions.length === 1) next.const = allowedActions[0]
+      else if (allowedActions.length > 1) next.enum = [...allowedActions]
+      return next
+    }
+    const key = path[depth]
+    const child = node[key]
+    return isRecord(child) ? { ...node, [key]: updateNode(child, depth + 1) } : node
+  }
+  return updateNode(schema, 0)
 }
 
 export function visualFieldsToObjectSchema(fields: readonly VisualFieldRow[]): Record<string, unknown> {

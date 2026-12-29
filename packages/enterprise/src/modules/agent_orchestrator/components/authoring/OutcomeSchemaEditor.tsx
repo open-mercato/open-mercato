@@ -7,8 +7,8 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { buildManagedProposalSchema, type AuthoringResultKind, type VisualFieldRow } from './types'
 import {
-  extractProposalPayloadSchema,
-  objectSchemaToVisualFields,
+  areVisualFieldNamesValid,
+  outcomeSchemaToVisualFields,
   validateOutcomeSchemaClient,
   visualFieldsToObjectSchema,
 } from './schemaValidation'
@@ -16,55 +16,65 @@ import { VisualFieldBuilder } from './VisualFieldBuilder'
 
 type OutcomeSchemaEditorProps = {
   value: Record<string, unknown>
+  jsonText: string
   resultKind: AuthoringResultKind
   allowedActions: readonly string[]
-  onChange: (next: Record<string, unknown>) => void
+  onChange: (next: Record<string, unknown>, jsonText?: string) => void
+  onJsonTextChange: (text: string) => void
+  onVisualValidityChange: (valid: boolean) => void
   disabled?: boolean
 }
 
 export function OutcomeSchemaEditor({
   value,
+  jsonText,
   resultKind,
   allowedActions,
   onChange,
+  onJsonTextChange,
+  onVisualValidityChange,
   disabled = false,
 }: OutcomeSchemaEditorProps) {
   const t = useT()
   const [tab, setTab] = React.useState<'visual' | 'json'>('visual')
-  const [jsonText, setJsonText] = React.useState(() => JSON.stringify(value, null, 2))
   const [jsonParseError, setJsonParseError] = React.useState<string | null>(null)
+  const [visualFields, setVisualFields] = React.useState<VisualFieldRow[] | null>(() =>
+    outcomeSchemaToVisualFields(value, resultKind, allowedActions),
+  )
   const lastEmittedRef = React.useRef<string>(JSON.stringify(value))
 
   React.useEffect(() => {
     const serialized = JSON.stringify(value)
     if (serialized !== lastEmittedRef.current) {
       lastEmittedRef.current = serialized
-      setJsonText(JSON.stringify(value, null, 2))
       setJsonParseError(null)
+      setVisualFields(outcomeSchemaToVisualFields(value, resultKind, allowedActions))
+      onVisualValidityChange(true)
     }
-  }, [value])
-
-  const visualFields = React.useMemo<VisualFieldRow[] | null>(() => {
-    if (resultKind === 'proposal') {
-      const payload = extractProposalPayloadSchema(value)
-      return payload ? objectSchemaToVisualFields(payload) : null
-    }
-    return objectSchemaToVisualFields(value)
-  }, [value, resultKind])
+  }, [value, resultKind, allowedActions, onVisualValidityChange])
 
   const validationErrors = React.useMemo(
-    () => (jsonParseError ? [jsonParseError] : validateOutcomeSchemaClient(value, resultKind, allowedActions)),
-    [value, resultKind, allowedActions, jsonParseError],
+    () => {
+      if (jsonParseError) return [jsonParseError]
+      if (visualFields && !areVisualFieldNamesValid(visualFields)) {
+        return [t('agent_orchestrator.errors.validation_failed', 'Validation failed')]
+      }
+      return validateOutcomeSchemaClient(value, resultKind, allowedActions)
+    },
+    [value, resultKind, allowedActions, jsonParseError, visualFields, t],
   )
 
   const emitSchema = (next: Record<string, unknown>) => {
     lastEmittedRef.current = JSON.stringify(next)
-    setJsonText(JSON.stringify(next, null, 2))
     setJsonParseError(null)
     onChange(next)
   }
 
   const handleVisualChange = (nextFields: VisualFieldRow[]) => {
+    setVisualFields(nextFields)
+    const valid = areVisualFieldNamesValid(nextFields)
+    onVisualValidityChange(valid)
+    if (!valid) return
     const objectSchema = visualFieldsToObjectSchema(nextFields)
     if (resultKind === 'proposal') {
       emitSchema(buildManagedProposalSchema(objectSchema, allowedActions))
@@ -74,7 +84,7 @@ export function OutcomeSchemaEditor({
   }
 
   const handleJsonChange = (raw: string) => {
-    setJsonText(raw)
+    onJsonTextChange(raw)
     try {
       const parsed = JSON.parse(raw)
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -83,7 +93,9 @@ export function OutcomeSchemaEditor({
       }
       setJsonParseError(null)
       lastEmittedRef.current = JSON.stringify(parsed)
-      onChange(parsed as Record<string, unknown>)
+      setVisualFields(outcomeSchemaToVisualFields(parsed, resultKind, allowedActions))
+      onVisualValidityChange(true)
+      onChange(parsed as Record<string, unknown>, raw)
     } catch (err) {
       setJsonParseError(err instanceof Error ? err.message : t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON'))
     }

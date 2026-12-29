@@ -200,7 +200,8 @@ export default function AgentPlaygroundPage() {
   const canAuthorAutomations = hasFeature(chromePayload?.grantedFeatures, AUTOMATION_AUTHOR_FEATURE)
   const [agents, setAgents] = React.useState<AgentView[]>([])
   const [agentId, setAgentId] = React.useState<string>('')
-  const [draftVersion, setDraftVersion] = React.useState<number | null>(null)
+  const [draftAgent, setDraftAgent] = React.useState<{ id: string; version: number } | null>(null)
+  const draftVersion = draftAgent?.id === agentId ? draftAgent.version : null
   const [requestedAgentError, setRequestedAgentError] = React.useState<string | null>(null)
   const [input, setInput] = React.useState<string>('{\n  \n}')
   const [modelSettings, setModelSettings] = React.useState<PlaygroundCallSettingsDraft>(EMPTY_PLAYGROUND_CALL_SETTINGS)
@@ -219,7 +220,7 @@ export default function AgentPlaygroundPage() {
     if (scopeChanged) {
       setAgents([])
       setAgentId('')
-      setDraftVersion(null)
+      setDraftAgent(null)
       setRequestedAgentError(null)
       setInput('{\n  \n}')
       setModelSettings(EMPTY_PLAYGROUND_CALL_SETTINGS)
@@ -232,7 +233,7 @@ export default function AgentPlaygroundPage() {
       setGuardrailBlock(null)
     }
     async function load() {
-      setDraftVersion(null)
+      setDraftAgent(null)
       setRequestedAgentError(null)
       const call = await apiCall<AgentsResponse>('/api/agent_orchestrator/agents', undefined, {
         fallback: { items: [] },
@@ -289,7 +290,7 @@ export default function AgentPlaygroundPage() {
         const merged = [draftView, ...mapped.filter((a) => a.id !== draftView.id)]
         setAgents(merged)
         setAgentId(draftView.id)
-        setDraftVersion(draft.version)
+        setDraftAgent({ id: draft.agentId, version: draft.version })
         if (draft.sampleInput != null) {
           setInput(JSON.stringify(draft.sampleInput, null, 2))
         }
@@ -501,7 +502,6 @@ export default function AgentPlaygroundPage() {
                   onValueChange={(value) => {
                     const nextId = value ?? ''
                     setAgentId(nextId)
-                    setDraftVersion(null)
                     setRequestedAgentError(null)
                     // Agent inputs are agent-specific: switching clears the previous
                     // agent's JSON and re-offers the new agent's declared sample.

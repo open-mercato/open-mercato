@@ -130,10 +130,12 @@ export interface AgentDefinitionFormState {
   allowedActions: string[]
   facts: AgentFactView[]
   outcomeSchema: Record<string, unknown>
+  outcomeSchemaText: string
   defaultProvider: string | null
   defaultModel: string | null
   temperature: string
   maxOutputTokens: string
+  savedModelSettings: Record<string, unknown>
   maxSteps: string
   sampleInputText: string
   requiredFeaturesText: string
@@ -230,10 +232,12 @@ export function recordToForm(record: AgentDefinitionRecordDto): AgentDefinitionF
     allowedActions: record.allowedActions ? [...record.allowedActions] : [],
     facts: record.facts ? [...record.facts] : [],
     outcomeSchema: record.outcomeSchema,
+    outcomeSchemaText: JSON.stringify(record.outcomeSchema, null, 2),
     defaultProvider: record.defaultProvider,
     defaultModel: record.defaultModel,
     temperature: typeof ms.temperature === 'number' ? String(ms.temperature) : '',
     maxOutputTokens: typeof ms.maxOutputTokens === 'number' ? String(ms.maxOutputTokens) : '',
+    savedModelSettings: { ...ms },
     maxSteps: record.maxSteps != null ? String(record.maxSteps) : '',
     sampleInputText: record.sampleInput != null ? JSON.stringify(record.sampleInput, null, 2) : '',
     requiredFeaturesText: record.requiredFeatures.join(', '),
@@ -253,10 +257,12 @@ export function initialCreateForm(): AgentDefinitionFormState {
     allowedActions: [],
     facts: [],
     outcomeSchema: defaultResearchSchema(),
+    outcomeSchemaText: JSON.stringify(defaultResearchSchema(), null, 2),
     defaultProvider: null,
     defaultModel: null,
     temperature: '',
     maxOutputTokens: '',
+    savedModelSettings: {},
     maxSteps: '',
     sampleInputText: '',
     requiredFeaturesText: 'agent_orchestrator.agents.run',
@@ -268,9 +274,11 @@ export function serializeEditorPayload(
   form: AgentDefinitionFormState,
   parsedSample: unknown,
 ): Record<string, unknown> {
-  const modelSettings: Record<string, unknown> = {}
+  const modelSettings: Record<string, unknown> = { ...form.savedModelSettings }
   if (form.temperature.trim() !== '') modelSettings.temperature = Number(form.temperature)
+  else delete modelSettings.temperature
   if (form.maxOutputTokens.trim() !== '') modelSettings.maxOutputTokens = Number(form.maxOutputTokens)
+  else delete modelSettings.maxOutputTokens
   const facts = form.facts.filter((f) => f.label.trim() && f.path.trim())
   const requiredFeatures = form.requiredFeaturesText.split(',').map((f) => f.trim()).filter(Boolean)
   return {
