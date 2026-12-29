@@ -798,11 +798,12 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
     knownProviderIds,
     input.tenantAllowlist ?? null,
   )
+  const effectiveAgentDefaultProvider = agentModelParsed?.providerHint ?? agentDefaultProviderHint
   const allowlistResult = enforceAllowlist({
     env,
     registry,
     resolved: { provider, modelId },
-    agentDefaultProvider: agentDefaultProviderRaw,
+    agentDefaultProvider: effectiveAgentDefaultProvider,
     agentDefaultModel: agentModelParsed?.modelId ?? agentModelRaw,
     effective: effectiveAllowlist,
   })
@@ -1063,9 +1064,11 @@ function enforceAllowlist(input: EnforceAllowlistInput): EnforceAllowlistResult 
   }
 
   if (!isModelAllowedForProviderInEffective(effective, provider.id, modelId)) {
+    const agentModelMatchesProvider = !agentDefaultProvider
+      || agentDefaultProvider.toLowerCase() === provider.id.toLowerCase()
     const replacementModel = pickAllowedModel({
       provider,
-      preferred: agentDefaultModel,
+      preferred: agentModelMatchesProvider ? agentDefaultModel : null,
       effective,
     })
     if (replacementModel === null) {

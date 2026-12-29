@@ -1045,6 +1045,21 @@ describe('Phase 4a — tenantOverride, requestOverride, allowRuntimeOverride (re
     expect(resolution.modelId).toBe('gpt-5-mini')
     expect(resolution.allowlistFallback?.originalProviderId).toBe('anthropic')
     expect(resolution.allowlistFallback?.originalModelId).toBe('claude-sonnet-4-5')
+
+    // Slash-qualified agentDefaultModel pinned to a disallowed provider must not
+    // bleed onto the replacement provider even when OM_AI_AVAILABLE_MODELS_<PROVIDER> is unset.
+    const providerOnlyAllowlistFactory = createModelFactory({} as AwilixContainer, {
+      registry: makeMultiRegistry([anthropic, openai]),
+      env: {
+        OM_AI_AVAILABLE_PROVIDERS: 'openai',
+      },
+    })
+    const slashFallback = providerOnlyAllowlistFactory.resolveModel({
+      agentDefaultModel: 'anthropic/claude-sonnet-4-5',
+    })
+    expect(slashFallback.source).toBe('allowlist_fallback')
+    expect(slashFallback.providerId).toBe('openai')
+    expect(slashFallback.modelId).toBe('gpt-5-mini')
   })
 
   it('allowRuntimeOverride: false skips requestOverride (step 1)', () => {
