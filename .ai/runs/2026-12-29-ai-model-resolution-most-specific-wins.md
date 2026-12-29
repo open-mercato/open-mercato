@@ -75,6 +75,6 @@ Change AI model resolution precedence in `@open-mercato/ai-assistant` to follow 
 
 ### Phase 3: Update and expand tests & run validation
 
-- [ ] 3.1 Update and expand model-factory unit and integration tests
-- [ ] 3.2 Update and expand agent-runtime, settings, and agent-models route tests
-- [ ] 3.3 Run scoped validation checks for @open-mercato/ai-assistant and i18n
+- [x] 3.1 Update and expand model-factory unit and integration tests — adc67c5b367 (with allowlist fix a0b698da7dd)
+- [x] 3.2 Update and expand agent-runtime, settings, and agent-models route tests — 4c56eafed71
+- [x] 3.3 Run scoped validation checks for @open-mercato/ai-assistant and i18n — 4c56eafed71
