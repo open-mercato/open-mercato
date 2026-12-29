@@ -95,8 +95,8 @@ export type AgentWindowMetricsView = {
 export type RunView = {
   id: string
   agentId: string
-  /** Where this run came from (`runtime` production traffic vs `eval` suite replay). */
-  source?: 'runtime' | 'eval' | null
+  /** Where this run came from (`runtime` production traffic, `eval` suite replay, or `draft` dry-run). */
+  source?: 'runtime' | 'eval' | 'draft' | null
   status: string | null
   resultKind: string | null
   errorMessage: string | null
@@ -303,7 +303,7 @@ export type RunDetailView = {
 
 export type AgentRuntime = 'native' | 'external'
 
-export type AgentDefinitionSource = 'code' | 'file'
+export type AgentDefinitionSource = 'code' | 'file' | 'ui'
 
 export type AgentView = {
   id: string
@@ -327,9 +327,16 @@ export type AgentView = {
   externalRunner?: string | null
   /**
    * Where the agent is authored: `file` for an agents/<id>/ directory, `code` for
-   * `defineAgent`. Independent of `runtime` — file agents run natively by default.
+   * `defineAgent`, `ui` for a DB-backed UI definition. Independent of `runtime`.
    */
   source: AgentDefinitionSource
+  /** Published definition version for `source === 'ui'`. */
+  version?: number
+  /** True when a UI-defined agent references a removed/forbidden tool or skill. */
+  stale?: boolean
+  staleReason?: string
+  /** True when `instructions` was redacted for a non-author viewer on `GET /agents/:id`. */
+  instructionsRedacted?: boolean
   /** Tenant-configured presentation icon (lucide name), or null for the fallback glyph. */
   icon: AgentIconName | null
   /** Tenant-configured operator tags, normalized; empty when untagged. */
@@ -639,8 +646,8 @@ function asBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null
 }
 
-function asRunSource(value: unknown): 'runtime' | 'eval' | null {
-  return value === 'runtime' || value === 'eval' ? value : null
+function asRunSource(value: unknown): 'runtime' | 'eval' | 'draft' | null {
+  return value === 'runtime' || value === 'eval' || value === 'draft' ? value : null
 }
 
 function mapUsageReasoningTokens(raw: unknown): number | null {
@@ -948,7 +955,11 @@ export function mapAgent(item: Record<string, unknown>): AgentView | null {
       : null,
     runtime,
     externalRunner: runtime === 'external' ? asString(item.externalRunner) : null,
-    source: item.source === 'file' ? 'file' : 'code',
+    source: item.source === 'file' ? 'file' : item.source === 'ui' ? 'ui' : 'code',
+    ...(typeof item.version === 'number' ? { version: item.version } : {}),
+    ...(item.stale === true ? { stale: true } : {}),
+    ...(typeof item.staleReason === 'string' ? { staleReason: item.staleReason } : {}),
+    ...(item.instructionsRedacted === true ? { instructionsRedacted: true } : {}),
     icon: isAgentIconName(item.icon) ? item.icon : null,
     tags: normalizeAgentTags(item.tags),
     tools: Array.isArray(item.tools) ? item.tools.filter((tool): tool is string => typeof tool === 'string') : [],
