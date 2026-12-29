@@ -1,4 +1,5 @@
 ---
+pr: 14731
 surface: "POST/PUT /api/attachments/partitions configJson, storage-host resolveStorageProvider/resolvePreloadedStorageProviderSync, Azure Blob driver build-time container policy (STABLE §3, §7)"
 classification: STABLE
 spec: .ai/specs/2026-12-08-pluggable-storage-providers.md

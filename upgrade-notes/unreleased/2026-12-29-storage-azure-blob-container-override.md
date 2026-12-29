@@ -1,8 +1,9 @@
 ---
+pr: 14731
 spec: .ai/specs/2026-12-08-pluggable-storage-providers.md
 ---
 
-## Restrict operator Azure Blob container overrides on storage partitions (#14665)
+## Restrict operator Azure Blob container overrides on storage partitions (#14731)
 
 No database migration.
 
