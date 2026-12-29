@@ -75,4 +75,4 @@ Add an `AsyncLocalStorage`-backed mock and record-replay seam for `CALL_API` wor
 
 ### Phase 3: Comprehensive Unit Tests & Verification
 
-- [ ] 3.1 Add unit tests covering mock, record-replay, redaction, dry-run safety, and test-step
+- [x] 3.1 Add unit tests covering mock, record-replay, redaction, dry-run safety, and test-step — 5093e9817d6
