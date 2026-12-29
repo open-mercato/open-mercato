@@ -36,14 +36,16 @@ Close the cross-role privilege escalation and super-admin/API-key exposure cause
 
 ## Progress
 
+PR: #14872
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Port reviewed fix and record maintainer waiver
 
-- [ ] 1.1 Port the 15 reviewed files from `cez/b7354fc5` (`50cbf16f872`)
-- [ ] 1.2 Record `@kmrosiek`'s Emergency Security Exception waiver in `upgrade-notes/security-exceptions/2026-12-29-role-acl-empty-organizations-deny-all.md`
+- [x] 1.1 Port the 15 reviewed files from `cez/b7354fc5` (`50cbf16f872`) — `b77c0f57391`
+- [x] 1.2 Record `@kmrosiek`'s Emergency Security Exception waiver in `upgrade-notes/security-exceptions/2026-12-29-role-acl-empty-organizations-deny-all.md` — `7dfefa7c72f`
 
 ### Phase 2: Validate and finalize PR
 
-- [ ] 2.1 Run validation checks on the branch
-- [ ] 2.2 Finalize PR body, labels, summary comment, and promote to ready
+- [x] 2.1 Run validation checks on the branch — `7dfefa7c72f`
+- [x] 2.2 Finalize PR body, labels, summary comment, and promote to ready
