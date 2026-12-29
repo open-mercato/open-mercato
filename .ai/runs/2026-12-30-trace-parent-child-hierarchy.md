@@ -53,8 +53,8 @@ Visualize parent–child sub-agent delegation trees and multi-agent workflow ins
 
 ### Phase 1: Backend Runs Hierarchy API & Helpers
 
-- [ ] 1.1 Add hierarchy helpers and query schema filters
-- [ ] 1.2 Wire hierarchy fields and filters into runs list and detail routes
+- [x] 1.1 Add hierarchy helpers and query schema filters — ad44cf3fd14
+- [x] 1.2 Wire hierarchy fields and filters into runs list and detail routes — ad44cf3fd14
 
 ### Phase 2: Frontend Types, i18n, Traces List & Trace Detail / Explorer UI
 
