@@ -265,8 +265,12 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
   const handleMediaUploadingChange = React.useCallback((isUploading: boolean) => {
     mediaUploadingRef.current = isUploading;
   }, []);
+  const defaultVariantTitle = t(
+    "catalog.products.create.variants.default",
+    "Default variant",
+  );
   if (!initialValuesRef.current) {
-    const initial = createInitialProductFormValues();
+    const initial = createInitialProductFormValues({ defaultVariantTitle });
     if (inboxDraft?.payload) {
       const p = inboxDraft.payload;
       if (typeof p.title === "string" && p.title.trim()) initial.title = p.title.trim();
@@ -417,7 +421,8 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
           entityId={E.catalog.catalog_product}
           injectionSpotId={extensionPoints.hosts.productForm.spotId}
           initialValues={
-            initialValuesRef.current ?? createInitialProductFormValues()
+            initialValuesRef.current ??
+            createInitialProductFormValues({ defaultVariantTitle })
           }
           schema={productFormTypedSchema}
           submitLabel={t("catalog.products.create.submit", "Create")}
@@ -653,6 +658,7 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
                 ? formValues.variants
                 : [
                     createVariantDraft(formValues.taxRateId ?? null, {
+                      title: defaultVariantTitle,
                       isDefault: true,
                     }),
                   ],
@@ -760,7 +766,7 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
                   name:
                     variant.title?.trim() ||
                     Object.values(variant.optionValues).join(" / ") ||
-                    "Variant",
+                    t("catalog.products.edit.variantList.defaultTitle", "Variant"),
                   sku: variant.sku?.trim() || undefined,
                   isDefault: Boolean(variant.isDefault),
                   isActive: true,
@@ -1175,6 +1181,10 @@ function ProductBuilder({
     [mediaItems, setValue],
   );
 
+  const defaultVariantTitle = t(
+    "catalog.products.create.variants.default",
+    "Default variant",
+  );
   const ensureVariants = React.useCallback(() => {
     const optionDefinitions = Array.isArray(values.options)
       ? values.options
@@ -1182,7 +1192,10 @@ function ProductBuilder({
     if (!values.hasVariants || !optionDefinitions.length) {
       if (!values.variants || !values.variants.length) {
         setValue("variants", [
-          createVariantDraft(values.taxRateId ?? null, { isDefault: true }),
+          createVariantDraft(values.taxRateId ?? null, {
+            title: defaultVariantTitle,
+            isDefault: true,
+          }),
         ]);
       }
       return;
@@ -1226,6 +1239,7 @@ function ProductBuilder({
       setValue("variants", nextVariants);
     }
   }, [
+    defaultVariantTitle,
     values.options,
     values.variants,
     values.hasVariants,
@@ -1708,6 +1722,7 @@ function ProductBuilder({
                     ? values.variants
                     : [
                         createVariantDraft(values.taxRateId ?? null, {
+                          title: defaultVariantTitle,
                           isDefault: true,
                         }),
                       ]
