@@ -367,7 +367,7 @@ test.describe('TC-AGENT-UIDEF-001: UI-defined agent definitions API', () => {
         'agent_definition_invalid_proposal_envelope',
       )
 
-      // Create & publish a UI agent with secret instructions + sampleInput
+      // Create, update nested sampleInput/instructions, & publish a UI agent with secret instructions + sampleInput
       const createRes = await apiRequest(request, 'POST', BASE_PATH, {
         token: adminToken,
         data: {
@@ -380,14 +380,43 @@ test.describe('TC-AGENT-UIDEF-001: UI-defined agent definitions API', () => {
           tools: [],
           skills: [],
           outcomeSchema: VALID_RESEARCH_SCHEMA,
-          sampleInput: { from: 'SAMPLE_FROM_PRIVATE', to: 'SAMPLE_TO_PRIVATE', label: 'SAMPLE_LABEL_PRIVATE', nested: { label: 'SAMPLE_NESTED_PRIVATE' } },
+          sampleInput: {
+            secret: 'SAMPLE_DOT_BEFORE_SECRET',
+            from: 'SAMPLE_FROM_PRIVATE',
+            to: 'SAMPLE_TO_PRIVATE',
+            label: 'SAMPLE_LABEL_PRIVATE',
+            nested: { label: 'SAMPLE_NESTED_PRIVATE' },
+          },
         },
       })
       expect(createRes.status()).toBe(201)
       const created = await readJsonSafe<{ item: { updatedAt: string } }>(createRes)
-      const pubRes = await apiRequest(request, 'POST', `${BASE_PATH}/${encodeURIComponent(agentId)}/publish`, {
+      const updateRes = await apiRequest(request, 'PUT', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
         token: adminToken,
         headers: { [LOCK_HEADER]: created!.item.updatedAt },
+        data: {
+          label: 'Redaction Test Agent Updated',
+          description: 'Tests dotted change redaction',
+          agentType: 'researcher',
+          resultKind: 'research',
+          instructions: 'TOP_SECRET_PROMPT_UPDATED_XYZ',
+          tools: [],
+          skills: [],
+          outcomeSchema: VALID_RESEARCH_SCHEMA,
+          sampleInput: {
+            secret: 'SAMPLE_DOT_AFTER_SECRET',
+            from: 'SAMPLE_FROM_PRIVATE',
+            to: 'SAMPLE_TO_PRIVATE',
+            label: 'SAMPLE_LABEL_PRIVATE',
+            nested: { label: 'SAMPLE_NESTED_UPDATED_PRIVATE' },
+          },
+        },
+      })
+      expect(updateRes.status()).toBe(200)
+      const updated = await readJsonSafe<{ item: { updatedAt: string } }>(updateRes)
+      const pubRes = await apiRequest(request, 'POST', `${BASE_PATH}/${encodeURIComponent(agentId)}/publish`, {
+        token: adminToken,
+        headers: { [LOCK_HEADER]: updated!.item.updatedAt },
       })
       expect(pubRes.status()).toBe(200)
 
@@ -414,13 +443,33 @@ test.describe('TC-AGENT-UIDEF-001: UI-defined agent definitions API', () => {
       const auditQuery = new URLSearchParams({ resourceId, pageSize: '100' })
       const auditResponse = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?${auditQuery}`, { token: viewer.token })
       expect(auditResponse.status()).toBe(200)
-      const audit = await readJsonSafe<{ items: Array<{ commandId: string; snapshotAfter: { sampleInput?: unknown } | null }> }>(auditResponse)
+      const audit = await readJsonSafe<{
+        items: Array<{
+          commandId: string
+          snapshotAfter: { sampleInput?: unknown } | null
+          changes: Record<string, unknown> | null
+        }>
+      }>(auditResponse)
       const creation = audit?.items.find((item) => item.commandId === 'agent_orchestrator.agent_definition.create')
       expect(creation?.snapshotAfter?.sampleInput).toBe('[REDACTED]')
+      const updateLog = audit?.items.find((item) => item.commandId === 'agent_orchestrator.agent_definition.update')
+      expect(updateLog?.changes?.['sampleInput.secret']).toEqual({ from: '[REDACTED]', to: '[REDACTED]' })
+      expect(updateLog?.changes?.['sampleInput.nested.label']).toEqual({ from: '[REDACTED]', to: '[REDACTED]' })
+      expect(updateLog?.changes?.instructions).toEqual({ from: '[REDACTED]', to: '[REDACTED]' })
       const exportResponse = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions/export?resourceId=${resourceId}`, { token: viewer.token })
       expect(exportResponse.status()).toBe(200)
       const exported = await exportResponse.text()
-      for (const marker of ['TOP_SECRET_PROMPT_XYZ', 'SAMPLE_FROM_PRIVATE', 'SAMPLE_TO_PRIVATE', 'SAMPLE_LABEL_PRIVATE', 'SAMPLE_NESTED_PRIVATE']) {
+      for (const marker of [
+        'TOP_SECRET_PROMPT_XYZ',
+        'TOP_SECRET_PROMPT_UPDATED_XYZ',
+        'SAMPLE_DOT_BEFORE_SECRET',
+        'SAMPLE_DOT_AFTER_SECRET',
+        'SAMPLE_FROM_PRIVATE',
+        'SAMPLE_TO_PRIVATE',
+        'SAMPLE_LABEL_PRIVATE',
+        'SAMPLE_NESTED_PRIVATE',
+        'SAMPLE_NESTED_UPDATED_PRIVATE',
+      ]) {
         expect(JSON.stringify(audit)).not.toContain(marker)
         expect(exported).not.toContain(marker)
       }

@@ -7,6 +7,7 @@ import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives
 import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useAgentDefinitionEditor } from './useAgentDefinitionEditor'
@@ -85,6 +86,13 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
                 {t('agent_orchestrator.agents.source.uiArchived', 'UI · Archived')}
               </StatusBadge>
             ) : null}
+            {mode === 'edit' && editor.detail?.draft && editor.hasUnsavedChanges ? (
+              <span data-testid="unsaved-changes-badge">
+                <StatusBadge variant="info">
+                  {t('agent_orchestrator.authoring.status.unsavedBeforePublish', 'Unsaved changes — save before publishing')}
+                </StatusBadge>
+              </span>
+            ) : null}
           </div>
           <h1 className="text-lg font-semibold text-foreground">
             {mode === 'create'
@@ -106,19 +114,49 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
                   {t('agent_orchestrator.authoring.actions.testDraft', 'Test draft in Playground')}
                 </Link>
               </Button>
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                disabled={editor.busy}
-                onClick={() => editor.setConfirmKind('publish')}
-                data-testid="publish-draft-button"
-              >
-                <Upload className="mr-1.5 size-4" />
-                {t('agent_orchestrator.authoring.actions.publishVersion', 'Publish v{version}', {
-                  version: editor.detail.draft.version,
-                })}
-              </Button>
+              {editor.hasUnsavedChanges ? (
+                <SimpleTooltip
+                  side="bottom"
+                  content={t(
+                    'agent_orchestrator.authoring.errors.saveBeforePublish',
+                    'Save your draft changes before publishing.',
+                  )}
+                >
+                  <span
+                    className="inline-flex"
+                    tabIndex={0}
+                    data-testid="publish-draft-tooltip-trigger"
+                  >
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="sm"
+                      disabled
+                      onClick={() => editor.setConfirmKind('publish')}
+                      data-testid="publish-draft-button"
+                    >
+                      <Upload className="mr-1.5 size-4" />
+                      {t('agent_orchestrator.authoring.actions.publishVersion', 'Publish v{version}', {
+                        version: editor.detail.draft.version,
+                      })}
+                    </Button>
+                  </span>
+                </SimpleTooltip>
+              ) : (
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={editor.busy}
+                  onClick={() => editor.setConfirmKind('publish')}
+                  data-testid="publish-draft-button"
+                >
+                  <Upload className="mr-1.5 size-4" />
+                  {t('agent_orchestrator.authoring.actions.publishVersion', 'Publish v{version}', {
+                    version: editor.detail.draft.version,
+                  })}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"

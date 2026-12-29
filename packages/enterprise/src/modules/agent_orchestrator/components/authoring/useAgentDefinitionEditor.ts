@@ -47,6 +47,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const [catalog, setCatalog] = React.useState<AuthoringCatalogDto>(EMPTY_CATALOG)
   const [detail, setDetail] = React.useState<AgentDefinitionDetailDto | null>(null)
   const [form, setForm] = React.useState<AgentDefinitionFormState>(() => initialCreateForm())
+  const [savedFormSnapshot, setSavedFormSnapshot] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string[]>>({})
@@ -74,6 +75,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     if (chromeReady && !chromeLoading && currentOrgId == null) {
       loadedScopeKeyRef.current = null
       setDetail(null)
+      setSavedFormSnapshot(null)
       setConfirmKind(null)
       setLoadError(false)
       setNotFound(false)
@@ -86,6 +88,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     }
     if (chromeLoading) {
       setDetail(null)
+      setSavedFormSnapshot(null)
       setConfirmKind(null)
       setLoadError(false)
       setNotFound(false)
@@ -97,7 +100,10 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     let cancelled = false
     async function load() {
       setDetail(null)
+      setSavedFormSnapshot(null)
       setConfirmKind(null)
+      setErrorMessage(null)
+      setFieldErrors({})
       setLoading(true)
       setLoadError(false)
       setNotFound(false)
@@ -113,6 +119,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       if (catCall.status === 400 && catCall.result?.code === 'organization_scope_required') {
         loadedScopeKeyRef.current = null
         setDetail(null)
+        setSavedFormSnapshot(null)
         setConfirmKind(null)
         setOrgScopeRequired(true)
         setLoading(false)
@@ -122,6 +129,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         if (!defCall || defCall.status === 404) {
           loadedScopeKeyRef.current = scopeKey
           setDetail(null)
+          setSavedFormSnapshot(null)
           setConfirmKind(null)
           setNotFound(true)
           setLoading(false)
@@ -130,6 +138,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         if (defCall.status === 400 && defCall.result?.code === 'organization_scope_required') {
           loadedScopeKeyRef.current = null
           setDetail(null)
+          setSavedFormSnapshot(null)
           setConfirmKind(null)
           setOrgScopeRequired(true)
           setLoading(false)
@@ -139,6 +148,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       if (!catCall.ok || !catCall.result || (mode === 'edit' && (!defCall?.ok || !defCall.result))) {
         loadedScopeKeyRef.current = null
         setDetail(null)
+        setSavedFormSnapshot(null)
         setConfirmKind(null)
         setLoadError(true)
         setLoading(false)
@@ -150,8 +160,12 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         setDetail(defCall.result)
         const active = defCall.result.draft ?? defCall.result.published ?? defCall.result.latestArchived
         if (active) {
-          setForm(recordToForm(active))
+          const nextForm = recordToForm(active)
+          setForm(nextForm)
+          setSavedFormSnapshot(JSON.stringify(nextForm))
           setVisualFieldsValid(true)
+        } else {
+          setSavedFormSnapshot(null)
         }
       }
       setLoading(false)
@@ -160,6 +174,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       if (cancelled) return
       loadedScopeKeyRef.current = null
       setDetail(null)
+      setSavedFormSnapshot(null)
       setConfirmKind(null)
       setLoadError(true)
       setLoading(false)
@@ -168,6 +183,29 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       cancelled = true
     }
   }, [mode, agentId, scopeVersion, reloadKey, chromeReady, chromeLoading, currentOrgId])
+
+  const hasUnsavedChanges = React.useMemo(() => {
+    if (mode !== 'edit' || savedFormSnapshot === null) return false
+    if (!visualFieldsValid) return true
+    return JSON.stringify(form) !== savedFormSnapshot
+  }, [mode, savedFormSnapshot, visualFieldsValid, form])
+
+  const requestConfirmKind = React.useCallback(
+    (nextKind: AuthoringConfirmKind | null) => {
+      if (nextKind === 'publish' && hasUnsavedChanges) {
+        setConfirmKind(null)
+        showError(
+          t(
+            'agent_orchestrator.authoring.errors.saveBeforePublish',
+            'Save your draft changes before publishing.',
+          ),
+        )
+        return
+      }
+      setConfirmKind(nextKind)
+    },
+    [hasUnsavedChanges, showError, t],
+  )
 
   const inheritedTools = React.useMemo(() => {
     const set = new Set<string>()
@@ -283,7 +321,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         setReloadKey((k) => k + 1)
       }
     } catch (err) {
-      if (surfaceRecordConflict(err, t, { onRefresh: () => setReloadKey((k) => k + 1) })) { setReloadKey((k) => k + 1); return }
+      if (surfaceRecordConflict(err, t, { onRefresh: () => setReloadKey((k) => k + 1) })) { return }
       const errObj = err as {
         message?: string
         fieldErrors?: Record<string, string[]>
@@ -304,6 +342,16 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
 
   const handleConfirmAction = async (opts: { includeDraft: boolean }) => {
     if (busy || loading || loadError || notFound || orgScopeRequired || !confirmKind || !agentId) return
+    if (confirmKind === 'publish' && hasUnsavedChanges) {
+      setConfirmKind(null)
+      showError(
+        t(
+          'agent_orchestrator.authoring.errors.saveBeforePublish',
+          'Save your draft changes before publishing.',
+        ),
+      )
+      return
+    }
     setBusy(true)
     setErrorMessage(null)
     try {
@@ -359,7 +407,6 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     } catch (err) {
       setConfirmKind(null)
       if (surfaceRecordConflict(err, t, { onRefresh: () => setReloadKey((k) => k + 1) })) {
-        setReloadKey((k) => k + 1)
         return
       }
       showError(err instanceof Error ? err.message : t('agent_orchestrator.authoring.errors.actionFailed', 'Action failed'))
@@ -376,11 +423,12 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     catalog,
     detail,
     form,
+    hasUnsavedChanges,
     busy,
     errorMessage,
     fieldErrors,
     confirmKind,
-    setConfirmKind,
+    setConfirmKind: requestConfirmKind,
     errorBannerRef,
     inheritedTools,
     updateField,

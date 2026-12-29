@@ -5,6 +5,16 @@ import { AGENT_DEFINITION_RESOURCE_KIND, AGENTS_AUTHOR_FEATURE } from './agentDe
 
 const REDACTED_PLACEHOLDER = '[REDACTED]'
 const SENSITIVE_FIELD_KEYS = new Set(['instructions', 'sampleInput', 'sample_input'])
+const SENSITIVE_FIELD_PREFIXES = ['instructions.', 'sampleInput.', 'sample_input.'] as const
+
+function isSensitiveFieldKey(key: string): boolean {
+  if (SENSITIVE_FIELD_KEYS.has(key)) return true
+  if (SENSITIVE_FIELD_PREFIXES.some((prefix) => key.startsWith(prefix))) return true
+  if (key.includes('.')) {
+    return key.split('.').some((segment) => SENSITIVE_FIELD_KEYS.has(segment))
+  }
+  return false
+}
 
 type RbacServiceLike = {
   userHasAllFeatures: (
@@ -34,7 +44,7 @@ function redactSensitiveKeysDeep(
     }
     const out: Record<string, unknown> = {}
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_FIELD_KEYS.has(key)) {
+      if (isSensitiveFieldKey(key)) {
         if (
           mode === 'changes' &&
           isPlainRecord(child) &&
