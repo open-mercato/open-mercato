@@ -84,6 +84,7 @@ import {
   isModelAllowedForProviderInEffective,
   isProviderAllowedInEffective,
   providerIdAliases,
+  readAllowedProviders,
   type EffectiveAllowlist,
   type TenantAllowlistSnapshot,
 } from './model-allowlist'
@@ -782,11 +783,15 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
   // the runtime down. The fallback is logged so the operator can see
   // what happened.
   const registryProviderIds = registry.list?.()?.map((p) => p.id) ?? []
+  const envAllowedProviderIds = readAllowedProviders(env) ?? []
   const tenantProviderIds = input.tenantAllowlist
-    ? Object.keys(input.tenantAllowlist.allowedModelsByProvider ?? {})
+    ? [
+        ...(input.tenantAllowlist.allowedProviders ?? []),
+        ...Object.keys(input.tenantAllowlist.allowedModelsByProvider ?? {}),
+      ]
     : []
   const knownProviderIds = Array.from(
-    new Set([provider.id, ...registryProviderIds, ...tenantProviderIds]),
+    new Set([provider.id, ...registryProviderIds, ...envAllowedProviderIds, ...tenantProviderIds]),
   )
   const effectiveAllowlist = intersectAllowlists(
     env,
@@ -1035,9 +1040,11 @@ function enforceAllowlist(input: EnforceAllowlistInput): EnforceAllowlistResult 
         `Provider "${provider.id}" is not permitted by the effective AI allowlist and no allowed configured replacement provider is available.`,
       )
     }
+    const agentModelMatchesReplacement = !agentDefaultProvider
+      || agentDefaultProvider.toLowerCase() === replacement.id.toLowerCase()
     const replacementModel = pickAllowedModel({
       provider: replacement,
-      preferred: agentDefaultModel,
+      preferred: agentModelMatchesReplacement ? agentDefaultModel : null,
       effective,
     })
     if (replacementModel === null) {
