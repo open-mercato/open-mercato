@@ -9,6 +9,7 @@ import {
 import { isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments'
 import { ensureAgentsLoaded, getAgentEntry, type AgentRegistryEntry } from '../sdk/defineAgent'
 import {
+  AGENT_ATTACHMENT_ERROR_STATUS,
   isAgentAttachmentError,
   isAgentCallSettingsUnsupportedError,
   isAgentInvokeDeniedError,
@@ -104,7 +105,10 @@ export function createAiAgentRunDispatcher(container: DispatcherContainer): AiAg
             'agent_attachment_error',
             dispatch.agentId,
             error.message,
-            { httpStatus: error.httpStatus, detailCode: error.code },
+            {
+              httpStatus: error.httpStatus ?? AGENT_ATTACHMENT_ERROR_STATUS[error.code],
+              detailCode: error.code,
+            },
           )
         }
         if (isAttachmentStorageConfigurationError(error)) {

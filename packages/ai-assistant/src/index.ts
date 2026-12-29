@@ -288,6 +288,7 @@ export {
   runAiAgentText,
   runAiAgentObject,
   composeSystemPrompt,
+  resolveAgentTargetModelMetadata,
   type RunAiAgentTextInput,
   type RunAiAgentObjectInput,
   type RunAiAgentObjectOutputOverride,
@@ -295,6 +296,9 @@ export {
   type RunAiAgentObjectGenerateResult,
   type RunAiAgentObjectStreamResult,
   type AgentRequestPageContext,
+  type AiPreResolvedAttachmentPart,
+  type ResolveAgentTargetModelMetadataInput,
+  type ResolvedAgentTargetModelMetadata,
 } from './modules/ai_assistant/lib/agent-runtime'
 
 export {

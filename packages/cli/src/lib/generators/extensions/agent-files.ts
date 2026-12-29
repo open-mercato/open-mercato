@@ -1335,7 +1335,7 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         throw new Error(`[internal] malformed AGENT.md at ${dir}: missing id/label/description`)
       }
       assertRequiredFeaturesValid(agent.requiredFeatures, dir)
-    const acceptedMediaTypes = assertAcceptedMediaTypesValid(agent.acceptedMediaTypes, dir)
+      const acceptedMediaTypes = assertAcceptedMediaTypesValid(agent.acceptedMediaTypes, dir)
       if (agent.filesEnabled) {
         throw new Error(
           `[internal] unsupported AGENT.md at ${dir}: "files" workspace mode is not supported by the native file-agent runtime. Remove the "files" frontmatter key or set "files: false".`,

@@ -125,7 +125,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 422, description: 'Agent does not support object-mode execution, or a dispatched agent received an unsupported option (`dispatch_option_unsupported`).' },
         { status: 500, description: 'Internal runtime failure.' },
         { status: 502, description: 'The model answered, but its answer did not match the agent\'s output schema, or the tool loop ended without a final answer (`structured_output_invalid`). Retrying may succeed.' },
-        { status: 503, description: 'No usable LLM provider is configured for this deployment (`no_provider_configured` / `api_key_missing`).' },
+        { status: 503, description: 'No usable LLM provider is configured for this deployment (`no_provider_configured` / `api_key_missing`), or attachment storage/service is unavailable.' },
+        { status: 504, description: 'Attachment access verification timed out (`agent_attachment_access_timeout`).' },
       ],
     },
   },
@@ -220,7 +221,10 @@ function principalMissingResponse(): NextResponse {
   return jsonError(409, 'No principal is available to run this agent.', 'agent_principal_missing')
 }
 
-function attachmentErrorResponse(error: { httpStatus?: number; detailCode?: string }): NextResponse {
+function attachmentErrorResponse(
+  error: { httpStatus?: number; detailCode?: string },
+  context?: { agentId: string; rawError: unknown },
+): NextResponse {
   const status =
     error.httpStatus === 403 ||
     error.httpStatus === 404 ||
@@ -229,6 +233,18 @@ function attachmentErrorResponse(error: { httpStatus?: number; detailCode?: stri
     error.httpStatus === 504
       ? error.httpStatus
       : 422
+  if (status >= 500 && context) {
+    logger.error('Dispatched agent attachment dependency error', {
+      agentId: context.agentId,
+      httpStatus: status,
+      detailCode: error.detailCode ?? 'agent_attachment_error',
+    })
+    reportAiAssistantError(context.rawError, 'ai_assistant.run_object_attachment_error', {
+      agentId: context.agentId,
+      httpStatus: status,
+      detailCode: error.detailCode ?? 'agent_attachment_error',
+    })
+  }
   const message =
     status === 403
       ? 'Access to one or more attachments is denied.'
@@ -295,7 +311,9 @@ async function dispatchRunObject(params: {
     if (isAiAgentDispatchDeniedError(error)) {
       if (error.code === 'agent_principal_missing') return principalMissingResponse()
       if (error.code === 'agent_call_settings_unsupported') return unsupportedDispatchOptionResponse()
-      if (error.code === 'agent_attachment_error') return attachmentErrorResponse(error)
+      if (error.code === 'agent_attachment_error') {
+        return attachmentErrorResponse(error, { agentId, rawError: error })
+      }
       return jsonError(403, 'Access to this agent is denied.', 'agent_features_denied')
     }
     throw error

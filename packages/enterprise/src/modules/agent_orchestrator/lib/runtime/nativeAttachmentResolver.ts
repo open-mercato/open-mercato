@@ -5,6 +5,7 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
@@ -233,6 +234,15 @@ export async function resolveVerifiedApiKeySessionUserId(
       apiKeyId,
       error: err instanceof Error ? err.message : String(err),
     })
+    try {
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.api_key_session_user_resolve_failed',
+        attributes: { apiKeyId },
+      })
+    } catch {
+      // Telemetry reporting must not break fail-closed attachment authorization.
+    }
     return null
   }
 }

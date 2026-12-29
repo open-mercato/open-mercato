@@ -590,13 +590,22 @@ function createAttachmentReadAbortError(): Error {
   return error
 }
 
+function destroyStreamSafely(stream: Readable): void {
+  const ignoreStreamError = () => {}
+  stream.on('error', ignoreStreamError)
+  stream.once('close', () => {
+    stream.removeListener('error', ignoreStreamError)
+  })
+  stream.destroy()
+}
+
 async function readStreamWithinLimit(
   stream: Readable,
   maxBytes: number,
   signal?: AbortSignal,
 ): Promise<Buffer> {
   if (signal?.aborted) {
-    stream.destroy()
+    destroyStreamSafely(stream)
     throw createAttachmentReadAbortError()
   }
   return new Promise<Buffer>((resolve, reject) => {
@@ -620,7 +629,7 @@ async function readStreamWithinLimit(
     }
 
     const onAbort = () => {
-      stream.destroy()
+      destroyStreamSafely(stream)
       finishError(createAttachmentReadAbortError())
     }
 
@@ -633,7 +642,7 @@ async function readStreamWithinLimit(
           : Buffer.from(String(rawChunk))
       totalBytes += chunk.byteLength
       if (totalBytes > maxBytes) {
-        stream.destroy()
+        destroyStreamSafely(stream)
         finishError(
           new CrudHttpError(413, {
             error: 'Attachment exceeds the maximum allowed size.',

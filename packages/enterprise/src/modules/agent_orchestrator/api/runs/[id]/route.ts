@@ -4,6 +4,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
@@ -31,10 +33,12 @@ type RouteContext = { params: Promise<{ id: string }> }
 
 const errorSchema = z.object({ error: z.string() })
 
+const logger = createLogger('agent_orchestrator').child({ component: 'run-detail-route' })
+
 async function filterRunInputAttachmentsForViewer(params: {
   container: Awaited<ReturnType<typeof createRequestContainer>>
   auth: NonNullable<AuthContext>
-  run: Pick<AgentRun, 'tenantId' | 'organizationId' | 'inputAttachments'>
+  run: Pick<AgentRun, 'id' | 'tenantId' | 'organizationId' | 'inputAttachments'>
 }): Promise<PersistedRunInputAttachment[] | null> {
   const { container, auth, run } = params
   if (!Array.isArray(run.inputAttachments)) {
@@ -116,8 +120,20 @@ async function filterRunInputAttachmentsForViewer(params: {
     })
     const allowedIds = new Set(authorized.map((item) => item.id))
     return run.inputAttachments.filter((entry) => allowedIds.has(entry.attachmentId))
-  } catch {
-    // Fail closed: never leak raw attachment provenance when authorization or lookup fails.
+  } catch (err) {
+    logger.warn('Failed to filter run inputAttachments for viewer; returning empty list', {
+      runId: run.id,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    try {
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.run_detail_attachments_filter_failed',
+        attributes: { runId: run.id },
+      })
+    } catch {
+      // Telemetry reporting must not break fail-closed run detail responses.
+    }
     return []
   }
 }

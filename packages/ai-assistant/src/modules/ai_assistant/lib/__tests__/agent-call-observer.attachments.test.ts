@@ -181,4 +181,72 @@ describe('agent-call-observer pre-clone attachment summarization', () => {
     const messages = [{ role: 'user', content: 'plain text' }]
     expect(summarizeObservedMessages(messages)).toEqual(messages)
   })
+
+  it('handles parameterized data: URIs, malformed percent escapes, data: URL objects, and UIMessage parts', () => {
+    const parameterizedBase64 = `data:text/plain;charset=utf-8;base64,${Buffer.from('Hello').toString('base64')}`
+    const parameterizedPlain = 'data:text/plain;charset=utf-8,hello%20world'
+    const malformedPercent = 'data:text/plain,50% off'
+    const dataUrlObj = new URL(`data:image/png;charset=utf-8;base64,${Buffer.from('png').toString('base64')}`)
+
+    const summarized = summarizeObservedMessages([
+      {
+        role: 'user',
+        content: [
+          { type: 'file', data: parameterizedBase64 },
+          { type: 'file', data: parameterizedPlain },
+          { type: 'file', data: malformedPercent },
+          { type: 'file', data: dataUrlObj },
+          { type: 'file', data: { type: 'url', url: parameterizedBase64 } },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { type: 'text', text: 'UI message' },
+          { type: 'file', mediaType: 'application/pdf', data: new Uint8Array([1, 2, 3]) },
+        ],
+      },
+    ])
+
+    const content = (summarized[0] as { content: unknown[] }).content
+    expect(content[0]).toEqual({
+      type: 'file',
+      mediaType: 'text/plain',
+      bytes: 5,
+      sha256: sha256('Hello'),
+    })
+    expect(content[1]).toEqual({
+      type: 'file',
+      mediaType: 'text/plain',
+      bytes: 11,
+      sha256: sha256('hello world'),
+    })
+    expect(content[2]).toEqual({
+      type: 'file',
+      mediaType: 'text/plain',
+      bytes: Buffer.byteLength('50% off', 'utf8'),
+      sha256: sha256('50% off'),
+    })
+    expect(content[3]).toEqual({
+      type: 'file',
+      mediaType: 'image/png',
+      bytes: 3,
+      sha256: sha256('png'),
+    })
+    expect(content[4]).toEqual({
+      type: 'file',
+      mediaType: 'text/plain',
+      bytes: 5,
+      sha256: sha256('Hello'),
+    })
+
+    const uiParts = (summarized[1] as { parts: unknown[] }).parts
+    expect(uiParts[0]).toEqual({ type: 'text', text: 'UI message' })
+    expect(uiParts[1]).toEqual({
+      type: 'file',
+      mediaType: 'application/pdf',
+      bytes: 3,
+      sha256: sha256(new Uint8Array([1, 2, 3])),
+    })
+  })
 })

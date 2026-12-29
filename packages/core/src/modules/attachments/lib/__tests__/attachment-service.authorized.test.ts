@@ -1,9 +1,10 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Attachment, AttachmentPartition } from '../../data/entities'
 import { DefaultAttachmentService, supportsBoundedStreamRead } from '../attachment-service'
@@ -70,7 +71,7 @@ function makeAttachment(overrides: Partial<Attachment> = {}): Attachment {
   } as Attachment
 }
 
-function createAuth(overrides: Record<string, unknown> = {}) {
+function createAuth(overrides: Record<string, unknown> = {}): NonNullable<AuthContext> {
   return {
     sub: 'user-1',
     userId: 'user-1',
@@ -79,7 +80,7 @@ function createAuth(overrides: Record<string, unknown> = {}) {
     roles: [],
     isSuperAdmin: false,
     ...overrides,
-  } as any
+  } as unknown as NonNullable<AuthContext>
 }
 
 function makeHarness(options: {
@@ -108,7 +109,7 @@ function makeHarness(options: {
     getEffectiveFeatures: jest.fn(async () => userFeatures),
   }
 
-  const em: any = {
+  const em = {
     findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
       if (entity === AttachmentPartition) {
         return partitions.find((p) => p.code === where.code) ?? null
@@ -510,12 +511,15 @@ describe('DefaultAttachmentService.describeManyAuthorized & readAuthorized', () 
     expect(em.flush).not.toHaveBeenCalled()
   })
 
-  it('supports LegacyPublicStorageDriver.readStream for bounded reads', async () => {
+  it('supports LegacyPublicStorageDriver.readStream for bounded reads and rejects traversal and symlinks', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'om-legacy-public-'))
+    const outsideDir = mkdtempSync(join(tmpdir(), 'om-legacy-outside-'))
     const origCwd = process.cwd()
     try {
       mkdirSync(join(tempDir, 'public', 'uploads'), { recursive: true })
       writeFileSync(join(tempDir, 'public', 'uploads', 'hello.txt'), 'legacy-bytes')
+      writeFileSync(join(outsideDir, 'secret.txt'), 'outside-secret')
+      symlinkSync(join(outsideDir, 'secret.txt'), join(tempDir, 'public', 'uploads', 'escape-link.txt'))
       process.chdir(tempDir)
       const driver = new LegacyPublicStorageDriver()
       expect(supportsBoundedStreamRead(driver)).toBe(true)
@@ -525,9 +529,84 @@ describe('DefaultAttachmentService.describeManyAuthorized & readAuthorized', () 
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
       }
       expect(Buffer.concat(chunks).toString('utf8')).toBe('legacy-bytes')
+
+      await expect(driver.readStream('public', '../../etc/passwd')).rejects.toThrow(/escapes its containment root/i)
+      await expect(driver.readStream('public', '.env')).rejects.toThrow(/escapes its containment root/i)
+      await expect(driver.readStream('public', 'public/uploads/escape-link.txt')).rejects.toThrow(
+        /escapes root via symlink/i,
+      )
     } finally {
       process.chdir(origCwd)
       rmSync(tempDir, { recursive: true, force: true })
+      rmSync(outsideDir, { recursive: true, force: true })
     }
+  })
+
+  it('swallows async teardown errors emitted after stream.destroy() on overflow and abort paths', async () => {
+    const makeTeardownErrorStream = (emitChunkImmediately: boolean) => {
+      let pushed = false
+      return new Readable({
+        read() {
+          if (emitChunkImmediately && !pushed) {
+            pushed = true
+            this.push(Buffer.alloc(32, 0x41))
+          }
+        },
+        destroy(_err, cb) {
+          process.nextTick(() => cb(new Error('async teardown transport reset')))
+        },
+      })
+    }
+
+    // 1) Size-limit overflow teardown
+    const { service: overflowService } = makeHarness({
+      attachments: [makeAttachment({ fileSize: 4 })],
+      driver: {
+        readStream: jest.fn(async () => makeTeardownErrorStream(true)),
+      },
+    })
+    await expect(
+      overflowService.readAuthorized({ attachmentId: ATT_1, auth: createAuth(), maxBytes: 8 }),
+    ).rejects.toMatchObject({ status: 413 })
+
+    // 2) Mid-stream AbortSignal teardown
+    const midAbortController = new AbortController()
+    const { service: abortService } = makeHarness({
+      driver: {
+        readStream: jest.fn(async () => {
+          const stream = makeTeardownErrorStream(false)
+          setTimeout(() => midAbortController.abort(), 5)
+          return stream
+        }),
+      },
+    })
+    await expect(
+      abortService.readAuthorized({
+        attachmentId: ATT_1,
+        auth: createAuth(),
+        maxBytes: 100,
+        signal: midAbortController.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    // 3) Pre-aborted AbortSignal teardown
+    const preAbortController = new AbortController()
+    preAbortController.abort()
+    const { service: preAbortService } = makeHarness({
+      driver: {
+        readStream: jest.fn(async () => makeTeardownErrorStream(false)),
+      },
+    })
+    await expect(
+      preAbortService.readAuthorized({
+        attachmentId: ATT_1,
+        auth: createAuth(),
+        maxBytes: 100,
+        signal: preAbortController.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Allow nextTick teardown error callbacks to flush without crashing the process
+    await new Promise((resolve) => setTimeout(resolve, 20))
   })
 })

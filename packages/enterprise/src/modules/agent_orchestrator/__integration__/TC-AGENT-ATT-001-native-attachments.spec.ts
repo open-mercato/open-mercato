@@ -383,9 +383,14 @@ test.describe('TC-AGENT-ATT-001 Tier 1: shared-instance ungated auth, error matr
       const createProcessRes = await apiRequest(request, 'POST', '/api/agent_orchestrator/processes', {
         token: adminToken,
         data: {
-          code: `qa_att_strict_${stamp}`,
           name: `QA Strict Attachment Process ${stamp}`,
-          agentId: AGENT_ALL,
+          workflowMode: 'single_agent',
+          singleAgent: {
+            agentId: AGENT_ALL,
+            onResult: { alwaysAsk: true },
+          },
+          triggers: [{ kind: 'manual' }],
+          enabled: true,
           inputSchema: {
             type: 'object',
             additionalProperties: false,
@@ -396,41 +401,40 @@ test.describe('TC-AGENT-ATT-001 Tier 1: shared-instance ungated auth, error matr
           },
         },
       })
-      if (createProcessRes.status() === 201 || createProcessRes.status() === 200) {
-        const createdProc = await readJsonSafe<{ id?: string }>(createProcessRes)
-        processId = createdProc?.id ?? null
-        if (processId) {
-          const unknownFieldStart = await apiRequest(
-            request,
-            'POST',
-            `/api/agent_orchestrator/processes/${processId}/start`,
-            {
-              token: adminToken,
-              data: {
-                input: { subject: 'ok', forbiddenExtraKey: 'nope' },
-              },
-            },
-          )
-          expect(unknownFieldStart.status()).toBe(400)
+      expect([200, 201]).toContain(createProcessRes.status())
+      const createdProc = await readJsonSafe<{ id?: string }>(createProcessRes)
+      processId = createdProc?.id ?? null
+      expect(processId).toBeTruthy()
 
-          const filesStart = await apiRequest(
-            request,
-            'POST',
-            `/api/agent_orchestrator/processes/${processId}/start`,
-            {
-              token: adminToken,
-              data: {
-                input: {
-                  subject: 'ok',
-                  __files: { attachments: [{ attachmentId: validText.id }] },
-                },
-              },
+      const unknownFieldStart = await apiRequest(
+        request,
+        'POST',
+        `/api/agent_orchestrator/processes/${processId}/executions`,
+        {
+          token: adminToken,
+          data: {
+            input: { subject: 'ok', forbiddenExtraKey: 'nope' },
+          },
+        },
+      )
+      expect(unknownFieldStart.status()).toBe(400)
+
+      const filesStart = await apiRequest(
+        request,
+        'POST',
+        `/api/agent_orchestrator/processes/${processId}/executions`,
+        {
+          token: adminToken,
+          data: {
+            input: {
+              subject: 'ok',
+              __files: { attachments: [{ attachmentId: validText.id }] },
             },
-          )
-          // Must pass strict inputSchema validation (never 400)
-          expect(filesStart.status()).not.toBe(400)
-        }
-      }
+          },
+        },
+      )
+      // Must pass strict inputSchema validation (never 400)
+      expect(filesStart.status()).not.toBe(400)
     } finally {
       if (processId) {
         await apiRequest(request, 'DELETE', `/api/agent_orchestrator/processes/${processId}`, {
@@ -837,10 +841,20 @@ test.describe('TC-AGENT-ATT-001 Tier 3: live-LLM-provider-gated multimodal deliv
         token: adminToken,
         data: {},
       })
-      if (evalRes.status() === 200 || evalRes.status() === 201) {
-        const evalBody = await readJsonSafe<{ evalCaseId?: string; id?: string }>(evalRes)
-        const evalCaseId = evalBody?.evalCaseId ?? evalBody?.id
-        if (evalCaseId) createdEvalCaseIds.push(evalCaseId)
+      expect([200, 201]).toContain(evalRes.status())
+      const evalBody = await readJsonSafe<{ evalCase?: { id?: string }; evalCaseId?: string; id?: string }>(evalRes)
+      const evalCaseId = evalBody?.evalCase?.id ?? evalBody?.evalCaseId ?? evalBody?.id
+      expect(evalCaseId).toBeTruthy()
+      if (evalCaseId) {
+        createdEvalCaseIds.push(evalCaseId)
+        const storedInput = await withClient(async (client) => {
+          const res = await client.query<{ input: Record<string, unknown> }>(
+            'select input from agent_eval_cases where id = $1',
+            [evalCaseId],
+          )
+          return res.rows[0]?.input ?? null
+        })
+        expect((storedInput?.__files as { attachments?: unknown[] } | undefined)?.attachments).toHaveLength(3)
       }
 
       // Rerun succeeds while attachments exist

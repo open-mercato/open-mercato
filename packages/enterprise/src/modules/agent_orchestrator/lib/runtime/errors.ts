@@ -353,7 +353,7 @@ export class AgentAttachmentError extends Error {
 
 export type AgentAttachmentErrorLike = {
   code: AgentAttachmentErrorCode
-  httpStatus: AgentAttachmentHttpStatus
+  httpStatus?: AgentAttachmentHttpStatus
   attachmentId?: string
   message?: string
 }
@@ -369,6 +369,9 @@ export function isAgentAttachmentError(err: unknown): err is AgentAttachmentErro
   const expectedStatus = AGENT_ATTACHMENT_ERROR_STATUS[candidate.code as AgentAttachmentErrorCode]
   return candidate.httpStatus === undefined || candidate.httpStatus === expectedStatus
 }
+
+const PROVIDER_SCHEMA_REJECTION_RE =
+  /invalid schema|response_format|output_format|response_?schema|json_schema/i
 
 const PROVIDER_ATTACHMENT_UNSUPPORTED_RE =
   /(?:does not support|unsupported|cannot process|invalid).*(?:image|pdf|document|file|media|multimodal|vision)|(?:image|pdf|document|file|media)_?(?:input|part|url|content)?.*(?:not supported|unsupported|not allowed)/i
@@ -389,5 +392,6 @@ export function isProviderAttachmentUnsupportedError(err: unknown): boolean {
   const apiErr = candidate as { name?: unknown; statusCode?: unknown; message?: unknown; responseBody?: unknown }
   if (apiErr.name !== 'AI_APICallError' || apiErr.statusCode !== 400) return false
   const haystack = `${typeof apiErr.message === 'string' ? apiErr.message : ''} ${typeof apiErr.responseBody === 'string' ? apiErr.responseBody : ''}`
+  if (PROVIDER_SCHEMA_REJECTION_RE.test(haystack)) return false
   return PROVIDER_ATTACHMENT_UNSUPPORTED_RE.test(haystack)
 }

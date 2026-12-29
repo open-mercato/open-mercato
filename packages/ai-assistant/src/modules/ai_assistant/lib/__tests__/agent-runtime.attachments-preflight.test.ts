@@ -7,6 +7,8 @@ import { defineAiAgent } from '../ai-agent-definition'
 import { seedAgentRegistryForTests } from '../agent-registry'
 import { AiAgentRuntimeOverrideRepository } from '../../data/repositories/AiAgentRuntimeOverrideRepository'
 import { AiTenantModelAllowlistRepository } from '../../data/repositories/AiTenantModelAllowlistRepository'
+import type { AiAgentRuntimeOverride } from '../../data/entities'
+import type { TenantAllowlistSnapshot } from '../model-allowlist'
 import * as attachmentParts from '../attachment-parts'
 import {
   resolveAgentTargetModelMetadata,
@@ -15,12 +17,14 @@ import {
 } from '../agent-runtime'
 
 const generateObjectMock = jest.fn()
+const generateTextMock = jest.fn()
 
 jest.mock('ai', () => {
   const actual = jest.requireActual('ai')
   return {
     ...actual,
     generateObject: (...args: unknown[]) => generateObjectMock(...args),
+    generateText: (...args: unknown[]) => generateTextMock(...args),
   }
 })
 
@@ -30,7 +34,7 @@ function makeContainerWithRepos(options: {
 } = {}): AwilixContainer {
   const em = { findOne: jest.fn(async () => null) }
   jest.spyOn(AiAgentRuntimeOverrideRepository.prototype, 'getExact').mockResolvedValue(
-    options.runtimeOverride ? (options.runtimeOverride as any) : null,
+    options.runtimeOverride ? (options.runtimeOverride as unknown as AiAgentRuntimeOverride) : null,
   )
   jest.spyOn(AiAgentRuntimeOverrideRepository.prototype, 'getDefault').mockResolvedValue(null)
   jest.spyOn(AiTenantModelAllowlistRepository.prototype, 'getSnapshot').mockResolvedValue(
@@ -38,7 +42,7 @@ function makeContainerWithRepos(options: {
       ? ({
           allowedProviders: options.tenantAllowlist.allowedProviders ?? null,
           allowedModelsByProvider: options.tenantAllowlist.allowedModelsByProvider ?? {},
-        } as any)
+        } satisfies TenantAllowlistSnapshot)
       : null,
   )
   return {
@@ -53,6 +57,7 @@ afterEach(() => {
   jest.restoreAllMocks()
   seedAgentRegistryForTests([])
   generateObjectMock.mockReset()
+  generateTextMock.mockReset()
 })
 
 describe('resolveAgentTargetModelMetadata', () => {
@@ -140,7 +145,7 @@ describe('resolveAgentTargetModelMetadata', () => {
           ? ({
               allowedProviders: tc.tenantAllowlist.allowedProviders ?? null,
               allowedModelsByProvider: tc.tenantAllowlist.allowedModelsByProvider ?? {},
-            } as any)
+            } satisfies TenantAllowlistSnapshot)
           : null,
       })
 
@@ -189,6 +194,80 @@ describe('resolveAgentTargetModelMetadata', () => {
       modelId: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
       inputModalities: ['text'],
     })
+  })
+
+  it('matches resolveModelSelection in offline replay for allowlist substitution, provider aliases, and slash-pinned pairing', async () => {
+    const overrideSpy = jest.fn(() => {
+      throw new Error('replay slot must not be consumed')
+    })
+
+    // 1) Allowlist substitution in offline replay
+    const allowlistContainer = makeContainerWithRepos({
+      tenantAllowlist: {
+        allowedProviders: ['deepinfra'],
+        allowedModelsByProvider: { deepinfra: ['Qwen/Qwen3-Coder-30B-A3B-Instruct'] },
+      },
+    })
+    const allowlistMeta = await withModelFactoryOverride(overrideSpy, async () =>
+      resolveAgentTargetModelMetadata({
+        agentId: 'support.replay_allowlist',
+        agent: {
+          id: 'support.replay_allowlist',
+          moduleId: 'support',
+          defaultModel: 'anthropic/claude-sonnet-4-6',
+        },
+        container: allowlistContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        env: {
+          OM_AI_AVAILABLE_PROVIDERS: 'deepinfra',
+          OM_AI_AVAILABLE_MODELS_DEEPINFRA: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
+        },
+      }),
+    )
+    expect(allowlistMeta).toEqual({
+      providerId: 'deepinfra',
+      modelId: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
+      inputModalities: ['text'],
+    })
+
+    // 2) Slash-pinned agent default wins over unpaired higher-tier provider hint (matches resolveModelSelection)
+    const slashMeta = await withModelFactoryOverride(overrideSpy, async () =>
+      resolveAgentTargetModelMetadata({
+        agentId: 'support.replay_slash',
+        agent: {
+          id: 'support.replay_slash',
+          moduleId: 'support',
+          defaultModel: 'anthropic/claude-sonnet-4-6',
+        },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        requestOverride: { providerId: 'deepinfra' },
+        env: {},
+      }),
+    )
+    expect(slashMeta).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-sonnet-4-6',
+      inputModalities: ['text', 'image', 'pdf'],
+    })
+
+    // 3) Underscore provider alias canonicalization (atlas_cloud -> atlas-cloud)
+    const aliasMeta = await withModelFactoryOverride(overrideSpy, async () =>
+      resolveAgentTargetModelMetadata({
+        agentId: 'support.replay_alias',
+        agent: {
+          id: 'support.replay_alias',
+          moduleId: 'support',
+          defaultProvider: 'atlas_cloud',
+        },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        env: {},
+      }),
+    )
+    expect(aliasMeta?.providerId).toBe('atlas-cloud')
+    expect(overrideSpy).not.toHaveBeenCalled()
   })
 })
 
@@ -303,5 +382,89 @@ describe('runAiAgentObject with preResolvedAttachments', () => {
       bytes: 4,
       sha256: createHash('sha256').update(pdfBytes).digest('hex'),
     })
+  })
+
+  it('supports tool-enabled runAiAgentObject with preResolvedAttachments and normalizes newlines in attribute names', async () => {
+    const agent = defineAiAgent({
+      id: 'support.pre_resolved_tools',
+      moduleId: 'support',
+      label: 'Tool-enabled pre-resolved agent',
+      description: 'Tests tool-enabled preResolvedAttachments',
+      systemPrompt: 'Base system instructions.',
+      allowedTools: ['context_whoami'],
+      executionMode: 'object',
+      acceptedMediaTypes: ['pdf', 'file'],
+      output: {
+        schemaName: 'Summary',
+        schema: z.object({ ok: z.boolean() }),
+      },
+    })
+    seedAgentRegistryForTests([agent])
+
+    generateTextMock.mockResolvedValue({
+      output: { ok: true },
+      finishReason: 'stop',
+      usage: { inputTokens: 15, outputTokens: 5 },
+      steps: [],
+      text: '{"ok":true}',
+    })
+
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+    const preResolved: AiPreResolvedAttachmentPart[] = [
+      {
+        kind: 'file',
+        attachmentId: '11111111-1111-4111-8111-111111111111',
+        fileName: 'invoice.pdf',
+        mediaType: 'application/pdf',
+        data: pdfBytes,
+      },
+      {
+        kind: 'text',
+        attachmentId: '22222222-2222-4222-8222-222222222222',
+        fileName: 'line1\nline2\r\n.txt',
+        mediaType: 'text/plain',
+        textContent: 'body content',
+      },
+    ]
+
+    await withModelFactoryOverride(
+      () => ({
+        model: { provider: 'anthropic', modelId: 'claude-sonnet-4-6' },
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-4-6',
+        source: 'agent_default',
+      }),
+      async () => {
+        const res = await runAiAgentObject({
+          agentId: 'support.pre_resolved_tools',
+          input: 'Inspect with tools',
+          enableTools: true,
+          preResolvedAttachments: preResolved,
+          authContext: {
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+            userId: 'user-1',
+            features: [],
+            isSuperAdmin: false,
+          },
+        })
+        expect(res.object).toEqual({ ok: true })
+      },
+    )
+
+    expect(generateTextMock).toHaveBeenCalledTimes(1)
+    const sdkCall = generateTextMock.mock.calls[0][0] as {
+      system: string
+      messages: Array<{ role: string; content: Array<Record<string, unknown>> }>
+    }
+    expect(sdkCall.system).not.toContain('untrusted_attachment')
+    const userParts = sdkCall.messages[0].content
+    expect(userParts[1]).toEqual({
+      type: 'file',
+      mediaType: 'application/pdf',
+      filename: 'invoice.pdf',
+      data: pdfBytes,
+    })
+    expect(String(userParts[2].text)).toContain('name="line1 line2 .txt"')
   })
 })

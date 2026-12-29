@@ -79,8 +79,35 @@ function readNumber(source: unknown, key: string): number | undefined {
 }
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
-const DATA_URI_RE = /^data:([^;,]*)(;base64)?,(.*)$/is
 const URL_SCHEME_RE = /^(https?|file|blob|s3|gs):\/\//i
+
+function parseDataUri(
+  source: string,
+): { mediaType: string | null; isBase64: boolean; payload: string } | null {
+  if (!source.slice(0, 5).toLowerCase().startsWith('data:')) return null
+  const commaIdx = source.indexOf(',')
+  if (commaIdx < 0) return null
+  const header = source.slice(5, commaIdx)
+  const payload = source.slice(commaIdx + 1)
+  const tokens = header.split(';').map((token) => token.trim()).filter((token) => token.length > 0)
+  let isBase64 = false
+  if (tokens.length > 0 && tokens[tokens.length - 1].toLowerCase() === 'base64') {
+    isBase64 = true
+    tokens.pop()
+  }
+  const firstToken = tokens[0]
+  const mediaType = firstToken && !firstToken.includes('=') ? firstToken : null
+  return { mediaType, isBase64, payload }
+}
+
+function decodeDataUriPayload(payload: string, isBase64: boolean): Buffer {
+  if (isBase64) return Buffer.from(payload, 'base64')
+  try {
+    return Buffer.from(decodeURIComponent(payload), 'utf8')
+  } catch {
+    return Buffer.from(payload, 'utf8')
+  }
+}
 
 export type ObservedFilePartSummary = {
   type: 'file'
@@ -105,8 +132,10 @@ function canonicalJsonForHash(value: unknown): string {
 function isAlreadySummarizedFilePart(part: Record<string, unknown>): boolean {
   return (
     part.type === 'file' &&
+    (part.mediaType === null || typeof part.mediaType === 'string') &&
     typeof part.bytes === 'number' &&
     Number.isFinite(part.bytes) &&
+    part.bytes >= 0 &&
     typeof part.sha256 === 'string' &&
     SHA256_HEX_RE.test(part.sha256) &&
     !('data' in part) &&
@@ -134,16 +163,24 @@ function summarizeRawFileData(
   }
   if (source instanceof URL) {
     const href = source.href
+    const parsedData = parseDataUri(href)
+    if (parsedData) {
+      const bytes = decodeDataUriPayload(parsedData.payload, parsedData.isBase64)
+      return {
+        type: 'file',
+        mediaType: mediaTypeHint ?? parsedData.mediaType,
+        bytes: bytes.byteLength,
+        sha256: sha256OfBytes(bytes),
+      }
+    }
     const bytes = Buffer.from(href, 'utf8')
     return { type: 'file', mediaType: mediaTypeHint, bytes: bytes.byteLength, sha256: sha256OfBytes(bytes) }
   }
   if (typeof source === 'string') {
-    const dataUri = DATA_URI_RE.exec(source)
+    const dataUri = parseDataUri(source)
     if (dataUri) {
-      const resolvedMediaType = mediaTypeHint ?? (dataUri[1].trim() || null)
-      const isBase64 = Boolean(dataUri[2])
-      const payload = dataUri[3] ?? ''
-      const bytes = isBase64 ? Buffer.from(payload, 'base64') : Buffer.from(decodeURIComponent(payload), 'utf8')
+      const resolvedMediaType = mediaTypeHint ?? dataUri.mediaType
+      const bytes = decodeDataUriPayload(dataUri.payload, dataUri.isBase64)
       return { type: 'file', mediaType: resolvedMediaType, bytes: bytes.byteLength, sha256: sha256OfBytes(bytes) }
     }
     if (URL_SCHEME_RE.test(source)) {
@@ -162,7 +199,7 @@ function summarizeRawFileData(
     if (source.type === 'url' && 'url' in source) {
       const urlVal = source.url
       const href = urlVal instanceof URL ? urlVal.href : String(urlVal ?? '')
-      if (DATA_URI_RE.test(href)) {
+      if (parseDataUri(href)) {
         return summarizeRawFileData(href, mediaTypeHint)
       }
       const bytes = Buffer.from(href, 'utf8')

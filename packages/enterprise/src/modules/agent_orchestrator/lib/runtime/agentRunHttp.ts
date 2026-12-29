@@ -8,6 +8,7 @@ import { agentRunRequestSchema, baseAgentResultSchema, guardrailKind, guardrailP
 import { AgentProposal } from '../../data/entities'
 import {
   AGENT_ATTACHMENT_ERROR_CODES,
+  AGENT_ATTACHMENT_ERROR_STATUS,
   AgentGuardrailBlockedError,
   AgentNotFoundError,
   AgentOutputInvalidError,
@@ -169,7 +170,7 @@ export async function agentAttachmentErrorResponse(
   } catch {
     message = spec.fallback
   }
-  const status = err.httpStatus
+  const status = err.httpStatus ?? AGENT_ATTACHMENT_ERROR_STATUS[err.code]
   const includeAttachmentId =
     options.exposeReason !== false &&
     status !== 403 &&

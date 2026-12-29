@@ -31,11 +31,16 @@ import type { ZodTypeAny } from 'zod'
 import {
   AiModelFactoryError,
   createModelFactory,
-  parseSlashShorthand,
   resolveAllowRuntimeOverride,
   resolveModelSelection,
   type AiModelFactoryInput,
+  type AiModelFactoryRegistry,
 } from './model-factory'
+import {
+  intersectAllowlists,
+  normalizeProviderId,
+  providerIdAliases,
+} from './model-allowlist'
 import { getModelFactoryOverride } from './model-factory-context'
 import type {
   AiAgentCallObserver,
@@ -1412,89 +1417,86 @@ function resolveCatalogMetadataWithoutCredentials(
   input: AiModelFactoryInput,
   env: EnvLookup,
 ): ResolvedAgentTargetModelMetadata | null {
+  const wrappedProviders = llmProviderRegistry.list().map((provider) => ({
+    ...provider,
+    isConfigured: () => true,
+  }))
+  const byId = new Map<string, (typeof wrappedProviders)[number]>()
+  for (const provider of wrappedProviders) {
+    byId.set(provider.id, provider)
+    for (const alias of providerIdAliases(provider.id)) {
+      if (!byId.has(alias)) byId.set(alias, provider)
+    }
+  }
+  const lookupProvider = (rawId: string): (typeof wrappedProviders)[number] | null =>
+    byId.get(rawId) ?? byId.get(rawId.toLowerCase()) ?? byId.get(normalizeProviderId(rawId)) ?? null
+
   const runtimeOverridesAllowed = resolveAllowRuntimeOverride(input)
   const hasModule = typeof input.moduleId === 'string' && input.moduleId.length > 0
   const moduleUpper = hasModule ? input.moduleId!.toUpperCase() : ''
+  const bareModelCandidates = [
+    runtimeOverridesAllowed ? normalizeMetadataToken(input.requestOverride?.modelId) : null,
+    normalizeMetadataToken(input.callerOverride),
+    runtimeOverridesAllowed ? normalizeMetadataToken(input.tenantOverride?.modelId) : null,
+    hasModule
+      ? normalizeMetadataToken(env[`OM_AI_${moduleUpper}_MODEL`]) ?? normalizeMetadataToken(env[`${moduleUpper}_AI_MODEL`])
+      : null,
+    normalizeMetadataToken(input.agentDefaultModel),
+    normalizeMetadataToken(env.OM_AI_MODEL),
+  ].filter((token): token is string => token !== null)
 
-  const resolveProviderById = (raw: string | null): ReturnType<typeof llmProviderRegistry.get> => {
-    if (!raw) return null
-    return llmProviderRegistry.get(raw) ?? llmProviderRegistry.get(raw.toLowerCase()) ?? null
+  let inferredProviderId: string | null = null
+  const firstModelToken = bareModelCandidates[0] ?? null
+  if (firstModelToken) {
+    const matched = wrappedProviders.find((candidate) =>
+      candidate.defaultModels.some((model) => model.id === firstModelToken),
+    )
+    if (matched) inferredProviderId = matched.id
   }
 
-  const parseToken = (rawModel: string | null, tierProviderRaw: string | null): { providerId: string | null; modelId: string } | null => {
-    if (!rawModel) return null
-    const tierProvider = resolveProviderById(tierProviderRaw)
-    if (tierProvider?.usesVendorPrefixedModelIds) {
-      const prefix = `${tierProvider.id}/`
-      return {
-        providerId: tierProvider.id,
-        modelId: rawModel.startsWith(prefix) ? rawModel.slice(prefix.length) : rawModel,
+  const knownProviderIds = wrappedProviders.map((provider) => provider.id)
+  const effectiveAllowlist = intersectAllowlists(env, knownProviderIds, input.tenantAllowlist ?? null)
+
+  const catalogRegistry: AiModelFactoryRegistry = {
+    get: (id) => lookupProvider(id),
+    list: () => wrappedProviders,
+    resolveFirstConfigured: (options) => {
+      if (options?.order && options.order.length > 0) {
+        for (const id of options.order) {
+          const matched = lookupProvider(id)
+          if (matched) return matched
+        }
+        return null
       }
-    }
-    const parsed = parseSlashShorthand(rawModel, llmProviderRegistry)
-    return {
-      providerId: parsed.providerHint ?? tierProvider?.id ?? null,
-      modelId: parsed.modelId,
-    }
+      if (inferredProviderId) {
+        return lookupProvider(inferredProviderId)
+      }
+      if (effectiveAllowlist.providers && effectiveAllowlist.providers.length > 0) {
+        for (const id of effectiveAllowlist.providers) {
+          const matched = lookupProvider(id)
+          if (matched) return matched
+        }
+      }
+      return null
+    },
   }
 
-  const requestProvider = runtimeOverridesAllowed ? normalizeMetadataToken(input.requestOverride?.providerId) : null
-  const requestModel = runtimeOverridesAllowed ? normalizeMetadataToken(input.requestOverride?.modelId) : null
-  const callerProvider = normalizeMetadataToken(input.providerOverride)
-  const callerModel = normalizeMetadataToken(input.callerOverride)
-  const tenantProvider = runtimeOverridesAllowed ? normalizeMetadataToken(input.tenantOverride?.providerId) : null
-  const tenantModel = runtimeOverridesAllowed ? normalizeMetadataToken(input.tenantOverride?.modelId) : null
-  const moduleProvider = hasModule
-    ? normalizeMetadataToken(env[`OM_AI_${moduleUpper}_PROVIDER`]) ?? normalizeMetadataToken(env[`${moduleUpper}_AI_PROVIDER`])
-    : null
-  const moduleModel = hasModule
-    ? normalizeMetadataToken(env[`OM_AI_${moduleUpper}_MODEL`]) ?? normalizeMetadataToken(env[`${moduleUpper}_AI_MODEL`])
-    : null
-  const agentProvider = normalizeMetadataToken(input.agentDefaultProvider)
-  const agentModel = normalizeMetadataToken(input.agentDefaultModel)
-  const globalProvider = normalizeMetadataToken(env.OM_AI_PROVIDER)
-  const globalModel = normalizeMetadataToken(env.OM_AI_MODEL)
-
-  const parsedTiers = [
-    { parsed: parseToken(requestModel, requestProvider), provider: requestProvider },
-    { parsed: parseToken(callerModel, callerProvider), provider: callerProvider },
-    { parsed: parseToken(tenantModel, tenantProvider), provider: tenantProvider },
-    { parsed: parseToken(moduleModel, moduleProvider), provider: moduleProvider },
-    { parsed: parseToken(agentModel, agentProvider), provider: agentProvider },
-    { parsed: parseToken(globalModel, globalProvider), provider: globalProvider },
-  ]
-
-  const winningModelTier = parsedTiers.find((tier) => tier.parsed !== null)
-  const winningProviderId =
-    parsedTiers
-      .flatMap((tier) => [tier.parsed?.providerId ?? null, resolveProviderById(tier.provider)?.id ?? null])
-      .find((id): id is string => id !== null) ?? null
-
-  const provider = resolveProviderById(winningProviderId)
-  if (provider) {
-    const modelId = winningModelTier?.parsed?.modelId || provider.defaultModel
+  try {
+    const { allowlistResult } = resolveModelSelection(input, catalogRegistry, env)
+    const provider = allowlistResult.provider
+    const modelId = allowlistResult.modelId
     const modelInfo = provider.defaultModels.find((model) => model.id === modelId)
     return {
       providerId: provider.id,
       modelId,
       ...(modelInfo?.inputModalities ? { inputModalities: modelInfo.inputModalities } : {}),
     }
-  }
-
-  if (winningModelTier?.parsed?.modelId) {
-    const modelId = winningModelTier.parsed.modelId
-    for (const candidate of llmProviderRegistry.list()) {
-      const modelInfo = candidate.defaultModels.find((model) => model.id === modelId)
-      if (modelInfo) {
-        return {
-          providerId: candidate.id,
-          modelId,
-          ...(modelInfo.inputModalities ? { inputModalities: modelInfo.inputModalities } : {}),
-        }
-      }
+  } catch (error) {
+    if (error instanceof AiModelFactoryError && error.code === 'no_provider_configured') {
+      return null
     }
+    throw error
   }
-  return null
 }
 
 /**
@@ -2914,6 +2916,7 @@ const UNTRUSTED_ATTACHMENT_TAG_RE = /<(\/?)(untrusted_attachment)/gi
 
 function escapeUntrustedAttachmentAttr(value: string): string {
   return value
+    .replace(/[\r\n]+/g, ' ')
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')

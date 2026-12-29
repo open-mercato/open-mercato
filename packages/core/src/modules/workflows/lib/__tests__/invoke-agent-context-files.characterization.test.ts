@@ -23,7 +23,7 @@ function makeContext(overrides: Partial<ActivityContext> = {}): ActivityContext 
       organizationId: 'org-1',
       currentStepId: 'agent_step',
       metadata: { initiatedBy: 'user-1' },
-    } as any,
+    } as unknown as ActivityContext['workflowInstance'],
     workflowContext: {
       dealId: 'deal-1',
       __files: { attachments: [{ attachmentId: ATTACHMENT_ID }] },

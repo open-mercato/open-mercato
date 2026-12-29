@@ -456,7 +456,7 @@ describe('Step 9 & 10: parseFileInputStrict, limits, resolver gates & direct-rea
 
   it('clears agent_orchestrator from listUnguardedAttachmentReaders() via real data/attachment-access.ts declaration', () => {
     expect(enforcesOwnerAccessOnDirectReads).toBe(true)
-    registerModules([{ id: 'agent_orchestrator' } as any])
+    registerModules([{ id: 'agent_orchestrator' } as unknown as Parameters<typeof registerModules>[0][number]])
     registerAttachmentAccessResolvers([
       {
         moduleId: 'agent_orchestrator',
@@ -491,6 +491,15 @@ describe('Step 11: error mappers, playgroundRunError, /agent-api 503, and aiAgen
       const tokenJson = await tokenResp.json()
       expect(tokenJson.attachmentId).toBeUndefined()
     }
+
+    // Serialized boundary object with httpStatus omitted resolves status from code map and suppresses attachmentId on 404
+    const serializedNotFound = { code: 'agent_attachment_not_found' as const, attachmentId: ATT_1 }
+    expect(isAgentAttachmentError(serializedNotFound)).toBe(true)
+    const serializedResp = await agentAttachmentErrorResponse(serializedNotFound)
+    expect(serializedResp.status).toBe(404)
+    const serializedJson = await serializedResp.json()
+    expect(serializedJson.code).toBe('agent_attachment_not_found')
+    expect(serializedJson.attachmentId).toBeUndefined()
   })
 
   it('returns localized 503 ATTACHMENT_STORAGE_CONFIGURATION_INVALID via agentRunErrorResponse (including /agent-api exposeReason:false)', async () => {
@@ -510,6 +519,7 @@ describe('Step 11: error mappers, playgroundRunError, /agent-api 503, and aiAgen
       .fn()
       .mockRejectedValueOnce(new AgentAttachmentError('agent_attachment_limit_exceeded', 'too big'))
       .mockRejectedValueOnce(new AttachmentStorageConfigurationError('partition_missing'))
+      .mockRejectedValueOnce({ code: 'agent_attachment_not_found', message: 'missing' })
     const dispatcher = createAiAgentRunDispatcher({
       resolve: () => ({ run: runMock }),
     })
@@ -545,6 +555,14 @@ describe('Step 11: error mappers, playgroundRunError, /agent-api 503, and aiAgen
       httpStatus: 503,
       detailCode: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID',
     })
+
+    const third = await dispatcher.runObject(baseDispatch).catch((err) => err)
+    expect(third).toBeInstanceOf(AiAgentDispatchDeniedError)
+    expect(third).toMatchObject({
+      code: 'agent_attachment_error',
+      httpStatus: 404,
+      detailCode: 'agent_attachment_not_found',
+    })
   })
 
   it('recognizes provider attachment refusal errors in isProviderAttachmentUnsupportedError', () => {
@@ -560,6 +578,13 @@ describe('Step 11: error mappers, playgroundRunError, /agent-api 503, and aiAgen
         name: 'AI_APICallError',
         statusCode: 400,
         message: 'invalid_json_schema: additionalProperties missing',
+      }),
+    ).toBe(false)
+    expect(
+      isProviderAttachmentUnsupportedError({
+        name: 'AI_APICallError',
+        statusCode: 400,
+        message: "Invalid schema for response_format 'document_analysis': root must be object",
       }),
     ).toBe(false)
   })
