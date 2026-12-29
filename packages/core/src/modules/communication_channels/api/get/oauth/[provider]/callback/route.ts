@@ -7,6 +7,14 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createConnectedChannelRow, MailboxAlreadyConnectedError } from '../../../../../lib/connect-channel'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
+<<<<<<< HEAD
+=======
+import {
+  isCalendarOnlyChannelType,
+  resolveProviderRequiredConnectFeatures,
+} from '../../../../../lib/provider-policy'
+import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
+>>>>>>> 523837e637 (fix(communication_channels): enforce validated selected organization across OAuth routes (#14755) (#14759))
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
   consumeOAuthStateOnce,
@@ -144,6 +152,44 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   // Exchange the code via the adapter.
   const container = await createRequestContainer()
 
+<<<<<<< HEAD
+=======
+  // Validate active organization scope and detect organization switch between initiate and callback.
+  const validatedOrgScope = await resolveValidatedOrganizationScopeForOAuth({
+    container,
+    auth,
+    request: req,
+  })
+  if (validatedOrgScope.rejected || validatedOrgScope.empty) {
+    return redirectWithFlash(req, returnUrl, {
+      type: 'error',
+      code: 'organization_mismatch',
+      provider,
+    })
+  }
+  const currentOrgId =
+    !isCalendarOnlyChannelType(adapter.channelType) &&
+    validatedOrgScope.isAllOrganizations &&
+    validatedOrgScope.scope.allowedIds === null &&
+    !auth.orgId?.trim()
+      ? null
+      : validatedOrgScope.organizationId
+  const stateOrgId = statePayload.organizationId ?? null
+  const isOrgLessReconnect = Boolean(statePayload.reconnectChannelId && stateOrgId === null)
+  const orgMismatch = validatedOrgScope.isAllOrganizations
+    ? (stateOrgId !== null && !validatedOrgScope.isOrganizationPermitted(stateOrgId)) ||
+      (!isOrgLessReconnect && stateOrgId === null && Array.isArray(validatedOrgScope.scope.allowedIds))
+    : (currentOrgId !== null && stateOrgId !== null && currentOrgId !== stateOrgId) ||
+      (!isOrgLessReconnect && currentOrgId !== null && stateOrgId === null)
+  if (orgMismatch) {
+    return redirectWithFlash(req, returnUrl, {
+      type: 'error',
+      code: 'organization_mismatch',
+      provider,
+    })
+  }
+
+>>>>>>> 523837e637 (fix(communication_channels): enforce validated selected organization across OAuth routes (#14755) (#14759))
   // Single-use consume: reject a captured valid cookie replayed within the TTL.
   const resolved = (() => { try { return container.resolve('cache') } catch { return null } })()
   if (

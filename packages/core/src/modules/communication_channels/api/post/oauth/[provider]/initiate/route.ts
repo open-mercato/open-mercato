@@ -112,6 +112,202 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
+=======
+  const validatedOrgScope = await resolveValidatedOrganizationScopeForOAuth({
+    container,
+    auth,
+    request: req,
+  })
+  if (validatedOrgScope.rejected || validatedOrgScope.empty) {
+    return NextResponse.json(
+      { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
+      { status: 403 },
+    )
+  }
+  const activeOrganizationId =
+    !isCalendarOnlyChannelType(adapter.channelType) &&
+    validatedOrgScope.isAllOrganizations &&
+    validatedOrgScope.scope.allowedIds === null &&
+    !auth.orgId?.trim()
+      ? null
+      : validatedOrgScope.organizationId
+
+  // Server-side reconnect binding: validate owner, tenant, organization, and
+  // provider BEFORE evaluating org-scoped RBAC and integration enabled state so
+  // All-organizations reconnects check policy against the target channel's org
+  // and non-owned channel UUIDs return a masked 404 (no 403/404 divergence).
+  let boundReconnectChannelId: string | undefined
+  let boundExpectedSubject: string | undefined
+  let reconnectOrgId: string | null | undefined
+  let resolvedLoginHint = body.loginHint
+  if (body.reconnectChannelId) {
+    const em = (() => {
+      try {
+        return (container.resolve('em') as EntityManager).fork()
+      } catch {
+        return null
+      }
+    })()
+    if (!em) {
+      return NextResponse.json({ error: t('communication_channels.profile.connect.oauthFailed') }, { status: 500 })
+    }
+    const targetChannel = await findOneWithDecryption(
+      em,
+      CommunicationChannel,
+      {
+        id: body.reconnectChannelId,
+        tenantId: auth.tenantId as string,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: auth.tenantId as string, organizationId: activeOrganizationId },
+    )
+    if (
+      !targetChannel ||
+      targetChannel.userId !== (auth.sub as string) ||
+      targetChannel.providerKey !== provider
+    ) {
+      return NextResponse.json(
+        { error: t('communication_channels.profile.connect.reconnectInvalid'), code: 'reconnect_target_invalid' },
+        { status: 404 },
+      )
+    }
+    const targetOrgId = targetChannel.organizationId ?? null
+    if (targetOrgId !== null) {
+      if (validatedOrgScope.isAllOrganizations) {
+        if (!validatedOrgScope.isOrganizationPermitted(targetOrgId)) {
+          return NextResponse.json(
+            { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
+            { status: 403 },
+          )
+        }
+      } else if (activeOrganizationId === null || targetOrgId !== activeOrganizationId) {
+        return NextResponse.json(
+          { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
+          { status: 403 },
+        )
+      }
+    }
+    boundReconnectChannelId = targetChannel.id
+    reconnectOrgId = targetOrgId
+    const storedSubject =
+      targetChannel.channelState &&
+      typeof targetChannel.channelState === 'object' &&
+      typeof (targetChannel.channelState as Record<string, unknown>).providerSubject === 'string'
+        ? ((targetChannel.channelState as Record<string, unknown>).providerSubject as string).trim()
+        : ''
+    if (storedSubject) {
+      boundExpectedSubject = storedSubject
+    }
+    if (!resolvedLoginHint && targetChannel.externalIdentifier && targetChannel.externalIdentifier.includes('@')) {
+      const parsedHint = z.string().email().safeParse(targetChannel.externalIdentifier.trim())
+      if (parsedHint.success) {
+        resolvedLoginHint = parsedHint.data
+      }
+    }
+  }
+
+  const policyOrganizationId = boundReconnectChannelId
+    ? (reconnectOrgId ?? activeOrganizationId)
+    : activeOrganizationId
+
+  if (
+    !boundReconnectChannelId &&
+    activeOrganizationId === null &&
+    Array.isArray(validatedOrgScope.scope.allowedIds)
+  ) {
+    return NextResponse.json(
+      { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
+      { status: 403 },
+    )
+  }
+
+  // Enforce provider-specific connect policy (for example `calendar_sync.connect`
+  // for calendar providers) alongside the route's `connect_user_channel` gate.
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(adapter)
+  if (extraRequiredFeatures.length > 0) {
+    const rbac = (() => {
+      try {
+        return container.resolve('rbacService') as RbacServiceLike
+      } catch {
+        return null
+      }
+    })()
+    if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
+      return NextResponse.json(
+        { error: t('communication_channels.profile.connect.permissionDenied'), code: 'missing_required_feature' },
+        { status: 403 },
+      )
+    }
+    const allowed = await rbac.userHasAllFeatures(auth.sub as string, extraRequiredFeatures, {
+      tenantId: auth.tenantId as string,
+      organizationId: policyOrganizationId,
+    })
+    if (!allowed) {
+      return NextResponse.json(
+        { error: t('communication_channels.profile.connect.permissionDenied'), code: 'missing_required_feature' },
+        { status: 403 },
+      )
+    }
+  }
+
+  // Reject disabled calendar provider integrations fail-closed when state service is available.
+  // Messaging providers (Gmail, MS365, etc.) preserve their existing default initiation behavior.
+  const stateService = isCalendarOnlyChannelType(adapter.channelType)
+    ? (() => {
+        try {
+          return container.resolve('integrationStateService') as IntegrationStateServiceLike
+        } catch {
+          return null
+        }
+      })()
+    : null
+  const integrationId = `channel_${provider}`
+  if (stateService && typeof stateService.isEnabled === 'function') {
+    let enabled: boolean
+    try {
+      if (policyOrganizationId) {
+        enabled = await stateService.isEnabled(integrationId, {
+          tenantId: auth.tenantId as string,
+          organizationId: policyOrganizationId,
+        })
+      } else if (validatedOrgScope.filter.organizationIds && validatedOrgScope.filter.organizationIds.length > 0) {
+        const checks = await Promise.all(
+          validatedOrgScope.filter.organizationIds.map((orgId) =>
+            stateService.isEnabled(integrationId, {
+              tenantId: auth.tenantId as string,
+              organizationId: orgId,
+            }),
+          ),
+        )
+        enabled = checks.some(Boolean)
+      } else {
+        enabled = getIntegration(integrationId)?.defaultState?.isEnabled !== false
+      }
+    } catch (err) {
+      logger.warn('integrationStateService.isEnabled failed during OAuth initiate', { provider, err })
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'communication_channels',
+        code: 'communication_channels.oauth_initiate.integration_state_failed',
+      })
+      return NextResponse.json(
+        { error: t('communication_channels.profile.connect.providerUnavailable'), code: 'provider_status_unavailable' },
+        { status: 503 },
+      )
+    }
+    if (!enabled) {
+      return NextResponse.json(
+        {
+          error: t('communication_channels.profile.connect.providerDisabled'),
+          code: 'provider_disabled',
+        },
+        { status: 409 },
+      )
+    }
+  }
+
+>>>>>>> 523837e637 (fix(communication_channels): enforce validated selected organization across OAuth routes (#14755) (#14759))
   const credentialsService = (() => {
     try {
       return container.resolve('integrationCredentialsService') as CredentialsServiceLike

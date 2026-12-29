@@ -6,6 +6,14 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
+<<<<<<< HEAD
+=======
+import {
+  isCalendarOnlyChannelType,
+  resolveProviderRequiredConnectFeatures,
+} from '../../../../../lib/provider-policy'
+import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
+>>>>>>> 523837e637 (fix(communication_channels): enforce validated selected organization across OAuth routes (#14755) (#14759))
 
 export const metadata = {
   path: '/communication_channels/oauth/[provider]/status',
@@ -40,7 +48,32 @@ export async function GET(_req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
   const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
+=======
+  const validatedOrgScope = await resolveValidatedOrganizationScopeForOAuth({
+    container,
+    auth,
+    request: req,
+  })
+  if (validatedOrgScope.rejected || validatedOrgScope.empty) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
+  }
+  const activeOrganizationId =
+    !isCalendarOnlyChannelType(adapter.channelType) &&
+    validatedOrgScope.isAllOrganizations &&
+    validatedOrgScope.scope.allowedIds === null &&
+    !auth.orgId?.trim()
+      ? null
+      : validatedOrgScope.organizationId
+  if (activeOrganizationId === null && Array.isArray(validatedOrgScope.scope.allowedIds)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
+  }
+  const scope = {
+    tenantId: auth.tenantId,
+    organizationId: activeOrganizationId,
+  }
+>>>>>>> 523837e637 (fix(communication_channels): enforce validated selected organization across OAuth routes (#14755) (#14759))
   const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
   const canConnect = await rbac.userHasAllFeatures(auth.sub, metadata.GET.requireFeatures, scope)
   if (!canConnect) {
