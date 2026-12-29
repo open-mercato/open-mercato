@@ -113,6 +113,7 @@ const emMock = {
 const em = emMock as unknown as EntityManager
 const mockCreateSession = jest.fn()
 const mockUpdateLastLoginAt = jest.fn()
+const mockIncrementFailedAttempts = jest.fn(async () => undefined)
 const mockGetEffectiveFeatures = jest.fn(async () => ['portal.account.view'])
 
 function customerToken(): string {
@@ -157,6 +158,12 @@ beforeEach(() => {
     if (name === 'em') return { ...em, transactional: (operation: (tx: EntityManager) => unknown) => operation(em) }
     if (name === 'customerUserService') return {
       findByEmail: async () => user,
+<<<<<<< HEAD
+=======
+      findById: async () => user,
+      incrementFailedAttempts: mockIncrementFailedAttempts,
+      resetFailedAttempts: async () => undefined,
+>>>>>>> d407e911e9 (fix(auth, customer_accounts): equalize failed sign-in DB work across unknown and existing accounts (#13969) (#14529))
       checkLockout: () => false,
       verifyPassword: async () => true,
       resetFailedAttemptsUnlessLocked: async () => true,
@@ -283,6 +290,11 @@ describe('portal tenant suspension authentication (#7813)', () => {
     expect(response.status).toBe(401)
     await expect(response.json()).resolves.toEqual({ ok: false, error: 'Invalid email or password' })
     expect(mockBcryptCompare).toHaveBeenCalledTimes(1)
+    expect(mockIncrementFailedAttempts).toHaveBeenCalledTimes(1)
+    expect(mockIncrementFailedAttempts).toHaveBeenCalledWith(expect.objectContaining({
+      id: '00000000-0000-0000-0000-000000000000',
+    }))
+    expect(mockIncrementFailedAttempts).not.toHaveBeenCalledWith(expect.objectContaining({ id: userId }))
     expect(mockCreateSession).not.toHaveBeenCalled()
     expect(mockUpdateLastLoginAt).not.toHaveBeenCalled()
   })
