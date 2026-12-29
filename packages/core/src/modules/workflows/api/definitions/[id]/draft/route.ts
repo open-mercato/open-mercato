@@ -1,3 +1,11 @@
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveIssueMessage } from '../../../../lib/definition-error-body'
 /**
  * Workflow Definition Draft API (spec §4.7 save model)
  *
@@ -19,13 +27,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { WorkflowDefinition, WorkflowDefinitionDraft } from '../../../../data/entities'
 import {
-  upsertWorkflowDefinitionDraftInputSchema,
+  upsertWorkflowDefinitionDraftWriteSchema,
   type UpsertWorkflowDefinitionDraftApiInput,
 } from '../../../../data/validators'
 import {
@@ -36,7 +43,7 @@ import {
   workflowDefinitionDraftDeleteResponseSchema,
 } from '../../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const logger = createLogger('workflows')
 
@@ -58,12 +65,7 @@ interface RouteContext {
 type ResolvedDraftContext = {
   ok: true
   container: Awaited<ReturnType<typeof createRequestContainer>>
-  em: {
-    findOne: (entity: unknown, where: Record<string, unknown>) => Promise<unknown>
-    create: (entity: unknown, data: Record<string, unknown>) => WorkflowDefinitionDraft
-    persist: (entity: unknown) => unknown
-    flush: () => Promise<void>
-  }
+  em: EntityManager
   auth: { sub: string; tenantId: string | null; orgId: string | null }
   userId: string
   tenantId: string
@@ -78,12 +80,12 @@ type RejectedDraftContext = {
 
 async function resolveDraftContext(
   request: NextRequest,
-  context: RouteContext,
+  context: RouteContext & WorkflowRouteAuth,
 ): Promise<ResolvedDraftContext | RejectedDraftContext> {
   const params = await context.params
   const container = await createRequestContainer()
   const em = container.resolve('em') as ResolvedDraftContext['em']
-  const auth = await getAuthFromRequest(request)
+  const auth = await workflowRouteAuth(request, context)
 
   if (!auth || !auth.sub) {
     return { ok: false, response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
@@ -102,7 +104,7 @@ async function resolveDraftContext(
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const tenantId = auth.tenantId
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+  const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
   if (!tenantId) {
     return { ok: false, response: NextResponse.json({ error: 'Missing tenant context' }, { status: 400 }) }
@@ -159,20 +161,20 @@ function serializeWorkflowDefinitionDraft(draft: WorkflowDefinitionDraft) {
  */
 export async function GET(
   request: NextRequest,
-  context: RouteContext,
+  context: RouteContext & WorkflowRouteAuth,
 ) {
   try {
     const resolved = await resolveDraftContext(request, context)
     if (!resolved.ok) return resolved.response
     const { em, userId, tenantId, organizationId, definitionId } = resolved
 
-    const draft = (await em.findOne(WorkflowDefinitionDraft, {
+    const draft = (await findOneWithDecryption(em, WorkflowDefinitionDraft, {
       definitionId,
       userId,
       tenantId,
       organizationId,
       deletedAt: null,
-    })) as WorkflowDefinitionDraft | null
+    }, undefined, { tenantId, organizationId })) as WorkflowDefinitionDraft | null
 
     if (!draft) {
       return NextResponse.json({ error: 'Workflow definition draft not found' }, { status: 404 })
@@ -182,6 +184,7 @@ export async function GET(
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error getting workflow definition draft', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_draft.get' })
     return NextResponse.json({ error: 'Failed to get workflow definition draft' }, { status: 500 })
   }
 }
@@ -195,30 +198,32 @@ export async function GET(
  */
 export async function PUT(
   request: NextRequest,
-  context: RouteContext,
+  context: RouteContext & WorkflowRouteAuth,
 ) {
   try {
     const resolved = await resolveDraftContext(request, context)
     if (!resolved.ok) return resolved.response
     const { container, em, userId, tenantId, organizationId, definitionId } = resolved
 
-    const body = await request.json()
-    const validation = upsertWorkflowDefinitionDraftInputSchema.safeParse(body)
+    const body = await readJsonSafe(request)
+    const validation = upsertWorkflowDefinitionDraftWriteSchema.safeParse(body)
     if (!validation.success) {
+      const { translate } = await resolveTranslations()
+      const details = validation.error.issues.map(issue => ({ ...issue, message: resolveIssueMessage(issue, translate) }))
       return NextResponse.json(
-        { error: 'Validation failed', details: validation.error.issues },
+        { error: 'Validation failed', details },
         { status: 400 },
       )
     }
 
     const input: UpsertWorkflowDefinitionDraftApiInput = validation.data
 
-    const definition = (await em.findOne(WorkflowDefinition, {
+    const definition = (await findOneWithDecryption(em, WorkflowDefinition, {
       id: definitionId,
       tenantId,
       organizationId,
       deletedAt: null,
-    })) as WorkflowDefinition | null
+    }, undefined, { tenantId, organizationId })) as WorkflowDefinition | null
 
     if (!definition) {
       return NextResponse.json({ error: 'Workflow definition not found' }, { status: 404 })
@@ -239,42 +244,59 @@ export async function PUT(
       return NextResponse.json(guarded.errorBody, { status: guarded.errorStatus })
     }
 
-    const existingDraft = (await em.findOne(WorkflowDefinitionDraft, {
-      definitionId,
-      userId,
-      tenantId,
-    })) as WorkflowDefinitionDraft | null
-
-    let savedDraft: WorkflowDefinitionDraft
-    if (existingDraft) {
-      existingDraft.deletedAt = null
-      existingDraft.organizationId = organizationId
-      existingDraft.definition = input.definition
-      if (input.metadata !== undefined) {
-        existingDraft.metadata = input.metadata
-      }
-      if (input.baseUpdatedAt !== undefined) {
-        existingDraft.baseUpdatedAt = input.baseUpdatedAt
-      }
-      existingDraft.updatedAt = new Date()
-      await em.flush()
-      savedDraft = existingDraft
-    } else {
-      const draft = em.create(WorkflowDefinitionDraft, {
+    const effective = upsertWorkflowDefinitionDraftWriteSchema.safeParse({ ...input, ...guarded.modifiedPayload })
+    if (!effective.success) return NextResponse.json({ error: 'Invalid draft' }, { status: 400 })
+    const savedDraft = await em.transactional(async tx => {
+      // Lock the parent so concurrent first saves also have a row to lock.
+      const current = await findOneWithDecryption(tx, WorkflowDefinition, {
+        id: definitionId, tenantId, organizationId, deletedAt: null,
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId, organizationId })
+      if (!current) throw new CrudHttpError(404, { error: 'Workflow definition not found' })
+      const input = effective.data
+      const existingDraft = (await findOneWithDecryption(tx, WorkflowDefinitionDraft, {
         definitionId,
         userId,
-        definition: input.definition,
-        metadata: input.metadata ?? null,
-        baseUpdatedAt: input.baseUpdatedAt ?? null,
         tenantId,
         organizationId,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId, organizationId })) as WorkflowDefinitionDraft | null
+
+      // Drafts have their own per-user version, independent of the published definition.
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: DRAFT_RESOURCE_KIND, resourceId: existingDraft?.id ?? definitionId,
+        current: existingDraft && !existingDraft.deletedAt ? existingDraft.updatedAt : OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION, request,
       })
-      em.persist(draft)
-      await em.flush()
-      savedDraft = draft
-    }
+      let savedDraft: WorkflowDefinitionDraft
+      if (existingDraft) {
+        existingDraft.deletedAt = null
+        existingDraft.organizationId = organizationId
+        existingDraft.definition = input.definition
+        if (input.metadata !== undefined) {
+          existingDraft.metadata = input.metadata
+        }
+        if (input.baseUpdatedAt !== undefined) {
+          existingDraft.baseUpdatedAt = input.baseUpdatedAt
+        }
+        existingDraft.updatedAt = new Date()
+        await tx.flush()
+        savedDraft = existingDraft
+      } else {
+        const draft = tx.create(WorkflowDefinitionDraft, {
+          definitionId,
+          userId,
+          definition: input.definition,
+          metadata: input.metadata ?? null,
+          baseUpdatedAt: input.baseUpdatedAt ?? null,
+          tenantId,
+          organizationId,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        tx.persist(draft)
+        await tx.flush()
+        savedDraft = draft
+      }
+      return savedDraft
+    })
 
     await guarded.runAfterSuccess()
 
@@ -285,6 +307,7 @@ export async function PUT(
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error saving workflow definition draft', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_draft.put' })
     return NextResponse.json({ error: 'Failed to save workflow definition draft' }, { status: 500 })
   }
 }
@@ -297,20 +320,20 @@ export async function PUT(
  */
 export async function DELETE(
   request: NextRequest,
-  context: RouteContext,
+  context: RouteContext & WorkflowRouteAuth,
 ) {
   try {
     const resolved = await resolveDraftContext(request, context)
     if (!resolved.ok) return resolved.response
     const { container, em, userId, tenantId, organizationId, definitionId } = resolved
 
-    const draft = (await em.findOne(WorkflowDefinitionDraft, {
+    const draft = (await findOneWithDecryption(em, WorkflowDefinitionDraft, {
       definitionId,
       userId,
       tenantId,
       organizationId,
       deletedAt: null,
-    })) as WorkflowDefinitionDraft | null
+    }, undefined, { tenantId, organizationId })) as WorkflowDefinitionDraft | null
 
     if (!draft) {
       return NextResponse.json({ message: 'Workflow definition draft discarded' })
@@ -330,16 +353,27 @@ export async function DELETE(
       return NextResponse.json(guarded.errorBody, { status: guarded.errorStatus })
     }
 
-    draft.deletedAt = new Date()
-    draft.updatedAt = new Date()
-    await em.flush()
-
-    await guarded.runAfterSuccess()
+    const discarded = await em.transactional(async tx => {
+      const current = await findOneWithDecryption(tx, WorkflowDefinitionDraft, {
+        id: draft.id, definitionId, userId, tenantId, organizationId, deletedAt: null,
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId, organizationId })
+      if (!current) return false
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: DRAFT_RESOURCE_KIND, resourceId: current.id, current: current.updatedAt, request,
+      })
+      const now = new Date()
+      current.deletedAt = now
+      current.updatedAt = now
+      await tx.flush()
+      return true
+    })
+    if (discarded) await guarded.runAfterSuccess()
 
     return NextResponse.json({ message: 'Workflow definition draft discarded' })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error discarding workflow definition draft', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_draft.delete' })
     return NextResponse.json({ error: 'Failed to discard workflow definition draft' }, { status: 500 })
   }
 }
@@ -365,9 +399,9 @@ export const openApi: OpenApiRouteDoc = {
     },
     PUT: {
       summary: 'Save the current user\'s draft',
-      description: 'Creates or updates the authenticated user\'s draft for the workflow definition. The definition payload is validated shape-only (steps and transitions must be arrays of objects) so a mid-edit, structurally incomplete graph still saves; full validation runs when the draft is promoted via the definition PUT. Draft saves never participate in the definition\'s optimistic lock.',
+      description: 'Save a personal draft. An incomplete graph is allowed if steps and transitions are arrays of objects. UTF-8 JSON limits are 1 MiB for definition and 64 KiB for additional metadata.editor fields. Samples, annotations and fixtures have separate limits. Only the draft version participates in optimistic locking.',
       requestBody: {
-        schema: upsertWorkflowDefinitionDraftInputSchema,
+        schema: upsertWorkflowDefinitionDraftWriteSchema,
         example: {
           definition: {
             steps: [{ stepId: 'start', stepName: 'Start', stepType: 'START' }],
@@ -383,6 +417,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Malformed draft payload or invalid definition id', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
         { status: 404, description: 'Workflow definition not found', schema: workflowErrorSchema },
+        { status: 409, description: 'The draft changed since it was loaded', schema: workflowErrorSchema },
       ],
     },
     DELETE: {
@@ -394,6 +429,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid definition id', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
+        { status: 409, description: 'The draft changed since it was loaded', schema: workflowErrorSchema },
       ],
     },
   },

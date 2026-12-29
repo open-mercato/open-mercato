@@ -105,7 +105,7 @@ function resolveSettledStatus(
   expectedAmount: Money | null | undefined,
   currency: string | undefined,
 ): UnifiedPaymentStatus {
-  if (status !== 'captured') return status
+  if (status !== 'captured' && status !== 'refunded') return status
   const providerExpected = parseDecimal(amount)
   const paid = parseDecimal(amountPaid)
   if (!providerExpected || !paid || providerExpected.lte(0) || paid.lte(0) ||
@@ -201,8 +201,9 @@ export const tpayAdapterV1: GatewayAdapter = {
       })
       const transaction = await getTransaction(token, credentials.environment, input.sessionId)
       const providerStatus = bounded(transaction.status)
+      const mappedStatus = mapTpayStatus(transaction.status)
       const status = resolveSettledStatus(
-        mapTpayStatus(transaction.status),
+        mappedStatus,
         transaction.amount,
         transaction.payments?.amountPaid,
         input.expectedAmount,
@@ -216,7 +217,9 @@ export const tpayAdapterV1: GatewayAdapter = {
         amount: transaction.amount ?? 0,
         amountReceived: transaction.payments?.amountPaid ?? 0,
         currencyCode: transaction.currency ?? 'PLN',
-        providerData: { providerStatus },
+        providerData: mappedStatus === 'refunded' && status !== 'refunded'
+          ? { providerStatus, anomaly: 'settlement_mismatch', reconciliationRequired: true }
+          : { providerStatus },
       }
     })
   },

@@ -96,6 +96,7 @@ describe('RateFetchingService - Concurrent provider fetching', () => {
 
     const result = await service.fetchRatesForDate(TEST_DATE, TEST_SCOPE)
     expect(result.totalFetched).toBe(0)
+    expect(result.byProvider.RENAME_RACE).toEqual({ count: 0, reason: 'no_pairs' })
     expect(persisted).toHaveLength(0)
     expect(em.execute).toHaveBeenCalledWith(
       expect.stringContaining('pg_advisory_xact_lock'),

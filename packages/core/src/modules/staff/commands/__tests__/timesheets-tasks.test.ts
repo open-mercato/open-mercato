@@ -508,7 +508,7 @@ describe('staff.timesheets.tasks.create', () => {
       command.execute(baseCreateInput, ctxFor(em, { tenantId: OTHER_TENANT_ID })),
     )
 
-    expect(status).toBe(403)
+    expect(status).toBe(404)
     expect(created).toHaveLength(0)
   })
 })

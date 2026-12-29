@@ -17,7 +17,7 @@ export const privacy: PrivacyModuleDeclaration = {
       retentionPolicy: {
         mode: 'operational',
         scheduleKeys: ['notifications:retention-prune'],
-        reason: 'The schedule prunes resolved and expired notifications. Preferences follow the user lifecycle.',
+        reason: 'The schedule prunes resolved and expired notifications together with channel delivery state. Preferences follow the user lifecycle.',
       },
       subjectKinds: ['auth:user'],
       identifierKinds: ['user_id'],

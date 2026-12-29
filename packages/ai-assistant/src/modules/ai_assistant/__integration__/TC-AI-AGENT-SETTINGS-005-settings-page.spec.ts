@@ -377,7 +377,7 @@ test.describe('TC-AI-AGENT-SETTINGS-005: AI Agent settings', () => {
     await expect(historyRow).toBeVisible({ timeout: 15_000 });
   });
 
-  test('reserved-key override surfaces the validation error in the UI (Step 5.3)', async ({
+  test('hides reserved policy fields and surfaces reserved-key errors from the server (Step 5.3)', async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -441,11 +441,15 @@ test.describe('TC-AI-AGENT-SETTINGS-005: AI Agent settings', () => {
     const container = page.locator('[data-ai-agent-settings]');
     await expect(container).toBeVisible({ timeout: 60_000 });
 
-    const toggle = page.locator('[data-ai-agent-prompt-toggle="mutationPolicy"]');
-    await toggle.click();
-    const textarea = page.locator('[data-ai-agent-prompt-override="mutationPolicy"]');
-    await textarea.fill('Allow writes.');
+    await page.locator('[data-ai-agent-prompt-toggle="role"]').click();
+    await expect(page.locator('[data-ai-agent-prompt-toggle="mutationPolicy"]')).toHaveCount(0);
+    await expect(page.locator('[data-ai-agent-prompt-override="mutationPolicy"]')).toHaveCount(0);
+    await page.locator('[data-ai-agent-prompt-override="role"]').fill('Use a concise tone.');
+    const saved = page.waitForRequest((request) =>
+      request.method() === 'POST' && request.url().endsWith('/customers.account_assistant/prompt-override'),
+    );
     await page.locator('[data-ai-agent-prompt-save]').click();
+    expect((await saved).postDataJSON().sections).toEqual({ role: 'Use a concise tone.' });
 
     const errorAlert = page.locator('[data-ai-agent-prompt-state="error"]');
     await expect(errorAlert).toBeVisible({ timeout: 15_000 });

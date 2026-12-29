@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { moneyFromColumns, moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
@@ -101,8 +102,18 @@ function isCurrencyNotResolvedError(err: unknown): boolean {
 }
 
 // The organization `makeCrudRoute` writes onto the new row (`orm.orgField`): the
-// caller's selected organization, falling back to their home organization.
+// caller's selected organization, falling back to their home organization only when
+// allowed by the resolved organization scope.
 function createTargetOrganizationId(ctx: CrudCtx): string | null {
+  if (ctx.organizationScope) {
+    return resolveSingleOrganizationIdOrDeny(
+      {
+        ...ctx.organizationScope,
+        selectedId: ctx.organizationScope.selectedId ?? ctx.selectedOrganizationId ?? null,
+      },
+      ctx.auth,
+    )
+  }
   return ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
 }
 

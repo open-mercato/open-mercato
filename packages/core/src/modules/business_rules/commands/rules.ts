@@ -1,10 +1,13 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands/registry'
-import { assertFound } from '@open-mercato/shared/lib/crud/errors'
+import { assertFound, conflict } from '@open-mercato/shared/lib/crud/errors'
+import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { BusinessRule } from '../data/entities'
 import { createBusinessRuleSchema, updateBusinessRuleSchema, deleteRecordSchema } from '../data/validators'
 import { checkConfiguration, checkVersion, writeHandlers, finishWrite, previousFields, type WriteContext } from './shared'
 import { validateRule } from './rule-validation'
+
+const BUSINESS_RULE_UNIQUE_CONSTRAINT = 'business_rules_rule_id_tenant_id_unique'
 
 async function loadRule(state: WriteContext, id: string, deleted = false) {
   const { em, scope, lock, t } = state
@@ -13,13 +16,28 @@ async function loadRule(state: WriteContext, id: string, deleted = false) {
   }, lock, scope), t('business_rules.errors.notFound'))
 }
 
+async function persistActiveRule(state: WriteContext, rule: BusinessRule) {
+  try {
+    await state.em.persist(rule).flush()
+  } catch (error) {
+    if ((state.saved || state.expectedConfiguration) && isUniqueViolation(error)) {
+      const constraint = getUniqueViolationConstraint(error)
+      if (!constraint || constraint === BUSINESS_RULE_UNIQUE_CONSTRAINT) {
+        throw conflict(state.t('business_rules.errors.undoConflict'))
+      }
+    }
+    throw error
+  }
+}
+
 async function restore(state: WriteContext, input: Record<string, unknown>) {
   const { id } = deleteRecordSchema.parse(input)
   const rule = await loadRule(state, id, true)
   checkConfiguration(state, rule)
   await validateRule(state, {}, rule)
   rule.deletedAt = null
-  await state.em.persist(rule).flush()
+  rule.updatedBy = state.actor
+  await persistActiveRule(state, rule)
   return finishWrite(state, 'rule', 'created', rule)
 }
 
@@ -28,7 +46,7 @@ async function create(state: WriteContext, input: Record<string, unknown>, resto
   const data = createBusinessRuleSchema.parse({ ...input, ...state.scope, createdBy: state.actor })
   await validateRule(state, data)
   const rule = state.em.create(BusinessRule, { ...data, conditionExpression: data.conditionExpression ?? null })
-  await state.em.persist(rule).flush()
+  await persistActiveRule(state, rule)
   return finishWrite(state, 'rule', 'created', rule)
 }
 
@@ -40,7 +58,7 @@ async function update(state: WriteContext, input: Record<string, unknown>) {
   const before = previousFields(rule, data)
   state.em.assign(rule, data)
   rule.updatedBy = state.actor
-  await state.em.persist(rule).flush()
+  await persistActiveRule(state, rule)
   return finishWrite(state, 'rule', 'updated', rule, before)
 }
 

@@ -141,6 +141,10 @@ describe('GET /api/ai_assistant/tools', () => {
       hiddenReason: null,
       isMutation: false,
       agentRef: null,
+      effectiveMutationMode: null,
+      mutationModeSource: null,
+      isDestructive: false,
+      externalWriteEligible: false,
     })
     expect(byName.get('customers.hidden_helper')).toMatchObject({ exposed: false, hiddenReason: 'expose_false' })
     expect(byName.get('customers.account_assistant.run')).toMatchObject({

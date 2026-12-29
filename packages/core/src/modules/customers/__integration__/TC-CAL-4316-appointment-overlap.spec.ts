@@ -131,6 +131,16 @@ test('TC-CAL-4316: appointment overlap is scoped and paged by owner or internal 
     query.set('overlapTimezone', 'Europe/Warsaw')
     expect((await read(query)).items.map(({ id }) => id)).toContain(legacyAllDay)
 
+    const multiDay = await createAppointment({
+      ownerUserId: userId, date: '2026-03-28', allDay: true, timezone: 'Europe/Warsaw', durationMinutes: 4260,
+    })
+    query.set('from', '2026-03-30T21:59:00Z')
+    query.set('to', '2026-03-30T22:00:00Z')
+    expect((await read(query)).items.map(({ id }) => id)).toContain(multiDay)
+    query.set('from', '2026-03-30T22:00:00Z')
+    query.set('to', '2026-03-30T22:01:00Z')
+    expect((await read(query)).items.map(({ id }) => id)).not.toContain(multiDay)
+
     const beforeRepeatedMidnight = await createAppointment({
       ownerUserId: userId, date: '2026-10-31', allDay: true, timezone: 'America/Havana',
     })

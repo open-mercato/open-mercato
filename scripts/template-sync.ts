@@ -32,7 +32,7 @@ const TEMPLATE_PACKAGE_FILE = path.join(ROOT, 'packages', 'create-app', 'templat
 const TEMPLATE_ENV_EXAMPLE_FILE = path.join(ROOT, 'packages', 'create-app', 'template', '.env.example')
 const COMMUNICATION_CHANNELS_ENV_HEADER = '# --- Email / Communication Channels (per-user email integration) ---'
 const SYSTEM_EMAIL_PROVIDERS_ENV_HEADER = '# --- Outbound system email provider examples ---'
-const STANDALONE_ENV_OPTION_KEYS = new Set(['OPENCODE_URL'])
+const STANDALONE_ENV_OPTION_KEYS = new Set(['MCP_PORT'])
 export const SYNC_FOLDERS = ['app', 'components', 'i18n', 'lib', 'modules', 'providers'] as const
 const SYNC_ROOT_FILES = ['bootstrap.ts', 'modules.ts', 'official-modules.generated.ts'] as const
 const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
@@ -62,13 +62,6 @@ const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
     sourceFile: path.join(ROOT, 'scripts', 'dev-session-guard.mjs'),
     templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'dev-session-guard.mjs'),
     rel: 'scripts/dev-session-guard.mjs',
-  },
-  {
-    // `scripts/dev.mjs` imports this to keep its optional Docker probe bounded,
-    // so a scaffolded app fails to boot `yarn dev` without it.
-    sourceFile: path.join(ROOT, 'scripts', 'dev-docker-availability.mjs'),
-    templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'dev-docker-availability.mjs'),
-    rel: 'scripts/dev-docker-availability.mjs',
   },
   {
     sourceFile: path.join(ROOT, 'scripts', 'dev-memory-sampler.mjs'),

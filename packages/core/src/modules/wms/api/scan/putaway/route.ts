@@ -48,7 +48,7 @@ export async function POST(request: Request) {
       auth,
       organizationScope,
       selectedOrganizationId: organizationId,
-      organizationIds: organizationScope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      organizationIds: organizationScope?.filterIds ?? (organizationId ? [organizationId] : null),
       request,
     }
     await assertCommandFeatures(authCtx, PUTAWAY_EXECUTION_FEATURES, {

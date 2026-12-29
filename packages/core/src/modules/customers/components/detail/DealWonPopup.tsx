@@ -12,7 +12,9 @@ type DealStatsPayload = {
   dealValue: number | null
   dealCurrency: string | null
   closureOutcome: 'won' | 'lost'
+  /** @deprecated Use actualClosedAt when present. earliest-removal=0.14.0 */
   closedAt: string
+  actualClosedAt?: string | null
   pipelineName: string | null
   dealsClosedThisPeriod: number
   salesCycleDays: number | null
@@ -84,6 +86,7 @@ export function DealWonPopup({
 }: DealWonPopupProps) {
   const t = useT()
   const locale = useLocale()
+  const closedAt = stats?.actualClosedAt === undefined ? stats?.closedAt : stats.actualClosedAt
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
@@ -114,7 +117,7 @@ export function DealWonPopup({
                 {stats ? formatCurrency(stats.dealValue, stats.dealCurrency) : '—'}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                {t('customers.deals.detail.won.closed', 'Won')} {stats ? formatClosedDate(stats.closedAt, t, locale) : '—'}
+                {t('customers.deals.detail.won.closed', 'Won')} {closedAt ? formatClosedDate(closedAt, t, locale) : '—'}
               </p>
             </div>
 

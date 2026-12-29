@@ -23,10 +23,9 @@ import type {
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 
 /**
- * Shared persistence + scope helpers used by BOTH agent runtimes (in-process
- * `AgentRuntimeService` and `OpenCodeAgentRunner`) so the AgentRun/AgentProposal
- * lifecycle, command-context shape, and result shaping stay byte-for-byte
- * identical across paths. Extracted so the OpenCode runner reuses the exact
+ * Shared persistence + scope helpers used by agent runtimes (`NativeAgentRunner`
+ * and `ExternalAgentRunDispatcher`) so the AgentRun/AgentProposal lifecycle,
+ * command-context shape, and result shaping stay consistent across paths.
  * tail the in-process path already proved, rather than duplicating it.
  */
 
@@ -61,7 +60,7 @@ export type AgentRunCtx = {
    * SHORT budget here (see the `delegate_agent` tool) so a hung sub-agent tool
    * fails fast and cleanly, rather than blocking its parent orchestrator for the
    * full top-level run timeout. Undefined for top-level runs, which use
-   * `OM_OPENCODE_RUN_TIMEOUT_MS` / the default.
+   * `OM_AGENT_RUN_TIMEOUT_MS` / the default.
    */
   runTimeoutMs?: number
   /**
@@ -116,7 +115,7 @@ export type AgentRunCtx = {
    * Set by a workflow caller that can wait for a deferred outcome (the queued
    * INVOKE_AGENT path). Without it an external-runtime agent invoked from a
    * workflow is refused with `external_runtime_not_deferrable` before its runner
-   * starts. Ignored by the native and OpenCode runtimes.
+   * starts. Ignored by the native runtime.
    */
   deferrable?: boolean
   /**

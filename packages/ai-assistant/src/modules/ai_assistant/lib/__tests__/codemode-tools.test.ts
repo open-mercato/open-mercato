@@ -322,6 +322,14 @@ describe('path traversal hardening (issue #2667)', () => {
       '/api/foo/.\n./admin',
       '/api/foo/.\r./admin',
       '/api/foo/\t../admin',
+      // Fragment, query-string, percent-encoded fragment/query, and whitespace smuggling (AI-08)
+      '/api/customers/companies/..#',
+      '/api/customers/companies/target-sibling#/notes',
+      '/api/customers/companies/#',
+      '/api/customers/companies/%23',
+      '/api/customers/companies?expand=1',
+      '/api/customers/companies/123%3fa=1',
+      '/api/customers/companies/a b',
     ])('flags %s as unsafe', (path) => {
       expect(isUnsafeApiRequestPath(path)).toBe(true)
     })
@@ -329,12 +337,73 @@ describe('path traversal hardening (issue #2667)', () => {
     it.each([
       '/api/customers/companies',
       '/api/customers/companies/company-1',
-      'customers/companies/company-1?expand=1',
       '/api/catalog/products/1.2.3',
       '/api/customers/companies/00000000-0000-0000-0000-000000000000',
     ])('treats %s as safe', (path) => {
       expect(isUnsafeApiRequestPath(path)).toBe(false)
     })
+  })
+
+  it('blocks fragment smuggling and oversized responses in createApiRequestFn (AI-08, AI-19)', async () => {
+    mockedGetApiEndpoints.mockReset()
+    mockedFetchWithTimeout.mockReset()
+    mockedGetApiEndpoints.mockResolvedValue([
+      {
+        id: 'get_company',
+        operationId: 'get_company',
+        method: 'GET',
+        path: '/api/customers/companies/{id}',
+        summary: '',
+        description: '',
+        tags: [],
+        requiredFeatures: [],
+        parameters: [],
+        requestBodySchema: null,
+        deprecated: false,
+      },
+      {
+        id: 'get_company_notes',
+        operationId: 'get_company_notes',
+        method: 'GET',
+        path: '/api/customers/companies/{id}/notes',
+        summary: '',
+        description: '',
+        tags: [],
+        requiredFeatures: [],
+        parameters: [],
+        requestBodySchema: null,
+        deprecated: false,
+      },
+    ])
+
+    const apiRequest = createApiRequestFn(createContext(), () => {}, { maxResponseBytes: 64 })
+    for (const smuggled of [
+      '/api/customers/companies/..#',
+      '/api/customers/companies/target-sibling#/notes',
+      '/api/customers/companies/#',
+    ]) {
+      const blocked = (await apiRequest({ method: 'GET', path: smuggled })) as {
+        success: boolean
+        statusCode: number
+      }
+      expect(blocked.success).toBe(false)
+      expect(blocked.statusCode).toBe(403)
+    }
+    expect(mockedFetchWithTimeout).not.toHaveBeenCalled()
+
+    // Oversized response rejected before parsing
+    mockedFetchWithTimeout.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      text: jest.fn().mockResolvedValue('x'.repeat(200)),
+    } as unknown as Response)
+    const oversized = (await apiRequest({
+      method: 'GET',
+      path: '/api/customers/companies/company-1',
+    })) as { success: boolean; statusCode: number; error?: string }
+    expect(oversized.success).toBe(false)
+    expect(oversized.error).toMatch(/exceeded maximum size/i)
   })
 
   it('denies a traversal path even when a parameterized endpoint would match', async () => {

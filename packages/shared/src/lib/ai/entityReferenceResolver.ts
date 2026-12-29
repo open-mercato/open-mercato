@@ -60,7 +60,7 @@ export function isCanonicalUuid(value: string): boolean {
 /**
  * Maps a `ReferenceResolverPrincipal` to the RBAC subject evaluated by
  * `RbacService.userHasAllFeatures`. When an `apiKeyId` is present (for example
- * an OpenCode per-run session key), authorization evaluates the API key
+ * an MCP session API key), authorization evaluates the API key
  * (`api_key:<id>`) rather than the backing user directly so key role and org
  * restrictions remain enforced. Returns `null` when no authenticated principal
  * is present.

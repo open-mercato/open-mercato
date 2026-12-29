@@ -9,7 +9,6 @@ export const TOOL_OBSERVATION_MAX_HITS_PER_RETRIEVAL = 20
 const EXTERNAL_SPAN_ID_MAX_LENGTH = 200
 const REF_MAX_LENGTH = 200
 const LABEL_MAX_LENGTH = 120
-const OPENCODE_MCP_TOOL_PREFIX = 'open-mercato_'
 
 const retrievalHitSchema = z.object({
   ref: z.string(),
@@ -161,10 +160,7 @@ export function mergeToolObservationKnowledge(
 }
 
 export function normalizeObservedToolName(toolName: string): string {
-  const bareName = toolName.startsWith(OPENCODE_MCP_TOOL_PREFIX)
-    ? toolName.slice(OPENCODE_MCP_TOOL_PREFIX.length)
-    : toolName
-  return bareName.replace(/\./g, '_')
+  return toolName.replace(/\./g, '_')
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
