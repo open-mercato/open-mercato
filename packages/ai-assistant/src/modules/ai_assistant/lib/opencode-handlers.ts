@@ -1,3 +1,5 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 /**
@@ -99,6 +101,7 @@ async function assertOpencodeSessionOwnership(
 }
 
 export type OpenCodeTestRequest = {
+  signal?: AbortSignal
   message: string
   sessionId?: string
   model?: {
@@ -399,6 +402,9 @@ export async function handleOpenCodeMessageStreaming(
   const client = getClient()
   const { message, sessionId, model, auth, em } = request
   const startTime = Date.now()
+  const controller = new AbortController()
+  const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal
+  if (signal.aborted) return
 
   // Accumulators for usage summary
   const usageStats = {
@@ -439,18 +445,21 @@ export async function handleOpenCodeMessageStreaming(
         }
         throw err
       }
-      session = await client.getSession(sessionId)
+      session = await client.getSession(sessionId, signal)
     } else {
-      session = await client.createSession()
+      session = await client.createSession(signal)
     }
 
     const targetSessionId = session.id
-    let unsubscribe: (() => void) | null = null
+    let unsubscribe = (): void => {}
     let emittedThinking = false
     let wasBusy = false // Track if session was ever busy
     let resolved = false // Track if we've already completed
     let lastActivityTime = Date.now() // Track last event for heartbeat
     let heartbeatInterval: NodeJS.Timeout | null = null
+    let heartbeatRunning = false
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
     let lastMetadata: {
       model?: string
       provider?: string
@@ -458,32 +467,29 @@ export async function handleOpenCodeMessageStreaming(
     } | null = null
 
     // Helper to clean up resources
-    const cleanup = () => {
-      if (heartbeatInterval) {
-        clearInterval(heartbeatInterval)
-        heartbeatInterval = null
-      }
-    }
-
-    // Set up SSE subscription for real-time events
+    const onAbort = () => fail(signal.reason)
+    let fail: (reason: unknown) => void
     const eventPromise = new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        cleanup()
-        unsubscribe?.()
-        reject(new Error('OpenCode request timed out'))
-      }, 300000) // 5 minute timeout for complex agentic tasks
+      fail = reject
+      if (signal.aborted) {
+        reject(signal.reason)
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      timeout = setTimeout(() => reject(new Error('OpenCode request timed out')), 300000)
 
       // Heartbeat: Check every second for completion conditions
       heartbeatInterval = setInterval(async () => {
-        if (resolved) return
+        if (resolved || heartbeatRunning) return
 
         const idleTime = Date.now() - lastActivityTime
 
         // If no activity for 5 seconds and we were busy, check session status
         if (idleTime >= 5000 && wasBusy && !resolved) {
+          heartbeatRunning = true
           try {
             // Check actual session status before completing
-            const status = await client.getSessionStatus(targetSessionId)
+            const status = await client.getSessionStatus(targetSessionId, signal)
 
             if (status.status === 'busy') {
               // Session is still busy - wait
@@ -492,7 +498,7 @@ export async function handleOpenCodeMessageStreaming(
 
             if (status.status === 'waiting' && status.questionId) {
               // Session is waiting for a question answer
-              const questions = await client.getPendingQuestions()
+              const questions = await client.getPendingQuestions(signal)
               const sessionQuestion = questions.find((q) => q.id === status.questionId)
               if (sessionQuestion) {
                 await onEvent({ type: 'question', question: sessionQuestion })
@@ -502,7 +508,7 @@ export async function handleOpenCodeMessageStreaming(
             }
 
             // Check for any pending questions for this session
-            const questions = await client.getPendingQuestions()
+            const questions = await client.getPendingQuestions(signal)
             const sessionQuestion = questions.find((q) => q.sessionID === targetSessionId)
 
             if (sessionQuestion) {
@@ -526,14 +532,13 @@ export async function handleOpenCodeMessageStreaming(
               } catch (err) {
                 logger.error('Heartbeat: failed to emit done event', { err })
               }
-              cleanup()
-              clearTimeout(timeout)
-              unsubscribe?.()
               resolve()
             }
             // Status is 'unknown' or something else - wait for SSE events
           } catch (err) {
-            logger.error('Heartbeat error', { err })
+            if (!signal.aborted) logger.error('Heartbeat error', { err })
+          } finally {
+            heartbeatRunning = false
           }
         }
       }, 1000)
@@ -541,6 +546,7 @@ export async function handleOpenCodeMessageStreaming(
       unsubscribe = client.subscribeToEvents(
         async (sseEvent) => {
           try {
+            if (resolved || signal.aborted) return
             const { type, properties } = sseEvent
 
             // Update activity timestamp for heartbeat
@@ -572,7 +578,7 @@ export async function handleOpenCodeMessageStreaming(
                   await onEvent({ type: 'question', question: questionFromEvent })
                 } else {
                   // Fallback to fetching from API if event doesn't have full question
-                  const questions = await client.getPendingQuestions()
+                  const questions = await client.getPendingQuestions(signal)
                   const sessionQuestion = questions.find((q) => q.sessionID === targetSessionId)
 
                   if (sessionQuestion) {
@@ -593,7 +599,7 @@ export async function handleOpenCodeMessageStreaming(
                   }
                 } else if (status?.type === 'waiting' && !resolved) {
                   // Session is waiting for user to answer a question
-                  const questions = await client.getPendingQuestions()
+                  const questions = await client.getPendingQuestions(signal)
                   const sessionQuestion = status.questionId
                     ? questions.find((q) => q.id === status.questionId)
                     : questions.find((q) => q.sessionID === targetSessionId)
@@ -618,7 +624,7 @@ export async function handleOpenCodeMessageStreaming(
                   }
 
                   // Check for pending questions before declaring done
-                  const questions = await client.getPendingQuestions()
+                  const questions = await client.getPendingQuestions(signal)
                   const sessionQuestion = questions.find((q) => q.sessionID === targetSessionId)
 
                   if (sessionQuestion) {
@@ -630,14 +636,16 @@ export async function handleOpenCodeMessageStreaming(
                   } else {
                     // No questions found - but give OpenCode a moment to register one
                     // (race condition prevention)
-                    setTimeout(async () => {
+                    clearTimeout(idleTimer)
+                    idleTimer = setTimeout(async () => {
                       try {
                         if (resolved) {
                           return
                         }
 
                         // Check one more time for questions
-                        const finalQuestions = await client.getPendingQuestions()
+                        const finalQuestions = await client.getPendingQuestions(signal)
+                        if (resolved || signal.aborted) return
                         const finalQuestion = finalQuestions.find((q) => q.sessionID === targetSessionId)
 
                         if (finalQuestion) {
@@ -657,9 +665,6 @@ export async function handleOpenCodeMessageStreaming(
                             messages: usageStats.messageCount,
                           })
                           await onEvent({ type: 'done', sessionId: targetSessionId })
-                          cleanup()
-                          clearTimeout(timeout)
-                          unsubscribe?.()
                           resolve()
                         }
                       } catch (err) {
@@ -672,9 +677,6 @@ export async function handleOpenCodeMessageStreaming(
                           } catch (e2) {
                             logger.error('Failed to emit done event', { err: e2 })
                           }
-                          cleanup()
-                          clearTimeout(timeout)
-                          unsubscribe?.()
                           resolve()
                         }
                       }
@@ -698,9 +700,6 @@ export async function handleOpenCodeMessageStreaming(
                 if (info.role === 'assistant') {
                   // Check for error
                   if (info.error) {
-                    cleanup()
-                    clearTimeout(timeout)
-                    unsubscribe?.()
                     const providerError = new Error(info.error.message || 'Unknown error')
                     providerError.name = info.error.name || 'OpenCodeProviderError'
                     logger.error('OpenCode provider error', { err: providerError })
@@ -816,23 +815,26 @@ export async function handleOpenCodeMessageStreaming(
             logger.error('Error processing SSE event', { err })
           }
         },
-        (error) => {
-          clearTimeout(timeout)
-          reject(error)
-        }
+        reject,
       )
+      // Successful sends still complete through SSE. Transport failures may
+      // occur before any event is sent and must terminate the same request.
+      void client.sendMessage(session.id, message, { model, signal }).catch(reject)
     })
 
-    // Send message (don't await - let SSE handle the response via events)
-    // We only catch errors here - successful completion is signaled via SSE session.status: idle
-    client.sendMessage(session.id, message, { model }).catch((err) => {
-      // Log send errors - SSE should also receive an error event
-      logger.error('Send error (SSE should handle)', { err })
-    })
-
-    // Wait for SSE to indicate completion (session.status: idle or error)
-    await eventPromise
+    try {
+      await eventPromise
+    } finally {
+      resolved = true
+      signal.removeEventListener('abort', onAbort)
+      clearTimeout(timeout)
+      clearTimeout(idleTimer)
+      if (heartbeatInterval) clearInterval(heartbeatInterval)
+      controller.abort()
+      unsubscribe()
+    }
   } catch (error) {
+    if (request.signal?.aborted) return
     logger.error('OpenCode streaming request failed', { err: error })
     reportAiAssistantError(error, 'ai_assistant.opencode_request_failed')
     await onEvent({ type: 'error', error: 'OpenCode request failed' })
@@ -968,11 +970,7 @@ export async function handleOpenCodeAnswer(
  * Get pending OpenCode questions whose sessions are owned by the given
  * authenticated principal.
  *
- * Replaces the cross-user-leaky `getPendingQuestions()` overload. For each
- * pending question, the helper resolves its `sessionID` to the api_key row
- * via {@link findApiKeyByOpencodeSessionId} and keeps the question only when
- * the row's `sessionUserId / tenantId / organizationId` exactly matches the
- * auth triple.
+ * Resolve the live bindings for this user in bounded batches.
  *
  * Questions whose sessions have no api_key binding (and therefore cannot be
  * owned by anyone yet) are dropped.
@@ -985,22 +983,21 @@ export async function getOwnedPendingQuestions(
   const all = await client.getPendingQuestions()
   if (!Array.isArray(all) || all.length === 0) return []
 
-  const owned: OpenCodeQuestion[] = []
-  for (const question of all) {
-    const sessionId = question?.sessionID
-    if (!sessionId) continue
-    const row = await findApiKeyByOpencodeSessionId(em, sessionId)
-    if (!row) continue
-    if (
-      row.sessionUserId !== auth.userId ||
-      (row.tenantId ?? null) !== auth.tenantId ||
-      (row.organizationId ?? null) !== auth.organizationId
-    ) {
-      continue
+  const scope = { tenantId: auth.tenantId, organizationId: auth.organizationId }
+  const sessionIds = [...new Set(all.map(question => question?.sessionID).filter(Boolean))]
+  const owned = new Set<string>()
+  for (let i = 0; i < sessionIds.length; i += 250) {
+    const rows = await findWithDecryption(em, ApiKey, {
+      ...scope, sessionUserId: auth.userId, deletedAt: null, opencodeSessionId: { $in: sessionIds.slice(i, i + 250) },
+    }, { fields: ['opencodeSessionId', 'tenantId', 'organizationId', 'sessionUserId', 'expiresAt'] }, scope)
+    for (const row of rows) {
+      if (row.opencodeSessionId && row.sessionUserId === auth.userId && row.tenantId === auth.tenantId
+        && (row.organizationId ?? null) === auth.organizationId && (!row.expiresAt || row.expiresAt.getTime() > Date.now())) {
+        owned.add(row.opencodeSessionId)
+      }
     }
-    owned.push(question)
   }
-  return owned
+  return all.filter(question => owned.has(question?.sessionID))
 }
 
 /**

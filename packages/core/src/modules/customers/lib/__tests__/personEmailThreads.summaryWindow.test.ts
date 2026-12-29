@@ -828,6 +828,26 @@ describe('buildThreadMessageDtos', () => {
     contentWindow.map((entry) => [entry.linkId, { occurredAt: entry.occurredAt, authorUserId: entry.authorUserId }]),
   )
 
+  it('shows the remaining delivery state to the original sender on the anchored person only', () => {
+    const link = {
+      id: 'link', messageId: 'message', direction: 'outbound',
+      channelMetadata: { crmPersonId: 'person-1', deliveryFailureId: 'failure-1' },
+    }
+    const opts = {
+      personId: 'person-1',
+      messageById: new Map([['message', { senderUserId: 'user-ada', sourceEntityId: 'ch-1' }]]),
+      linkContextById: new Map([['link', { occurredAt: null, authorUserId: 'user-ada' }]]),
+      authorNames: new Map(),
+      viewerUserId: 'user-ada',
+    }
+    expect(buildThreadMessageDtos([{ ...link, deliveryStatus: 'pending' }], opts)[0].message.delivery).toMatchObject({ retryScheduled: true })
+    expect(buildThreadMessageDtos([{ ...link, deliveryStatus: 'sent' }], opts)[0].message.delivery).toEqual({
+      userChannelId: 'ch-1', retryScheduled: false, deliveryFailureId: 'failure-1',
+    })
+    expect(buildThreadMessageDtos([link], { ...opts, viewerUserId: 'user-ben' })[0].message.delivery).toBeUndefined()
+    expect(buildThreadMessageDtos([link], { ...opts, personId: 'person-2' })[0].message.delivery).toBeUndefined()
+  })
+
   it('keeps the outbound author viewer-independent while the Emails tab fields follow the viewer', () => {
     const forAda = buildThreadMessageDtos(contentLinks, {
       messageById,

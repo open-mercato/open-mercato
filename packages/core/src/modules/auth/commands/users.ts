@@ -1,4 +1,5 @@
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
 import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import {
@@ -48,6 +49,7 @@ import {
 import { normalizeTenantId } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
+import { isReservedExecutionPrincipalRoleName } from '@open-mercato/core/modules/auth/lib/reservedRoles'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
@@ -1970,6 +1972,21 @@ async function syncUserRoles(
     }),
   )
 
+  const isTechnicalUser = user.kind === 'service' || user.kind === 'agent'
+  if (!isTechnicalUser) {
+    for (const role of resolvedRoles) {
+      if (!currentRoleIds.has(String(role.id)) && isReservedExecutionPrincipalRoleName(role.name)) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(400, {
+          error: translate(
+            'auth.users.errors.executionPrincipalRoleForbidden',
+            'Execution principal roles cannot be assigned to human users',
+          ),
+        })
+      }
+    }
+  }
+
   for (const [roleId, link] of currentRoleIds.entries()) {
     if (!desiredIds.has(roleId) && link) {
       em.remove(link)
@@ -2132,21 +2149,30 @@ async function invalidateUserCache(
   userId: string,
   tenantId?: string | null,
 ) {
+  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
   try {
-    const rbacService = ctx.container.resolve('rbacService') as { invalidateUserCache: (uid: string) => Promise<void> }
-    await rbacService.invalidateUserCache(userId)
+    const rbacService = ctx.container.resolve('rbacService') as {
+      invalidateUserCache: (uid: string, tenantId?: string | null) => Promise<void>
+    }
+    await rbacService.invalidateUserCache(userId, effectiveTenantId)
   } catch {
     // RBAC not available
   }
 
   try {
     const cache = ctx.container.resolve('cache') as { deleteByTags?: (tags: string[]) => Promise<void> }
-    if (cache?.deleteByTags) await cache.deleteByTags([`rbac:user:${userId}`])
+    if (cache?.deleteByTags) {
+      const targetTenant = effectiveTenantId ?? getCurrentCacheTenant()
+      if (targetTenant === getCurrentCacheTenant()) {
+        await cache.deleteByTags([`rbac:user:${userId}`])
+      } else {
+        await runWithCacheTenant(targetTenant, () => cache.deleteByTags!([`rbac:user:${userId}`]))
+      }
+    }
   } catch {
     // cache not available
   }
 
-  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
   if (!effectiveTenantId) return
   try {
     const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(

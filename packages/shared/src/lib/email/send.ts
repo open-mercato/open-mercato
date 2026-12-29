@@ -17,6 +17,16 @@ export type EmailAttachment = {
 
 export type EmailDeliveryMode = 'sync' | 'queued'
 
+export type EmailSendStatus = 'sent' | 'queued' | 'skipped'
+
+export type EmailDeliveryOutcome = {
+  recipients: string[]
+  status: EmailSendStatus
+  providerKey?: string
+  externalMessageId?: string
+  deliveryId?: string
+}
+
 export type SendEmailOptions = {
   to: string | string[]
   /** Deliver one transport call per address so recipients do not see each other. */
@@ -84,6 +94,20 @@ export type EmailSendResult = {
   accepted: string[]
   rejected: EmailRejection[]
   retryAt?: Date
+  /**
+   * Outcome of the send:
+   * - `sent`: the provider accepted the message now (`externalMessageId` matches later delivery-status events).
+   * - `queued`: persisted for queued delivery (`deliveryId` matches `communication_channels.system_email.sent`).
+   * - `skipped`: email delivery is disabled for this instance (`OM_DISABLE_EMAIL_DELIVERY`, test mode).
+   */
+  status?: EmailSendStatus
+  providerKey?: string
+  /** Provider message id for a single-batch sync send. */
+  externalMessageId?: string
+  /** Queued `SystemEmailDelivery` row id for a single-batch queued send. */
+  deliveryId?: string
+  /** Per-batch delivery metadata when `sendSeparately` runs one transport call per address. */
+  deliveries?: EmailDeliveryOutcome[]
 }
 
 export type EmailDeliveryErrorHints = {
@@ -208,7 +232,9 @@ export async function sendEmail(options: SendEmailOptions): Promise<void> {
 
 /**
  * `sendEmail` that also reports which addresses the provider accepted or
- * rejected (and when to retry a rate-limited send). Throws when none was accepted.
+ * rejected, retry hints, and delivery identifiers (`status`, `providerKey`,
+ * `externalMessageId`, `deliveryId`) so callers can link later provider
+ * delivery-status events back to what they sent. Throws when none was accepted.
  * Delivers synchronously unless `delivery: 'queued'` is passed, since a queued send has no provider result yet.
  */
 export async function sendEmailWithResult(options: SendEmailOptions): Promise<EmailSendResult> {
@@ -222,7 +248,16 @@ async function dispatchEmail(options: SendEmailOptions): Promise<EmailSendResult
   }
   const batches = options.sendSeparately ? addresses.map((address) => [address]) : [addresses]
   for (const batch of batches) await captureEmailForTests(options, batch)
-  if (isEmailDeliveryDisabled()) return { accepted: [...addresses], rejected: [] }
+  if (isEmailDeliveryDisabled()) {
+    return {
+      accepted: [...addresses],
+      rejected: [],
+      status: 'skipped',
+      ...(options.sendSeparately
+        ? { deliveries: batches.map((batch) => ({ recipients: [...batch], status: 'skipped' as const })) }
+        : {}),
+    }
+  }
 
   const fromAddr = options.from || resolveDefaultEmailFromAddress()
   if (!fromAddr) {
@@ -240,6 +275,7 @@ async function dispatchEmail(options: SendEmailOptions): Promise<EmailSendResult
   }
 
   const result: EmailSendResult = { accepted: [], rejected: [] }
+  const deliveries: EmailDeliveryOutcome[] = []
   for (const batch of batches) {
     const payload: ResolvedEmailPayload = {
       to: batch[0],
@@ -276,11 +312,22 @@ async function dispatchEmail(options: SendEmailOptions): Promise<EmailSendResult
     }
     if (!outcome) {
       result.accepted.push(...batch)
+      deliveries.push({ recipients: [...batch], status: 'sent' })
       continue
     }
     result.accepted.push(...outcome.accepted)
     result.rejected.push(...outcome.rejected)
     result.retryAt = latestRetryAt(result.retryAt, outcome.retryAt)
+    if (outcome.accepted.length > 0) {
+      const batchStatus = outcome.status ?? 'sent'
+      deliveries.push({
+        recipients: [...outcome.accepted],
+        status: batchStatus,
+        ...(outcome.providerKey ? { providerKey: outcome.providerKey } : {}),
+        ...(outcome.externalMessageId ? { externalMessageId: outcome.externalMessageId } : {}),
+        ...(outcome.deliveryId ? { deliveryId: outcome.deliveryId } : {}),
+      })
+    }
   }
 
   if (result.accepted.length === 0) {
@@ -290,6 +337,21 @@ async function dispatchEmail(options: SendEmailOptions): Promise<EmailSendResult
       retryAt: result.retryAt,
       rejected: result.rejected,
     })
+  }
+
+  const statuses = new Set(deliveries.map((entry) => entry.status))
+  result.status = statuses.size === 1 ? [...statuses][0] : 'sent'
+  if (batches.length === 1 && deliveries.length === 1) {
+    const [single] = deliveries
+    if (single.providerKey) result.providerKey = single.providerKey
+    if (single.externalMessageId) result.externalMessageId = single.externalMessageId
+    if (single.deliveryId) result.deliveryId = single.deliveryId
+  } else {
+    const providers = new Set(deliveries.map((entry) => entry.providerKey).filter((key): key is string => Boolean(key)))
+    if (providers.size === 1) result.providerKey = [...providers][0]
+  }
+  if (options.sendSeparately) {
+    result.deliveries = deliveries
   }
   return result
 }

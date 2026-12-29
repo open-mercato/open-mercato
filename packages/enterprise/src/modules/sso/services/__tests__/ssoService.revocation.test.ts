@@ -40,13 +40,12 @@ describe('SsoService role revocation on denied login', () => {
       { resolve: () => provider } as never,
       accountLinkingService as never,
       {} as never,
-      {} as never,
       rbacService as never,
     )
 
     await expect(service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback')).rejects.toBe(denial)
 
-    expect(rbacService.invalidateUserCache).toHaveBeenCalledWith('user-1')
+    expect(rbacService.invalidateUserCache).toHaveBeenCalledWith('user-1', 'tenant-1')
   })
 
   it('does not touch the RBAC cache for unrelated callback failures', async () => {
@@ -59,7 +58,6 @@ describe('SsoService role revocation on denied login', () => {
       {} as never,
       { resolve: () => provider } as never,
       accountLinkingService as never,
-      {} as never,
       {} as never,
       rbacService as never,
     )
@@ -100,7 +98,6 @@ describe('SsoService role revocation on denied login', () => {
       {} as never,
       { resolve: () => provider } as never,
       accountLinkingService as never,
-      {} as never,
       authService as never,
       { invalidateUserCache: jest.fn() } as never,
     )

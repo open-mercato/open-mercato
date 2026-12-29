@@ -196,6 +196,26 @@ describe('ImapChannelAdapter.sendMessage', () => {
     expect(result.metadata).toMatchObject({ rejected: ['busy@example.com'], rejectedTransient: ['busy@example.com'] })
   })
 
+  it('keeps individual refusal codes when the relay accepts nobody', async () => {
+    const to = ['busy@example.com', 'ghost@example.com']
+    setSmtpClient({
+      verify: async () => undefined,
+      send: async () => {
+        throw Object.assign(new Error('All recipients were rejected'), {
+          code: 'EENVELOPE',
+          rejected: to,
+          rejectedErrors: [{ recipient: to[0], responseCode: 450 }, { recipient: to[1], responseCode: 550 }],
+        })
+      },
+    })
+    await expect(getImapChannelAdapter().sendMessage({
+      content: { text: 'hi', bodyFormat: 'text' }, credentials,
+      scope: { tenantId: 't', organizationId: 'o' }, metadata: { to },
+    })).resolves.toMatchObject({
+      status: 'failed', transient: false, metadata: { accepted: [], rejected: to, rejectedTransient: [to[0]] },
+    })
+  })
+
   it('reads temporary (4xx) refusals from nodemailer rejectedErrors', () => {
     expect(toTransientRejections([
       { recipient: 'busy@example.com', responseCode: 450 },

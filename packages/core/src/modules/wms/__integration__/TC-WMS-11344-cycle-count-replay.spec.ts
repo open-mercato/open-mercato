@@ -129,6 +129,40 @@ test.describe('TC-WMS-11344: Cycle count replays by request, not by the computed
 
       const recountReference = randomUUID()
       await adjust(firstVariantId, 10)
+      for (const countedQuantity of [null, '', false, '0.00001']) {
+        const response = await apiRequest(request, 'POST', '/api/wms/inventory/cycle-count', {
+          token: adminToken,
+          data: {
+            ...bucket, catalogVariantId: firstVariantId, countedQuantity, autoAdjust: true,
+            reason: 'TC-WMS-11344 invalid count', referenceId: recountReference,
+          },
+        })
+        expect(response.status()).toBe(400)
+      }
+      const invalidMove = await apiRequest(request, 'POST', '/api/wms/inventory/move', {
+        token: adminToken,
+        data: {
+          ...bucket, catalogVariantId: firstVariantId, quantity: 1, reason: 'Transfer', referenceId: randomUUID(),
+          requireDistinctLocations: true,
+          fromLocationId: bucketLocationId, toLocationId: bucketLocationId.toUpperCase(),
+        },
+      })
+      expect(invalidMove.status()).toBe(400)
+      const legacyMove = {
+        ...bucket, catalogVariantId: firstVariantId, quantity: '1.23456', reason: 'Legacy transfer', referenceId: randomUUID(),
+        fromLocationId: bucketLocationId, toLocationId: bucketLocationId.toUpperCase(),
+      }
+      const transfer = async () => {
+        const response = await apiRequest(request, 'POST', '/api/wms/inventory/move', { token: adminToken, data: legacyMove })
+        expect(response.status()).toBe(200)
+        const result = await readJsonSafe<{ movementId?: string }>(response)
+        expect(result?.movementId).toBeTruthy()
+        return result?.movementId
+      }
+      const movementId = await transfer()
+      expect(await transfer()).toBe(movementId)
+      expect(await onHand(firstVariantId)).toBe(10)
+      expect(await countMovements(firstVariantId, recountReference)).toHaveLength(0)
       const firstCount = await count(firstVariantId, 8, recountReference)
       expect(firstCount.adjustmentDelta).toBe('-2')
       expect(firstCount.movementId).toBeTruthy()
