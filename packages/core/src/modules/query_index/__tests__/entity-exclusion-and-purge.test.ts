@@ -15,7 +15,13 @@ import * as dbRuntimeModule from '@open-mercato/shared/lib/db/runtime'
 import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import { getReservedSystemEntityTypes } from '@open-mercato/shared/lib/entities/system-entities'
+import {
+  DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES,
+  getExcludedQueryIndexEntities,
+  isQueryIndexEntityExcluded,
+} from '../lib/entity-exclusions'
 import { buildIndexDoc, reindexSearchTokensForRecord } from '../lib/indexer'
+import { isTokenExcludedEntityType } from '../lib/search-tokens'
 import { upsertIndexBatch } from '../lib/batch'
 import { COVERAGE_ORG_PLACEHOLDER } from '../lib/coverage'
 import * as backfillModule from '../lib/search-tokens-backfill'
@@ -501,8 +507,8 @@ describe('purgeSearchTokens helper & search-tokens:purge CLI', () => {
     expect(statements.some((statement) => statement.sql.toLowerCase().startsWith('delete from'))).toBe(false)
   })
 
-  it('CLI search-tokens:purge resolves --excluded from OM_QUERY_INDEX_ENTITY_BLOCKLIST plus reserved query_index:* types and prints VACUUM guidance', async () => {
-    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = 'messages:message, audit_logs:action_log'
+  it('CLI search-tokens:purge resolves --excluded from built-in defaults plus OM_QUERY_INDEX_ENTITY_BLOCKLIST and reserved query_index:* types and prints VACUUM guidance', async () => {
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = 'messages:message, -customers:customer_interaction'
     const fakeEm = {} as EntityManager
     const dispose = jest.fn(async () => undefined)
     jest.spyOn(containerModule, 'createRequestContainer').mockResolvedValue({
@@ -539,20 +545,71 @@ describe('purgeSearchTokens helper & search-tokens:purge CLI', () => {
     ])
 
     const expectedReserved = getReservedSystemEntityTypes().filter((id) => id.startsWith('query_index:'))
+    const expectedDefaults = Array.from(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES).filter(
+      (id) => id !== 'customers:customer_interaction',
+    )
     expect(purgeSpy).toHaveBeenCalledWith(fakeEm, {
-      entityTypes: expect.arrayContaining(['messages:message', 'audit_logs:action_log', ...expectedReserved]),
+      entityTypes: expect.arrayContaining(['messages:message', ...expectedDefaults, ...expectedReserved]),
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
       includeIndex: true,
       batchSize: 2500,
       dryRun: false,
     })
+    const passedEntityTypes = purgeSpy.mock.calls[0]?.[1]?.entityTypes ?? []
+    expect(passedEntityTypes).not.toContain('customers:customer_interaction')
     expect(logSpy).toHaveBeenCalledWith(SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE)
     expect(SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE).toContain('VACUUM FULL')
     expect(SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE).toContain('VACUUM')
     expect(SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE).toContain('ANALYZE')
     expect(SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE).toContain('relallvisible')
     expect(SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE).toContain('search_tokens_covering_lookup_idx')
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('CLI search-tokens:purge --excluded picks up all 31 built-in defaults automatically when env is unset', async () => {
+    delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    const fakeEm = {} as EntityManager
+    const dispose = jest.fn(async () => undefined)
+    jest.spyOn(containerModule, 'createRequestContainer').mockResolvedValue({
+      resolve: (token: string) => {
+        if (token === 'em') return fakeEm
+        throw new Error(`Unexpected token: ${token}`)
+      },
+      dispose,
+    } as any)
+    const purgeSpy = jest.spyOn(backfillModule, 'purgeSearchTokens').mockResolvedValue({
+      storageMode: 'compact_v2',
+      dryRun: false,
+      includeIndex: true,
+      batchSize: SEARCH_TOKENS_DEFAULT_PURGE_BATCH,
+      entities: [],
+      totalTokensMatched: 0,
+      totalTokensDeleted: 0,
+      totalShadowTokensMatched: 0,
+      totalShadowTokensDeleted: 0,
+      totalIndexRowsMatched: 0,
+      totalIndexRowsDeleted: 0,
+      totalCoverageRowsMatched: 0,
+      totalCoverageRowsDeleted: 0,
+    })
+    jest.spyOn(console, 'log').mockImplementation(() => {})
+
+    const purgeCmd = cliCommands.find((cmd) => cmd.command === 'search-tokens:purge')!
+    await purgeCmd.run(['--excluded', '--tenant', TENANT_ID, '--include-index'])
+
+    const expectedReserved = getReservedSystemEntityTypes().filter((id) => id.startsWith('query_index:'))
+    expect(purgeSpy).toHaveBeenCalledWith(fakeEm, {
+      entityTypes: expect.arrayContaining([
+        ...Array.from(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES),
+        ...expectedReserved,
+      ]),
+      tenantId: TENANT_ID,
+      organizationId: undefined,
+      includeIndex: true,
+      batchSize: SEARCH_TOKENS_DEFAULT_PURGE_BATCH,
+      dryRun: false,
+    })
     expect(dispose).toHaveBeenCalledTimes(1)
   })
 
@@ -736,5 +793,150 @@ describe('query_index coverage_refresh subscriber exclusion & reserved-entity gu
     )
 
     expect(resolve).not.toHaveBeenCalled()
+  })
+})
+
+describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_ENTITY_BLOCKLIST', () => {
+  const originalBlocklist = process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+
+  const EXPECTED_DEFAULTS = [
+    // CRM (7)
+    'customers:customer_deal_company_link',
+    'customers:customer_deal_person_link',
+    'customers:customer_deal_stage_transition',
+    'customers:customer_interaction',
+    'customers:customer_label_assignment',
+    'customers:customer_person_company_link',
+    'customers:customer_tag_assignment',
+    // Catalog / Sales / Resources M:N join tables (5)
+    'catalog:catalog_product_category_assignment',
+    'catalog:catalog_product_tag_assignment',
+    'catalog:catalog_product_variant_relation',
+    'resources:resources_resource_tag_assignment',
+    'sales:sales_document_tag_assignment',
+    // Audit, operational logs, webhooks, tokens, scheduler executions, sync cursors (19)
+    'ai_assistant:ai_agent_run_step',
+    'ai_assistant:ai_agent_run_tool_call',
+    'ai_assistant:ai_token_usage_event',
+    'audit_logs:access_log',
+    'audit_logs:action_log',
+    'business_rules:rule_execution_log',
+    'communication_channels:channel_ingest_dead_letter',
+    'communication_channels:message_channel_link',
+    'communication_channels:system_email_delivery',
+    'data_sync:sync_cursor',
+    'data_sync:sync_mapping',
+    'integrations:integration_log',
+    'integrations:sync_external_id_mapping',
+    'messages:message_access_token',
+    'payment_gateways:webhook_processed_event',
+    'scheduler:scheduled_job_execution',
+    'scheduler:scheduled_job_occurrence',
+    'shipping_carriers:carrier_webhook_processed_event',
+    'workflows:workflow_event',
+  ]
+
+  afterEach(() => {
+    if (originalBlocklist === undefined) delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    else process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = originalBlocklist
+  })
+
+  it('exports the exact 31 verified default excluded entity types', () => {
+    expect(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES.size).toBe(31)
+    expect(Array.from(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES).sort()).toEqual([...EXPECTED_DEFAULTS].sort())
+  })
+
+  it.each([
+    ['unset', undefined],
+    ['empty string', ''],
+    ['whitespace-only', '   ,  '],
+  ])('excludes all 31 default entities and allows ordinary entities when env is %s', (_label, value) => {
+    if (value === undefined) delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    else process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = value
+
+    for (const entityType of EXPECTED_DEFAULTS) {
+      expect(isQueryIndexEntityExcluded(entityType)).toBe(true)
+    }
+    for (const ordinary of [
+      'customers:customer_entity',
+      'customers:customer_person_profile',
+      'customers:customer_deal',
+      'customers:customer_comment',
+      'sales:sales_order',
+      'catalog:catalog_product',
+    ]) {
+      expect(isQueryIndexEntityExcluded(ordinary)).toBe(false)
+    }
+    expect(getExcludedQueryIndexEntities().sort()).toEqual([...EXPECTED_DEFAULTS].sort())
+  })
+
+  it('treats plain env entries as additive on top of defaults', () => {
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = 'custom:extra, other:table'
+
+    for (const entityType of EXPECTED_DEFAULTS) {
+      expect(isQueryIndexEntityExcluded(entityType)).toBe(true)
+    }
+    expect(isQueryIndexEntityExcluded('custom:extra')).toBe(true)
+    expect(isQueryIndexEntityExcluded('other:table')).toBe(true)
+    expect(isQueryIndexEntityExcluded('customers:customer_entity')).toBe(false)
+    expect(getExcludedQueryIndexEntities()).toHaveLength(33)
+  })
+
+  it('supports -module:entity opt-outs alongside additive entries', () => {
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = '-customers:customer_interaction, custom:extra'
+
+    expect(isQueryIndexEntityExcluded('customers:customer_interaction')).toBe(false)
+    expect(isQueryIndexEntityExcluded('custom:extra')).toBe(true)
+    for (const entityType of EXPECTED_DEFAULTS) {
+      if (entityType === 'customers:customer_interaction') continue
+      expect(isQueryIndexEntityExcluded(entityType)).toBe(true)
+    }
+    expect(getExcludedQueryIndexEntities()).toHaveLength(31)
+  })
+
+  it('handles whitespace after dash, bare dashes, and deterministic left-to-right precedence', () => {
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = ' - , - customers:customer_interaction , , '
+    expect(isQueryIndexEntityExcluded('customers:customer_interaction')).toBe(false)
+    expect(isQueryIndexEntityExcluded('audit_logs:action_log')).toBe(true)
+
+    // Left-to-right: opt-out followed by re-add → excluded (last entry wins)
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = '-customers:customer_interaction, customers:customer_interaction'
+    expect(isQueryIndexEntityExcluded('customers:customer_interaction')).toBe(true)
+
+    // Left-to-right: add followed by opt-out → not excluded (last entry wins)
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = 'custom:extra, -custom:extra'
+    expect(isQueryIndexEntityExcluded('custom:extra')).toBe(false)
+
+    // Left-to-right: opt-out followed by add for non-default → excluded (last entry wins)
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = '-custom:extra, custom:extra'
+    expect(isQueryIndexEntityExcluded('custom:extra')).toBe(true)
+  })
+
+  it('invalidates the env cache cleanly whenever OM_QUERY_INDEX_ENTITY_BLOCKLIST changes', () => {
+    delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    expect(isQueryIndexEntityExcluded('customers:customer_interaction')).toBe(true)
+    expect(isQueryIndexEntityExcluded('custom:dynamic')).toBe(false)
+
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = '-customers:customer_interaction,custom:dynamic'
+    expect(isQueryIndexEntityExcluded('customers:customer_interaction')).toBe(false)
+    expect(isQueryIndexEntityExcluded('custom:dynamic')).toBe(true)
+
+    delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    expect(isQueryIndexEntityExcluded('customers:customer_interaction')).toBe(true)
+    expect(isQueryIndexEntityExcluded('custom:dynamic')).toBe(false)
+  })
+
+  it('does not allow opting back into reserved system entities via -entity syntax', async () => {
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = '-query_index:entity_index_job'
+    const selectFrom = jest.fn(() => {
+      throw new Error('source table must not be queried for reserved system entities')
+    })
+    const em = { getKysely: () => ({ selectFrom }) } as unknown as EntityManager
+
+    expect(isTokenExcludedEntityType('query_index:entity_index_job')).toBe(true)
+    await expect(
+      buildIndexDoc(em, { entityType: 'query_index:entity_index_job', recordId: 'rec-1' }),
+    ).resolves.toBeNull()
+    expect(selectFrom).not.toHaveBeenCalled()
   })
 })

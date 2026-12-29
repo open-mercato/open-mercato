@@ -281,8 +281,25 @@ export const normalizeRunIdPrefix = normalizeUuidPrefix
 /** The run-list spelling of the same uuid range (`GET /runs?idPrefix=`). */
 export const runIdPrefixRange = uuidPrefixRange
 
-export const runSourceSchema = z.enum(['runtime', 'eval'])
+export const runSourceSchema = z.enum(['runtime', 'eval', 'draft'])
 export type RunSource = z.infer<typeof runSourceSchema>
+
+export const agentFactSourceSchema = z.enum(['input', 'payload', 'output'])
+export const agentFactFormatSchema = z.enum(['text', 'number', 'boolean', 'percent'])
+
+/**
+ * Shared Caseload fact declaration schema, matching `AgentFact` in `defineAgent.ts`.
+ * Reused by `compileAgentDefinition.ts`, `defineFileAgent.ts`, and authoring APIs.
+ */
+export const agentFactSchema = z
+  .object({
+    label: z.string().trim().min(1).max(160),
+    source: agentFactSourceSchema,
+    path: z.string().trim().min(1).max(200),
+    format: agentFactFormatSchema.optional(),
+  })
+  .strict()
+export type AgentFactInput = z.infer<typeof agentFactSchema>
 
 /** Run-level integrity outcome stamped on `agent_runs.integrity_outcome`. */
 export const runIntegrityOutcomeSchema = z.enum(['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review'])

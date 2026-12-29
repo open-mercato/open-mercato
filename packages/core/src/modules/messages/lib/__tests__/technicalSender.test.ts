@@ -223,6 +223,10 @@ describe('messages access, delete, conversation-delete, and reply isolation for 
             return true
           })
         }
+        if (entity === User) {
+          const ids = (where.id as { $in?: string[] } | undefined)?.$in
+          return users.filter((u) => (!ids || ids.includes(u.id)))
+        }
         return []
       }),
       create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
@@ -233,7 +237,23 @@ describe('messages access, delete, conversation-delete, and reply isolation for 
       }),
       persist: jest.fn(() => em),
       flush: jest.fn(async () => undefined),
-      nativeUpdate: jest.fn(async () => 0),
+      nativeUpdate: jest.fn(async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+        if (entity === MessageRecipient) {
+          let updated = 0
+          for (const recipient of recipients) {
+            if (where.id && recipient.id !== where.id) continue
+            if (where.messageId && recipient.messageId !== where.messageId) continue
+            if (where.recipientUserId && recipient.recipientUserId !== where.recipientUserId) continue
+            if (where.deletedAt === null && recipient.deletedAt != null) continue
+            if (where.status && recipient.status !== where.status) continue
+            if ('status' in data && typeof data.status === 'string') recipient.status = data.status
+            if ('deletedAt' in data) recipient.deletedAt = (data.deletedAt as Date | null) ?? null
+            updated += 1
+          }
+          return updated
+        }
+        return 0
+      }),
     }
 
     const container = {
@@ -331,6 +351,75 @@ describe('messages access, delete, conversation-delete, and reply isolation for 
       message,
       recipients: [{ id: 'rec-1', messageId: MSG_ID, recipientUserId: OWNER_ID, status: 'unread', deletedAt: null }],
     })
+
+    await expect(deleteConversationHandler.execute({
+      anchorMessageId: MSG_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      userId: ATTACKER_ID,
+    }, ctx)).rejects.toThrow('Access denied')
+    expect(message.deletedAt).toBeNull()
+  })
+
+  it('refuses a former assignee second DELETE after recipient delete even when legacy senderUserId matches (#13992)', async () => {
+    const message = makeInboundMessage({ senderUserId: ATTACKER_ID, idempotencyKey: null })
+    const recipient = {
+      id: 'rec-former',
+      messageId: MSG_ID,
+      recipientUserId: ATTACKER_ID,
+      status: 'unread',
+      deletedAt: null as Date | null,
+    }
+    const { ctx } = makeRuntimeContext({
+      message,
+      recipients: [recipient],
+      inboundIds: new Set([MSG_ID]),
+    })
+
+    const firstDelete = await deleteHandler.execute({
+      messageId: MSG_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      userId: ATTACKER_ID,
+    }, ctx)
+    expect(firstDelete.ok).toBe(true)
+    expect(firstDelete.executed.recipientId).toBe('rec-former')
+    expect(recipient.deletedAt).not.toBeNull()
+    expect(message.deletedAt).toBeNull()
+
+    await expect(deleteHandler.execute({
+      messageId: MSG_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      userId: ATTACKER_ID,
+    }, ctx)).rejects.toThrow('Access denied')
+    expect(message.deletedAt).toBeNull()
+  })
+
+  it('refuses former assignee conversation delete from globally deleting inbound channel mail (#13992)', async () => {
+    const message = makeInboundMessage({ senderUserId: ATTACKER_ID, idempotencyKey: null })
+    const recipient = {
+      id: 'rec-former-conv',
+      messageId: MSG_ID,
+      recipientUserId: ATTACKER_ID,
+      status: 'unread',
+      deletedAt: null as Date | null,
+    }
+    const { ctx } = makeRuntimeContext({
+      message,
+      recipients: [recipient],
+      inboundIds: new Set([MSG_ID]),
+    })
+
+    const firstDelete = await deleteConversationHandler.execute({
+      anchorMessageId: MSG_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      userId: ATTACKER_ID,
+    }, ctx)
+    expect(firstDelete).toEqual({ ok: true, affectedCount: 1 })
+    expect(recipient.deletedAt).not.toBeNull()
+    expect(message.deletedAt).toBeNull()
 
     await expect(deleteConversationHandler.execute({
       anchorMessageId: MSG_ID,

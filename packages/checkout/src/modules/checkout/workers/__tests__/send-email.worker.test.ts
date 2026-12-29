@@ -58,6 +58,12 @@ const ISOLATED_ENV_KEYS = [
   'RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS',
   'RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION',
   'RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION',
+  'RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS',
+  'RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_DURATION',
+  'RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_BLOCK_DURATION',
+  'RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_POINTS',
+  'RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_DURATION',
+  'RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_BLOCK_DURATION',
   'RATE_LIMIT_ENABLED',
   'RATE_LIMIT_STRATEGY',
   'OM_RATE_LIMIT_PROVIDER',
@@ -188,31 +194,67 @@ describe('checkout send-email worker', () => {
     expect(sendEmail).not.toHaveBeenCalled()
   })
 
-  it('keeps success and error receipts outside the pre-payment send budget while falling back to built-in copy when custom-text budget is exhausted', async () => {
+  it('keeps success receipts outside the send budgets while falling back to built-in copy when custom-text budget is exhausted', async () => {
     consume.mockResolvedValue({ allowed: false })
     await runEmail('success', { firstName: 'Attacker https://phish.example', body: 'Custom receipt body [Promo](https://promo.example)' })
-    await runEmail('error', { firstName: 'Attacker https://phish.example', body: 'Custom error body [Promo](https://promo.example)' })
-    expect(consume).toHaveBeenCalledTimes(2)
-    for (const [, config] of consume.mock.calls) {
-      expect(config).toEqual(expect.objectContaining({ keyPrefix: 'checkout-custom-email-text' }))
-    }
-    expect(sendEmail).toHaveBeenCalledTimes(2)
-    for (const [emailArgs] of sendEmail.mock.calls) {
-      expect(emailArgs.subject).not.toContain('Payment for')
-      expect(emailArgs.subject).not.toContain('Shop')
-      expect(emailArgs.react.bodyHtml).toBeNull()
-      expect(emailArgs.react.firstName).toBe('checkout.systemEmails.common.customerFallback')
-      expect(emailArgs.react.linkTitle).toBe('checkout.systemEmails.common.linkTitleFallback')
-      expect(emailArgs.react.copy.greeting).not.toContain('phish.example')
-    }
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(consume.mock.calls[0][1]).toEqual(expect.objectContaining({ keyPrefix: 'checkout-custom-email-text' }))
+    expect(sendEmail).toHaveBeenCalledTimes(1)
+    const [emailArgs] = sendEmail.mock.calls[0]
+    expect(emailArgs.subject).not.toContain('Payment for')
+    expect(emailArgs.subject).not.toContain('Shop')
+    expect(emailArgs.react.bodyHtml).toBeNull()
+    expect(emailArgs.react.firstName).toBe('checkout.systemEmails.common.customerFallback')
+    expect(emailArgs.react.linkTitle).toBe('checkout.systemEmails.common.linkTitleFallback')
+    expect(emailArgs.react.copy.greeting).not.toContain('phish.example')
   })
 
-  it('still delivers success and error receipts with built-in copy when the custom-text limiter is degraded or throws', async () => {
+  it('suppresses error emails when their dedicated budget is exhausted without consuming custom-text budget', async () => {
+    consume.mockResolvedValueOnce({ allowed: false })
+    await runEmail('error', { firstName: 'Attacker https://phish.example', body: 'Custom error body [Promo](https://promo.example)' })
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(consume).toHaveBeenCalledWith(
+      expect.stringMatching(/^tenant-1:org-1:[a-f0-9]{64}$/),
+      expect.objectContaining({ keyPrefix: 'checkout-error-email-recipient' }),
+    )
+    expect(sendEmail).not.toHaveBeenCalled()
+  })
+
+  it('falls back to built-in copy on error emails when the dedicated error budget allows sending but custom-text budget is exhausted', async () => {
+    consume
+      .mockResolvedValueOnce({ allowed: true })
+      .mockResolvedValueOnce({ allowed: true })
+      .mockResolvedValueOnce({ allowed: false })
+    await runEmail('error', { firstName: 'Attacker https://phish.example', body: 'Custom error body [Promo](https://promo.example)' })
+    expect(consume).toHaveBeenCalledTimes(3)
+    expect(consume.mock.calls[0][1]).toEqual(expect.objectContaining({ keyPrefix: 'checkout-error-email-recipient' }))
+    expect(consume.mock.calls[1][1]).toEqual(expect.objectContaining({ keyPrefix: 'checkout-error-email-link' }))
+    expect(consume.mock.calls[2][1]).toEqual(expect.objectContaining({ keyPrefix: 'checkout-custom-email-text' }))
+    expect(sendEmail).toHaveBeenCalledTimes(1)
+    const [emailArgs] = sendEmail.mock.calls[0]
+    expect(emailArgs.subject).not.toContain('Payment for')
+    expect(emailArgs.subject).not.toContain('Shop')
+    expect(emailArgs.react.bodyHtml).toBeNull()
+    expect(emailArgs.react.firstName).toBe('checkout.systemEmails.common.customerFallback')
+    expect(emailArgs.react.linkTitle).toBe('checkout.systemEmails.common.linkTitleFallback')
+    expect(emailArgs.react.copy.greeting).not.toContain('phish.example')
+  })
+
+  it('still delivers success and error receipts with built-in copy when the limiter is degraded or throws', async () => {
     consume.mockResolvedValueOnce({ allowed: true, degraded: true })
     await runEmail('success', { firstName: 'Attacker Name', body: 'Custom body' })
-    consume.mockRejectedValueOnce(new Error('redis offline'))
+
+    consume
+      .mockResolvedValueOnce({ allowed: true, degraded: true })
+      .mockResolvedValueOnce({ allowed: true, degraded: true })
     await runEmail('error', { firstName: 'Attacker Name', body: 'Custom error body' })
-    expect(sendEmail).toHaveBeenCalledTimes(2)
+
+    consume
+      .mockRejectedValueOnce(new Error('redis down'))
+      .mockRejectedValueOnce(new Error('redis offline'))
+    await runEmail('error', { firstName: 'Attacker Name', body: 'Custom error body' })
+
+    expect(sendEmail).toHaveBeenCalledTimes(3)
     for (const [emailArgs] of sendEmail.mock.calls) {
       expect(emailArgs.subject).not.toContain('Payment for')
       expect(emailArgs.subject).not.toContain('Shop')
@@ -222,11 +264,18 @@ describe('checkout send-email worker', () => {
     }
   })
 
-  it('does not consume custom-text budget when sending is disabled, start is suppressed, or no custom text is present', async () => {
+  it('does not consume custom-text budget when sending is disabled, start or error is suppressed, or no custom text is present', async () => {
     consume.mockResolvedValueOnce({ allowed: false })
     await runEmail('start', { body: 'Custom start body' })
     expect(consume).toHaveBeenCalledTimes(1)
     expect(consume.mock.calls[0][1]).toEqual(expect.objectContaining({ keyPrefix: 'checkout-start-email-recipient' }))
+    expect(sendEmail).not.toHaveBeenCalled()
+
+    consume.mockClear()
+    consume.mockResolvedValueOnce({ allowed: false })
+    await runEmail('error', { body: 'Custom error body' })
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(consume.mock.calls[0][1]).toEqual(expect.objectContaining({ keyPrefix: 'checkout-error-email-recipient' }))
     expect(sendEmail).not.toHaveBeenCalled()
 
     const { default: handle } = await import('../send-email.worker')

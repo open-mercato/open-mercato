@@ -74,6 +74,8 @@ export type RunStepInstanceInput = {
   stepName?: string
   stepType?: string
   status: string
+  /** Last progress key an external activity reported for this attempt. */
+  subStatus?: string | null
   branchInstanceId?: string | null
   inputData?: unknown
   outputData?: unknown

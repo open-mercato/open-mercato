@@ -60,15 +60,31 @@ function decode(value: unknown): unknown {
   return value
 }
 
+const UNTRUSTED_ATTACHMENT_NONCE_RE = /<(\/?untrusted_attachment\b[^>]*?\bnonce=")[0-9a-f]+(")/gi
+
+function normalizeReplayRequest(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.replace(UNTRUSTED_ATTACHMENT_NONCE_RE, '<$1__om_nonce__$2')
+  }
+  if (value instanceof Uint8Array || value instanceof Date || value instanceof URL) return value
+  if (Array.isArray(value)) return value.map(normalizeReplayRequest)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, entry]) => [key, normalizeReplayRequest(entry)]),
+    )
+  }
+  return value
+}
+
 function fingerprint(value: unknown): string {
   return createHash('sha256').update(canonicalJsonStringify(encode(value))).digest('hex')
 }
 
-function requestKey(options: CallOptions): string {
+export function requestKey(options: CallOptions): string {
   const { abortSignal, headers, ...request } = options
   void abortSignal
   void headers
-  return fingerprint(request)
+  return fingerprint(normalizeReplayRequest(request))
 }
 
 export class ModelReplayError extends Error {

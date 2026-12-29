@@ -95,13 +95,20 @@ describe('sendSystemEmail', () => {
       },
     }
 
-    await sendSystemEmail(container as never, {
+    const result = await sendSystemEmail(container as never, {
       to: 'user@example.com',
       subject: 'Hello',
       from: 'from@example.com',
       react: React.createElement('div', null, 'Hello'),
     })
 
+    expect(result).toEqual({
+      accepted: ['user@example.com'],
+      rejected: [],
+      status: 'sent',
+      providerKey: 'test-email',
+      externalMessageId: 'email-1',
+    })
     expect(convertOutbound).toHaveBeenCalledWith(expect.objectContaining({
       bodyFormat: 'html',
       channelMetadata: expect.objectContaining({
@@ -527,6 +534,9 @@ describe('sendSystemEmail', () => {
       await expect(sendSystemEmail(container as never, payload)).resolves.toEqual({
         accepted: ['a@example.com', 'b@example.com'],
         rejected: [],
+        status: 'sent',
+        providerKey: 'test-email',
+        externalMessageId: 'email-1',
       })
       expect(convertOutbound).toHaveBeenCalledWith(expect.objectContaining({
         channelMetadata: expect.objectContaining({ to: ['a@example.com', 'b@example.com'] }),
@@ -545,6 +555,9 @@ describe('sendSystemEmail', () => {
       await expect(sendSystemEmail(container as never, payload)).resolves.toEqual({
         accepted: ['a@example.com'],
         rejected: [{ address: 'b@example.com', error: 'SMTP_SEND_PARTIALLY_REJECTED: relay rejected B@example.com' }],
+        status: 'sent',
+        providerKey: 'test-email',
+        externalMessageId: 'email-1',
       })
     })
 
@@ -567,6 +580,9 @@ describe('sendSystemEmail', () => {
           { address: 'c@example.com', error: 'refused' },
         ],
         retryAt,
+        status: 'sent',
+        providerKey: 'test-email',
+        externalMessageId: 'email-1',
       })
     })
 
@@ -630,7 +646,9 @@ describe('sendSystemEmail', () => {
       const sendMessage = jest.fn()
       const container = buildContainer({ fork: {}, sendMessage, credentials: null })
 
-      await sendSystemEmail(container as never, {
+      enqueueSystemEmailDeliveryMock.mockResolvedValueOnce('delivery-1')
+
+      const result = await sendSystemEmail(container as never, {
         to: 'user@example.com',
         subject: 'Hello',
         from: 'from@example.com',
@@ -639,6 +657,12 @@ describe('sendSystemEmail', () => {
         organizationId: 'org-1',
       })
 
+      expect(result).toEqual({
+        accepted: ['user@example.com'],
+        rejected: [],
+        status: 'queued',
+        deliveryId: 'delivery-1',
+      })
       expect(sendMessage).not.toHaveBeenCalled()
       expect(enqueueSystemEmailDeliveryMock).toHaveBeenCalledWith(
         container,
@@ -685,6 +709,7 @@ describe('sendSystemEmail', () => {
     it('reports a queued send as accepted for its recipient', async () => {
       process.env.OM_SYSTEM_EMAIL_DELIVERY = 'queued'
       const container = buildContainer({ fork: {}, sendMessage: jest.fn(), credentials: null })
+      enqueueSystemEmailDeliveryMock.mockResolvedValueOnce('delivery-2')
 
       await expect(sendSystemEmail(container as never, {
         to: 'user@example.com',
@@ -692,7 +717,12 @@ describe('sendSystemEmail', () => {
         from: 'from@example.com',
         text: 'Hello',
         tenantId: 'tenant-1',
-      })).resolves.toEqual({ accepted: ['user@example.com'], rejected: [] })
+      })).resolves.toEqual({
+        accepted: ['user@example.com'],
+        rejected: [],
+        status: 'queued',
+        deliveryId: 'delivery-2',
+      })
     })
 
     it('delivers a joint multi-recipient send synchronously even in queued mode', async () => {
@@ -708,7 +738,13 @@ describe('sendSystemEmail', () => {
         text: 'Hello',
         tenantId: 'tenant-1',
         organizationId: 'org-1',
-      })).resolves.toEqual({ accepted: ['a@example.com', 'b@example.com'], rejected: [] })
+      })).resolves.toEqual({
+        accepted: ['a@example.com', 'b@example.com'],
+        rejected: [],
+        status: 'sent',
+        providerKey: 'test-email',
+        externalMessageId: 'email-1',
+      })
       expect(enqueueSystemEmailDeliveryMock).not.toHaveBeenCalled()
       expect(sendMessage).toHaveBeenCalledTimes(1)
     })
