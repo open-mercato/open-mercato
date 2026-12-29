@@ -14,6 +14,7 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { loginSchema, mfaRequiredResponseSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
+import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -40,6 +41,14 @@ import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/custome
 import type { EntityManager } from '@mikro-orm/postgresql'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
+
+const TIMING_EQUALIZATION_CUSTOMER_USER_ID = '00000000-0000-0000-0000-000000000000'
+
+async function equalizeFailedAttemptWrite(customerUserService: CustomerUserService): Promise<void> {
+  const sentinelUser = new CustomerUser()
+  sentinelUser.id = TIMING_EQUALIZATION_CUSTOMER_USER_ID
+  await customerUserService.incrementFailedAttempts(sentinelUser)
+}
 
 function reportLoginEventError(error: unknown): void {
   getTelemetryRuntime()?.reportError(error, { module: 'customer_accounts', code: 'customer_accounts.login_event_failed' })
@@ -110,27 +119,33 @@ async function handlePortalLoginRequest(req: Request) {
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
 
   const user = await customerUserService.findByEmail(email, tenantId)
+  const tenantActive = await isCustomerTenantActive(container.resolve('em') as EntityManager, tenantId)
 
-  // Equalize response timing and error responses across every failed-login branch so an
-  // attacker cannot enumerate which emails have an account in this tenant. Unknown,
-  // password-less, inactive, locked, wrong-password, and unverified accounts all run a
-  // password-hash verification (`equalizeTiming` on branches without a usable hash, with the
-  // configured OM_PASSWORD_HASH algorithm) and return the same generic 401 — lockout/deactivation guidance is
-  // conveyed out-of-band (e.g. email), never in the synchronous response.
-  if (!user || !user.passwordHash || !(await isCustomerTenantActive(container.resolve('em') as EntityManager, tenantId))) {
+  // Equalize response timing, DB queries/writes, and error responses across every
+  // failed-login branch so an attacker cannot enumerate which emails have an account in
+  // this tenant. Unknown, password-less, inactive-tenant, inactive, locked, wrong-password,
+  // and unverified accounts all execute the tenant lookup, a password-hash verification
+  // (`equalizeTiming` on branches without a usable hash, with the configured OM_PASSWORD_HASH
+  // algorithm), and a failed-attempt write (against a nil-UUID sentinel when no real user
+  // counter should be incremented), and return the same generic 401 — lockout/deactivation
+  // guidance is conveyed out-of-band (e.g. email), never in the synchronous response.
+  if (!user || !user.passwordHash || !tenantActive) {
     await getPasswordHasher().equalizeTiming(password)
+    await equalizeFailedAttemptWrite(customerUserService)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (!user.isActive) {
     await getPasswordHasher().equalizeTiming(password)
+    await equalizeFailedAttemptWrite(customerUserService)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (customerUserService.checkLockout(user)) {
     await getPasswordHasher().equalizeTiming(password)
+    await equalizeFailedAttemptWrite(customerUserService)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
@@ -144,6 +159,7 @@ async function handlePortalLoginRequest(req: Request) {
   }
 
   if (!user.emailVerifiedAt) {
+    await equalizeFailedAttemptWrite(customerUserService)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', {
       email,
       reason: 'email_not_verified',

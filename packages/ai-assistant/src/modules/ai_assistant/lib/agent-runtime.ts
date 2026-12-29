@@ -1,5 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { createContainer } from 'awilix'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -28,7 +28,20 @@ import {
 } from 'ai'
 import type { StopCondition } from 'ai'
 import type { ZodTypeAny } from 'zod'
-import { createModelFactory, resolveAllowRuntimeOverride } from './model-factory'
+import {
+  AiModelFactoryError,
+  createModelFactory,
+  resolveAllowRuntimeOverride,
+  resolveModelSelection,
+  type AiModelFactoryInput,
+  type AiModelFactoryRegistry,
+} from './model-factory'
+import {
+  intersectAllowlists,
+  normalizeProviderId,
+  providerIdAliases,
+} from './model-allowlist'
+import { getModelFactoryOverride } from './model-factory-context'
 import type {
   AiAgentCallObserver,
   AiAgentCallSettings,
@@ -98,7 +111,7 @@ import type { TenantAllowlistSnapshot } from './model-allowlist'
 import { composeSystemPromptWithOverride } from './prompt-override-merge'
 import { extractStepMeta, extractStepToolCalls } from './loop-step-extraction'
 import type { RawStepEvent, ToolCallTimings } from './loop-step-extraction'
-import { isAgentTaskPlanEnabled } from './agent-registry'
+import { getAgent, isAgentTaskPlanEnabled } from './agent-registry'
 import { createAgentRunCapture, stopWhenKinds } from './agent-run-capture'
 import type { AgentRunLoopParams, AgentRunModelSource } from './agent-run-recorder'
 import { isKnownMutationPolicy } from './agent-policy'
@@ -1325,7 +1338,7 @@ interface ResolvedAgentModel {
 
 function toAgentRunModelSource(source: string | undefined): AgentRunModelSource {
   if (source === 'request_override' || source === 'caller_override') return 'request'
-  if (source === 'tenant_override') return 'runtime-override'
+  if (source === 'agent_override' || source === 'tenant_override') return 'runtime-override'
   if (source === 'agent_default') return 'agent'
   return 'default'
 }
@@ -1373,13 +1386,176 @@ function serializeObjectOutput(value: unknown): string | null {
   }
 }
 
+export type ResolveAgentTargetModelMetadataInput = {
+  agentId: string
+  agent?: Pick<
+    AiAgentDefinition,
+    'id' | 'moduleId' | 'defaultModel' | 'defaultProvider' | 'allowRuntimeOverride' | 'allowRuntimeModelOverride'
+  >
+  container?: AwilixContainer
+  tenantId: string | null
+  organizationId: string | null
+  modelOverride?: string
+  providerOverride?: string
+  requestOverride?: { providerId?: string | null; modelId?: string | null; baseURL?: string | null } | null
+  env?: EnvLookup
+}
+
+export type ResolvedAgentTargetModelMetadata = {
+  providerId: string
+  modelId: string
+  inputModalities?: readonly ('text' | 'image' | 'pdf')[]
+}
+
+function normalizeMetadataToken(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function resolveCatalogMetadataWithoutCredentials(
+  input: AiModelFactoryInput,
+  env: EnvLookup,
+): ResolvedAgentTargetModelMetadata | null {
+  const wrappedProviders = llmProviderRegistry.list().map((provider) => ({
+    ...provider,
+    isConfigured: () => true,
+  }))
+  const byId = new Map<string, (typeof wrappedProviders)[number]>()
+  for (const provider of wrappedProviders) {
+    byId.set(provider.id, provider)
+    for (const alias of providerIdAliases(provider.id)) {
+      if (!byId.has(alias)) byId.set(alias, provider)
+    }
+  }
+  const lookupProvider = (rawId: string): (typeof wrappedProviders)[number] | null =>
+    byId.get(rawId) ?? byId.get(rawId.toLowerCase()) ?? byId.get(normalizeProviderId(rawId)) ?? null
+
+  const runtimeOverridesAllowed = resolveAllowRuntimeOverride(input)
+  const hasModule = typeof input.moduleId === 'string' && input.moduleId.length > 0
+  const moduleUpper = hasModule ? input.moduleId!.toUpperCase() : ''
+  const bareModelCandidates = [
+    runtimeOverridesAllowed ? normalizeMetadataToken(input.requestOverride?.modelId) : null,
+    normalizeMetadataToken(input.callerOverride),
+    runtimeOverridesAllowed ? normalizeMetadataToken(input.tenantOverride?.modelId) : null,
+    hasModule
+      ? normalizeMetadataToken(env[`OM_AI_${moduleUpper}_MODEL`]) ?? normalizeMetadataToken(env[`${moduleUpper}_AI_MODEL`])
+      : null,
+    normalizeMetadataToken(input.agentDefaultModel),
+    normalizeMetadataToken(env.OM_AI_MODEL),
+  ].filter((token): token is string => token !== null)
+
+  let inferredProviderId: string | null = null
+  const firstModelToken = bareModelCandidates[0] ?? null
+  if (firstModelToken) {
+    const matched = wrappedProviders.find((candidate) =>
+      candidate.defaultModels.some((model) => model.id === firstModelToken),
+    )
+    if (matched) inferredProviderId = matched.id
+  }
+
+  const knownProviderIds = wrappedProviders.map((provider) => provider.id)
+  const effectiveAllowlist = intersectAllowlists(env, knownProviderIds, input.tenantAllowlist ?? null)
+
+  const catalogRegistry: AiModelFactoryRegistry = {
+    get: (id) => lookupProvider(id),
+    list: () => wrappedProviders,
+    resolveFirstConfigured: (options) => {
+      if (options?.order && options.order.length > 0) {
+        for (const id of options.order) {
+          const matched = lookupProvider(id)
+          if (matched) return matched
+        }
+        return null
+      }
+      if (inferredProviderId) {
+        return lookupProvider(inferredProviderId)
+      }
+      if (effectiveAllowlist.providers && effectiveAllowlist.providers.length > 0) {
+        for (const id of effectiveAllowlist.providers) {
+          const matched = lookupProvider(id)
+          if (matched) return matched
+        }
+      }
+      return null
+    },
+  }
+
+  try {
+    const { allowlistResult } = resolveModelSelection(input, catalogRegistry, env)
+    const provider = allowlistResult.provider
+    const modelId = allowlistResult.modelId
+    const modelInfo = provider.defaultModels.find((model) => model.id === modelId)
+    return {
+      providerId: provider.id,
+      modelId,
+      ...(modelInfo?.inputModalities ? { inputModalities: modelInfo.inputModalities } : {}),
+    }
+  } catch (error) {
+    if (error instanceof AiModelFactoryError && error.code === 'no_provider_configured') {
+      return null
+    }
+    throw error
+  }
+}
+
+/**
+ * Pure metadata-only model resolution for pre-flight capability checks.
+ * Shares the exact override + allowlist resolution chain as `resolveAgentModel`
+ * without calling `resolveApiKey`, `createModel`, or consuming offline
+ * `getModelFactoryOverride()` replay slots.
+ */
+export async function resolveAgentTargetModelMetadata(
+  input: ResolveAgentTargetModelMetadataInput,
+): Promise<ResolvedAgentTargetModelMetadata | null> {
+  const agent = input.agent ?? getAgent(input.agentId)
+  const [tenantRuntimeOverride, tenantAllowlistSnapshot] = await Promise.all([
+    resolveRuntimeModelOverride(input.agentId, input.container, input.tenantId, input.organizationId),
+    resolveTenantAllowlistSnapshot(input.container, input.tenantId, input.organizationId),
+  ])
+
+  const factoryInput: AiModelFactoryInput = {
+    moduleId: agent?.moduleId,
+    agentDefaultModel: agent?.defaultModel,
+    agentDefaultProvider: agent?.defaultProvider,
+    callerOverride: input.modelOverride,
+    providerOverride: input.providerOverride,
+    allowRuntimeOverride: agent ? resolveAllowRuntimeOverride(agent) : true,
+    tenantOverride: tenantRuntimeOverride ?? undefined,
+    requestOverride: input.requestOverride ?? undefined,
+    tenantAllowlist: tenantAllowlistSnapshot ?? null,
+  }
+  const env = input.env ?? process.env
+
+  if (getModelFactoryOverride()) {
+    return resolveCatalogMetadataWithoutCredentials(factoryInput, env)
+  }
+
+  try {
+    const { allowlistResult } = resolveModelSelection(factoryInput, llmProviderRegistry, env)
+    const provider = allowlistResult.provider
+    const modelId = allowlistResult.modelId
+    const modelInfo = provider.defaultModels.find((model) => model.id === modelId)
+    return {
+      providerId: provider.id,
+      modelId,
+      ...(modelInfo?.inputModalities ? { inputModalities: modelInfo.inputModalities } : {}),
+    }
+  } catch (error) {
+    if (error instanceof AiModelFactoryError && error.code === 'no_provider_configured') {
+      return null
+    }
+    throw error
+  }
+}
+
 function resolveAgentModel(
   agent: AiAgentDefinition,
   modelOverride: string | undefined,
   providerOverride: string | undefined,
   container: AwilixContainer | undefined,
   baseUrlOverride?: string,
-  tenantOverride?: { providerId?: string | null; modelId?: string | null; baseURL?: string | null } | null,
+  runtimeOverride?: HydratedRuntimeOverride | null,
   requestOverride?: { providerId?: string | null; modelId?: string | null; baseURL?: string | null } | null,
   tenantAllowlist?: TenantAllowlistSnapshot | null,
   endUserIdentifier?: string,
@@ -1395,7 +1571,8 @@ function resolveAgentModel(
     baseUrlOverride,
     allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
     rejectDisallowedSavedBaseURL: true,
-    tenantOverride: tenantOverride ?? undefined,
+    agentOverride: runtimeOverride?.agentOverride ?? undefined,
+    tenantOverride: runtimeOverride?.tenantOverride ?? undefined,
     requestOverride: requestOverride ?? undefined,
     tenantAllowlist: tenantAllowlist ?? null,
     endUserIdentifier,
@@ -1797,6 +1974,7 @@ async function resolveMutationPolicyOverride(
 }
 
 type PersistedRuntimeOverrideRow = {
+  agentId?: string | null
   providerId?: string | null
   modelId?: string | null
   baseUrl?: string | null
@@ -1809,11 +1987,25 @@ type PersistedRuntimeOverrideRow = {
   loopActiveToolsJson?: unknown
 }
 
-type HydratedRuntimeOverride = {
+type HydratedModelAxisOverride = {
   providerId?: string | null
   modelId?: string | null
   baseURL?: string | null
+}
+
+type HydratedRuntimeOverride = {
+  agentOverride?: HydratedModelAxisOverride | null
+  tenantOverride?: HydratedModelAxisOverride | null
   loop?: Partial<AiAgentLoopConfig> | null
+}
+
+function toModelAxisOverride(row: PersistedRuntimeOverrideRow | null | undefined): HydratedModelAxisOverride | null {
+  if (!row) return null
+  const providerId = row.providerId ?? null
+  const modelId = row.modelId ?? null
+  const baseURL = row.baseUrl ?? null
+  if (providerId === null && modelId === null && baseURL === null) return null
+  return { providerId, modelId, baseURL }
 }
 
 function sanitizePersistedStopWhen(raw: unknown): AiAgentLoopConfig['stopWhen'] | undefined {
@@ -1876,10 +2068,16 @@ function extractLoopOverrideFromRows(
 }
 
 /**
- * Looks up the per-tenant AI runtime override (provider / model / baseURL and
- * all 7 persisted loop columns) for the given agent, merging per-agent and
- * tenant-wide rows axis-by-axis so a loop-only agent row never shadows the
- * tenant-wide model override (`AI-10`).
+ * Looks up the per-agent (`agentId !== null`) and org/tenant default
+ * (`agentId: null`) AI runtime override rows (provider / model / baseURL and
+ * all 7 persisted loop columns) for the given agent.
+ *
+ * Model/provider/baseURL axes are returned separately as `agentOverride` and
+ * `tenantOverride` so `model-factory.ts` can place per-agent overrides above
+ * `agentDefaultModel` and org/tenant defaults below it (Option A — "most
+ * specific wins"). Loop columns continue to merge per-agent over org/tenant
+ * default axis-by-axis so a loop-only agent row never shadows the org/tenant
+ * default model override (`AI-10`).
  */
 async function resolveRuntimeModelOverride(
   agentId: string | null,
@@ -1898,30 +2096,34 @@ async function resolveRuntimeModelOverride(
   try {
     const repo = new AiAgentRuntimeOverrideRepository(em)
     const hasGetExact = typeof (repo as { getExact?: unknown }).getExact === 'function'
-    const [agentRow, tenantRow] =
-      agentId === null
-        ? [null, await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null })]
-        : hasGetExact
-          ? await Promise.all([
-              repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId }),
-              repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
-            ])
-          : [
-              await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId }),
-              null,
-            ]
+    let agentRow: PersistedRuntimeOverrideRow | null = null
+    let tenantRow: PersistedRuntimeOverrideRow | null = null
+    if (agentId === null) {
+      tenantRow = (await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null })) as PersistedRuntimeOverrideRow | null
+    } else if (hasGetExact) {
+      const [exactRow, defaultRow] = await Promise.all([
+        repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId }),
+        repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
+      ])
+      agentRow = exactRow as PersistedRuntimeOverrideRow | null
+      tenantRow = defaultRow as PersistedRuntimeOverrideRow | null
+    } else {
+      const fallbackRow = (await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId })) as PersistedRuntimeOverrideRow | null
+      if (fallbackRow) {
+        if (fallbackRow.agentId === null) {
+          tenantRow = fallbackRow
+        } else {
+          agentRow = fallbackRow
+        }
+      }
+    }
     if (!agentRow && !tenantRow) return null
-    const providerId = agentRow?.providerId ?? tenantRow?.providerId ?? null
-    const modelId = agentRow?.modelId ?? tenantRow?.modelId ?? null
-    const baseURL = agentRow?.baseUrl ?? tenantRow?.baseUrl ?? null
-    const loop = extractLoopOverrideFromRows(
-      agentRow as PersistedRuntimeOverrideRow | null,
-      tenantRow as PersistedRuntimeOverrideRow | null,
-    )
+    const agentOverride = toModelAxisOverride(agentRow)
+    const tenantOverride = toModelAxisOverride(tenantRow)
+    const loop = extractLoopOverrideFromRows(agentRow, tenantRow)
     return {
-      providerId,
-      modelId,
-      baseURL,
+      agentOverride,
+      tenantOverride,
       ...(loop ? { loop } : {}),
     }
   } catch (error) {
@@ -1933,14 +2135,14 @@ async function resolveRuntimeModelOverride(
 
 /**
  * Precedence for per-call `agentDefinition` runs (e.g. UI-defined agents):
- * - (a) both `defaultProvider` and `defaultModel` unset -> inherit tenant-wide
- *   `providerId`, `modelId`, and `baseURL`.
- * - (b) `defaultProvider` set with `defaultModel` unset -> omit tenant-wide
- *   `providerId` and `modelId` (inheriting tenant-wide `baseURL` only when
- *   `defaultProvider` matches the tenant-wide row's `providerId`) so
+ * - (a) both `defaultProvider` and `defaultModel` unset -> inherit org/tenant
+ *   default `providerId`, `modelId`, and `baseURL`.
+ * - (b) `defaultProvider` set with `defaultModel` unset -> omit org/tenant
+ *   default `providerId` and `modelId` (inheriting `baseURL` only when
+ *   `defaultProvider` matches the org/tenant default row's `providerId`) so
  *   `model-factory` uses that provider's own default model.
  * - (c) both set -> agent definition's `(defaultProvider, defaultModel)` pair
- *   wins over tenant-wide defaults (inheriting tenant-wide `baseURL` only when
+ *   wins over org/tenant defaults (inheriting `baseURL` only when
  *   `defaultProvider` matches).
  */
 function resolvePerCallTenantRuntimeOverride(
@@ -1948,19 +2150,30 @@ function resolvePerCallTenantRuntimeOverride(
   tenantWideOverride: HydratedRuntimeOverride | null,
 ): HydratedRuntimeOverride | null {
   if (!tenantWideOverride) return null
+  const tenantDefault = tenantWideOverride.tenantOverride ?? null
+  if (!tenantDefault) {
+    return tenantWideOverride.loop ? { agentOverride: null, tenantOverride: null, loop: tenantWideOverride.loop } : null
+  }
   const defProvider = agentDefinition.defaultProvider?.trim() || null
   const defModel = agentDefinition.defaultModel?.trim() || null
   if (!defProvider && !defModel) {
-    return tenantWideOverride
+    return {
+      agentOverride: null,
+      tenantOverride: tenantDefault,
+      ...(tenantWideOverride.loop ? { loop: tenantWideOverride.loop } : {}),
+    }
   }
   const providerMatches =
     Boolean(defProvider) &&
-    Boolean(tenantWideOverride.providerId) &&
-    tenantWideOverride.providerId!.trim().toLowerCase() === defProvider!.toLowerCase()
+    Boolean(tenantDefault.providerId) &&
+    tenantDefault.providerId!.trim().toLowerCase() === defProvider!.toLowerCase()
   return {
-    providerId: null,
-    modelId: null,
-    baseURL: providerMatches ? tenantWideOverride.baseURL ?? null : null,
+    agentOverride: null,
+    tenantOverride: {
+      providerId: null,
+      modelId: null,
+      baseURL: providerMatches ? tenantDefault.baseURL ?? null : null,
+    },
     ...(tenantWideOverride.loop ? { loop: tenantWideOverride.loop } : {}),
   }
 }
@@ -2732,6 +2945,86 @@ export interface RunAiAgentObjectOutputOverride<TSchema = ZodTypeAny> {
   mode?: 'generate' | 'stream'
 }
 
+export type AiPreResolvedAttachmentPart =
+  | { kind: 'file'; attachmentId: string; fileName: string; mediaType: string; data: Uint8Array }
+  | { kind: 'text'; attachmentId: string; fileName: string; mediaType: string; textContent: string }
+
+const UNTRUSTED_ATTACHMENT_TAG_RE = /<(\/?)(untrusted_attachment)/gi
+
+function escapeUntrustedAttachmentAttr(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function escapeUntrustedAttachmentBody(value: string): string {
+  return value.replace(UNTRUSTED_ATTACHMENT_TAG_RE, '&lt;$1$2')
+}
+
+function formatPreResolvedTextAttachment(
+  part: Extract<AiPreResolvedAttachmentPart, { kind: 'text' }>,
+  nonce: string,
+): string {
+  const safeName = escapeUntrustedAttachmentAttr(part.fileName)
+  const safeMediaType = escapeUntrustedAttachmentAttr(part.mediaType)
+  const safeBody = escapeUntrustedAttachmentBody(part.textContent)
+  return `<untrusted_attachment nonce="${nonce}" name="${safeName}" media_type="${safeMediaType}">\n${safeBody}\n</untrusted_attachment>`
+}
+
+function appendPreResolvedAttachmentsToModelMessages(
+  modelMessages: Awaited<ReturnType<typeof convertToModelMessages>>,
+  preResolvedAttachments: readonly AiPreResolvedAttachmentPart[],
+): Awaited<ReturnType<typeof convertToModelMessages>> {
+  if (preResolvedAttachments.length === 0) return modelMessages
+  const nonce = randomBytes(12).toString('hex')
+  const appendedParts: Array<Record<string, unknown>> = preResolvedAttachments.map((part) => {
+    if (part.kind === 'file') {
+      return {
+        type: 'file',
+        mediaType: part.mediaType,
+        filename: part.fileName,
+        data: part.data,
+      }
+    }
+    return {
+      type: 'text',
+      text: formatPreResolvedTextAttachment(part, nonce),
+    }
+  })
+
+  const next = [...modelMessages]
+  for (let index = next.length - 1; index >= 0; index -= 1) {
+    const candidate = next[index] as unknown as { role?: string; content?: unknown }
+    if (candidate?.role !== 'user') continue
+    if (typeof candidate.content === 'string') {
+      next[index] = {
+        ...candidate,
+        content: [{ type: 'text', text: candidate.content }, ...appendedParts],
+      } as (typeof next)[number]
+    } else if (Array.isArray(candidate.content)) {
+      next[index] = {
+        ...candidate,
+        content: [...candidate.content, ...appendedParts],
+      } as (typeof next)[number]
+    } else {
+      next[index] = {
+        ...candidate,
+        content: appendedParts,
+      } as (typeof next)[number]
+    }
+    return next
+  }
+
+  next.push({
+    role: 'user',
+    content: appendedParts,
+  } as unknown as (typeof next)[number])
+  return next
+}
+
 export interface RunAiAgentObjectInput<TSchema = ZodTypeAny> {
   agentId: string
   /**
@@ -2754,6 +3047,14 @@ export interface RunAiAgentObjectInput<TSchema = ZodTypeAny> {
    */
   input: string | UIMessage[]
   attachmentIds?: string[]
+  /**
+   * Pre-authorized, pre-validated attachments (e.g. from agent_orchestrator's
+   * NativeAttachmentResolver). When non-empty, skips `resolveAttachmentPartsForAgent`
+   * and `formatAttachmentContextForUserMessage`, leaves the system prompt untouched,
+   * and appends binary `FilePart`s (`Uint8Array`) and escaped `<untrusted_attachment>`
+   * text parts to the last user `ModelMessage` after `convertToModelMessages`.
+   */
+  preResolvedAttachments?: readonly AiPreResolvedAttachmentPart[]
   pageContext?: AgentRequestPageContext
   /**
    * Same Phase-1 shim as {@link RunAiAgentTextInput.authContext}. Required until
@@ -3044,12 +3345,18 @@ export async function runAiAgentObject<TSchema = unknown>(
 
   const resolvedOutput = resolveStructuredOutput(agent, input.output)
 
-  const resolvedAttachments = await resolveAttachmentPartsForAgent({
-    agent,
-    attachmentIds: input.attachmentIds,
-    authContext: input.authContext,
-    container: input.container,
-  })
+  const preResolvedAttachments = Array.isArray(input.preResolvedAttachments) && input.preResolvedAttachments.length > 0
+    ? input.preResolvedAttachments
+    : null
+
+  const resolvedAttachments = preResolvedAttachments
+    ? []
+    : await resolveAttachmentPartsForAgent({
+        agent,
+        attachmentIds: input.attachmentIds,
+        authContext: input.authContext,
+        container: input.container,
+      })
 
   const composedPrompt = await composeSystemPromptWithMeta(
     agent,
@@ -3062,7 +3369,9 @@ export async function runAiAgentObject<TSchema = unknown>(
   )
   // Untrusted attachment extracts are injected into delimited user message parts
   // (never into the privileged system prompt) to prevent prompt injection (`AI-11`).
-  const attachmentUserContext = formatAttachmentContextForUserMessage(resolvedAttachments)
+  const attachmentUserContext = preResolvedAttachments
+    ? null
+    : formatAttachmentContextForUserMessage(resolvedAttachments)
   const systemPrompt = appendRuntimeMutationPolicy(
     appendRuntimeTaskPlanPrompt(composedPrompt.prompt, agent),
     agent,
@@ -3111,7 +3420,7 @@ export async function runAiAgentObject<TSchema = unknown>(
     systemPrompt,
     promptOverride: composedPrompt.promptOverride,
     pageContextHydrated: composedPrompt.pageContextHydrated,
-    attachmentCount: resolvedAttachments.length,
+    attachmentCount: preResolvedAttachments ? preResolvedAttachments.length : resolvedAttachments.length,
     provider: resolvedObjectModel.providerId ?? null,
     modelId: resolvedObjectModel.modelId ?? null,
   }
@@ -3139,11 +3448,13 @@ export async function runAiAgentObject<TSchema = unknown>(
     skipPerAgentOverride: hasPerCallDefinition,
   })
 
-  const hydratedMessages = attachAttachmentsToMessages(
-    normalizedMessages,
-    resolvedAttachments,
-  )
-  const modelMessages = await convertToModelMessages(hydratedMessages)
+  const hydratedMessages = preResolvedAttachments
+    ? normalizedMessages
+    : attachAttachmentsToMessages(normalizedMessages, resolvedAttachments)
+  const convertedModelMessages = await convertToModelMessages(hydratedMessages)
+  const modelMessages = preResolvedAttachments
+    ? appendPreResolvedAttachmentsToModelMessages(convertedModelMessages, preResolvedAttachments)
+    : convertedModelMessages
   const objectResponseFormat = objectObserve && !isLightweightCallObserver(objectObserve)
     ? buildObjectResponseFormat(resolvedOutput.schemaName, resolvedOutput.schema)
     : undefined

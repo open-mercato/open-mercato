@@ -12,6 +12,7 @@ import type { AgentRunCtx, AgentRuntimeService } from '../../../../lib/runtime/a
 import { callerHasAuthorFeature } from '../../../../lib/authoring/agentDefinitionValidation'
 import { invokerFromAuth, invokeDeniedErrorSchema, principalMissingErrorSchema } from '../../../../lib/access/invokeDenial'
 import {
+  agentAttachmentErrorSchema,
   agentDefinitionStaleErrorSchema,
   agentRunErrorResponse,
   agentRunErrorSchema as errorSchema,
@@ -170,10 +171,14 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 403,
           description:
-            'Missing agent_orchestrator.agents.run, or the caller may not invoke this agent (`code: "agent_invoke_denied"`; the agent\'s required features are never echoed)',
-          schema: z.union([errorSchema, invokeDeniedErrorSchema]),
+            'Missing agent_orchestrator.agents.run, the caller may not invoke this agent (`code: "agent_invoke_denied"`), or attachment access is denied (`code: "agent_attachment_access_denied"`)',
+          schema: z.union([errorSchema, invokeDeniedErrorSchema, agentAttachmentErrorSchema]),
         },
-        { status: 404, description: 'Unknown agent id', schema: errorSchema },
+        {
+          status: 404,
+          description: 'Unknown agent id or attachment not found (`code: "agent_attachment_not_found"`)',
+          schema: z.union([errorSchema, agentAttachmentErrorSchema]),
+        },
         {
           status: 409,
           description:
@@ -183,8 +188,8 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 422,
           description:
-            'Invalid input or `callSettings`, invalid model output, run wall-clock timeout, `callSettings` sent to an agent whose runtime cannot apply them (`code: "agent_call_settings_unsupported"`, external runtime agents), an unsupported runtime contract (`code: "agent_runtime_unsupported"`), or a runtime guardrail block, in which case the body carries `code: "guardrail_blocked"` plus the typed `kind`/`phase`/`guardrailSetVersion` reason and `ruleId` (the integrity rule that blocked, null otherwise)',
-          schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema, runtimeUnsupportedErrorSchema]),
+            'Invalid input or `callSettings`, invalid model output, run wall-clock timeout, `callSettings` sent to an agent whose runtime cannot apply them (`code: "agent_call_settings_unsupported"`), an unsupported runtime contract (`code: "agent_runtime_unsupported"`), a native attachment validation/capability failure (`code: "agent_attachment_*"`), or a runtime guardrail block (`code: "guardrail_blocked"`)',
+          schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema, runtimeUnsupportedErrorSchema, agentAttachmentErrorSchema]),
         },
         { status: 429, description: 'Agent run capacity exhausted (admission control); includes Retry-After', schema: errorSchema },
         {
@@ -196,8 +201,18 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 503,
           description:
-            'The deployment has no usable LLM provider, a UI-defined agent references a removed/forbidden tool or skill (`code: "agent_definition_stale_reference"`), or attachment storage configuration is rejected with code ATTACHMENT_STORAGE_CONFIGURATION_INVALID and a redacted reason',
-          schema: z.union([modelUnavailableErrorSchema, agentDefinitionStaleErrorSchema, attachmentStorageErrorSchema]),
+            'The deployment has no usable LLM provider, a UI-defined agent references a removed/forbidden tool or skill (`code: "agent_definition_stale_reference"`), attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment bounded streaming / service is unavailable',
+          schema: z.union([
+            modelUnavailableErrorSchema,
+            agentDefinitionStaleErrorSchema,
+            attachmentStorageErrorSchema,
+            agentAttachmentErrorSchema,
+          ]),
+        },
+        {
+          status: 504,
+          description: 'Attachment access verification timed out (`code: "agent_attachment_access_timeout"`)',
+          schema: agentAttachmentErrorSchema,
         },
       ],
     },

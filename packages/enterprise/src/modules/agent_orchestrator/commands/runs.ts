@@ -21,11 +21,23 @@ import { externalRunStateSchema } from '../lib/runtime/externalRunState'
 import { integrityOutcomeSchema } from '../lib/guardrails/integrity/summary'
 import { announceAgentProposalCreated, createAgentProposalSchema, persistAgentProposal } from './proposals'
 
+const persistedRunInputAttachmentSchema = z.object({
+  attachmentId: z.string().uuid(),
+  as: z.string().nullable().optional(),
+  fileName: z.string(),
+  mimeType: z.string(),
+  fileSize: z.number().int().nonnegative(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  delivery: z.enum(['bytes', 'text']),
+})
+
 const createAgentRunSchema = z.object({
   tenantId: z.string().uuid(),
   organizationId: z.string().uuid(),
   agentId: z.string().min(1),
   input: z.unknown(),
+  /** Verified attachment provenance for native `__files` runs (encrypted at rest; never raw bytes). */
+  inputAttachments: z.array(persistedRunInputAttachmentSchema).nullable().optional(),
   /** Parent run id for a nested sub-agent run (Phase 4); null/absent for top-level runs. */
   parentRunId: z.string().uuid().nullable().optional(),
   /**
@@ -205,6 +217,7 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       agentId: input.agentId,
       status: 'running' as AgentRunStatus,
       input: input.input,
+      inputAttachments: input.inputAttachments ?? null,
       parentRunId: input.parentRunId ?? null,
       // Re-run lineage: only the top-level run of a trace-inspector re-run is
       // stamped; nested delegations carry parentRunId and skip it.

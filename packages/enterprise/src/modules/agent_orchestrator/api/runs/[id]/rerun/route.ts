@@ -9,17 +9,17 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AgentRun } from '../../../../data/entities'
 import { agentRerunRequestSchema, guardrailKind, guardrailPhase } from '../../../../data/validators'
 import { type AgentRunCtx, type AgentRuntimeService } from '../../../../lib/runtime/agentRuntime'
 import {
+  AGENT_DEFINITION_STALE_CODE,
   AgentGuardrailBlockedError,
   AgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
-} from '../../../../lib/runtime/errors'
-import {
-  AGENT_DEFINITION_STALE_CODE,
+  isAgentAttachmentError,
   isAgentCallSettingsUnsupportedError,
   isAgentDefinitionStaleError,
   isAgentInvokeDeniedError,
@@ -29,7 +29,10 @@ import {
 } from '../../../../lib/runtime/errors'
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from '../../../../lib/runtime/admission'
 import { withRerunOf } from '../../../../lib/runtime/rerunContext'
+import { reconstructRunInputWithFiles } from '../../../../lib/runtime/fileInput'
 import {
+  agentAttachmentErrorResponse,
+  agentAttachmentErrorSchema,
   agentDefinitionStaleErrorSchema,
   callSettingsUnsupportedErrorSchema,
   parseAgentRunRequest,
@@ -54,6 +57,8 @@ import {
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['agent_orchestrator.agents.run'] },
 }
+
+const logger = createLogger('agent_orchestrator').child({ component: 'run-rerun-route' })
 
 const errorSchema = z.object({ error: z.string() })
 const resultSchema = z.object({ runId: z.string().uuid().nullable() })
@@ -124,6 +129,8 @@ export async function POST(req: Request, ctx: RouteContext) {
     )
   }
 
+  const rerunInput = reconstructRunInputWithFiles(sourceRun.input, sourceRun.inputAttachments)
+
   const guardResult = await runRouteMutationGuards({
     container,
     req,
@@ -132,7 +139,7 @@ export async function POST(req: Request, ctx: RouteContext) {
       resourceKind: 'agent_orchestrator.agent_run',
       resourceId: sourceRun.agentId,
       operation: 'create',
-      mutationPayload: { input: sourceRun.input, ...body.data },
+      mutationPayload: { input: rerunInput, ...body.data },
     },
     legacyOperation: 'custom',
   })
@@ -140,7 +147,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     return guardResult.response
   }
 
-  const guarded = parseAgentRunRequest(guardResult.modifiedPayload ?? { input: sourceRun.input, ...body.data })
+  const guarded = parseAgentRunRequest(guardResult.modifiedPayload ?? { input: rerunInput, ...body.data })
   if (!guarded.ok) return guarded.response
 
   const runCtx: AgentRunCtx = {
@@ -159,6 +166,9 @@ export async function POST(req: Request, ctx: RouteContext) {
   } catch (err) {
     const storageResponse = await attachmentStorageErrorResponse(err)
     if (storageResponse) return storageResponse
+    if (isAgentAttachmentError(err)) {
+      return agentAttachmentErrorResponse(err)
+    }
     if (err instanceof AgentNotFoundError) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
     }
@@ -225,7 +235,8 @@ export async function POST(req: Request, ctx: RouteContext) {
 
   await guardResult.runAfterSuccess()
 
-  const newRun = await em.fork().findOne(
+  const newRun = await findOneWithDecryption(
+    em.fork(),
     AgentRun,
     {
       rerunOfRunId: sourceRun.id,
@@ -234,7 +245,31 @@ export async function POST(req: Request, ctx: RouteContext) {
       createdAt: { $gte: startedAt },
     },
     { orderBy: { createdAt: 'desc' } },
+    { tenantId: auth.tenantId, organizationId },
   )
+
+  if (
+    newRun &&
+    Array.isArray(sourceRun.inputAttachments) &&
+    sourceRun.inputAttachments.length > 0 &&
+    Array.isArray(newRun.inputAttachments) &&
+    newRun.inputAttachments.length > 0
+  ) {
+    const sourceDigests = new Map(sourceRun.inputAttachments.map((item) => [item.attachmentId, item.sha256]))
+    const driftedIds = newRun.inputAttachments
+      .filter((item) => {
+        const previous = sourceDigests.get(item.attachmentId)
+        return previous !== undefined && previous !== item.sha256
+      })
+      .map((item) => item.attachmentId)
+    if (driftedIds.length > 0) {
+      logger.warn('Rerun attachment SHA-256 drift detected', {
+        sourceRunId: sourceRun.id,
+        newRunId: newRun.id,
+        driftedAttachmentIds: driftedIds,
+      })
+    }
+  }
 
   return NextResponse.json({ runId: newRun?.id ?? null })
 }
@@ -264,10 +299,15 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 403,
           description:
-            'Missing agent_orchestrator.agents.run, or the caller may not invoke the run\'s agent (`code: "agent_invoke_denied"`; the agent\'s required features are never echoed)',
-          schema: z.union([errorSchema, invokeDeniedErrorSchema]),
+            'Missing agent_orchestrator.agents.run, the caller may not invoke the run\'s agent (`code: "agent_invoke_denied"`), or attachment access is denied (`code: "agent_attachment_access_denied"`)',
+          schema: z.union([errorSchema, invokeDeniedErrorSchema, agentAttachmentErrorSchema]),
         },
-        { status: 404, description: 'Unknown run id, cross-tenant run, or the agent is no longer registered', schema: errorSchema },
+        {
+          status: 404,
+          description:
+            'Unknown run id, cross-tenant run, the agent is no longer registered, or a referenced attachment is not found/not accessible (`code: "agent_attachment_not_found"`)',
+          schema: z.union([errorSchema, agentAttachmentErrorSchema]),
+        },
         {
           status: 409,
           description:
@@ -277,14 +317,25 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 422,
           description:
-            'Invalid `callSettings`, invalid model output, run wall-clock timeout, `callSettings` the agent\'s runtime cannot apply (`code: "agent_call_settings_unsupported"`), an unsupported runtime contract (`code: "agent_runtime_unsupported"`), or a runtime guardrail block, in which case the body carries `code: "guardrail_blocked"` plus the typed `kind`/`phase`/`guardrailSetVersion` reason',
-          schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema, runtimeUnsupportedErrorSchema]),
+            'Invalid `callSettings`, invalid model output, run wall-clock timeout, `callSettings` the agent\'s runtime cannot apply (`code: "agent_call_settings_unsupported"`), an unsupported runtime contract (`code: "agent_runtime_unsupported"`), an attachment validation/limit/model-support error (`code: "agent_attachment_*"`), or a runtime guardrail block (`code: "guardrail_blocked"`)',
+          schema: z.union([
+            errorSchema,
+            guardrailBlockedErrorSchema,
+            callSettingsUnsupportedErrorSchema,
+            runtimeUnsupportedErrorSchema,
+            agentAttachmentErrorSchema,
+          ]),
         },
         { status: 429, description: 'Agent run capacity exhausted (admission control); includes Retry-After', schema: errorSchema },
         {
           status: 503,
-          description: `${ATTACHMENT_STORAGE_ERROR_DESCRIPTION}, or a UI-defined agent references a removed/forbidden tool or skill (\`code: "agent_definition_stale_reference"\`)`,
-          schema: z.union([attachmentStorageErrorSchema, agentDefinitionStaleErrorSchema]),
+          description: `${ATTACHMENT_STORAGE_ERROR_DESCRIPTION}, a UI-defined agent references a removed/forbidden tool or skill (\`code: "agent_definition_stale_reference"\`), or attachment service/bounded-stream unavailable (\`code: "agent_attachment_service_unavailable" | "agent_attachment_bounded_read_unsupported"\`)`,
+          schema: z.union([attachmentStorageErrorSchema, agentDefinitionStaleErrorSchema, agentAttachmentErrorSchema]),
+        },
+        {
+          status: 504,
+          description: 'Attachment access evaluation timed out (`code: "agent_attachment_access_timeout"`)',
+          schema: agentAttachmentErrorSchema,
         },
       ],
     },

@@ -7,11 +7,14 @@ import { AiModelFactoryError } from '@open-mercato/ai-assistant/modules/ai_assis
 import { agentRunRequestSchema, baseAgentResultSchema, guardrailKind, guardrailPhase } from '../../data/validators'
 import { AgentProposal } from '../../data/entities'
 import {
+  AGENT_ATTACHMENT_ERROR_CODES,
+  AGENT_ATTACHMENT_ERROR_STATUS,
+  AGENT_DEFINITION_STALE_CODE,
   AgentGuardrailBlockedError,
   AgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
-  AGENT_DEFINITION_STALE_CODE,
+  isAgentAttachmentError,
   isAgentCallSettingsUnsupportedError,
   isAgentDefinitionStaleError,
   isAgentInvokeDeniedError,
@@ -19,7 +22,11 @@ import {
   isAgentRunCancelledError,
   isAgentRuntimeUnsupportedError,
   isRuntimeOverrideDisabledError,
+  type AgentAttachmentErrorCode,
+  type AgentAttachmentErrorLike,
 } from './errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { attachmentStorageErrorResponse } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import type { AiAgentHttpCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from './admission'
 import { invokeDeniedBody, principalMissingBody } from '../access/invokeDenial'
@@ -95,6 +102,96 @@ export const agentDefinitionStaleErrorSchema = agentRunErrorSchema.extend({
   reason: z.string().optional(),
 })
 
+/** Typed native attachment error schema across 403/404/422/503/504 responses. */
+export const agentAttachmentErrorSchema = agentRunErrorSchema.extend({
+  code: z.enum(AGENT_ATTACHMENT_ERROR_CODES),
+  attachmentId: z.string().uuid().optional(),
+})
+
+const ATTACHMENT_ERROR_I18N: Record<AgentAttachmentErrorCode, { key: string; fallback: string }> = {
+  agent_attachment_envelope_invalid: {
+    key: 'agent_orchestrator.errors.attachments.envelope_invalid',
+    fallback: 'The attachment input envelope is invalid.',
+  },
+  agent_attachment_not_accepted: {
+    key: 'agent_orchestrator.errors.attachments.not_accepted',
+    fallback: 'This agent does not accept the provided attachment type.',
+  },
+  agent_attachment_limit_exceeded: {
+    key: 'agent_orchestrator.errors.attachments.limit_exceeded',
+    fallback: 'One or more attachments exceed the allowed count or size limits.',
+  },
+  agent_attachment_access_denied: {
+    key: 'agent_orchestrator.errors.attachments.access_denied',
+    fallback: 'You do not have permission to access the requested attachment.',
+  },
+  agent_attachment_not_found: {
+    key: 'agent_orchestrator.errors.attachments.not_found',
+    fallback: 'The requested attachment could not be found.',
+  },
+  agent_attachment_unsupported_type: {
+    key: 'agent_orchestrator.errors.attachments.unsupported_type',
+    fallback: 'The attachment file type or encoding is not supported.',
+  },
+  agent_attachment_empty_content: {
+    key: 'agent_orchestrator.errors.attachments.empty_content',
+    fallback: 'The attachment contains no readable content.',
+  },
+  agent_attachment_model_unsupported: {
+    key: 'agent_orchestrator.errors.attachments.model_unsupported',
+    fallback: 'The target AI model does not support this attachment modality.',
+  },
+  agent_attachment_unreadable: {
+    key: 'agent_orchestrator.errors.attachments.unreadable',
+    fallback: 'The attachment content could not be read from storage.',
+  },
+  agent_attachment_bounded_read_unsupported: {
+    key: 'agent_orchestrator.errors.attachments.bounded_read_unsupported',
+    fallback: 'Attachment storage does not support bounded streaming reads.',
+  },
+  agent_attachment_service_unavailable: {
+    key: 'agent_orchestrator.errors.attachments.service_unavailable',
+    fallback: 'Attachment resolution service is temporarily unavailable.',
+  },
+  agent_attachment_access_timeout: {
+    key: 'agent_orchestrator.errors.attachments.access_timeout',
+    fallback: 'Attachment access verification timed out.',
+  },
+}
+
+/**
+ * Maps a typed `AgentAttachmentError` to a localized, non-disclosing HTTP
+ * response. Never echoes `fileName`, `storagePath`, `partitionCode`, or
+ * `requiredFeatures`; omits `attachmentId` on 403/404 and when `exposeReason: false`.
+ */
+export async function agentAttachmentErrorResponse(
+  err: AgentAttachmentErrorLike,
+  options: AgentRunErrorResponseOptions = {},
+): Promise<NextResponse> {
+  const spec = ATTACHMENT_ERROR_I18N[err.code]
+  let message = spec.fallback
+  try {
+    const { t } = await resolveTranslations()
+    message = t(spec.key, spec.fallback)
+  } catch {
+    message = spec.fallback
+  }
+  const status = err.httpStatus ?? AGENT_ATTACHMENT_ERROR_STATUS[err.code]
+  const includeAttachmentId =
+    options.exposeReason !== false &&
+    status !== 403 &&
+    status !== 404 &&
+    typeof err.attachmentId === 'string' &&
+    err.attachmentId.length > 0
+  return NextResponse.json(
+    {
+      error: message,
+      code: err.code,
+      ...(includeAttachmentId ? { attachmentId: err.attachmentId } : {}),
+    },
+    { status },
+  )
+}
 export const agentRunSuccessResponseSchema = baseAgentResultSchema.and(
   z.object({
     runId: z.string().uuid().nullable(),
@@ -231,6 +328,14 @@ export async function agentRunErrorResponse(
   runId: string | null,
   options: AgentRunErrorResponseOptions = {},
 ): Promise<NextResponse> {
+  const storageResponse = await attachmentStorageErrorResponse(err)
+  if (storageResponse) {
+    return NextResponse.json(await storageResponse.json(), {
+      status: storageResponse.status,
+      headers: storageResponse.headers,
+    })
+  }
+  if (isAgentAttachmentError(err)) return agentAttachmentErrorResponse(err, options)
   if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
   if (err instanceof AgentNotFoundError) {
     return NextResponse.json({ error: 'Agent not found', code: 'agent_not_found' }, { status: 404 })

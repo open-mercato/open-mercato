@@ -841,7 +841,7 @@
   "ai_assistant.settings.connecting": "Connecting...",
   "ai_assistant.settings.connectionsTitle": "Connections",
   "ai_assistant.settings.currentOverride": "Current override:",
-  "ai_assistant.settings.defaultOverrideDescription": "Set a tenant-wide default provider and model. Agents with a per-agent override or specific defaultModel will take precedence.",
+  "ai_assistant.settings.defaultOverrideDescription": "Set a default provider and model for this scope (current organization or tenant). Agents with a per-agent override or explicit default provider/model will take precedence.",
   "ai_assistant.settings.defaultOverrideTitle": "Default model override",
   "ai_assistant.settings.developerToolsTitle": "Developer Tools",
   "ai_assistant.settings.disconnected": "Disconnected",
