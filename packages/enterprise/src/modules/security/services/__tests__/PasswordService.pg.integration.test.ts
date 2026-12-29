@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { LockMode, MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { compare, hash } from 'bcryptjs'
 import type { StartedTestContainer } from 'testcontainers'
-import { PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { LoginToken, PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
@@ -28,7 +28,7 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
       driver: PostgreSqlDriver,
       host: postgres.getHost(), port: postgres.getMappedPort(5432),
       dbName: 'password_test', user: 'password_test', password: 'password_test',
-      entities: [User, Session, PasswordReset, Role, UserRole, Tenant, Organization],
+      entities: [User, Session, PasswordReset, LoginToken, Role, UserRole, Tenant, Organization],
     })
     await orm.schema.create()
   }, 120_000)
