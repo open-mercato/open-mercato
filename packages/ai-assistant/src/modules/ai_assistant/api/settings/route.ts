@@ -92,10 +92,11 @@ export const openApi: OpenApiRouteDoc = {
       errors: [{ status: 429, description: 'MCP key verification capacity is exhausted; retry after the Retry-After interval.' }],
     },
     PUT: {
-      summary: 'Upsert per-tenant AI runtime override',
+      summary: 'Upsert org/tenant-scoped AI runtime override',
       description:
-        'Creates or updates the per-tenant AI runtime override (provider, model, baseURL). ' +
-        'Optionally scoped to a specific agent via `agentId`. ' +
+        'Creates or updates an org/tenant-scoped AI runtime override (provider, model, baseURL). ' +
+        'Pass `agentId` for a per-agent override (takes precedence over agent defaults); ' +
+        'omit `agentId` to set the default for the current organization or tenant scope (applies to agents without an explicit default provider/model). ' +
         'Gated by `ai_assistant.settings.manage`. ' +
         'baseURL must match AI_RUNTIME_BASEURL_ALLOWLIST for the effective provider.',
       requestBody: {
@@ -113,10 +114,10 @@ export const openApi: OpenApiRouteDoc = {
       ],
     },
     DELETE: {
-      summary: 'Clear per-tenant AI runtime override',
+      summary: 'Clear org/tenant-scoped AI runtime override',
       description:
-        'Soft-deletes the active per-tenant runtime override. ' +
-        'Pass `agentId` to clear only the agent-specific row; omit to clear the tenant-wide default. ' +
+        'Soft-deletes the active org/tenant-scoped runtime override. ' +
+        'Pass `agentId` to clear only the agent-specific row; omit to clear the org/tenant default. ' +
         'Gated by `ai_assistant.settings.manage`. Idempotent — returns 200 with `cleared: false` when no active row existed.',
       requestBody: {
         contentType: 'application/json',

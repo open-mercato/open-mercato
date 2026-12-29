@@ -42,7 +42,7 @@ export interface AiAgentRuntimeOverrideLoopInput {
 }
 
 export interface AiAgentRuntimeOverrideInput extends AiAgentRuntimeOverrideLoopInput {
-  /** null means tenant-wide default (no agent pinning). */
+  /** null means org/tenant-scoped default (no agent pinning). */
   agentId?: string | null
   providerId?: string | null
   modelId?: string | null
@@ -60,19 +60,21 @@ export interface AiAgentRuntimeOverrideInput extends AiAgentRuntimeOverrideLoopI
 }
 
 /**
- * Repository for per-tenant AI runtime overrides (Phase 4a of spec
+ * Repository for org/tenant-scoped AI runtime overrides (Phase 4a of spec
  * `2026-04-27-ai-agents-provider-model-baseurl-overrides`).
  *
- * All reads MUST filter by `tenant_id` first. The three public methods follow
- * the same fail-safe pattern as sibling repositories: `getDefault` returns
- * null on missing tenant context; `upsertDefault` validates provider id at
- * write time; `clearDefault` soft-deletes via `deleted_at`.
+ * All reads MUST filter by `tenant_id` first and match exact
+ * `organization_id` (`ctx.organizationId ?? null`). The public methods follow
+ * the same fail-safe pattern as sibling repositories: `getDefault`/`getExact`
+ * return null on missing tenant context; `upsertDefault` validates provider id
+ * at write time; `clearDefault` soft-deletes via `deleted_at`.
  *
- * Resolution precedence returned by `getDefault`:
- *   1. Agent-specific row (non-null `agent_id`) when `agentId` is provided.
- *   2. Tenant-wide row (`agent_id IS NULL`) for the same `(tenant_id, org_id)`.
- * Both rows are always scoped to the caller's `tenant_id` — cross-tenant
- * reads are impossible because every query filters `WHERE tenant_id = ?`.
+ * For model resolution, callers read per-agent rows (`getExact` with
+ * `agentId`) separately from scope default rows (`getDefault` with
+ * `agentId: null`) so `model-factory.ts` can place per-agent overrides above
+ * `agentDefaultModel` and org/tenant defaults below it. Both rows are always
+ * scoped to the caller's `tenant_id` — cross-tenant reads are impossible
+ * because every query filters `WHERE tenant_id = ?`.
  */
 export class AiAgentRuntimeOverrideRepository {
   constructor(
