@@ -46,10 +46,10 @@ Implement Phases 2 and 3 of the UI-defined agents specification in one PR: comma
 
 ### Phase 2: Commands, ACL, APIs & Playground Draft Execution
 
-- [ ] 2.1 Add `agent_orchestrator.agents.author` ACL feature, `agent_definition.*` events, and `lifecycle` on run request schema
-- [ ] 2.2 Implement `commands/agentDefinitions.ts` (atomic replay, row locks, undo/redo, anti-escalation) and `agentDefinitionActionLogRedactor`
-- [ ] 2.3 Implement `/api/agent_orchestrator/agent-definitions/**` routes, update `/agents`, `/agents/:id`, `/run`, `/agent-api/run`, `/rerun`, run `yarn generate`, and add upgrade note
-- [ ] 2.4 Add Phase 2 unit tests and `TC-AGENT-UIDEF-001.spec.ts` API integration test and pass Phase 2 exit gate
+- [x] 2.1 Add `agent_orchestrator.agents.author` ACL feature, `agent_definition.*` events, and `lifecycle` on run request schema — 7aceb2f76e3
+- [x] 2.2 Implement `commands/agentDefinitions.ts` (atomic replay, row locks, undo/redo, anti-escalation) and `agentDefinitionActionLogRedactor` — 7aceb2f76e3
+- [x] 2.3 Implement `/api/agent_orchestrator/agent-definitions/**` routes, update `/agents`, `/agents/:id`, `/run`, `/agent-api/run`, `/rerun`, run `yarn generate`, and add upgrade note — 7aceb2f76e3
+- [x] 2.4 Add Phase 2 unit tests and `TC-AGENT-UIDEF-001.spec.ts` API integration test and pass Phase 2 exit gate — 7aceb2f76e3
 
 ### Phase 3: Authoring UI, Managed Proposal Editor & Integration Tests
 
