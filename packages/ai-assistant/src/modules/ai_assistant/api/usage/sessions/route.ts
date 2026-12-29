@@ -1,10 +1,10 @@
+import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { hasRequiredFeatures } from '../../../lib/auth'
 import { toInteger, toIsoString } from '../../../lib/usage-serialization'
@@ -16,8 +16,8 @@ const REQUIRED_FEATURE = 'ai_assistant.settings.manage'
 const MAX_PAGE_SIZE = 100
 
 const querySchema = z.object({
-  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'from must be a date in YYYY-MM-DD format'),
-  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'to must be a date in YYYY-MM-DD format'),
+  from: z.iso.date(),
+  to: z.iso.date(),
   agentId: z.string().min(1).max(256).optional(),
   limit: z
     .string()
@@ -72,7 +72,7 @@ function jsonError(status: number, message: string, code: string, extra?: Record
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req, true)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -96,7 +96,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   const { from, to, agentId, limit, offset } = queryResult.data
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -107,7 +107,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       return jsonError(403, `Caller lacks required feature "${REQUIRED_FEATURE}".`, 'forbidden')
     }
 
-    if (!auth.tenantId) {
+    if (!auth.tenantId || auth.filterIds?.length === 0) {
       return NextResponse.json({ sessions: [], total: 0, limit, offset })
     }
 
@@ -121,13 +121,20 @@ export async function GET(req: NextRequest): Promise<Response> {
       params.push(agentId)
     }
 
+    if (auth.filterIds) {
+      // MikroORM expands array values as a list, not a PostgreSQL array literal.
+      const placeholders = auth.filterIds.map(() => '?').join(', ')
+      agentFilter += ` and organization_id in (${placeholders})`
+      params.push(...auth.filterIds)
+    }
+
     const countParams = [...params]
     const countSql = `
-      select count(distinct session_id)::bigint as total
+      select count(distinct (session_id, agent_id, module_id, user_id))::bigint as total
       from ai_token_usage_events
       where tenant_id = ?
-        and created_at >= ?::date
-        and created_at < (?::date + interval '1 day')
+        and created_at >= (?::date at time zone 'UTC')
+        and created_at < ((?::date + interval '1 day') at time zone 'UTC')
         ${agentFilter}
     `
     const countRows = await connection.execute(countSql, countParams, 'all')
@@ -153,8 +160,8 @@ export async function GET(req: NextRequest): Promise<Response> {
         sum(coalesce(reasoning_tokens, 0))::bigint as reasoning_tokens
       from ai_token_usage_events
       where tenant_id = ?
-        and created_at >= ?::date
-        and created_at < (?::date + interval '1 day')
+        and created_at >= (?::date at time zone 'UTC')
+        and created_at < ((?::date + interval '1 day') at time zone 'UTC')
         ${agentFilter}
       group by session_id, agent_id, module_id, user_id
       order by started_at desc
@@ -181,6 +188,7 @@ export async function GET(req: NextRequest): Promise<Response> {
 
     return NextResponse.json({ sessions, total, limit, offset })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.usage_sessions_get_failed')
     logger.error('AI Usage Sessions — GET error', { err: error })
     return jsonError(500, 'Failed to fetch session usage data.', 'internal_error')
   }

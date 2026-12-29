@@ -331,6 +331,7 @@
   "customer_groups.groups.personTab.explainTerms.listLabel": "Rozwiązane warunki handlowe",
   "customer_groups.groups.personTab.explainTerms.loading": "Wczytywanie rozwiązanych warunków…",
   "customer_groups.groups.personTab.explainTerms.notSet": "Nie ustawiono",
+  "customer_groups.groups.personTab.explainTerms.scope": "Te warunki dotyczą tylko tego rekordu. Jeśli kupującym jest osoba, Sprzedaż uwzględnia też grupy jej głównej firmy.",
   "customer_groups.groups.personTab.explainTerms.tenantDefault": "Wartość domyślna najemcy",
   "customer_groups.groups.personTab.explainTerms.title": "Wyjaśnij warunki",
   "customer_groups.groups.personTab.explainTerms.value.approvalPolicy.both": "Kupujący i sprzedawca",

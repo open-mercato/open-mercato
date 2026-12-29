@@ -14,9 +14,13 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Save, MoreVertical, FileText, Trash2, CircleQuestionMark, Play } from 'lucide-react'
 import { NODE_TYPE_ICONS, NODE_TYPE_LABELS } from '../../lib/node-type-icons'
 import { WorkflowGraph, type WorkflowGraphNodesChangeMeta } from '../WorkflowGraph'
+import type { TriggerLike } from '../../lib/trigger-node'
 import type { WorkflowMetadataState } from '../../data/types'
 
 export interface MobileVisualEditorProps {
+  editable?: boolean
+  triggers?: TriggerLike[]
+  onOpenTriggers?: () => void
   definitionId: string | null
   isSaving: boolean
   nodes: Node[]
@@ -43,10 +47,13 @@ export interface MobileVisualEditorProps {
   onMetadataOpenChange: (open: boolean) => void
 }
 
-const NODE_TYPES = ['start', 'userTask', 'automated', 'invokeAgent', 'waitForSignal', 'subWorkflow', 'end'] as const
+const NODE_TYPES = ['start', 'userTask', 'automated', 'invokeAgent', 'waitForSignal', 'waitForTimer', 'waitForCondition', 'subWorkflow', 'ifElse', 'switch', 'parallelFork', 'parallelJoin', 'end'] as const
 
 export function MobileVisualEditor({
   definitionId,
+  editable = true,
+  triggers,
+  onOpenTriggers,
   isSaving,
   nodes,
   edges,
@@ -99,7 +106,7 @@ export function MobileVisualEditor({
           <Button
             size="sm"
             onClick={onSave}
-            disabled={isSaving}
+            disabled={isSaving || !editable}
             className="h-8 px-2"
             aria-label={isSaving ? t('workflows.mobile.saving') : t('workflows.mobile.save')}
           >
@@ -120,7 +127,7 @@ export function MobileVisualEditor({
 
       <div className="shrink-0 border-b border-border bg-background px-3 py-2">
         <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-          {NODE_TYPES.map((nodeType) => {
+          {editable && NODE_TYPES.map((nodeType) => {
             const Icon = NODE_TYPE_ICONS[nodeType]
             return (
               <button
@@ -129,7 +136,7 @@ export function MobileVisualEditor({
                 className="flex shrink-0 items-center gap-1 rounded-md border bg-background px-2 py-1.5 text-xs hover:bg-muted active:bg-muted/50"
               >
                 <Icon className="h-3.5 w-3.5" />
-                <span>{NODE_TYPE_LABELS[nodeType].title}</span>
+                <span>{t(`workflows.nodeTypes.${nodeType}`, NODE_TYPE_LABELS[nodeType].title)}</span>
               </button>
             )
           })}
@@ -146,11 +153,13 @@ export function MobileVisualEditor({
           onEdgeClick={onEdgeClick}
           onConnect={onConnect}
           onReconnect={onReconnect}
-          editable={true}
+          editable={editable}
+          triggers={triggers}
+          onOpenTriggers={editable ? onOpenTriggers : undefined}
           height="100%"
         />
 
-        {nodes.length === 0 && (
+        {editable && nodes.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4">
             <div className="text-center">
               <h2 className="mb-2 text-lg font-semibold text-foreground">{t('workflows.mobile.startBuilding', 'Start Building')}</h2>
@@ -179,6 +188,7 @@ export function MobileVisualEditor({
           </DrawerHeader>
           <DrawerBody className="space-y-2 pb-5">
             <button
+              disabled={!editable}
               onClick={() => { onLoadExample(); setShowMoreActions(false) }}
               className="flex w-full items-center gap-3 rounded-lg border p-3 text-left text-sm hover:bg-muted active:bg-muted"
             >
@@ -196,7 +206,7 @@ export function MobileVisualEditor({
             )}
             <button
               onClick={() => { onClear(); setShowMoreActions(false) }}
-              disabled={isSaving}
+              disabled={isSaving || !editable}
               className="flex w-full items-center gap-3 rounded-lg border p-3 text-left text-sm text-destructive hover:bg-muted active:bg-muted disabled:opacity-50"
             >
               <Trash2 className="h-4 w-4" />

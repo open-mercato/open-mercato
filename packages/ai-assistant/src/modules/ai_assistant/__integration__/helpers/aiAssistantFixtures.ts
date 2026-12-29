@@ -262,11 +262,9 @@ export async function seedModerationFlagInDb(input: SeedModerationFlagInput): Pr
   });
 }
 
-/** Hard-deletes every moderation-flag row for a tenant (best-effort cleanup). */
-export async function deleteModerationFlagsInDb(tenantId: string | null): Promise<void> {
-  if (!tenantId) return;
+export async function deleteModerationFlagsInDb(tenantId: string, agentId: string): Promise<void> {
   await withClient(async (client) => {
-    await client.query('delete from ai_moderation_flags where tenant_id = $1', [tenantId]);
+    await client.query('delete from ai_moderation_flags where tenant_id = $1 and agent_id = $2', [tenantId, agentId]);
   });
 }
 

@@ -60,6 +60,16 @@ function userScopeWhere(scope: PrivacyScope): Record<string, unknown> {
   }
 }
 
+function userErasureScopeWhere(scope: PrivacyScope): Record<string, unknown> {
+  if (!scope.organizationId) {
+    return { tenantId: scope.tenantId }
+  }
+  return {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  }
+}
+
 export function createAuthPrivacyHandler(
   em: EntityManager,
   cache?: CacheStrategy | null,
@@ -80,6 +90,21 @@ export function createAuthPrivacyHandler(
     )
   }
 
+  const findScopedUserForErasure = async (
+    scope: PrivacyScope,
+    userId: string,
+    targetEm: EntityManager = em,
+  ): Promise<User | null> => {
+    if (!UUID_RE.test(userId)) return null
+    return findOneWithDecryption(
+      targetEm,
+      User,
+      { id: userId, ...userErasureScopeWhere(scope) },
+      { refresh: true },
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )
+  }
+
   const protectedRolesWhere = (tenantId: string): FilterQuery<Role> => ({
     tenantId,
     minActiveHolders: { $gt: 0 },
@@ -91,7 +116,7 @@ export function createAuthPrivacyHandler(
     scope: PrivacyScope,
     userId: string,
   ): Promise<User | null> => {
-    if (!await findScopedUser(scope, userId, tx)) return null
+    if (!await findScopedUserForErasure(scope, userId, tx)) return null
     const roles = await findWithDecryption(
       tx,
       Role,
@@ -103,7 +128,7 @@ export function createAuthPrivacyHandler(
       userIds: [userId],
       roleIds: roles.map((role) => role.id),
     })
-    return findScopedUser(scope, userId, tx)
+    return findScopedUserForErasure(scope, userId, tx)
   }
 
   const checkErasureBlockers = async (
@@ -558,7 +583,7 @@ export function createAuthPrivacyHandler(
         if (blockers.length > 0) return { locked: false, blockers }
 
         await tx.nativeDelete(Session, { user: user.id })
-        await tx.nativeUpdate(User, { id: user.id, ...userScopeWhere(request.scope) }, { isConfirmed: false })
+        await tx.nativeUpdate(User, { id: user.id, ...userErasureScopeWhere(request.scope) }, { isConfirmed: false })
         return { locked: true }
       }
       return execution.withReceipt ? execution.withReceipt('lock', lock) : em.fork().transactional(lock)
@@ -579,7 +604,7 @@ export function createAuthPrivacyHandler(
           tableBreakdown: [],
         }
         if (!request.subject || request.subject.kind !== 'auth:user') return emptyResult
-        const user = await findScopedUser(request.scope, request.subject.id, ownerEm)
+        const user = await findScopedUserForErasure(request.scope, request.subject.id, ownerEm)
         if (!user) return emptyResult
 
         const mode = resolveEffectiveEraseMode(opts, 'delete')
@@ -771,7 +796,7 @@ export function createAuthPrivacyHandler(
 
           if (mode === 'hard_delete') {
             await tx.flush()
-            await tx.nativeDelete(User, { id: userId, ...userScopeWhere(request.scope) })
+            await tx.nativeDelete(User, { id: userId, ...userErasureScopeWhere(request.scope) })
           } else {
             const placeholderEmail = `erased+${userId}@erased.invalid`
             managed.email = placeholderEmail

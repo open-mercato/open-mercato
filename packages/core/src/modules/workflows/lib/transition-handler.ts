@@ -12,7 +12,6 @@
 
 import { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
-import { reportError } from '@open-mercato/telemetry'
 import {
   WorkflowInstance,
   WorkflowEvent,
@@ -24,7 +23,9 @@ import type { ActivityDefinition } from './activity-executor'
 import * as stepHandler from './step-handler'
 import { findDefinitionForInstance } from './find-definition'
 import { resolveDefinitionInterpolationMode } from './interpolation-pipeline'
+import { reportErrorSafely } from './report-error-safely'
 import { buildSetVariableContextPatch, isSetVariableOutput } from './set-variable'
+import { isReservedTaskFieldName } from './task-form-schema'
 import {
   resolveStepFailureHandling,
   type StepFailureHandling,
@@ -639,7 +640,14 @@ export async function executeTransitionForToken(
             )
           } else {
             const key = result.activityName || result.activityType
-            activityOutputs[key] = result.output
+            if (
+              !isReservedTaskFieldName(key) &&
+              key !== '__proto__' &&
+              key !== 'constructor' &&
+              key !== 'prototype'
+            ) {
+              activityOutputs[key] = result.output
+            }
           }
         }
       })
@@ -718,7 +726,7 @@ export async function executeTransitionForToken(
             waitCleared: reconcile.waitCleared,
             err: reconcile.error,
           })
-          reportError(reconcile.error, {
+          reportErrorSafely(reconcile.error, {
             module: 'workflows',
             code: 'workflows.async_activity_reconcile_failed',
           })
@@ -1061,7 +1069,7 @@ async function evaluateNamedTransitionRules(
     return { allowed: errors.length === 0, executedRules, errors: errors.length ? errors : undefined }
   } catch (error) {
     logger.error(isPreCondition ? 'Error evaluating pre-conditions' : 'Error evaluating post-conditions', { err: error })
-    reportError(error, { module: 'workflows', code: 'workflows.named_transition_rule_failed' })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.named_transition_rule_failed' })
     return {
       allowed: false,
       executedRules: [],

@@ -73,6 +73,7 @@
   "configs.dateLocale.preview.timeZone": "Strefa czasowa",
   "configs.dateLocale.preview.weekStart": "Tydzień zaczyna się w",
   "configs.dateLocale.readOnly": "Możesz przeglądać te ustawienia, ale nie możesz ich zmieniać.",
+  "configs.dateLocale.retry": "Spróbuj ponownie",
   "configs.dateLocale.save": "Zapisz ustawienia",
   "configs.dateLocale.source.device": "brak domyślnego ustawienia środowiska",
   "configs.dateLocale.source.env": "z konfiguracji wdrożenia",

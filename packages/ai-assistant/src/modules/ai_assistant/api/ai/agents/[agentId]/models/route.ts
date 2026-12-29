@@ -1,10 +1,10 @@
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { llmProviderRegistry } from '../../../../../lib/llm-registry'
 import { getAgent, loadAgentRegistry } from '../../../../../lib/agent-registry'
@@ -90,7 +90,7 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ agentId: string }> },
 ): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth?.sub) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -108,7 +108,7 @@ export async function GET(
   try {
     await loadAgentRegistry()
 
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -188,6 +188,7 @@ export async function GET(
         // be missing the tenant allowlist and/or the per-agent override narrowing. The chat
         // dispatcher refuses to dispatch when this lookup fails, so writes stay safe.
         tenantAllowlistDegraded = true
+        reportAiAssistantError(snapshotError, 'ai_assistant.ai_agents_models_get_failed')
         logger.error('AI Agents Models — Failed to load tenant allowlist', { err: snapshotError })
       }
     }
@@ -270,6 +271,7 @@ export async function GET(
       degradedReason: tenantAllowlistDegraded ? 'tenant_allowlist_unavailable' : null,
     })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.ai_agents_models_get_failed')
     logger.error('AI Agents Models — GET error', { err: error })
     return NextResponse.json({ error: 'Failed to resolve agent models.' }, { status: 500 })
   }

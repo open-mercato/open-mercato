@@ -1,24 +1,20 @@
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import {
-  bridgeLegacyGuard,
-  runMutationGuards,
-  type MutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard-registry'
-import { getAllMutationGuardInstances } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { updateWorkflowContextScoped } from '../../../../lib/workflow-executor'
 import { wakeConditionWaiters } from '../../../../lib/condition-handler'
 import {
   workflowsTag,
+  workflowUuidPathSchema,
   workflowErrorSchema,
   updateInstanceContextRequestSchema,
   updateInstanceContextResponseSchema,
@@ -41,12 +37,6 @@ interface RouteContext {
   params: Promise<{ id: string }>
 }
 
-function resolveUserFeatures(auth: unknown): string[] {
-  const features = (auth as { features?: unknown })?.features
-  if (!Array.isArray(features)) return []
-  return features.filter((value): value is string => typeof value === 'string')
-}
-
 /**
  * PATCH /api/workflows/instances/[id]/context
  *
@@ -55,13 +45,14 @@ function resolveUserFeatures(auth: unknown): string[] {
  * event-driven fast path; the per-waiter poll job remains the durability
  * backstop, so a missed call here only costs latency, never correctness.
  */
-export async function PATCH(request: NextRequest, context: RouteContext) {
+export async function PATCH(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
 
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -69,7 +60,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Missing tenant or organization context' }, { status: 400 })
@@ -85,39 +76,28 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
 
-    const body = await request.json()
+    const body = await readJsonSafe(request)
     const input = updateContextSchema.parse(body)
 
-    const legacyGuard = bridgeLegacyGuard(container)
-    const guards: MutationGuard[] = [...getAllMutationGuardInstances()]
-    if (legacyGuard) guards.push(legacyGuard)
-
-    const guardInput = {
-      tenantId,
-      organizationId,
-      userId: auth.sub ?? '',
-      resourceKind: CONTEXT_RESOURCE_KIND,
-      resourceId: params.id,
-      operation: 'update' as const,
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-    }
-
-    const guardResult = await runMutationGuards(guards, guardInput, {
-      userFeatures: resolveUserFeatures(auth),
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: { tenantId, organizationId, userId: auth.sub, organizationScope: scope },
+      input: {
+        resourceKind: CONTEXT_RESOURCE_KIND,
+        resourceId: params.id,
+        operation: 'update',
+        mutationPayload: input,
+      },
     })
-    if (!guardResult.ok) {
-      return NextResponse.json(
-        guardResult.errorBody ?? { error: 'Operation blocked by guard' },
-        { status: guardResult.errorStatus ?? 422 }
-      )
-    }
+    if (!guardResult.ok) return guardResult.response
+    const guarded = updateContextSchema.parse(guardResult.modifiedPayload ?? input)
 
     const instance = await updateWorkflowContextScoped(em, {
       instanceId: params.id,
       tenantId,
       organizationId,
-      updates: input.context,
+      updates: guarded.context,
       // The optimistic-lock compare must run against the freshly loaded row and
       // BEFORE the merge is flushed, so the scoped helper takes it as a hook.
       assertVersion: (current: Date | null | undefined) =>
@@ -136,18 +116,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       userId: auth.sub,
     })
 
-    for (const callback of guardResult.afterSuccessCallbacks) {
-      if (!callback.guard.afterSuccess) continue
-      try {
-        await callback.guard.afterSuccess({ ...guardInput, metadata: callback.metadata ?? null })
-      } catch (callbackError) {
-        logger.error('Mutation guard afterSuccess callback failed', {
-          component: 'instance-context',
-          guardId: callback.guard.id,
-          err: callbackError,
-        })
-      }
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({ ok: true, instanceId: instance.id, woken })
   } catch (error: any) {
@@ -157,7 +126,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 
     if (error?.name === 'ZodError') {
       return NextResponse.json(
-        { error: 'Invalid request body', details: error.errors },
+        { error: 'Invalid request body', details: error.issues },
         { status: 400 }
       )
     }
@@ -190,6 +159,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Patch workflow instance context',
   methods: {
     PATCH: {
+      pathParams: workflowUuidPathSchema,
       summary: 'Merge a context patch and wake condition waiters',
       description:
         'Shallow-merges a partial context patch into a RUNNING/PAUSED/FORKED workflow instance, then re-evaluates every WAIT_FOR_CONDITION waiter in that instance and resumes the ones whose predicate now holds. Reserved engine keys are rejected. Requires the workflows.instances.update_context feature.',

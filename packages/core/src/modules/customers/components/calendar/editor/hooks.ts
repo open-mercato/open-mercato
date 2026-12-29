@@ -8,7 +8,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { computeDurationMinutes, type EditorFormState, type EditorKindConfig } from '../../../lib/calendar/editorPayload'
 import { findEditorConflicts } from '../../../lib/calendar/conflicts'
 import type { ConflictScope } from '../../../lib/calendar/preferences'
-import { mapInteractionToCalendarItem } from '../../../lib/calendar/mapItem'
+import { calendarDisplayStatus, mapInteractionToCalendarItem } from '../../../lib/calendar/mapItem'
 import { participantActorKey } from '../../../lib/calendar/participantIdentity'
 import { expandOccurrences } from '../../../lib/calendar/recurrence'
 import { getFetchWindow } from '../../../lib/calendar/range'
@@ -79,7 +79,8 @@ export function resolveDraftConflictRange(
   if (config.hasAllDay && form.allDay) {
     const day = form.timezone ? calendarDayStartInstant(form.date, form.timezone) : new Date(`${form.date}T00:00:00`)
     if (!day || Number.isNaN(day.getTime())) return null
-    const end = form.timezone ? calendarDayEndInstant(form.date, form.timezone) : endOfDay(day)
+    const lastDate = config.hasEnd && form.endDate > form.date ? form.endDate : form.date
+    const end = form.timezone ? calendarDayEndInstant(lastDate, form.timezone) : endOfDay(new Date(`${lastDate}T00:00:00`))
     return end ? { from: form.timezone ? day : startOfDay(day), to: end } : null
   }
   if (!form.startTime) return null
@@ -150,7 +151,7 @@ export function useConflictProbe(
             end,
             ownerUserId: draftOwnerUserId,
             participants: form.participants.map((participant) => ({ userId: participant.userId, name: participant.name })),
-            status: form.status,
+            status: calendarDisplayStatus(form.status),
             resources: [...draftResources],
             ownerLabel: draftOwnerUserId && draftOwnerUserId === form.assigneeUserId ? form.assigneeName : null,
           },

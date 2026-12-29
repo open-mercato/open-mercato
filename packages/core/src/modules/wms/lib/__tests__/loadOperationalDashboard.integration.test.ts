@@ -96,20 +96,24 @@ describeWithPostgres('loadOperationalDashboard UTC bucketing across PostgreSQL s
     return orm
   }
 
-  async function loadAt(
-    timezone: string,
-    scope: { organizationId: string; tenantId: string; warehouseId?: string | null },
-    now: Date,
-  ): Promise<OperationalDashboardPayload> {
+  async function withFrozenClock<Result>(now: Date, read: () => Result | Promise<Result>): Promise<Result> {
     jest.useFakeTimers({
       now,
       doNotFake: [...DO_NOT_FAKE_TIMERS],
     })
     try {
-      return await loadOperationalDashboard(getOrm(timezone).em.fork(), scope)
+      return await read()
     } finally {
       jest.useRealTimers()
     }
+  }
+
+  function loadAt(
+    timezone: string,
+    scope: { organizationId: string; tenantId: string; warehouseId?: string | null },
+    now: Date,
+  ): Promise<OperationalDashboardPayload> {
+    return withFrozenClock(now, () => loadOperationalDashboard(getOrm(timezone).em.fork(), scope))
   }
 
   async function seedWarehouseContext() {
@@ -776,7 +780,9 @@ describeWithPostgres('loadOperationalDashboard UTC bucketing across PostgreSQL s
         variantIdsByProduct.set(row.product_id, list)
       }
 
-      const expectedLowStock = computeLowStockCounts(profiles, balances, scope.warehouseId, variantIdsByProduct)
+      const expectedLowStock = await withFrozenClock(now, () =>
+        computeLowStockCounts(profiles, balances, scope.warehouseId, variantIdsByProduct),
+      )
 
       const lotsById = new Map<string, InventoryLot>()
       for (const balance of balances) {

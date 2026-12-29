@@ -4,17 +4,20 @@ import { findAndCountWithDecryption, findOneWithDecryption } from '@open-mercato
 import { ScheduledJobOccurrence } from '../data/entities.js'
 import { buildOccurrenceQueueJobId } from './postgresTriggerStore.js'
 
-export type IncidentScope = { tenantId: string; organizationId: string | null }
+export type IncidentScope = { tenantId: string; organizationId: string | null; organizationIds?: string[] | null }
 
 function visibleOccurrences(scope: IncidentScope): ObjectQuery<ScheduledJobOccurrence> {
+  const organizations = scope.organizationIds === undefined
+    ? (scope.organizationId ? [scope.organizationId] : [])
+    : scope.organizationIds
   return {
     $or: [
       { scopeType: 'system', tenantId: null, organizationId: null },
       { scopeType: 'tenant', tenantId: scope.tenantId, organizationId: null },
-      ...(scope.organizationId ? [{
+      ...(organizations === null || organizations.length > 0 ? [{
         scopeType: 'organization' as const,
         tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
+        organizationId: organizations === null ? { $ne: null } : { $in: organizations },
       }] : []),
     ],
   }

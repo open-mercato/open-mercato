@@ -246,4 +246,100 @@ describe('authPrivacyHandler.lockSubject & eraseSubject', () => {
     expect(nativeDelete).toHaveBeenCalledWith(UserConsent, { userId: USER_ID.toLowerCase(), tenantId: TENANT_ID })
     expect(nativeDelete).toHaveBeenCalledWith(ConsentSubject, { id: consentSubject.id })
   })
+
+  it('does not match organizationId:null users in organization-scoped lockSubject or eraseSubject, but still matches them in tenant-wide erasure', async () => {
+    const orglessUser = {
+      id: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: null as string | null,
+      email: 'tenant-staff@example.com',
+      emailHash: 'oldhash',
+      name: 'Tenant Staff',
+      passwordHash: 'bcrypt',
+      isConfirmed: true,
+      kind: 'human' as const,
+      deletedAt: null as Date | null,
+      anonymizedAt: null as Date | null,
+    }
+    const matchesUserWhere = (where: Record<string, unknown>) => {
+      if (where.id !== orglessUser.id) return false
+      if (where.tenantId !== orglessUser.tenantId) return false
+      if ('$or' in where) {
+        const clauses = where.$or as Array<Record<string, unknown>>
+        return clauses.some((clause) => clause.organizationId === orglessUser.organizationId)
+      }
+      if ('organizationId' in where) {
+        return where.organizationId === orglessUser.organizationId
+      }
+      return true
+    }
+
+    const nativeDelete = jest.fn(async () => 1)
+    const nativeUpdate = jest.fn(async () => 1)
+    const flush = jest.fn(async () => undefined)
+    const findOne = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === User) return matchesUserWhere(where) ? orglessUser : null
+      return null
+    })
+    const find = jest.fn(async () => [])
+    const count = jest.fn(async () => 0)
+    const tx = { find, findOne, count, nativeDelete, nativeUpdate, flush }
+    const em = {
+      find,
+      findOne,
+      count,
+      nativeDelete,
+      nativeUpdate,
+      flush,
+      fork: jest.fn(),
+      transactional: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
+    }
+    em.fork.mockReturnValue(em)
+    const handler = createAuthPrivacyHandler(em as unknown as EntityManager)
+
+    // Organization-scoped lockSubject and eraseSubject MUST NOT match organizationId: null
+    const orgScopedLock = await handler.lockSubject!(
+      { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
+      { runId: 'r-org', receiptId: 'rc-org', leaseToken: 'l-org' },
+    )
+    expect(orgScopedLock).toEqual({ locked: false })
+
+    const orgScopedDryRun = await handler.eraseSubject!(
+      { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
+      { dryRun: true, mode: 'anonymize' },
+    )
+    expect(orgScopedDryRun.anonymized).toBe(0)
+    expect(orgScopedDryRun.deleted).toBe(0)
+
+    const orgScopedErase = await handler.eraseSubject!(
+      { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
+      { dryRun: false, mode: 'hard_delete' },
+    )
+    expect(orgScopedErase.deleted).toBe(0)
+    expect(nativeDelete).not.toHaveBeenCalled()
+    expect(nativeUpdate).not.toHaveBeenCalled()
+
+    // Verify no User lookup query included $or with organizationId: null
+    const userQueries = findOne.mock.calls
+      .filter(([entity]) => entity === User)
+      .map(([, where]) => where)
+    expect(userQueries.length).toBeGreaterThan(0)
+    for (const where of userQueries) {
+      expect(where).toEqual({ id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    }
+
+    // Tenant-wide erasure (no organizationId) still matches organizationId: null
+    const tenantWideLock = await handler.lockSubject!(
+      { scope: { tenantId: TENANT_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
+      { runId: 'r-tenant', receiptId: 'rc-tenant', leaseToken: 'l-tenant' },
+    )
+    expect(tenantWideLock).toEqual({ locked: true })
+
+    const tenantWideErase = await handler.eraseSubject!(
+      { scope: { tenantId: TENANT_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
+      { dryRun: false, mode: 'anonymize' },
+    )
+    expect(tenantWideErase.anonymized).toBe(1)
+    expect(orglessUser.email).toBe(`erased+${USER_ID}@erased.invalid`)
+  })
 })

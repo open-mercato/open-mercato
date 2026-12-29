@@ -753,6 +753,35 @@ describe('order hold lifecycle lock', () => {
     ])
   })
 
+  it('refreshes current holds and stock before falling back after a warehouse rejection', async () => {
+    let reservationsRead = 0
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation && ++reservationsRead > 1) {
+        return [{ catalogVariantId: 'variant-1', status: 'active', quantity: '2' }]
+      }
+      if (entity !== InventoryBalance) return []
+      const [primary] = stockFor('variant-1')
+      return [
+        primary,
+        { ...primary, quantityOnHand: '6', warehouse: { id: 'warehouse-2' } },
+      ]
+    })
+    const query = jest.fn(async (entity: string) => {
+      if (entity === 'sales:sales_order') return { items: [{ id: 'order-1', status: 'confirmed' }] }
+      return { items: [{ id: 'line-1', kind: 'product', product_variant_id: 'variant-1', quantity: '5' }] }
+    })
+    const { ctx, execute } = buildJournaledCtx([], query)
+    execute.mockRejectedValueOnce(new CrudHttpError(409, { error: 'insufficient_stock' }))
+
+    await reserveInventoryForConfirmedOrder(payload, ctx)
+
+    expect(execute.mock.calls.map(([, args]) => args.input)).toEqual([
+      expect.objectContaining({ warehouseId: 'warehouse-1', quantity: 5, priorReservationCount: 0 }),
+      expect.objectContaining({ warehouseId: 'warehouse-2', quantity: 3, priorReservationCount: 1 }),
+    ])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
   it('skips the shortfall when a concurrent reservation already covered demand', async () => {
     findWithDecryptionMock.mockImplementation(async (_em, entity) => {
       if (entity === InventoryBalance) return stockFor('variant-1')

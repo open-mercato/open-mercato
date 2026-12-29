@@ -8,6 +8,8 @@ import { webhookCreateSchema, webhookUpdateSchema, webhookListQuerySchema } from
 import { generateWebhookSecret } from '@open-mercato/shared/lib/webhooks'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { WebhookCreateInput, WebhookUpdateInput } from '../../data/validators'
 import { invalidateWebhookSubscriptionCacheFor } from '../../lib/subscription-cache'
@@ -170,7 +172,10 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       qb.where({ deletedAt: null })
       qb.andWhere({ tenantId })
 
-      const scopedOrganizationIds = organizationIds ?? (auth.orgId ? [auth.orgId] : null)
+      const selectedId = ctx.organizationScope ? ctx.selectedOrganizationId : auth.orgId
+      const scopedOrganizationIds = organizationIds
+        ?? ctx.organizationScope?.filterIds
+        ?? (selectedId ? [selectedId] : ctx.organizationScope?.allowedIds ?? null)
       if (scopedOrganizationIds) {
         qb.andWhere({ organizationId: { $in: scopedOrganizationIds } })
       }
@@ -203,6 +208,10 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
           : { name: pattern })
       }
 
+      qb.select([
+        'id', 'tenantId', 'organizationId', 'name', 'description', 'url', 'subscribedEvents', 'httpMethod', 'isActive',
+        'deliveryStrategy', 'maxRetries', 'consecutiveFailures', 'lastSuccessAt', 'lastFailureAt', 'createdAt', 'updatedAt',
+      ])
       qb.orderBy({ createdAt: 'desc', id: 'desc' })
       qb.limit(pageSize).offset((page - 1) * pageSize)
       const [items, total] = await qb.getResultAndCount()
@@ -253,17 +262,33 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
       if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
-
-      const em = ctx.container.resolve('em') as EntityManager
-      const record = await em.findOne(WebhookEntity, { id, deletedAt: null, tenantId: auth.tenantId })
-      if (!record) throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
-
-      const allowedIds = ctx.organizationScope?.allowedIds ?? null
-      if (record.organizationId && Array.isArray(allowedIds) && allowedIds.length > 0) {
-        if (!allowedIds.includes(record.organizationId)) {
-          throw json({ error: translate('webhooks.errors.forbidden', 'Forbidden') }, { status: 403 })
-        }
+      if (!isGuidShape(id)) {
+        throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
       }
+
+      const organizationIds = Array.isArray(ctx.organizationIds) ? ctx.organizationIds : null
+      if (organizationIds && organizationIds.length === 0) {
+        throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
+      }
+
+      const selectedId = ctx.organizationScope ? ctx.selectedOrganizationId : auth.orgId
+      const scopedOrganizationIds = organizationIds
+        ?? ctx.organizationScope?.filterIds
+        ?? (selectedId ? [selectedId] : ctx.organizationScope?.allowedIds ?? null)
+      const em = ctx.container.resolve('em') as EntityManager
+      const record = await findOneWithDecryption(
+        em,
+        WebhookEntity,
+        {
+          id,
+          deletedAt: null,
+          tenantId: auth.tenantId,
+          ...(scopedOrganizationIds ? { organizationId: { $in: scopedOrganizationIds } } : {}),
+        },
+        {},
+        { tenantId: auth.tenantId, organizationId: selectedId ?? null },
+      )
+      if (!record) throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
     },
   },
 })

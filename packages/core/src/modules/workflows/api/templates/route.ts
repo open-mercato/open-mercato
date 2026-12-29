@@ -5,12 +5,12 @@
  * - GET /api/workflows/templates - List seeded workflow templates for the gallery
  */
 
+import { reportErrorSafely } from '../../lib/report-error-safely'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { loadWorkflowTemplates } from '../../lib/workflow-templates'
 import { workflowsTag, workflowErrorSchema, workflowTemplateListResponseSchema } from '../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -28,10 +28,10 @@ export const metadata = {
  *
  * List the shipped workflow templates (gallery metadata + full definitions).
  */
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -39,7 +39,7 @@ export async function GET(request: NextRequest) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId) {
       return NextResponse.json({ error: 'Missing tenant context' }, { status: 400 })
@@ -62,6 +62,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error listing workflow templates', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.templates.get' })
     return NextResponse.json(
       { error: 'Failed to list workflow templates' },
       { status: 500 }

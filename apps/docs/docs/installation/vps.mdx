@@ -44,6 +44,8 @@ cp apps/mercato/.env.example .env
 echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
 # It also refuses to start without a tenant encryption key (or Vault); keep this key safe:
 echo "TENANT_DATA_ENCRYPTION_FALLBACK_KEY=$(openssl rand -hex 32)" >> .env
+# Set the public customer-portal base URL (required; prevents outbound portal links from falling back to a foreign host):
+echo "PLATFORM_PORTAL_BASE_URL=https://your-domain.com" >> .env
 
 docker compose --project-directory . -f starters/docker/compose.fullapp.yml up --build -d
 ```
@@ -74,6 +76,8 @@ JWT_SECRET=
 
 # Application
 APP_URL=https://your-domain.com
+# Required by compose.fullapp.yml — public base URL embedded in customer-portal emails.
+PLATFORM_PORTAL_BASE_URL=https://your-domain.com
 NODE_ENV=production
 # NODE_OPTIONS=--max-old-space-size=3072  # default; raise for larger hosts — see Troubleshooting
 OM_WEBHOOK_MAX_BODY_BYTES=1048576
@@ -150,6 +154,7 @@ docker compose --project-directory . -f starters/docker/compose.fullapp.yml logs
 docker compose --project-directory . -f starters/docker/compose.fullapp.yml logs -f app
 
 # Rebuild after pulling new commits
+# (stack created when the containers still ran as root? repair volume ownership first, see below)
 docker compose --project-directory . -f starters/docker/compose.fullapp.yml up --build -d
 
 # Stop all services
@@ -159,6 +164,38 @@ docker compose --project-directory . -f starters/docker/compose.fullapp.yml down
 yarn docker:db:migrate
 # or directly:
 docker compose --project-directory . -f starters/docker/compose.fullapp.yml exec app yarn db:migrate
+```
+
+### Upgrading a stack that ran as root
+
+The production `app` and `mcp` containers run as the non-root user `omuser` (UID `1001`). Older versions of the Compose file ran them as root, so volumes created by those versions are owned by root. Repair them once, before you start the new version. Fresh installs do not need this.
+
+Without the repair, `mcp` never becomes healthy, and `app` can start normally but fail to save attachments with `EACCES`. If you already upgraded, the same steps fix it.
+
+```bash
+# 1. Stop the stack (named volumes are kept)
+docker compose --project-directory . -f starters/docker/compose.fullapp.yml down
+
+# 2. Set the volume names (DEPLOY_ENV must match your .env; check with `docker volume ls`)
+STORAGE_VOLUME="mercato-attachments-storage-${DEPLOY_ENV:-local}"
+INIT_MARKER_VOLUME="mercato-init-marker-${DEPLOY_ENV:-local}"
+MCP_SHARED_VOLUME="mercato-mcp-shared-${DEPLOY_ENV:-local}"
+
+# 3. Repair ownership
+docker volume inspect "$STORAGE_VOLUME" > /dev/null && docker run --rm \
+  -v "$STORAGE_VOLUME":/mnt/storage \
+  -v "$INIT_MARKER_VOLUME":/mnt/init-marker \
+  -v "$MCP_SHARED_VOLUME":/mnt/mcp-shared \
+  alpine:3.21 sh -ec '
+    chown -R 1001:1001 /mnt/storage /mnt/init-marker
+    chmod 0750 /mnt/init-marker
+    chown -R 1001:54817 /mnt/mcp-shared
+    chmod 0750 /mnt/mcp-shared
+    [ ! -f /mnt/mcp-shared/mcp-api-key ] || chmod 0640 /mnt/mcp-shared/mcp-api-key
+  '
+
+# 4. Rebuild and start
+docker compose --project-directory . -f starters/docker/compose.fullapp.yml up --build -d
 ```
 
 ---

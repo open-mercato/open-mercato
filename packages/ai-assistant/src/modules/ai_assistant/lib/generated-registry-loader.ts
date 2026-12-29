@@ -418,7 +418,7 @@ export function resolveAppAliasPath(appRoot: string, rest: string): string | nul
   for (const base of bases) {
     if (fs.existsSync(base) && fs.statSync(base).isFile()) return base
     for (const suffix of APP_ALIAS_SUFFIXES) {
-      if (fs.existsSync(base + suffix)) return base + suffix
+      if (fs.existsSync(base + suffix)) return path.normalize(base + suffix)
     }
   }
   return null

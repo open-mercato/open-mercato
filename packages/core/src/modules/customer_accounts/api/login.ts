@@ -31,6 +31,10 @@ import {
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
+import {
+  captureCustomerPasswordSessionProof,
+  isCustomerSessionRejectedError,
+} from '@open-mercato/core/modules/customer_accounts/lib/sessionEligibility'
 import { consultCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGateConsult'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
@@ -146,6 +150,7 @@ async function handlePortalLoginRequest(req: Request) {
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
+  const sessionProof = captureCustomerPasswordSessionProof(user)
   const passwordValid = await customerUserService.verifyPassword(user, password)
   if (!passwordValid) {
     await customerUserService.incrementFailedAttempts(user)
@@ -172,15 +177,16 @@ async function handlePortalLoginRequest(req: Request) {
         void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
         return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
       }
-      await customerUserService.updateLastLoginAt(user)
-      // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
-      // fails the login. Guarded because apps may override `customerUserService` with a class that predates it.
-      if (typeof customerUserService.rehashPasswordIfNeeded === 'function') {
-        await customerUserService.rehashPasswordIfNeeded(user, password)
-      }
-
-      if (compoundKey) {
-        await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
+      const completePasswordLoginBookkeeping = async () => {
+        await customerUserService.updateLastLoginAt(user)
+        // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
+        // fails the login. Guarded because apps may override `customerUserService` with a class that predates it.
+        if (typeof customerUserService.rehashPasswordIfNeeded === 'function') {
+          await customerUserService.rehashPasswordIfNeeded(user, password)
+        }
+        if (compoundKey) {
+          await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
+        }
       }
 
       const gateResponse = await consultCustomerSecondFactorGate({
@@ -190,17 +196,34 @@ async function handlePortalLoginRequest(req: Request) {
         flow: 'password',
         request: req,
       })
-      if (gateResponse) return gateResponse
+      if (gateResponse) {
+        if (gateResponse.ok) {
+          await completePasswordLoginBookkeeping()
+        }
+        return gateResponse
+      }
 
-      return await issueCustomerSessionResponse({
-        request: req,
-        user,
-        tenantId,
-        container: tenantContainer,
-        fallbackEmail: email,
-        onEventError: reportLoginEventError,
-        sessionUnavailableRetry: 'same-request',
-      })
+      try {
+        return await issueCustomerSessionResponse({
+          request: req,
+          user,
+          tenantId,
+          container: tenantContainer,
+          fallbackEmail: email,
+          onEventError: reportLoginEventError,
+          sessionUnavailableRetry: 'same-request',
+          sessionProof,
+          onSessionCreated: completePasswordLoginBookkeeping,
+        })
+      } catch (error) {
+        if (!isCustomerSessionRejectedError(error)) throw error
+        await emitCustomerAccountsEvent('customer_accounts.login.failed', {
+          email,
+          reason: 'invalid_credentials',
+          tenantId,
+        }, organizationEventScope(user)).catch(reportLoginEventError)
+        return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
+      }
     } finally {
       await tenantContainer.dispose()
     }

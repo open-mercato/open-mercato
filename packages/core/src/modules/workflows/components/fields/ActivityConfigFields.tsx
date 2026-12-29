@@ -279,6 +279,7 @@ function AssignmentRowsEditor({ idPrefix, label, value, onChange, disabled }: As
                 placeholder='{"key": "value"}'
                 aria-label={`${label} — ${t('workflows.fieldEditors.activities.assignmentValue')}`}
                 aria-invalid={row.invalid || undefined}
+                  ref={(element) => { element?.setCustomValidity(row.invalid ? t('workflows.fieldEditors.activities.invalidJson') : '') }}
                 className="text-xs font-mono"
                 disabled={disabled}
               />
@@ -398,6 +399,7 @@ function JsonValueTextarea({ id, value, onChange, disabled }: JsonValueTextareaP
         rows={3}
         className="text-xs font-mono"
         aria-invalid={isInvalid || undefined}
+        ref={(element) => { element?.setCustomValidity(isInvalid ? t('workflows.fieldEditors.activities.invalidJson') : '') }}
         disabled={disabled}
       />
       {isInvalid && (

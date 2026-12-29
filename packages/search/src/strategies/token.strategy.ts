@@ -10,6 +10,7 @@ import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import type { SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { getActiveSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
@@ -202,7 +203,7 @@ export class TokenSearchStrategy implements SearchStrategy {
   }
 
   async isAvailable(): Promise<boolean> {
-    return true // Always available
+    return resolveSearchConfig().enabled
   }
 
   async ensureReady(): Promise<void> {
@@ -210,12 +211,15 @@ export class TokenSearchStrategy implements SearchStrategy {
   }
 
   async search(query: string, options: SearchOptions): Promise<SearchResult[]> {
+    const config = resolveSearchConfig()
+    if (!config.enabled) return []
+
     const organizationIds = normalizeOrganizationIds(options)
     if (organizationIds && organizationIds.length === 0) return []
 
     // Dynamically import tokenization to avoid circular dependencies
     const { tokenizeQuery } = await import('@open-mercato/shared/lib/search/tokenize')
-    const { resolveSearchConfig, resolveSearchMaxQueryTerms } = await import('@open-mercato/shared/lib/search/config')
+    const { resolveSearchMaxQueryTerms } = await import('@open-mercato/shared/lib/search/config')
     const { getSearchModuleConfigs } = await import('@open-mercato/shared/modules/search')
     const {
       CUSTOMERS_BASE_ENTITY_TYPE,
@@ -227,9 +231,6 @@ export class TokenSearchStrategy implements SearchStrategy {
     const { resolveQueryIndexSearchScope, buildQueryIndexSearchScopePredicate } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
     const scope = await resolveQueryIndexSearchScope()
     const globalTypes = new Set(scope.tenantGlobalEntityTypes)
-
-    const config = resolveSearchConfig()
-    if (!config.enabled) return []
 
     const moduleConfigs = getSearchModuleConfigs()
     const enabledConfiguredEntityTypes = new Set<string>()
@@ -582,6 +583,8 @@ export class TokenSearchStrategy implements SearchStrategy {
   }
 
   async index(record: IndexableRecord): Promise<void> {
+    if (!resolveSearchConfig().enabled) return
+
     const { replaceSearchTokensForRecord } = await import(
       '@open-mercato/core/modules/query_index/lib/search-tokens'
     )
@@ -632,7 +635,7 @@ export class TokenSearchStrategy implements SearchStrategy {
   }
 
   async bulkIndex(records: IndexableRecord[]): Promise<void> {
-    if (records.length === 0) return
+    if (records.length === 0 || !resolveSearchConfig().enabled) return
 
     const { replaceSearchTokensForBatch } = await import(
       '@open-mercato/core/modules/query_index/lib/search-tokens'

@@ -115,9 +115,9 @@ describe('HTTP MCP server transport authentication', () => {
     const request = Object.assign(Readable.from(body ? [body] : []), {
       url: '/mcp',
       method: 'POST',
-      headers: key ? { 'x-api-key': key } : {},
+      headers: { host: 'localhost', ...(key ? { 'x-api-key': key } : {}) },
     })
-    const response = { writeHead: jest.fn(), end: jest.fn(), on: jest.fn(), headersSent: false }
+    const response = { writeHead: jest.fn(), end: jest.fn(), on: jest.fn(), once: jest.fn(), headersSent: false }
     await handler(request as unknown as IncomingMessage, response as unknown as ServerResponse)
     return response
   }
@@ -126,7 +126,7 @@ describe('HTTP MCP server transport authentication', () => {
     jest.clearAllMocks()
     jest.mocked(findApiKeyBySecret).mockReset().mockResolvedValue(sessionKey)
     jest.mocked(isStaffTenantActive).mockReset().mockResolvedValue(true)
-    resolveVerifiedSessionKeyUserId.mockResolvedValue(null)
+    resolveVerifiedSessionKeyUserId.mockReset().mockResolvedValue('user-1')
   })
 
   it.each([
@@ -155,9 +155,10 @@ describe('HTTP MCP server transport authentication', () => {
     expect(mockHandleRequest).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['missing', 'invalid', 'inactive tenant'] as const)('rejects a %s key with 401', async (scenario) => {
+  it.each(['missing', 'invalid', 'inactive tenant', 'deactivated session owner'] as const)('rejects a %s key with 401', async (scenario) => {
     if (scenario === 'invalid') jest.mocked(findApiKeyBySecret).mockResolvedValueOnce(null)
     if (scenario === 'inactive tenant') jest.mocked(isStaffTenantActive).mockResolvedValueOnce(false)
+    if (scenario === 'deactivated session owner') resolveVerifiedSessionKeyUserId.mockResolvedValueOnce(null)
 
     const response = await sendRequest(scenario === 'missing' ? undefined : baseContext.apiKeySecret)
     expect(response.writeHead).toHaveBeenCalledWith(401, { 'Content-Type': 'application/json' })

@@ -20,6 +20,8 @@
  *   dark mode or a colour-blind reader.
  */
 
+import { getWorkflowListPageBounds } from '../../data/pagination'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -76,6 +78,11 @@ type WorkInboxResponse = {
 }
 
 export default function WorkInboxPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkInboxPage key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedWorkInboxPage({ scopeVersion }: { scopeVersion: number }) {
   const [page, setPage] = React.useState(1)
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
@@ -91,7 +98,7 @@ export default function WorkInboxPage() {
   const [filterValues, setFilterValues] = React.useState<FilterValues>({ myWork: 'true' })
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['workflow-work-inbox', 'list', filterValues, page],
+    queryKey: ['workflow-work-inbox', 'list', filterValues, page, scopeVersion],
     queryFn: async () => {
       const params = buildWorkInboxListQueryParams(filterValues, {
         limit: PAGE_SIZE,
@@ -105,9 +112,10 @@ export default function WorkInboxPage() {
 
       const response = result.result
       if (response?.pagination) {
-        setTotal(response.pagination.total || 0)
-        setTotalPages(Math.ceil((response.pagination.total || 0) / PAGE_SIZE) || 1)
-        setTotalIsCapped(response.pagination.totalIsCapped === true)
+        const bounds = getWorkflowListPageBounds(response.pagination.total, PAGE_SIZE)
+        setTotal(bounds.reachableTotal)
+        setTotalPages(Math.max(1, bounds.totalPages))
+        setTotalIsCapped(response.pagination.totalIsCapped === true || bounds.reachableTotal < response.pagination.total)
       }
       setEntityHiddenCount(response?.diagnostics?.entityHiddenCount ?? 0)
       if (response?.meta) {
@@ -431,13 +439,7 @@ export default function WorkInboxPage() {
         })
       }
 
-      const claimable =
-        item.status === 'PENDING' &&
-        !item.assignedTo &&
-        !item.claimedBy &&
-        (item.assignedToRoles?.length ?? 0) > 0
-
-      if (claimable) {
+      if (item.kind === 'user_task' && item.canClaim === true) {
         items.push({
           id: 'claim',
           label: t('workflows.tasks.actions.claim'),
@@ -445,7 +447,7 @@ export default function WorkInboxPage() {
         })
       }
 
-      if (item.status === 'IN_PROGRESS' && item.claimedBy) {
+      if (item.kind === 'user_task' && item.canRelease === true) {
         items.push({
           id: 'unclaim',
           label: t('workflows.tasks.actions.unclaim'),
@@ -526,7 +528,7 @@ export default function WorkInboxPage() {
           }
           rowActions={rowActions}
           perspective={{ tableId: WORK_INBOX_TABLE_ID }}
-          pagination={{ page, pageSize: PAGE_SIZE, total, totalPages, totalIsCapped, onPageChange: setPage }}
+          pagination={{ page, pageSize: PAGE_SIZE, total, totalPages, totalIsCapped, onPageChange: (next) => setPage(Math.min(next, totalPages)) }}
         />
       </PageBody>
       {ConfirmDialogElement}

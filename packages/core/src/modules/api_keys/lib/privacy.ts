@@ -71,7 +71,7 @@ export async function deleteSessionApiKeysForUser(
   em: EntityManager,
   scope: PrivacyScope,
   userId: string,
-  opts?: { dryRun?: boolean },
+  opts?: { dryRun?: boolean; lockIdsBeforeDelete?: (ids: readonly string[]) => Promise<void> },
 ): Promise<PrivacyEraseResult> {
   if (!scope.tenantId || !userId || !UUID_RE.test(userId)) {
     return emptyEraseResult()
@@ -82,6 +82,7 @@ export async function deleteSessionApiKeysForUser(
     return emptyEraseResult()
   }
 
+  const rowIds = rows.map((row) => row.id)
   const deletedRefs: PrivacyRecordRef[] = rows.map((row) => ({
     entityType: 'api_keys:api_key',
     recordId: row.id,
@@ -89,8 +90,11 @@ export async function deleteSessionApiKeysForUser(
   }))
 
   if (!opts?.dryRun) {
+    if (opts?.lockIdsBeforeDelete) {
+      await opts.lockIdsBeforeDelete(rowIds)
+    }
     await em.nativeDelete(ApiKey, {
-      id: { $in: rows.map((row) => row.id) },
+      id: { $in: rowIds },
       tenantId: scope.tenantId,
       $or: [{ sessionUserId: userId }, { actingUserId: userId }],
     })

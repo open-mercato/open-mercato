@@ -942,6 +942,18 @@ describe('Workflow Signals - Phase 9.1', () => {
   })
 
   describe('Signal by Correlation Key', () => {
+    it('bounds HTTP fan-out before delivering to the first match', async () => {
+      mockFindWithDecryption.mockResolvedValueOnce(Array.from({ length: 101 }, () => mockInstance) as never)
+      await expect(sendSignalByCorrelationKey(mockEm, mockContainer, {
+        correlationKey: 'batch-001', signalName: 'approval_granted', origin: 'external', userId, tenantId, organizationId,
+      })).rejects.toMatchObject({ status: 422, body: { code: 'WORKFLOW_SIGNAL_FANOUT_LIMIT' } })
+      expect(mockFindWithDecryption).toHaveBeenCalledWith(
+        expect.anything(), expect.anything(), expect.objectContaining({ deletedAt: null, tenantId, organizationId }),
+        { limit: 101 }, { tenantId, organizationId },
+      )
+      expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+    })
+
     it('should send signal to multiple workflows with same correlation key', async () => {
       const baseExtras = {
         version: 1,
@@ -1246,7 +1258,7 @@ describe('Workflow Signals - Phase 9.1', () => {
         })
       ).rejects.toThrow('definition not found')
 
-      // Second call (definition) must be scoped + deletedAt: null
+      // Second call (definition) with tenant scope including pinned soft-deleted versions
       expect(mockFindOneWithDecryption).toHaveBeenNthCalledWith(
         2,
         mockEm,
@@ -1255,7 +1267,6 @@ describe('Workflow Signals - Phase 9.1', () => {
           id: definitionId,
           tenantId,
           organizationId,
-          deletedAt: null,
         }),
         undefined,
         expect.objectContaining({ tenantId, organizationId }),
@@ -1281,7 +1292,7 @@ describe('Workflow Signals - Phase 9.1', () => {
         expect.anything(),
         expect.objectContaining({
           correlationKey: 'test-key',
-          status: 'PAUSED',
+          status: { $in: ['PAUSED', 'FORKED'] },
           tenantId: 'tenant-a',
           organizationId: 'org-a',
         }),
@@ -1292,6 +1303,31 @@ describe('Workflow Signals - Phase 9.1', () => {
   })
 
   describe('Transition Execution', () => {
+    it('targets the branch named by a human proposal disposition when siblings share a signal', async () => {
+      const steps = ['first', 'second'].map(stepId => ({
+        stepId, stepType: 'AUTOMATED', activities: [{ activityType: 'INVOKE_AGENT' }],
+      }))
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce({ ...mockInstance, status: 'FORKED' } as WorkflowInstance)
+        .mockResolvedValueOnce({ ...mockDefinition, definition: { steps, transitions: [] } } as never)
+      mockEm.find.mockResolvedValueOnce(steps.map(step => ({ currentStepId: step.stepId, id: 'branch-' + step.stepId })))
+      mockEm.findOne.mockResolvedValueOnce({ ...mockStepInstance, stepId: 'second' })
+      mockEm.transactional = jest.fn(<T,>(work: (manager: unknown) => Promise<T>) => work(mockEm))
+      jest.mocked(resumeBranch).mockResolvedValueOnce(true)
+      await sendSignal(mockEm, mockContainer, {
+        instanceId, tenantId, organizationId, userId,
+        signalName: 'agent_orchestrator.proposal.ready',
+        payload: { stepId: 'second', disposition: 'approved', proposalId: 'decision' },
+      })
+      expect(resumeBranch).toHaveBeenCalledWith(mockEm, expect.objectContaining({
+        branchInstanceId: 'branch-second',
+        contextMerge: expect.objectContaining({
+          __agentOutcome: expect.objectContaining({ stepId: 'second', outcome: 'approved' }),
+        }),
+      }))
+      expect(mockExecuteWorkflow).toHaveBeenCalledTimes(1)
+    })
+
     it('hands a fork opened by an agent completion signal back to the executor', async () => {
       const agentInstance = { ...mockInstance, currentStepId: 'agent' }
       const forkTransition = { transitionId: 'agent-to-fork', fromStepId: 'agent', toStepId: 'fork', trigger: 'auto' }
@@ -1430,8 +1466,7 @@ describe('Workflow Signals - Phase 9.1', () => {
         organizationId,
       })
 
-      // Should mark as RUNNING but not execute transitions
-      expect(testInstance.status).toBe('RUNNING')
+      expect(testInstance.status).toBe('PAUSED')
       expect(mockExecuteWorkflow).not.toHaveBeenCalled()
     })
 
@@ -1454,8 +1489,7 @@ describe('Workflow Signals - Phase 9.1', () => {
         organizationId,
       })
 
-      // Should mark as RUNNING but not execute transitions
-      expect(testInstance.status).toBe('RUNNING')
+      expect(testInstance.status).toBe('PAUSED')
       expect(mockExecuteTransition).not.toHaveBeenCalled()
     })
   })

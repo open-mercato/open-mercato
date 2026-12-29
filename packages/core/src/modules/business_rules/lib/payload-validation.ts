@@ -168,10 +168,14 @@ export function isSafeExpression(expression: any): boolean {
 
   const MAX_DEPTH = 10 // Absolute maximum depth allowed
   const MAX_RULES_PER_GROUP = 50 // Maximum rules in a single group
+  const MAX_TOTAL_NODES = 500 // Cumulative node limit across entire tree
   const MAX_FIELD_PATH_LENGTH = 200 // Maximum field path length
+  let totalNodes = 0
 
   function checkDepth(expr: any, depth: number): boolean {
     if (depth > MAX_DEPTH) return false
+    totalNodes += 1
+    if (totalNodes > MAX_TOTAL_NODES) return false
 
     // Check if it's a group condition
     if (expr && typeof expr === 'object' && 'rules' in expr && Array.isArray(expr.rules)) {
@@ -184,6 +188,10 @@ export function isSafeExpression(expression: any): boolean {
     if (expr && typeof expr === 'object' && 'field' in expr) {
       const fieldPath = String(expr.field)
       if (fieldPath.length > MAX_FIELD_PATH_LENGTH) return false
+      if ('valueField' in expr && expr.valueField != null) {
+        const valueFieldPath = String(expr.valueField)
+        if (valueFieldPath.length > MAX_FIELD_PATH_LENGTH) return false
+      }
     }
 
     return true
