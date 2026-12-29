@@ -1,7 +1,7 @@
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { EnforcementAudience, EnforcementScope } from '../../../data/entities'
 import { resolveEnforcementAudienceAccess } from '../_access'
-import { assertActorOwnsEnforcementScope, type EnforcementRequestContext } from '../_shared'
+import { assertActorOwnsEnforcementScope, resolveActorContext, type EnforcementRequestContext } from '../_shared'
 
 jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
   enforceTenantSelection: jest.fn(async (_ctx: unknown, requested?: string | null) => requested ?? null),
@@ -186,5 +186,79 @@ describe('assertActorOwnsEnforcementScope', () => {
       backoffice: false,
       portal: false,
     })
+  })
+})
+
+describe('resolveActorContext', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockedResolveIsSuperAdmin.mockResolvedValue(false)
+  })
+
+  test('resolves per-audience organization restrictions when includeOrganizationScope is enabled', async () => {
+    const { context } = buildContext(
+      {
+        'security.admin.manage': [orgB],
+        'security.portal_mfa.manage': [orgA],
+      },
+      { combinedAclOrganizations: null },
+    )
+
+    await expect(resolveActorContext(context, { includeOrganizationScope: true })).resolves.toEqual({
+      tenantId,
+      isSuperAdmin: false,
+      allowedOrganizationIdsByAudience: {
+        [EnforcementAudience.BACKOFFICE]: [orgB, orgBChild],
+        [EnforcementAudience.PORTAL]: [orgB, orgBChild, orgA],
+      },
+    })
+  })
+
+  test('resolves only the requested audience when audience is provided', async () => {
+    const { context, resolveFeatureOrganizationAccess } = buildContext(
+      { 'security.portal_mfa.manage': [orgB] },
+      { combinedAclOrganizations: null },
+    )
+
+    await expect(
+      resolveActorContext(context, { includeOrganizationScope: true, audience: EnforcementAudience.PORTAL }),
+    ).resolves.toEqual({
+      tenantId,
+      isSuperAdmin: false,
+      allowedOrganizationIdsByAudience: {
+        [EnforcementAudience.PORTAL]: [orgB, orgBChild],
+      },
+    })
+    expect(resolveFeatureOrganizationAccess).toHaveBeenCalledTimes(2)
+  })
+
+  test('returns null allowedOrganizationIds per audience for unrestricted security admins', async () => {
+    const { context } = buildContext({ 'security.admin.manage': null })
+
+    await expect(resolveActorContext(context, { includeOrganizationScope: true })).resolves.toEqual({
+      tenantId,
+      isSuperAdmin: false,
+      allowedOrganizationIdsByAudience: {
+        [EnforcementAudience.BACKOFFICE]: null,
+        [EnforcementAudience.PORTAL]: null,
+      },
+    })
+  })
+
+  test('skips organization lookup for superadmins and when includeOrganizationScope is omitted', async () => {
+    const { context, resolveFeatureOrganizationAccess } = buildContext({ 'security.admin.manage': [orgB] })
+
+    await expect(resolveActorContext(context)).resolves.toEqual({
+      tenantId,
+      isSuperAdmin: false,
+    })
+    expect(resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+
+    mockedResolveIsSuperAdmin.mockResolvedValueOnce(true)
+    await expect(resolveActorContext(context, { includeOrganizationScope: true })).resolves.toEqual({
+      tenantId,
+      isSuperAdmin: true,
+    })
+    expect(resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
   })
 })

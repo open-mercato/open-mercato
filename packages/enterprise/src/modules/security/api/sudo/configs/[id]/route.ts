@@ -8,6 +8,7 @@ import {
   mapSudoError,
   parseSudoConfigBody,
   resolveSudoContext,
+  resolveSudoReadScope,
   sudoConfigItemSchema,
   toSudoConfigResponse,
 } from '../../_shared'
@@ -54,9 +55,10 @@ export async function GET(req: Request, ctx?: RouteContext) {
   const target = await resolveConfigItemRequest(req, ctx)
   if (target instanceof NextResponse) return target
 
-  const { id, context: { sudoChallengeService, scope } } = target
+  const { id, context } = target
   try {
-    const config = await sudoChallengeService.getConfigById(id, scope)
+    const scope = await resolveSudoReadScope(context)
+    const config = await context.sudoChallengeService.getConfigById(id, scope)
     if (!config) {
       return securityApiError(404, 'Sudo config not found')
     }

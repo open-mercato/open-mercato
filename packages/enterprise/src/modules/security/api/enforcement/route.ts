@@ -85,7 +85,7 @@ export async function GET(req: Request) {
       audience = EnforcementAudience.PORTAL
     }
 
-    const actor = await resolveActorContext(context)
+    const actor = await resolveActorContext(context, { includeOrganizationScope: true, audience })
     const policies = await context.enforcementService.listPolicies(
       { scope: parsedQuery.data.scope, audience },
       actor,
