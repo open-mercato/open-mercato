@@ -145,7 +145,6 @@ describe('reindexEntity refuses a tenant-scoped sweep it cannot scope', () => {
 
   it.each([
     'directory:tenant',
-    'customers:customer_deal_person_link',
     'messages:message_recipient',
     'customer_accounts:customer_user_role',
   ])('refuses %s for the same reason', async (entityType) => {
@@ -155,6 +154,34 @@ describe('reindexEntity refuses a tenant-scoped sweep it cannot scope', () => {
 
     expect(result.processed).toBe(0)
     expect(seen).toEqual(['information_schema.columns'])
+  })
+
+  it('refuses default-excluded customers:customer_deal_person_link before probing columns, and still enforces no-tenant-column when opted back in', async () => {
+    const { em: defaultEm, seen: defaultSeen } = makeEm(TENANT_LESS)
+    const defaultResult = await reindexEntity(defaultEm, {
+      entityType: 'customers:customer_deal_person_link',
+      tenantId: TENANT,
+    })
+    expect(defaultResult.processed).toBe(0)
+    expect(defaultResult.refused).toBe('configured-entity-exclusion')
+    expect(defaultSeen).toEqual([])
+
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: '-customers:customer_deal_person_link',
+    })
+    try {
+      const { em: optedInEm, seen: optedInSeen } = makeEm(TENANT_LESS)
+      const optedInResult = await reindexEntity(optedInEm, {
+        entityType: 'customers:customer_deal_person_link',
+        tenantId: TENANT,
+      })
+      expect(optedInResult.processed).toBe(0)
+      expect(optedInResult.refused).toBe('no-tenant-column')
+      expect(optedInSeen).toEqual(['information_schema.columns'])
+    } finally {
+      env.restore()
+    }
   })
 
   it('refuses an entity type nobody has classified yet', async () => {

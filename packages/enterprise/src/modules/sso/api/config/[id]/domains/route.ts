@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../../services/ssoConfigService'
 import { ssoDomainAddSchema } from '../../../../data/validators'
 import { resolveSsoAdminConfigContext } from '../context'
@@ -16,9 +15,8 @@ export const metadata = {
 
 export async function GET(req: Request, ctx: RouteContext) {
   try {
-    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const state = await service.getDomainVerification(scope, id)
 
@@ -30,7 +28,7 @@ export async function GET(req: Request, ctx: RouteContext) {
 
 export async function POST(req: Request, ctx: RouteContext) {
   try {
-    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const body = await req.json()
     const parsed = ssoDomainAddSchema.safeParse(body)
@@ -38,7 +36,6 @@ export async function POST(req: Request, ctx: RouteContext) {
       return ssoErrorResponse('sso.errors.invalidRequest', 'Invalid request', 400, { details: parsed.error.flatten() })
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.addDomain(scope, id, parsed.data.domain, { container, request: req })
 
@@ -50,7 +47,7 @@ export async function POST(req: Request, ctx: RouteContext) {
 
 export async function DELETE(req: Request, ctx: RouteContext) {
   try {
-    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const url = new URL(req.url)
     const domain = url.searchParams.get('domain')
@@ -58,7 +55,6 @@ export async function DELETE(req: Request, ctx: RouteContext) {
       return ssoErrorResponse('sso.errors.domainParamRequired', 'Missing domain query parameter', 400)
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.removeDomain(scope, id, domain, { container, request: req })
 

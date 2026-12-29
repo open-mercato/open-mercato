@@ -2,6 +2,7 @@ import type { ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { isSessionBoundApiKey, resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
@@ -30,7 +31,13 @@ async function resolveAuthErrorMessage(
 export type HttpApiKeyRejectReason = 'invalid_or_expired' | 'tenant_inactive' | 'throttled'
 
 export type AuthenticateHttpApiKeyOptions = {
-  onReject?: (reason: HttpApiKeyRejectReason) => void
+  /**
+   * Called on authentication rejection before the HTTP error response is sent.
+   * `verifiedApiKey` is supplied only when bcrypt verification succeeded and the
+   * rejection happened afterward (`tenant_inactive`); never for unverified keys.
+   * Returned promises are awaited; non-promise return values are ignored.
+   */
+  onReject?: (reason: HttpApiKeyRejectReason, verifiedApiKey?: ApiKey) => unknown
 }
 
 export async function authenticateHttpApiKey(
@@ -41,6 +48,8 @@ export async function authenticateHttpApiKey(
   options?: AuthenticateHttpApiKeyOptions,
 ) {
   let rejectReason: HttpApiKeyRejectReason | null = null
+  let verifiedApiKey: ApiKey | undefined
+  let sendResponse: (() => void) | null = null
   try {
     const em = resolveEntityManager()
     const record = await findApiKeyBySecret(em, secret)
@@ -48,10 +57,11 @@ export async function authenticateHttpApiKey(
       rejectReason = 'invalid_or_expired'
     } else if (!await isStaffTenantActive(em, record.tenantId)) {
       rejectReason = 'tenant_inactive'
+      verifiedApiKey = record
     } else if (
       (typeof isSessionBoundApiKey === 'function'
         ? isSessionBoundApiKey(record)
-        : Boolean(record.sessionTokenHash || record.sessionToken || record.sessionUserId || record.sessionSecretEncrypted || record.opencodeSessionId))
+        : Boolean(record.sessionTokenHash || record.sessionToken || record.sessionUserId || record.sessionSecretEncrypted))
       && !(await resolveVerifiedSessionKeyUserId(em, record))
     ) {
       rejectReason = 'invalid_or_expired'
@@ -59,18 +69,23 @@ export async function authenticateHttpApiKey(
       return record
     }
     const errorMessage = await resolveAuthErrorMessage('ai_assistant.errors.invalidOrExpiredApiKey', acceptLanguage)
-    response.writeHead(401, { 'Content-Type': 'application/json' })
-    response.end(JSON.stringify({ error: errorMessage }))
+    sendResponse = () => {
+      response.writeHead(401, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ error: errorMessage }))
+    }
   } catch (error) {
     if (error instanceof ApiKeyVerificationRateLimitError) {
       const errorMessage = await resolveAuthErrorMessage('ai_assistant.errors.apiKeyVerificationThrottled', acceptLanguage)
-      response.writeHead(429, {
-        'Content-Type': 'application/json',
-        'Retry-After': String(Math.ceil(error.retryAfterMs / 1000)),
-        [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1',
-      })
-      response.end(JSON.stringify({ error: errorMessage }))
+      const retryAfter = String(Math.ceil(error.retryAfterMs / 1000))
       rejectReason = 'throttled'
+      sendResponse = () => {
+        response.writeHead(429, {
+          'Content-Type': 'application/json',
+          'Retry-After': retryAfter,
+          [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1',
+        })
+        response.end(JSON.stringify({ error: errorMessage }))
+      }
     } else {
       logger.error('MCP transport authentication lookup failed', { err: error })
       reportAiAssistantError(error, 'ai_assistant.mcp_transport_auth_lookup_failed')
@@ -83,7 +98,16 @@ export async function authenticateHttpApiKey(
     }
   }
   if (rejectReason) {
-    options?.onReject?.(rejectReason)
+    try {
+      await options?.onReject?.(
+        rejectReason,
+        rejectReason === 'tenant_inactive' ? verifiedApiKey : undefined,
+      )
+    } catch (error) {
+      logger.warn('MCP transport auth rejection callback failed', { reason: rejectReason, err: error })
+      reportAiAssistantError(error, 'ai_assistant.mcp_transport_auth_reject_callback_failed')
+    }
   }
+  sendResponse?.()
   return null
 }

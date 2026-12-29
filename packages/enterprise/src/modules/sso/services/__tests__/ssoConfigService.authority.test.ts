@@ -49,7 +49,10 @@ function fixture(existing = true) {
   }
   em.persist.mockReturnValue(em)
   em.transactional.mockImplementation(async (callback: (transaction: EntityManager) => Promise<unknown>) => callback(em as unknown as EntityManager))
-  const authorization = { assertConfiguration: jest.fn().mockResolvedValue('tenant-1') }
+  const authorization = {
+    assertConfiguration: jest.fn().mockResolvedValue('tenant-1'),
+    assertFeature: jest.fn().mockResolvedValue('tenant-1'),
+  }
   const service = new SsoConfigService(
     em as unknown as EntityManager,
     { resolve: jest.fn().mockReturnValue({ validateConfig: jest.fn().mockResolvedValue({ ok: true }) }) } as unknown as SsoProviderRegistry,

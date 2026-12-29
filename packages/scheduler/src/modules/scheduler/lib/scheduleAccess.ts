@@ -70,6 +70,94 @@ function normalizeOrganizationIds(ids: readonly string[] | null | undefined): st
   return ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
 }
 
+function normalizeOrganizationId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function isOrganizationAllowedByScope(
+  organizationId: string,
+  scope: ScheduleOrganizationScope | null | undefined,
+): boolean {
+  if (!scope) return true
+  const normalizedAllowed = normalizeOrganizationIds(scope.allowedIds)
+  if (normalizedAllowed !== null && !normalizedAllowed.includes(organizationId)) {
+    return false
+  }
+  const normalizedFilter = normalizeOrganizationIds(scope.filterIds)
+  if (normalizedFilter !== null && !normalizedFilter.includes(organizationId)) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Resolves the single authorized organization id from a scheduler command/route context
+ * without widening back to a home `auth.orgId` that the resolved scope excludes.
+ */
+export function resolveScopedSchedulerOrganizationId(ctx: {
+  auth?: ScheduleScopeActor | null
+  selectedOrganizationId?: string | null
+  organizationScope?: (ScheduleOrganizationScope & { selectionRejected?: boolean }) | null
+  organizationIds?: readonly string[] | null
+}): string | null {
+  const scope = ctx.organizationScope ?? null
+  if (scope?.selectionRejected) return null
+
+  const normalizedFilter = normalizeOrganizationIds(scope?.filterIds)
+  const normalizedAllowed = normalizeOrganizationIds(scope?.allowedIds)
+  if (
+    (normalizedFilter !== null && normalizedFilter.length === 0)
+    || (normalizedAllowed !== null && normalizedAllowed.length === 0)
+  ) {
+    return null
+  }
+
+  const selected = normalizeOrganizationId(ctx.selectedOrganizationId) ?? normalizeOrganizationId(scope?.selectedId)
+  if (selected) {
+    return isOrganizationAllowedByScope(selected, scope) ? selected : null
+  }
+
+  const authOrgId = normalizeOrganizationId(ctx.auth?.orgId)
+  if (scope) {
+    if (authOrgId && isOrganizationAllowedByScope(authOrgId, scope)) {
+      return authOrgId
+    }
+    if (normalizedFilter && normalizedFilter.length === 1) {
+      return normalizedFilter[0]
+    }
+    if (normalizedAllowed && normalizedAllowed.length === 1) {
+      return normalizedAllowed[0]
+    }
+    return null
+  }
+
+  const normalizedCtxOrgIds = normalizeOrganizationIds(ctx.organizationIds)
+  if (normalizedCtxOrgIds !== null) {
+    if (normalizedCtxOrgIds.length === 0) return null
+    if (authOrgId && normalizedCtxOrgIds.includes(authOrgId)) return authOrgId
+    if (normalizedCtxOrgIds.length === 1) return normalizedCtxOrgIds[0]
+    return null
+  }
+
+  return authOrgId
+}
+
+export function resolveAuthorizedAuthHomeOrganizationId(
+  auth: ScheduleScopeActor | null | undefined,
+  scope: { allowedIds?: readonly string[] | null; filterIds?: readonly string[] | null } | null | undefined,
+): string | null {
+  const authOrgId = normalizeOrganizationId(auth?.orgId)
+  if (!authOrgId) return null
+  if (!scope) return authOrgId
+  const normalizedAllowed = normalizeOrganizationIds(scope.allowedIds)
+  const normalizedFilter = normalizeOrganizationIds(scope.filterIds)
+  if (normalizedAllowed !== null && !normalizedAllowed.includes(authOrgId)) return null
+  if (normalizedFilter !== null && !normalizedFilter.includes(authOrgId)) return null
+  return authOrgId
+}
+
 /**
  * Determines whether an actor has unrestricted access to all organizations in the tenant.
  *
