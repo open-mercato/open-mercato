@@ -671,6 +671,6 @@ export async function resolveNativeAttachments(
     persistedAttachments,
     textSpans,
     totalBytes: totalBytesRead,
-    mediaTypes: [...mediaTypes].sort(),
+    mediaTypes: [...mediaTypes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
   }
 }

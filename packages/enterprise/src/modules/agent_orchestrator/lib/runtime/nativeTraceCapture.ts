@@ -319,7 +319,7 @@ function buildInputAttachmentSpanAttributes(
   if (!inputAttachments || inputAttachments.count <= 0) {
     return { core: {}, digests: {} }
   }
-  const mediaTypes = Array.from(new Set(inputAttachments.mediaTypes)).sort()
+  const mediaTypes = Array.from(new Set(inputAttachments.mediaTypes)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   const core: SpanAttributes = {
     [OM_LLM_ATTRIBUTES.inputAttachmentsCount]: inputAttachments.count,
     [OM_LLM_ATTRIBUTES.inputAttachmentsTotalBytes]: inputAttachments.totalBytes,
