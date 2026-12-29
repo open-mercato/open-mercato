@@ -19,7 +19,9 @@ const TENANT_COLUMN = 'tenant_id'
 const ORGANIZATION_COLUMN = 'organization_id'
 const LAST_TENANT_LOCK_KEY = 'directory_tenant_purge_last_tenant'
 const MAX_CHILD_DEPTH = 4
+const MAX_SELF_FK_PASSES = 64
 const FK_VIOLATION = '23503'
+const CHECK_VIOLATION = '23514'
 
 type FkDeleteRule = 'a' | 'r' | 'c' | 'n' | 'd'
 
@@ -39,12 +41,19 @@ export type TenantPurgeSchema = {
   foreignKeys: TenantPurgeForeignKey[]
 }
 
+export type TenantPurgeSelfForeignKey = {
+  childColumn: string
+  parentColumn: string
+  childNullable: boolean
+}
+
 export type TenantPurgeTarget = {
   table: string
   strategy: 'tenant_root' | 'tenant_column' | 'org_column' | 'fk_child'
   predicate: string
   params: string[]
   selfNullColumns?: string[]
+  selfFks?: TenantPurgeSelfForeignKey[]
 }
 
 export type TenantPurgeTableCount = {
@@ -185,22 +194,43 @@ export function buildTenantPurgeTargets(schema: TenantPurgeSchema, tenantId: str
   const targets = new Map<string, TenantPurgeTarget>()
   const nullableTenantSet = new Set(schema.nullableTenantTables ?? [])
   const selfNullByTable = new Map<string, Set<string>>()
+  const selfFksByTable = new Map<string, Map<string, TenantPurgeSelfForeignKey>>()
 
   for (const fk of schema.foreignKeys) {
-    if (fk.childTable === fk.parentTable && fk.childNullable && (fk.deleteRule === 'r' || fk.deleteRule === 'a')) {
+    if (fk.childTable === fk.parentTable && (fk.deleteRule === 'r' || fk.deleteRule === 'a')) {
       quoteIdent(fk.childTable)
       quoteIdent(fk.childColumn)
-      const cols = selfNullByTable.get(fk.childTable) ?? new Set<string>()
-      cols.add(fk.childColumn)
-      selfNullByTable.set(fk.childTable, cols)
+      quoteIdent(fk.parentColumn)
+      const fks = selfFksByTable.get(fk.childTable) ?? new Map<string, TenantPurgeSelfForeignKey>()
+      const key = `${fk.childColumn}->${fk.parentColumn}`
+      fks.set(key, {
+        childColumn: fk.childColumn,
+        parentColumn: fk.parentColumn,
+        childNullable: Boolean(fk.childNullable),
+      })
+      selfFksByTable.set(fk.childTable, fks)
+      if (fk.childNullable) {
+        const cols = selfNullByTable.get(fk.childTable) ?? new Set<string>()
+        cols.add(fk.childColumn)
+        selfNullByTable.set(fk.childTable, cols)
+      }
     }
   }
 
   const withSelfNulls = (target: TenantPurgeTarget): TenantPurgeTarget => {
     const cols = selfNullByTable.get(target.table)
-    return cols && cols.size > 0
-      ? { ...target, selfNullColumns: Array.from(cols).sort((a, b) => a.localeCompare(b, 'en')) }
-      : target
+    const fks = selfFksByTable.get(target.table)
+    return {
+      ...target,
+      ...(cols && cols.size > 0 ? { selfNullColumns: Array.from(cols).sort((a, b) => a.localeCompare(b, 'en')) } : {}),
+      ...(fks && fks.size > 0
+        ? {
+            selfFks: Array.from(fks.entries())
+              .sort(([a], [b]) => a.localeCompare(b, 'en'))
+              .map(([, fk]) => fk),
+          }
+        : {}),
+    }
   }
 
   targets.set(TENANTS_TABLE, withSelfNulls({
@@ -335,11 +365,15 @@ export function orderTargetsForDeletion(targets: TenantPurgeTarget[], foreignKey
   return ordered
 }
 
-function isForeignKeyViolation(error: unknown): boolean {
+function hasSqlStateCode(error: unknown, code: string): boolean {
   if (!error || typeof error !== 'object') return false
   const record = error as { code?: unknown; cause?: unknown }
-  if (record.code === FK_VIOLATION) return true
-  return record.cause ? isForeignKeyViolation(record.cause) : false
+  if (record.code === code) return true
+  return record.cause ? hasSqlStateCode(record.cause, code) : false
+}
+
+function isForeignKeyViolation(error: unknown): boolean {
+  return hasSqlStateCode(error, FK_VIOLATION)
 }
 
 async function countTarget(runner: SqlRunner, target: TenantPurgeTarget): Promise<number> {
@@ -352,20 +386,50 @@ async function countTarget(runner: SqlRunner, target: TenantPurgeTarget): Promis
 }
 
 async function deleteTarget(runner: SqlRunner, target: TenantPurgeTarget): Promise<number> {
+  const quotedTable = quoteIdent(target.table)
+  let totalDeleted = 0
+
+  if (target.selfFks && target.selfFks.length > 0) {
+    const leafGuard = target.selfFks
+      .map((fk) => `not exists (select 1 from ${quotedTable} as _om_self where _om_self.${quoteIdent(fk.childColumn)} = ${quotedTable}.${quoteIdent(fk.parentColumn)})`)
+      .join(' and ')
+    for (let pass = 0; pass < MAX_SELF_FK_PASSES; pass += 1) {
+      const passRows = await runSql<{ count: string | number }>(
+        runner,
+        `with deleted as (delete from ${quotedTable} where (${target.predicate}) and ${leafGuard} returning 1) select count(*)::bigint as count from deleted`,
+        target.params,
+      )
+      const passCount = Number(passRows[0]?.count ?? 0)
+      totalDeleted += passCount
+      if (passCount === 0) break
+    }
+    if (totalDeleted > 0 && (await countTarget(runner, target)) === 0) {
+      return totalDeleted
+    }
+  }
+
   for (const col of target.selfNullColumns ?? []) {
     const quotedCol = quoteIdent(col)
-    await runner.execute(
-      `update ${quoteIdent(target.table)} set ${quotedCol} = null where (${target.predicate}) and ${quotedCol} is not null`,
-      target.params,
-      'run',
-    )
+    await runner.execute('savepoint om_tenant_purge_self_null', [], 'run')
+    try {
+      await runner.execute(
+        `update ${quotedTable} set ${quotedCol} = null where (${target.predicate}) and ${quotedCol} is not null`,
+        target.params,
+        'run',
+      )
+      await runner.execute('release savepoint om_tenant_purge_self_null', [], 'run')
+    } catch (error) {
+      await runner.execute('rollback to savepoint om_tenant_purge_self_null', [], 'run')
+      await runner.execute('release savepoint om_tenant_purge_self_null', [], 'run')
+      if (!hasSqlStateCode(error, CHECK_VIOLATION)) throw error
+    }
   }
   const rows = await runSql<{ count: string | number }>(
     runner,
-    `with deleted as (delete from ${quoteIdent(target.table)} where ${target.predicate} returning 1) select count(*)::bigint as count from deleted`,
+    `with deleted as (delete from ${quotedTable} where ${target.predicate} returning 1) select count(*)::bigint as count from deleted`,
     target.params,
   )
-  return Number(rows[0]?.count ?? 0)
+  return totalDeleted + Number(rows[0]?.count ?? 0)
 }
 
 async function deleteWithRetries(runner: SqlRunner, targets: TenantPurgeTarget[]): Promise<TenantPurgeTableCount[]> {

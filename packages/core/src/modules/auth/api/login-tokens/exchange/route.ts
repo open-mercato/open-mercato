@@ -106,7 +106,7 @@ function isNonNavigationCrossSiteGet(req: Request, method: 'GET' | 'POST', cross
 async function resolveCurrentSessionUserId(
   req: Request,
   container: Awaited<ReturnType<typeof createRequestContainer>>,
-): Promise<{ ok: true; userId: string | null } | { ok: false }> {
+): Promise<{ ok: true; userId: string | null; sessionId: string | null } | { ok: false }> {
   try {
     const resolved = await resolveAuthFromRequestDetailed(req, container)
     if (resolved.status === 'error') {
@@ -116,8 +116,9 @@ async function resolveCurrentSessionUserId(
       return { ok: false }
     }
     const current = resolved.auth
-    if (!current || current.isApiKey || !current.sub) return { ok: true, userId: null }
-    return { ok: true, userId: String(current.sub) }
+    if (!current || current.isApiKey || !current.sub) return { ok: true, userId: null, sessionId: null }
+    const sessionId = typeof current.sid === 'string' && current.sid.trim().length > 0 ? current.sid.trim() : null
+    return { ok: true, userId: String(current.sub), sessionId }
   } catch (error) {
     logger.warn('Login token exchange aborted: current session check threw', { err: error })
     reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchange_session_check_failed' })
@@ -171,6 +172,7 @@ async function exchange(
   const sessionCheck = await resolveCurrentSessionUserId(req, container)
   if (!sessionCheck.ok) return failRedirect(req)
   const currentUserId = sessionCheck.userId
+  const previousSessionId = sessionCheck.sessionId
   if (currentUserId) {
     const pending = await peekLoginToken(em, rawToken, now)
     if (!pending) {
@@ -292,6 +294,15 @@ async function exchange(
     logger.warn('Failed to emit auth.login_token.exchanged event', { err: error, loginTokenId: String(record.id) })
     reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchanged_event_failed' })
   })
+
+  if (currentUserId && String(user.id) !== currentUserId && previousSessionId) {
+    try {
+      await auth.deleteSessionById(previousSessionId)
+    } catch (error) {
+      logger.warn('Failed to revoke previous session during account switch', { err: error, loginTokenId: String(record.id) })
+      reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchange_previous_session_revoke_failed' })
+    }
+  }
 
   if (mfaChallenge) {
     const challengeUrl = `/login?mfa=sso&challengeId=${encodeURIComponent(mfaChallenge.challengeId)}`

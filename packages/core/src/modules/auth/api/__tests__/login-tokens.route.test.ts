@@ -457,13 +457,17 @@ describe('login token exchange', () => {
     expect(consumeMock).not.toHaveBeenCalled()
   })
 
-  test('switches accounts after a same-origin confirmation post', async () => {
-    resolveAuthDetailedMock.mockResolvedValue({ auth: { sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never, status: 'authenticated' })
+  test('switches accounts after a same-origin confirmation post and revokes the previous session', async () => {
+    resolveAuthDetailedMock.mockResolvedValue({
+      auth: { sub: 'someone-else', sid: 'old-session-id', tenantId: TENANT_ID, orgId: ORG_ID } as never,
+      status: 'authenticated',
+    })
     const res = await exchangePost(formPost(
       { token: RAW_TOKEN, confirmSwitch: '1' },
       { origin: 'http://localhost', 'sec-fetch-site': 'same-origin' },
     ))
     expect(consumeMock).toHaveBeenCalled()
+    expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('old-session-id')
     expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=jwt-token')
   })
 

@@ -65,7 +65,13 @@ describeWithPostgres('runTenantHardPurge against PostgreSQL', () => {
       create table session_audits (id uuid primary key, session_id uuid not null references sessions(id));
       create table user_prefs (id uuid primary key, user_id uuid not null references users(id) on delete cascade);
       create table notes (id uuid primary key, tenant_id uuid, user_id uuid references users(id));
-      create table carts (id uuid primary key, tenant_id uuid not null, proposed_to_cart_id uuid null references carts(id) on delete restrict);
+      create table carts (
+        id uuid primary key,
+        tenant_id uuid not null,
+        kind text not null default 'basket',
+        proposed_to_cart_id uuid null references carts(id) on delete restrict,
+        check ((kind = 'proposal' and proposed_to_cart_id is not null) or (kind <> 'proposal' and proposed_to_cart_id is null))
+      );
       create table forms_encryption_key (id uuid primary key, organization_id uuid not null);
       create table text_logs (id uuid primary key, tenant_id text);
       create table global_settings (id uuid primary key, value text);
@@ -97,8 +103,8 @@ describeWithPostgres('runTenantHardPurge against PostgreSQL', () => {
     await client.query('insert into user_prefs (id, user_id) values ($1, $2)', [randomUUID(), user])
     await client.query('insert into notes (id, tenant_id, user_id) values ($1, $2, $3)', [randomUUID(), tenantId, user])
     await client.query('insert into notes (id, tenant_id, user_id) values ($1, null, $2)', [randomUUID(), user])
-    await client.query('insert into carts (id, tenant_id, proposed_to_cart_id) values ($1, $2, null)', [cartA, tenantId])
-    await client.query('insert into carts (id, tenant_id, proposed_to_cart_id) values ($1, $2, $3)', [cartB, tenantId, cartA])
+    await client.query(`insert into carts (id, tenant_id, kind, proposed_to_cart_id) values ($1, $2, 'basket', null)`, [cartA, tenantId])
+    await client.query(`insert into carts (id, tenant_id, kind, proposed_to_cart_id) values ($1, $2, 'proposal', $3)`, [cartB, tenantId, cartA])
     await client.query('insert into forms_encryption_key (id, organization_id) values ($1, $2)', [randomUUID(), orgChild])
     await client.query('insert into text_logs (id, tenant_id) values ($1, $2)', [randomUUID(), tenantId])
     return { user }

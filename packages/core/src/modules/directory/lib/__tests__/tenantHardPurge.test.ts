@@ -73,6 +73,9 @@ describe('buildTenantPurgeTargets', () => {
     expect(prefs.predicate).toContain('"roles"')
     const carts = targets.find((t) => t.table === 'carts')!
     expect(carts.selfNullColumns).toEqual(['proposed_to_cart_id'])
+    expect(carts.selfFks).toEqual([
+      { childColumn: 'proposed_to_cart_id', parentColumn: 'id', childNullable: true },
+    ])
   })
 
   test('re-expands dependent clauses when a parent predicate grows across depth passes', () => {
