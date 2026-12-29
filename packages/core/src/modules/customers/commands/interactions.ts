@@ -45,6 +45,7 @@ import {
 } from './shared'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
+import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
@@ -154,8 +155,10 @@ type InteractionUndoPayload = {
   after?: InteractionSnapshot | null
 }
 
+const INTERACTION_SNAPSHOT_DATE_FIELDS = ['scheduledAt', 'occurredAt', 'recurrenceEnd'] as const
+
 const INTERACTION_UNDO_DATE_OPTIONS = {
-  datePaths: ['before.interaction.scheduledAt', 'before.interaction.occurredAt', 'before.interaction.recurrenceEnd'],
+  datePaths: INTERACTION_SNAPSHOT_DATE_FIELDS.map((field) => `before.interaction.${field}`),
 }
 
 function interactionParentId(entity: CustomerEntity | string | null | undefined): string | null {
@@ -915,9 +918,13 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     await emitNextInteractionUpdatedEvent(ctx, result.projection, result.identifiers)
   },
   redo: async ({ logEntry, ctx }) => {
-    const after = resolveRedoSnapshot<InteractionSnapshot>(logEntry)
-    if (!after) {
+    const snapshot = resolveRedoSnapshot<InteractionSnapshot>(logEntry)
+    if (!snapshot?.interaction || typeof snapshot.interaction !== 'object' || Array.isArray(snapshot.interaction)) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for interaction create' })
+    }
+    const after: InteractionSnapshot = {
+      ...snapshot,
+      interaction: reviveSnapshotDates(snapshot.interaction, INTERACTION_SNAPSHOT_DATE_FIELDS),
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projection } = await runInTransaction(em, async (trx) => {
@@ -935,8 +942,8 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           body: after.interaction.body,
           bodyFormat: after.interaction.bodyFormat ?? null,
           status: after.interaction.status,
-          scheduledAt: after.interaction.scheduledAt,
-          occurredAt: after.interaction.occurredAt,
+          scheduledAt: after.interaction.scheduledAt ?? null,
+          occurredAt: after.interaction.occurredAt ?? null,
           priority: after.interaction.priority,
           authorUserId: after.interaction.authorUserId,
           ownerUserId: after.interaction.ownerUserId,
@@ -952,7 +959,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           meetingDetails: after.interaction.meetingDetails ?? null,
           allDay: after.interaction.allDay,
           recurrenceRule: after.interaction.recurrenceRule,
-          recurrenceEnd: after.interaction.recurrenceEnd,
+          recurrenceEnd: after.interaction.recurrenceEnd ?? null,
           participants: after.interaction.participants,
           reminderMinutes: after.interaction.reminderMinutes,
           visibility: after.interaction.visibility,
@@ -968,8 +975,8 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.body = after.interaction.body
         interaction.bodyFormat = after.interaction.bodyFormat ?? null
         interaction.status = after.interaction.status
-        interaction.scheduledAt = after.interaction.scheduledAt
-        interaction.occurredAt = after.interaction.occurredAt
+        interaction.scheduledAt = after.interaction.scheduledAt ?? null
+        interaction.occurredAt = after.interaction.occurredAt ?? null
         interaction.priority = after.interaction.priority
         interaction.authorUserId = after.interaction.authorUserId
         interaction.ownerUserId = after.interaction.ownerUserId
@@ -985,7 +992,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.meetingDetails = after.interaction.meetingDetails ?? null
         interaction.allDay = after.interaction.allDay
         interaction.recurrenceRule = after.interaction.recurrenceRule
-        interaction.recurrenceEnd = after.interaction.recurrenceEnd
+        interaction.recurrenceEnd = after.interaction.recurrenceEnd ?? null
         interaction.participants = after.interaction.participants
         interaction.reminderMinutes = after.interaction.reminderMinutes
         interaction.visibility = after.interaction.visibility
@@ -1313,8 +1320,8 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
           body: before.interaction.body,
           bodyFormat: before.interaction.bodyFormat ?? null,
           status: before.interaction.status,
-          scheduledAt: before.interaction.scheduledAt,
-          occurredAt: before.interaction.occurredAt,
+          scheduledAt: before.interaction.scheduledAt ?? null,
+          occurredAt: before.interaction.occurredAt ?? null,
           priority: before.interaction.priority,
           authorUserId: before.interaction.authorUserId,
           ownerUserId: before.interaction.ownerUserId,
@@ -1330,7 +1337,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
           meetingDetails: before.interaction.meetingDetails ?? null,
           allDay: before.interaction.allDay,
           recurrenceRule: before.interaction.recurrenceRule,
-          recurrenceEnd: before.interaction.recurrenceEnd,
+          recurrenceEnd: before.interaction.recurrenceEnd ?? null,
           participants: before.interaction.participants,
           reminderMinutes: before.interaction.reminderMinutes,
           visibility: before.interaction.visibility,
@@ -1347,8 +1354,8 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         interaction.body = before.interaction.body
         interaction.bodyFormat = before.interaction.bodyFormat ?? null
         interaction.status = before.interaction.status
-        interaction.scheduledAt = before.interaction.scheduledAt
-        interaction.occurredAt = before.interaction.occurredAt
+        interaction.scheduledAt = before.interaction.scheduledAt ?? null
+        interaction.occurredAt = before.interaction.occurredAt ?? null
         interaction.priority = before.interaction.priority
         interaction.authorUserId = before.interaction.authorUserId
         interaction.ownerUserId = before.interaction.ownerUserId
@@ -1364,7 +1371,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         interaction.meetingDetails = before.interaction.meetingDetails ?? null
         interaction.allDay = before.interaction.allDay
         interaction.recurrenceRule = before.interaction.recurrenceRule
-        interaction.recurrenceEnd = before.interaction.recurrenceEnd
+        interaction.recurrenceEnd = before.interaction.recurrenceEnd ?? null
         interaction.participants = before.interaction.participants
         interaction.reminderMinutes = before.interaction.reminderMinutes
         interaction.visibility = before.interaction.visibility
@@ -1526,7 +1533,7 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
       await ensureInteractionMutationAccess(ctx, trx, interaction)
 
       interaction.status = before.interaction.status
-      interaction.occurredAt = before.interaction.occurredAt
+      interaction.occurredAt = before.interaction.occurredAt ?? null
       await trx.flush()
 
       const projection = await refreshInteractionProjection(trx, interactionParentId(interaction.entity), interaction)
@@ -1794,8 +1801,8 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
             body: before.interaction.body,
             bodyFormat: before.interaction.bodyFormat ?? null,
             status: before.interaction.status,
-            scheduledAt: before.interaction.scheduledAt,
-            occurredAt: before.interaction.occurredAt,
+            scheduledAt: before.interaction.scheduledAt ?? null,
+            occurredAt: before.interaction.occurredAt ?? null,
             priority: before.interaction.priority,
             authorUserId: before.interaction.authorUserId,
             ownerUserId: before.interaction.ownerUserId,
@@ -1811,7 +1818,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
             meetingDetails: before.interaction.meetingDetails ?? null,
             allDay: before.interaction.allDay,
             recurrenceRule: before.interaction.recurrenceRule,
-            recurrenceEnd: before.interaction.recurrenceEnd,
+            recurrenceEnd: before.interaction.recurrenceEnd ?? null,
             participants: before.interaction.participants,
             reminderMinutes: before.interaction.reminderMinutes,
             visibility: before.interaction.visibility,
@@ -1829,8 +1836,8 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           interaction.body = before.interaction.body
           interaction.bodyFormat = before.interaction.bodyFormat ?? null
           interaction.status = before.interaction.status
-          interaction.scheduledAt = before.interaction.scheduledAt
-          interaction.occurredAt = before.interaction.occurredAt
+          interaction.scheduledAt = before.interaction.scheduledAt ?? null
+          interaction.occurredAt = before.interaction.occurredAt ?? null
           interaction.priority = before.interaction.priority
           interaction.authorUserId = before.interaction.authorUserId
           interaction.ownerUserId = before.interaction.ownerUserId
@@ -1846,7 +1853,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           interaction.meetingDetails = before.interaction.meetingDetails ?? null
           interaction.allDay = before.interaction.allDay
           interaction.recurrenceRule = before.interaction.recurrenceRule
-          interaction.recurrenceEnd = before.interaction.recurrenceEnd
+          interaction.recurrenceEnd = before.interaction.recurrenceEnd ?? null
           interaction.participants = before.interaction.participants
           interaction.reminderMinutes = before.interaction.reminderMinutes
           interaction.visibility = before.interaction.visibility
