@@ -64,9 +64,9 @@ Change AI model resolution precedence in `@open-mercato/ai-assistant` to follow 
 
 ### Phase 1: Separate per-agent override from org/tenant default & implement Option A precedence
 
-- [ ] 1.1 Update model-factory.ts with agentOverride and Option A precedence
-- [ ] 1.2 Update agent-runtime.ts to pass agentOverride and tenantOverride separately
-- [ ] 1.3 Update settings, agent-models, and chat routes to pass overrides separately
+- [x] 1.1 Update model-factory.ts with agentOverride and Option A precedence — df8bdf2d2c5
+- [x] 1.2 Update agent-runtime.ts to pass agentOverride and tenantOverride separately — 26c6a971520
+- [x] 1.3 Update settings, agent-models, and chat routes to pass overrides separately — 55558535168
 
 ### Phase 2: Update Settings UI copy, locales, and documentation
 
