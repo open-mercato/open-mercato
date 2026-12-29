@@ -88,6 +88,27 @@ describe('ACL feature translation catalog', () => {
     }
   })
 
+  it('localizes the availability and customer groups permission headings in every locale', () => {
+    const expectedEnglish: Record<string, string> = {
+      [`${moduleKeyPrefix}availability`]: 'Availability',
+      [`${moduleKeyPrefix}customer_groups`]: 'Customer Groups & B2B Terms',
+    }
+    const expectedPolish: Record<string, string> = {
+      [`${moduleKeyPrefix}availability`]: 'Dostępność',
+      [`${moduleKeyPrefix}customer_groups`]: 'Grupy klientów i warunki B2B',
+    }
+
+    for (const [key, englishLabel] of Object.entries(expectedEnglish)) {
+      expect(englishDictionary[key]).toBe(englishLabel)
+      expect(polishDictionary[key]).toBe(expectedPolish[key])
+      for (const [locale, dictionary] of Object.entries(dictionaries)) {
+        if (locale === 'en') continue
+        expect(dictionary[key]).toBeTruthy()
+        expect(dictionary[key]).not.toBe(englishLabel)
+      }
+    }
+  })
+
   it('keeps English titles aligned with every discovered module ACL declaration', async () => {
     const files = await fg(
       ['packages/*/src/modules/*/acl.ts', 'apps/mercato/src/modules/*/acl.ts'],
