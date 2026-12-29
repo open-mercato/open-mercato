@@ -32,6 +32,9 @@ test('interaction deal titles and person dictionary writes respect related featu
   const marker = randomUUID()
   const dealTitle = `Secret deal ${marker}`
   const hiddenJobTitle = `Hidden title ${marker}`
+  const hiddenUpdatedJobTitle = `Hidden updated ${marker}`
+  const hiddenStatus = `hidden-status-${marker}`
+  const hiddenSource = `hidden-source-${marker}`
   const allowedJobTitle = `Allowed title ${marker}`
   let personId: string | null = null
   let dealId: string | null = null
@@ -39,6 +42,7 @@ test('interaction deal titles and person dictionary writes respect related featu
   let commentId: string | null = null
   let hiddenPersonId: string | null = null
   let allowedPersonId: string | null = null
+  let allowedDictionaryEntryId: string | null = null
   const actors: Array<{ cleanup: () => Promise<void> }> = []
 
   try {
@@ -72,7 +76,7 @@ test('interaction deal titles and person dictionary writes respect related featu
     expect(commentResponse.ok()).toBeTruthy()
     commentId = (await readJsonSafe<{ id?: string }>(commentResponse))?.id ?? null
 
-    const interactionsOnly = await createMinimalRoleUser(request, adminToken, {
+    const interactionsOnly = await createMinimalRoleUser(request, {
       label: `crm-int-${marker.slice(0, 8)}`,
       features: [
         'customers.interactions.view',
@@ -112,7 +116,18 @@ test('interaction deal titles and person dictionary writes respect related featu
     const hiddenComment = (await readItems(commentList)).find((item) => item.id === commentId)
     expect(hiddenComment?.dealTitle ?? null).toBeNull()
 
-    const dealsViewer = await createMinimalRoleUser(request, adminToken, {
+    const personDetailHidden = await apiRequest(
+      request,
+      'GET',
+      `/api/customers/people/${encodeURIComponent(personId)}?include=interactions`,
+      { token: interactionsOnly.token },
+    )
+    expect(personDetailHidden.status()).toBe(200)
+    const personDetailPayload = await readJsonSafe<{ interactions?: ListItem[] }>(personDetailHidden)
+    const hiddenHydratedInteraction = (personDetailPayload?.interactions ?? []).find((item) => item.id === interactionId)
+    expect(hiddenHydratedInteraction).toMatchObject({ dealId, dealTitle: null })
+
+    const dealsViewer = await createMinimalRoleUser(request, {
       label: `crm-deal-${marker.slice(0, 8)}`,
       features: [
         'customers.interactions.view',
@@ -135,7 +150,7 @@ test('interaction deal titles and person dictionary writes respect related featu
       dealTitle,
     })
 
-    const peopleManager = await createMinimalRoleUser(request, adminToken, {
+    const peopleManager = await createMinimalRoleUser(request, {
       label: `crm-ppl-${marker.slice(0, 8)}`,
       features: ['customers.people.view', 'customers.people.manage'],
     })
@@ -148,14 +163,14 @@ test('interaction deal titles and person dictionary writes respect related featu
         lastName: `Title ${marker}`,
         displayName: `Hidden Title ${marker}`,
         jobTitle: hiddenJobTitle,
-        status: `hidden-status-${marker}`,
-        source: `hidden-source-${marker}`,
+        status: hiddenStatus,
+        source: hiddenSource,
       },
     })
     expect(hiddenCreate.ok()).toBeTruthy()
-    hiddenPersonId = (await readJsonSafe<{ id?: string; entityId?: string }>(hiddenCreate))?.id
-      ?? (await readJsonSafe<{ entityId?: string }>(hiddenCreate))?.entityId
-      ?? null
+    const hiddenCreatePayload = await readJsonSafe<{ id?: string; entityId?: string }>(hiddenCreate)
+    hiddenPersonId = hiddenCreatePayload?.id ?? hiddenCreatePayload?.entityId ?? null
+    expect(hiddenPersonId).toBeTruthy()
 
     const hiddenPerson = await apiRequest(request, 'GET', `/api/customers/people/${hiddenPersonId}`, {
       token: adminToken,
@@ -165,14 +180,37 @@ test('interaction deal titles and person dictionary writes respect related featu
       profile: { jobTitle: hiddenJobTitle },
     })
 
+    const hiddenUpdate = await apiRequest(request, 'PUT', '/api/customers/people', {
+      token: peopleManager.token,
+      data: {
+        id: hiddenPersonId,
+        jobTitle: hiddenUpdatedJobTitle,
+      },
+    })
+    expect(hiddenUpdate.ok()).toBeTruthy()
+
     const jobTitlesAfterDenied = await apiRequest(request, 'GET', '/api/customers/dictionaries/job-titles', {
       token: adminToken,
     })
     expect(jobTitlesAfterDenied.status()).toBe(200)
-    const deniedDictionary = await readJsonSafe<{ items?: DictionaryItem[] }>(jobTitlesAfterDenied)
-    expect((deniedDictionary?.items ?? []).some((item) => item.value === hiddenJobTitle)).toBe(false)
+    const deniedJobTitles = await readJsonSafe<{ items?: DictionaryItem[] }>(jobTitlesAfterDenied)
+    expect((deniedJobTitles?.items ?? []).some((item) => item.value === hiddenJobTitle || item.value === hiddenUpdatedJobTitle)).toBe(false)
 
-    const settingsManager = await createMinimalRoleUser(request, adminToken, {
+    const statusesAfterDenied = await apiRequest(request, 'GET', '/api/customers/dictionaries/statuses', {
+      token: adminToken,
+    })
+    expect(statusesAfterDenied.status()).toBe(200)
+    const deniedStatuses = await readJsonSafe<{ items?: DictionaryItem[] }>(statusesAfterDenied)
+    expect((deniedStatuses?.items ?? []).some((item) => item.value === hiddenStatus)).toBe(false)
+
+    const sourcesAfterDenied = await apiRequest(request, 'GET', '/api/customers/dictionaries/sources', {
+      token: adminToken,
+    })
+    expect(sourcesAfterDenied.status()).toBe(200)
+    const deniedSources = await readJsonSafe<{ items?: DictionaryItem[] }>(sourcesAfterDenied)
+    expect((deniedSources?.items ?? []).some((item) => item.value === hiddenSource)).toBe(false)
+
+    const settingsManager = await createMinimalRoleUser(request, {
       label: `crm-set-${marker.slice(0, 8)}`,
       features: [
         'customers.people.view',
@@ -192,17 +230,27 @@ test('interaction deal titles and person dictionary writes respect related featu
       },
     })
     expect(allowedCreate.ok()).toBeTruthy()
-    allowedPersonId = (await readJsonSafe<{ id?: string; entityId?: string }>(allowedCreate))?.id
-      ?? (await readJsonSafe<{ entityId?: string }>(allowedCreate))?.entityId
-      ?? null
+    const allowedCreatePayload = await readJsonSafe<{ id?: string; entityId?: string }>(allowedCreate)
+    allowedPersonId = allowedCreatePayload?.id ?? allowedCreatePayload?.entityId ?? null
+    expect(allowedPersonId).toBeTruthy()
 
     const jobTitlesAfterAllowed = await apiRequest(request, 'GET', '/api/customers/dictionaries/job-titles', {
       token: adminToken,
     })
     expect(jobTitlesAfterAllowed.status()).toBe(200)
     const allowedDictionary = await readJsonSafe<{ items?: DictionaryItem[] }>(jobTitlesAfterAllowed)
-    expect((allowedDictionary?.items ?? []).some((item) => item.value === allowedJobTitle)).toBe(true)
+    const createdDictionaryEntry = (allowedDictionary?.items ?? []).find((item) => item.value === allowedJobTitle)
+    expect(createdDictionaryEntry).toBeDefined()
+    allowedDictionaryEntryId = createdDictionaryEntry?.id ?? null
   } finally {
+    if (allowedDictionaryEntryId) {
+      await apiRequest(
+        request,
+        'DELETE',
+        `/api/customers/dictionaries/job-titles/${encodeURIComponent(allowedDictionaryEntryId)}`,
+        { token: adminToken },
+      ).catch(() => {})
+    }
     await deleteEntityIfExists(request, adminToken, '/api/customers/comments', commentId)
     await deleteEntityIfExists(request, adminToken, '/api/customers/interactions', interactionId)
     await deleteEntityIfExists(request, adminToken, '/api/customers/deals', dealId)

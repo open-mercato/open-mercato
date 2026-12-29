@@ -133,4 +133,17 @@ describe('people dictionary auto-create permissions', () => {
     expect(ensureDictionaryEntry).not.toHaveBeenCalled()
     expect(denied.rows.get(CustomerPersonProfile)).toMatchObject({ jobTitle: 'Director' })
   })
+
+  it('skips the settings permission check when no dictionary fields are supplied', async () => {
+    const { run, userHasAllFeatures } = makeFixture(false)
+    await run(create, {
+      tenantId,
+      organizationId,
+      firstName: 'Plain',
+      lastName: 'User',
+    })
+
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+    expect(ensureDictionaryEntry).not.toHaveBeenCalled()
+  })
 })

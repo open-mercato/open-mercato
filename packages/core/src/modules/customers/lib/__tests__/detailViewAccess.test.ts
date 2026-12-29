@@ -1,3 +1,4 @@
+import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { callerCanViewDealTitles, resolveCustomerDetailView } from '../detailViewAccess'
 
 describe('resolveCustomerDetailView', () => {
@@ -41,5 +42,30 @@ describe('callerCanViewDealTitles', () => {
 
     await expect(callerCanViewDealTitles(container, { sub: 'user-1' }, scope)).resolves.toBe(true)
     expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['customers.deals.view'], scope)
+  })
+
+  it('normalizes a keyId-only fallback with the api_key: prefix', async () => {
+    const userHasAllFeatures = jest.fn(async () => true)
+    const container = { resolve: jest.fn(() => ({ userHasAllFeatures })) }
+
+    await expect(callerCanViewDealTitles(container, { keyId: 'key-123' }, scope)).resolves.toBe(true)
+    expect(userHasAllFeatures).toHaveBeenCalledWith('api_key:key-123', ['customers.deals.view'], scope)
+  })
+
+  it('reports telemetry errors and fails closed when rbac lookup throws', async () => {
+    const reportError = jest.fn()
+    const unregister = registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+    try {
+      const boom = new Error('rbac unavailable')
+      const container = { resolve: jest.fn(() => ({ userHasAllFeatures: jest.fn(async () => { throw boom }) })) }
+
+      await expect(callerCanViewDealTitles(container, { sub: 'user-1' }, scope)).resolves.toBe(false)
+      expect(reportError).toHaveBeenCalledWith(boom, {
+        module: 'customers',
+        code: 'customers.deal_title_access_check_failed',
+      })
+    } finally {
+      unregister()
+    }
   })
 })

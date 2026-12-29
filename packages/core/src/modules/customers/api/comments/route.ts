@@ -158,7 +158,7 @@ const crud = makeCrudRoute({
           if (!item || typeof item !== 'object') return
           const record = item as Record<string, unknown>
           record.dealTitle = null
-          if (!('deal_title' in record)) record.deal_title = null
+          record.deal_title = null
         })
         return
       }

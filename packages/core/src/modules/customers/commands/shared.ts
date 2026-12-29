@@ -15,6 +15,7 @@ import { loadEntityRecordScope } from '@open-mercato/shared/lib/db/recordScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EventBus } from '@open-mercato/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import { z } from 'zod'
@@ -550,16 +551,18 @@ export async function callerCanManageCustomerSettings(
   scope: { tenantId: string | null; organizationId: string | null },
 ): Promise<boolean> {
   if (!ctx.auth && ctx.systemActor === true) return true
+  const rawKeyId = typeof ctx.auth?.keyId === 'string' && ctx.auth.keyId.trim().length > 0 ? ctx.auth.keyId.trim() : null
   const actorId =
     (typeof ctx.auth?.sub === 'string' && ctx.auth.sub.trim().length > 0 ? ctx.auth.sub.trim() : null)
     ?? (typeof ctx.auth?.userId === 'string' && ctx.auth.userId.trim().length > 0 ? ctx.auth.userId.trim() : null)
-    ?? (typeof ctx.auth?.keyId === 'string' && ctx.auth.keyId.trim().length > 0 ? ctx.auth.keyId.trim() : null)
+    ?? (rawKeyId ? (rawKeyId.startsWith('api_key:') ? rawKeyId : `api_key:${rawKeyId}`) : null)
   if (!actorId) return false
   try {
     const rbac = ctx.container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
     if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return false
     return await rbac.userHasAllFeatures(actorId, ['customers.settings.manage'], scope)
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { module: 'customers', code: 'customers.settings_access_check_failed' })
     return false
   }
 }

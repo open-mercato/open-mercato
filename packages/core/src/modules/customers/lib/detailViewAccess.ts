@@ -1,5 +1,6 @@
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type ContainerLike = {
   resolve: (name: string) => unknown
@@ -19,7 +20,10 @@ type FeatureScope = {
 function resolveCustomersActorId(auth: AuthLike): string | null {
   if (typeof auth?.sub === 'string' && auth.sub.trim().length > 0) return auth.sub.trim()
   if (typeof auth?.userId === 'string' && auth.userId.trim().length > 0) return auth.userId.trim()
-  if (typeof auth?.keyId === 'string' && auth.keyId.trim().length > 0) return auth.keyId.trim()
+  if (typeof auth?.keyId === 'string' && auth.keyId.trim().length > 0) {
+    const trimmedKeyId = auth.keyId.trim()
+    return trimmedKeyId.startsWith('api_key:') ? trimmedKeyId : `api_key:${trimmedKeyId}`
+  }
   return null
 }
 
@@ -34,7 +38,8 @@ export async function callerCanViewDealTitles(
     const rbac = container.resolve('rbacService') as Pick<RbacService, 'userHasAllFeatures'> | undefined
     if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return false
     return await rbac.userHasAllFeatures(actorId, [viewFeatures.deals], scope)
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { module: 'customers', code: 'customers.deal_title_access_check_failed' })
     return false
   }
 }

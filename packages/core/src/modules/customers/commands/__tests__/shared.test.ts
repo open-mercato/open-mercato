@@ -553,11 +553,38 @@ describe('customers commands shared utilities', () => {
       } as never, scope)).resolves.toBe(true)
       expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['customers.settings.manage'], scope)
 
+      await expect(callerCanManageCustomerSettings({
+        container,
+        auth: { keyId: 'key-42', tenantId: 'tenant-1', orgId: 'org-1' },
+      } as never, scope)).resolves.toBe(true)
+      expect(userHasAllFeatures).toHaveBeenCalledWith('api_key:key-42', ['customers.settings.manage'], scope)
+
       userHasAllFeatures.mockResolvedValueOnce(false)
       await expect(callerCanManageCustomerSettings({
         container,
         auth: { sub: 'user-2', tenantId: 'tenant-1', orgId: 'org-1' },
       } as never, scope)).resolves.toBe(false)
+    })
+
+    it('reports telemetry errors and fails closed when rbac lookup throws', async () => {
+      const { registerTelemetryRuntime } = await import('@open-mercato/shared/lib/telemetry/runtime')
+      const reportError = jest.fn()
+      const unregister = registerTelemetryRuntime({ reportError } as never)
+      try {
+        const boom = new Error('rbac unavailable')
+        const container = { resolve: jest.fn(() => ({ userHasAllFeatures: jest.fn(async () => { throw boom }) })) }
+
+        await expect(callerCanManageCustomerSettings({
+          container,
+          auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+        } as never, scope)).resolves.toBe(false)
+        expect(reportError).toHaveBeenCalledWith(boom, {
+          module: 'customers',
+          code: 'customers.settings_access_check_failed',
+        })
+      } finally {
+        unregister()
+      }
     })
   })
 })

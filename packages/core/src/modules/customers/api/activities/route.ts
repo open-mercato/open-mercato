@@ -538,11 +538,6 @@ export async function GET(request: Request): Promise<Response> {
     const sortDir = query.sortDir ?? 'desc'
     const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
     const interactionAccessScope = await recordAccess.ormScope(CUSTOMER_INTERACTION_ENTITY_ID, em, CustomerInteraction)
-    const canViewDealTitles = await callerCanViewDealTitles(
-      container,
-      auth,
-      { tenantId: auth.tenantId ?? null, organizationId: selectedOrganizationId },
-    )
 
     const result = flags.unified
       ? await (async () => {
@@ -567,6 +562,11 @@ export async function GET(request: Request): Promise<Response> {
         return { items, total: canonical.total - (canonical.items.length - items.length) }
       })()
       : await (async () => {
+        const canViewDealTitles = await callerCanViewDealTitles(
+          container,
+          auth,
+          { tenantId: auth.tenantId ?? null, organizationId: selectedOrganizationId },
+        )
         const windowSize = Math.min(
           MERGED_ACTIVITY_FETCH_CAP,
           Math.max(query.pageSize, query.page * query.pageSize + query.pageSize),
