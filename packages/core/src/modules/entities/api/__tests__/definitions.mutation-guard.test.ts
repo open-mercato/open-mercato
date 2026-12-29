@@ -184,6 +184,39 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
         expect.objectContaining({ resourceKind: 'entities.entity', operation: 'create' }),
       )
     })
+
+    it('keeps entity creation guards and callbacks in the persisted organization when the selected organization differs', async () => {
+      allow()
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-1', 'org-2'],
+      })
+
+      const response = await ENTITIES_POST(jsonRequest('http://x/api/entities/entities', 'POST', body))
+
+      expect(response.status).toBe(200)
+      expect(mockEm.findOne).toHaveBeenCalledWith('CustomEntity', {
+        entityId: 'mod:thing',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:test-key', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(validateGuard).toHaveBeenCalledWith(expect.objectContaining({
+        resourceKind: 'entities.entity',
+        operation: 'create',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }))
+      expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }))
+    })
   })
 
   describe('DELETE /api/entities/entities', () => {
@@ -207,6 +240,40 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       expect(response.status).toBe(200)
       expect(mockEm.flush).toHaveBeenCalled()
       expect(afterSuccess).toHaveBeenCalled()
+    })
+
+    it('keeps entity deletion guards and callbacks in the persisted organization when the selected organization differs', async () => {
+      allow()
+      mockEm.findOne.mockResolvedValue({ id: 'ent-1', updatedAt: new Date() })
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-1', 'org-2'],
+      })
+
+      const response = await ENTITIES_DELETE(jsonRequest('http://x/api/entities/entities', 'DELETE', body))
+
+      expect(response.status).toBe(200)
+      expect(mockEm.findOne).toHaveBeenCalledWith('CustomEntity', {
+        entityId: 'mod:thing',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:test-key', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(validateGuard).toHaveBeenCalledWith(expect.objectContaining({
+        resourceKind: 'entities.entity',
+        operation: 'delete',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }))
+      expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }))
     })
   })
 
