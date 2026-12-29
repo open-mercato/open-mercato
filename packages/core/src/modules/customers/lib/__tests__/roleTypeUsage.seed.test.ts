@@ -1,31 +1,28 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ensureDictionaryEntry } from '../../commands/shared'
+import { CustomerDictionaryEntry } from '../../data/entities'
 import { resolveDealTypeOrganizationChain } from '../dealTypes'
-import { loadRoleTypeUsageMap } from '../roleTypeUsage'
-import { seedStaffRoleTypes } from '../staffRoleTypeSeed'
+import { seedStaffRoleTypes } from '../roleTypeUsage'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
 jest.mock('../../commands/shared', () => ({ ensureDictionaryEntry: jest.fn() }))
 jest.mock('../dealTypes', () => ({ resolveDealTypeOrganizationChain: jest.fn() }))
-jest.mock('../roleTypeUsage', () => ({
-  ...jest.requireActual('../roleTypeUsage'),
-  loadRoleTypeUsageMap: jest.fn(),
-}))
 
 const scope = { tenantId: 'tenant', organizationId: 'org' }
-const em = {} as EntityManager
+const count = jest.fn()
+const em = { count } as unknown as EntityManager
 
 function entry(value: string) {
   return { value, normalizedValue: value.toLowerCase(), label: `Label ${value}`, color: '#112233', icon: null }
 }
 
 async function seededValues(params: { staff: string[]; contact: string[]; usedByStaff: string[] }) {
-  jest.mocked(findWithDecryption).mockImplementation(async (_em, _entity, where) =>
-    ((where as { kind: string }).kind === 'customer_role_type' ? params.staff : params.contact).map(entry) as never)
-  jest.mocked(loadRoleTypeUsageMap).mockResolvedValue(new Map(params.usedByStaff.map((value) => [
-    `org::${value}`, { total: 1, ownerAssignments: 1, relationshipAssignments: 0 },
-  ])))
+  jest.mocked(findWithDecryption).mockImplementation(async (_em, entity, where) => {
+    if (entity !== CustomerDictionaryEntry) return [{ id: 'org', descendantIds: [] }] as never
+    return ((where as { kind: string }).kind === 'customer_role_type' ? params.staff : params.contact).map(entry) as never
+  })
+  count.mockImplementation(async (_entity, where: { roleType: string }) => (params.usedByStaff.includes(where.roleType) ? 1 : 0))
   await seedStaffRoleTypes(em, scope)
   return jest.mocked(ensureDictionaryEntry).mock.calls.map(([, input]) => input.value)
 }
