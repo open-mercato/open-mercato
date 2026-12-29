@@ -10,6 +10,7 @@
   "query_index.errors.guardTargetChanged": "변경 보호 기능은 인덱스 삭제 대상을 변경할 수 없습니다.",
   "query_index.errors.invalidEntityType": "entityType 매개변수가 올바르지 않습니다.",
   "query_index.errors.missingEntityType": "entityType 매개변수가 누락되었습니다.",
+  "query_index.errors.organizationAccessDenied": "조직 접근이 거부되었습니다.",
   "query_index.nav.queryIndexes": "쿼리 인덱스",
   "query_index.table.actions.fulltextPurge": "전체 텍스트 검색 삭제",
   "query_index.table.actions.fulltextReindex": "전체 텍스트 검색 재인덱싱",

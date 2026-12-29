@@ -24,9 +24,9 @@ describe('defineAgent runtime selection', () => {
     expect(getAgentEntry('test.external_voice')).toMatchObject({ runtime: 'external', externalRunner: 'elevenlabs' })
   })
 
-  it('keeps native as the default and for the legacy in-process label', () => {
+  it('keeps native as the default and accepts the legacy in-process alias', () => {
     declare('test.default_native')
-    declare('test.legacy_native', 'in-process')
+    declare('test.legacy_native', 'in-process' as unknown as AgentRuntime)
     expect(getAgentEntry('test.default_native')?.runtime).toBe('native')
     expect(getAgentEntry('test.legacy_native')?.runtime).toBe('native')
     expect(getAgentEntry('test.default_native')?.externalRunner).toBeUndefined()
@@ -37,8 +37,10 @@ describe('defineAgent runtime selection', () => {
     expect(() => declare('test.external_bad', 'external', 'Not Valid')).toThrow('without a valid externalRunner')
   })
 
-  it('rejects externalRunner without runtime external, and opencode for code agents', () => {
+  it('rejects externalRunner without runtime external, and rejects unsupported runtime values', () => {
     expect(() => declare('test.runner_only', undefined, 'elevenlabs')).toThrow("without runtime 'external'")
-    expect(() => declare('test.opencode_code', 'opencode')).toThrow("cannot declare runtime 'opencode'")
+    expect(() => declare('test.unsupported_runtime', 'legacy-sidecar' as unknown as AgentRuntime)).toThrow(
+      'declares unsupported runtime',
+    )
   })
 })

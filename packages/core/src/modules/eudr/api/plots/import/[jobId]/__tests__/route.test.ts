@@ -251,4 +251,17 @@ describe('GET /api/eudr/plots/import/[jobId]', () => {
     expect(body.errorMessage).toBe('eudr.plots.import.error')
     expect(JSON.stringify(body)).not.toContain(marker)
   })
+
+  it('returns 403 when home org A is outside a role limited to org B with no organization selected (#13898)', async () => {
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [OTHER_ORG_ID],
+      allowedIds: [OTHER_ORG_ID],
+    })
+
+    const res = await GET(req(), { params: { jobId: JOB_ID } })
+    expect(res.status).toBe(403)
+    expect(mockGetJob).not.toHaveBeenCalled()
+  })
 })

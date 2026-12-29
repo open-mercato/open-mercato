@@ -25,6 +25,7 @@ describe('channel_ses env preset', () => {
       SYSTEM_EMAIL_PROVIDER: 'ses',
       AWS_SES_REGION: 'eu-west-2',
       EMAIL_FROM: 'from@example.com',
+      OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY: 'true',
     }
     mockedFindOneWithDecryption.mockReset()
   })
@@ -180,5 +181,25 @@ describe('channel_ses env preset', () => {
     })
 
     expect(save).not.toHaveBeenCalled()
+  })
+
+  it('requires OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true before reading or seeding the env preset', async () => {
+    delete process.env.OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY
+    const em = { create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
+    const { container, save, upsert } = createContainer()
+
+    expect(readSesEnvPreset()).toBeNull()
+
+    await applySesEnvPreset({
+      em: em as never,
+      container,
+      tenantId: 'tenant-1',
+      organizationId: 'organization-1',
+    })
+
+    expect(save).not.toHaveBeenCalled()
+    expect(upsert).not.toHaveBeenCalled()
+    expect(em.create).not.toHaveBeenCalled()
+    expect(mockedFindOneWithDecryption).not.toHaveBeenCalled()
   })
 })

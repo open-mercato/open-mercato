@@ -84,6 +84,7 @@ import {
   normalizeTaxRateSummary,
   mergeTaxRateSummaries,
   buildOptionSchemaDefinition,
+  serializeProductOptionsForComparison,
   convertSchemaToProductOptions,
   normalizePriceKindSummary,
   buildOptionValuesKey,
@@ -393,6 +394,10 @@ export default function EditCatalogProductPage({
   const offerSnapshotsRef = React.useRef<OfferSnapshot[]>([]);
   const versionedOffersRef = React.useRef(false);
   const initialConversionsRef = React.useRef<ProductUnitConversionDraft[]>([]);
+  const initialOptionsFingerprintRef = React.useRef<string>(
+    serializeProductOptionsForComparison([]),
+  );
+  const needsLegacyOptionMigrationRef = React.useRef(false);
   const [categorizeOptions, setCategorizeOptions] = React.useState<{
     categories: ProductCategorizePickerOption[];
     channels: ProductCategorizePickerOption[];
@@ -802,6 +807,11 @@ export default function EditCatalogProductPage({
         if (!optionInputs.length) {
           optionInputs = readOptionSchema(metadata);
         }
+        const loadedOptionsFingerprint =
+          serializeProductOptionsForComparison(optionInputs);
+        const loadedNeedsLegacyOptionMigration = Boolean(
+          !optionSchemaId && optionInputs.length,
+        );
         const conversionRows = conversionsRes.ok
           ? readProductConversionRows(conversionsRes.result?.items, locale)
           : [];
@@ -902,6 +912,9 @@ export default function EditCatalogProductPage({
                 : null,
         };
         if (!cancelled) {
+          initialOptionsFingerprintRef.current = loadedOptionsFingerprint;
+          needsLegacyOptionMigrationRef.current =
+            loadedNeedsLegacyOptionMigration;
           setInitialValues({
             ...initial,
             ...customValues,
@@ -1476,14 +1489,22 @@ export default function EditCatalogProductPage({
       const tags = normalizeTagValues(values.tags);
       payload.categoryIds = categoryIds;
       payload.tags = tags;
-      const optionSchemaDefinition = buildOptionSchemaDefinition(
-        values.options,
-        title,
-      );
-      if (optionSchemaDefinition) {
-        payload.optionSchema = optionSchemaDefinition;
-      } else if (values.optionSchemaId) {
-        payload.optionSchemaId = null;
+      const currentOptionsFingerprint =
+        serializeProductOptionsForComparison(values.options);
+      const optionsChanged =
+        currentOptionsFingerprint !== initialOptionsFingerprintRef.current;
+      let clearedOptionSchema = false;
+      if (optionsChanged || needsLegacyOptionMigrationRef.current) {
+        const optionSchemaDefinition = buildOptionSchemaDefinition(
+          values.options,
+          title,
+        );
+        if (optionSchemaDefinition) {
+          payload.optionSchema = optionSchemaDefinition;
+        } else if (optionsChanged) {
+          payload.optionSchemaId = null;
+          clearedOptionSchema = true;
+        }
       }
       const customFields = collectCustomFieldValues(values);
       if (Object.keys(customFields).length) {
@@ -1599,12 +1620,15 @@ export default function EditCatalogProductPage({
       // their stale pre-edit snapshot here made a successful save visually
       // revert the field the user just changed back to its old value (#6170).
       if (refreshedOffers) offerSnapshotsRef.current = refreshedOffers;
+      initialOptionsFingerprintRef.current = currentOptionsFingerprint;
+      needsLegacyOptionMigrationRef.current = false;
       setInitialValues((prev) =>
         prev
           ? {
               ...prev,
               ...withLocaleUomFields(values, locale),
               ...refreshedEnrichments,
+              ...(clearedOptionSchema && { optionSchemaId: null }),
               ...(refreshedOffers && { channelIds: extractChannelIds(refreshedOffers) }),
               updatedAt: refreshedUpdatedAt ?? prev.updatedAt,
             }

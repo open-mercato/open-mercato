@@ -486,5 +486,48 @@ describe('ecommerce store branding routes', () => {
       const response = await GET(previewRequest({}), params())
       expect(response.status).toBe(401)
     })
+
+    it('denies home org A with 403 on branding write and preview when role is limited to org B and nothing is selected (#13898)', async () => {
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [OTHER_ORG_ID],
+        allowedIds: [OTHER_ORG_ID],
+        tenantId: TENANT_ID,
+      })
+      const putRes = await PUT(putRequest({ primaryColor: '#000000' }), params())
+      expect(putRes.status).toBe(403)
+      expect(commandBus.execute).not.toHaveBeenCalled()
+
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [OTHER_ORG_ID],
+        allowedIds: [OTHER_ORG_ID],
+        tenantId: TENANT_ID,
+      })
+      const previewRes = await GET(previewRequest({ primaryColor: '#000000' }), params())
+      expect(previewRes.status).toBe(403)
+    })
+
+    it('allows selected org B and preserves unrestricted home org A (#13898)', async () => {
+      store.organizationId = OTHER_ORG_ID
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValueOnce({
+        selectedId: OTHER_ORG_ID,
+        filterIds: [OTHER_ORG_ID],
+        allowedIds: [OTHER_ORG_ID],
+        tenantId: TENANT_ID,
+      })
+      const selectedRes = await GET(previewRequest({ primaryColor: '#000000' }), params())
+      expect(selectedRes.status).toBe(200)
+
+      store.organizationId = ORG_ID
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      })
+      const unrestrictedRes = await GET(previewRequest({ primaryColor: '#000000' }), params())
+      expect(unrestrictedRes.status).toBe(200)
+    })
   })
 })

@@ -307,4 +307,21 @@ describe('POST /api/scheduler/trigger', () => {
       code: 'scheduler.trigger_scope_resolution_failed',
     })
   })
+
+  it('rejects a rejected organization selection with 422 before dispatching the trigger command', async () => {
+    resolveScopeForRequestMock.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      selectionRejected: true,
+    })
+
+    const response = await POST(request())
+    const body = await response.json()
+
+    expect(response.status).toBe(422)
+    expect(body).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
 })

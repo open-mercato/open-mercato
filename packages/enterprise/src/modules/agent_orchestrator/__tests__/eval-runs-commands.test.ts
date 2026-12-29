@@ -439,7 +439,7 @@ describe('evalRuns.complete — case runs still in flight', () => {
 
 describe('evalRuns.complete — case runs abandoned by a dead worker', () => {
   const MINUTE = 60_000
-  const envKeys = ['OM_AGENT_RUN_TIMEOUT_MS', 'OM_OPENCODE_RUN_TIMEOUT_MS'] as const
+  const envKeys = ['OM_AGENT_RUN_TIMEOUT_MS'] as const
   const savedEnv: Record<string, string | undefined> = {}
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * MINUTE)
 
@@ -508,12 +508,11 @@ describe('evalRuns.complete — case runs abandoned by a dead worker', () => {
     expect(result).toMatchObject({ status: 'completed', errorCount: 1 })
   })
 
-  it('uses the longer of the native and OpenCode run timeouts, defaulting to 15 minutes', () => {
+  it('derives the abandoned-run limit from OM_AGENT_RUN_TIMEOUT_MS, defaulting to 15 minutes', () => {
     expect(resolveAbandonedCaseRunLimitMs()).toBe(15 * MINUTE)
     process.env.OM_AGENT_RUN_TIMEOUT_MS = String(MINUTE)
-    process.env.OM_OPENCODE_RUN_TIMEOUT_MS = String(2 * MINUTE)
-    expect(resolveAbandonedCaseRunLimitMs()).toBe(6 * MINUTE)
-    process.env.OM_OPENCODE_RUN_TIMEOUT_MS = String(10 * MINUTE)
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(3 * MINUTE)
+    process.env.OM_AGENT_RUN_TIMEOUT_MS = String(10 * MINUTE)
     expect(resolveAbandonedCaseRunLimitMs()).toBe(30 * MINUTE)
   })
 

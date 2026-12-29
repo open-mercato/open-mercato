@@ -52,12 +52,12 @@ jobs:
     steps:
       # No `ref:` on purpose: the run's own commit is the tagged one, and provenance attests it.
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # the release lines and tags verify checks the tag against
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
           registry-url: 'https://registry.npmjs.org'
@@ -115,7 +115,7 @@ jobs:
 
       - name: Upload release log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-log
           path: ${{ runner.temp }}/release-output.txt
