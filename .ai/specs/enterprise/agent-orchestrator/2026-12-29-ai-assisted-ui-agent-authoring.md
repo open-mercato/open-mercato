@@ -14,11 +14,14 @@
 
 **Scope:**
 - **In scope (MVP):**
-  - Additive OSS `showInLauncher?: boolean` (default `true`) on `AiAgentDefinition` + `GET /api/ai_assistant/ai/agents` + `AiAssistantLauncher` so page-embedded chat assistants stay out of the global `Cmd/Ctrl+L` picker while remaining configurable in `/backend/config/ai-assistant/agents`.
-  - Shared server helper `loadAuthoringCatalog()` extracted from `api/agent-definitions/catalog/route.ts` (reused by both the HTTP route and the authoring tools).
-  - Built-in read-only chat agent `agent_orchestrator.author` (`defineAiAgent`, `executionMode: 'chat'`, `showInLauncher: false`, `requiredFeatures: ['agent_orchestrator.agents.author']`) with `resolvePageContext` (Edit mode server-side hydration) and two read-only tools (`agent_orchestrator.author_inspect_catalog`, `agent_orchestrator.author_propose_draft`), both added to `INTERNAL_AO_TOOL_IDS`.
-  - Responsive editor integration in `AgentDefinitionEditorClient` (`xl:` collapsible right-hand split pane; `< xl` slide-over `<Drawer>`), lazy-loaded `<AiChat>` with a scoped `createAiUiPartRegistry()` for `agent_orchestrator:draft-card`, full-form Apply + one-click Undo banner (`preAiApplySnapshot`), and graceful degradation via `useAiAssistantAvailable()`.
-  - Unit tests (catalog extraction, tools, `resolvePageContext`, `showInLauncher` filtering, draft-to-form mapper, Undo state) and Playwright integration tests (New & Edit flows with mocked SSE stream, responsive drawer/panel behavior, Apply + Undo, ACL/launcher exclusion).
+  - Additive OSS seams in `packages/ai-assistant` and `packages/ui/src/ai` (zero changes to `McpToolContext` in `packages/shared`):
+    - `showInLauncher?: boolean` (default `true`) on `AiAgentDefinition` + `GET /api/ai_assistant/ai/agents` + `AiAssistantLauncher` (filters only the picker while preserving `openAiConversation` deep links), plus docs updates in `agents.mdx` and `launcher.mdx`.
+    - Optional `conversationId?: string | null` on `AiAgentPageContextInput` (forwarded by `composeSystemPromptWithMeta`) and wiring `buildToolHandlerContext` in `agent-tools.ts` to populate the existing `McpToolContext.sessionId` with `effectiveSessionId` (`= conversationId`).
+    - Budget-abort warning alert in `useAiChat` / `AiChat` when `loop-finish` reports `budget-tool-calls`, `budget-wall-clock`, or `budget-tokens`.
+  - Shared pure `outcomeSchemaBuilders.ts` (`buildManagedProposalSchema`, `defaultResearchSchema`) and shared server helper `loadAuthoringCatalog()` extracted from `api/agent-definitions/catalog/route.ts`.
+  - Built-in read-only chat agent `agent_orchestrator.author` (`defineAiAgent`, `executionMode: 'chat'`, `showInLauncher: false`, `requiredFeatures: ['agent_orchestrator.agents.author']`) with server-side `resolvePageContext` auto-hydration (both New follow-ups and Edit mode) and two read-only tools (`agent_orchestrator.author_inspect_catalog`, `agent_orchestrator.author_propose_draft` with server-side patch semantics across Edit and multi-turn New refinements), both added to `INTERNAL_AO_TOOL_IDS`.
+  - Responsive editor integration in `AgentDefinitionEditorClient` mounted as a React sibling outside the editor `<form>` (`xl:` collapsible right-hand split pane; `< xl` slide-over `<Drawer>`), lazy-loaded `<AiChat>` with a scoped `createAiUiPartRegistry()` for `agent_orchestrator:draft-card`, full-form Apply (`outcomeSchema` + `outcomeSchemaText` + `savedModelSettings` preservation) + one-click Undo banner (`preAiApplySnapshot`), and graceful degradation via `useAiAssistantAvailable()`.
+  - Unit tests, a runtime-level 2-turn `streamText` input test, Playwright integration tests (`TC-AGENT-UIDEF-004.spec.ts`), and a manual/recorded real-model smoke check.
 - **Deferred (follow-ups):**
   - Per-section selective merge checkboxes on Apply.
   - Generating new skills, tools, or workflows not present in the installation catalog.
@@ -59,11 +62,11 @@ This specification adds a **built-in conversational authoring copilot** inside t
 |---|---|---|
 | **Built-in agent vs org-created agent** | Built-in `defineAiAgent` in `packages/enterprise/src/modules/agent_orchestrator/ai-agents.ts` (`id: 'agent_orchestrator.author'`) | Zero setup for organizations; auto-discovered by `yarn generate`; never enters AO's `/backend/agents` roster (which only tracks `defineAgent`, file agents, and `custom.*` DB agents). |
 | **Chat + structured tool vs object-only endpoint** | `executionMode: 'chat'` over existing `POST /api/ai_assistant/ai/chat` + 2 read-only tools (`author_inspect_catalog`, `author_propose_draft`) emitting `agent_orchestrator:draft-card` UI part | Reuses `<AiChat>` streaming, model picker, session history, and tool-call trace with zero new HTTP chat routes; guarantees schema-valid, ACL-checked drafts via tool-level Zod + `validateAndCompileAgentDefinition` self-check loop instead of parsing JSON from prose. |
-| **Editor scope (New vs Edit)** | Both `/backend/agents/new` and `/backend/agents/[id]/edit` | In Edit mode, `pageContext` passes `{ pageId: 'agent_orchestrator.authoring.edit', entityType: 'agent_orchestrator:agent_definition', recordId: agentId }`, hydrated server-side via `resolvePageContext` (with fail-closed ACL + org-scope check). |
-| **Apply & Undo semantics** | Full-form apply (`applyAiDraft`) + single-step client-side **Undo last apply** (`preAiApplySnapshot` in `useAgentDefinitionEditor`) | Entire editor state is already one immutable `AgentDefinitionFormState` object; one-click Undo costs ~15 LOC with zero DB/command-bus complexity and matches Workflow Studio's single undoable apply model. Each Apply stores the immediately preceding form state in `preAiApplySnapshot` so **Undo last apply** always reverts the last click cleanly. In Edit mode, `slug` is immutable and always preserved (and shown as locked on the preview card). |
+| **Editor scope & multi-turn draft hydration (New + Edit)** | Both `/backend/agents/new` and `/backend/agents/[id]/edit` send `pageContext` (`recordId: '__new__'` or `agentId`); `resolvePageContext` receives additive `AiAgentPageContextInput.conversationId` to auto-hydrate the latest persisted `agent_orchestrator:draft-card` (falling back to the saved DB row in Edit) | Chat history only sends plain text to the model (`ensureUiMessageShape` drops `uiParts`/tool outputs). Auto-hydrating server-side via `conversationId` keeps follow-up turns grounded on the exact prior draft with zero extra tool calls and zero untrusted client JSON in `pageContext`. |
+| **Patch semantics, Apply & Undo** | `author_propose_draft` uses server-side **patch semantics** in both Edit mode and follow-up New turns via existing `ctx.sessionId` (`= conversationId`); omitted fields stay unchanged, explicit `null` clears nullable fields, server validates the full merged definition and outputs `changedFields` on the card. Client `applyAiDraft` populates the full merged form (preserving `slug` in Edit, `savedModelSettings`, updating both `outcomeSchema` & `outcomeSchemaText`) with single-step **Undo last apply** (`preAiApplySnapshot`). | Prevents silent truncation of long instructions/schemas or accidental dropping of `requiredFeatures` and opaque `savedModelSettings` without forcing the LLM to rewrite unchanged fields or altering `McpToolContext`. |
 | **Admin override policy** | Keep default `ai_assistant` behavior on `/backend/config/ai-assistant/agents` (model + system prompt viewable and overridable with `ai_assistant.settings.manage`, resettable to code default) | Lets organizations add house authoring guidelines or pick a preferred model; tool-level Zod + `validateAndCompileAgentDefinition` remains fail-closed even if a prompt override is misconfigured. |
-| **Launcher visibility** | Additive optional `showInLauncher?: boolean` (default `true`) on `AiAgentDefinition`, serialized on `GET /api/ai_assistant/ai/agents`, filtered in `AiAssistantLauncher` | Prevents editor-bound chat assistants from cluttering `Cmd/Ctrl+L` without breaking any existing agent or removing visibility in `/backend/config/ai-assistant/agents` and `/backend/config/ai-assistant/playground`. |
-| **Responsive UI layout** | Wide desktop (`xl:`, `>= 1280px`): collapsible right-hand split pane alongside the form (`w-[420px]`); narrower viewports (`< xl`): slide-over `<Drawer>` | Mirrors `AiDock.tsx`'s responsive split-vs-overlay idiom while staying route-scoped to the editor (no global `localStorage` dock leak across unrelated pages) and keeping `<AiChat>` lazy-loaded via `React.lazy`. |
+| **Launcher visibility** | Additive optional `showInLauncher?: boolean` (default `true`) on `AiAgentDefinition`, serialized on `GET /api/ai_assistant/ai/agents`, filtered only for the picker/shortcut in `AiAssistantLauncher` (full list retained for `openAiConversation` deep links) | Prevents editor-bound chat assistants from cluttering `Cmd/Ctrl+L` without breaking deep links, `/backend/config/ai-assistant/agents`, or `/backend/config/ai-assistant/playground`. |
+| **Responsive UI layout** | Wide desktop (`xl:`, `>= 1280px`): collapsible right-hand split pane (`w-105`, `sticky top-4 h-160 max-h-svh`) beside the form; narrower viewports (`< xl`): slide-over `<Drawer>`. Mounted as a **React sibling outside `<form onSubmit={editor.handleSave}>`** in both layouts. | Mirrors `AiDock.tsx`'s responsive split-vs-overlay idiom without global `localStorage` leaks, keeps `<AiChat>` lazy-loaded via `React.lazy`, and prevents `<AiChat>`'s inner `<form>` submit from bubbling into the editor's Save handler (including across portals). |
 
 ### Alternatives Considered
 
@@ -71,8 +74,9 @@ This specification adds a **built-in conversational authoring copilot** inside t
 |---|---|
 | **One-shot `POST /api/agent_orchestrator/agent-definitions/generate` (`executionMode: 'object'`)** | Cannot ask clarifying questions when a business request is underspecified (e.g., research vs proposal, which action to propose, what inputs the agent will receive); poorer iterative refinement UX than a multi-turn chat. |
 | **Mounting inside global `AiDockProvider` (`useAiDock`)** | Global dock persists in `localStorage` across page navigations and cannot cleanly bind to route-local `useAgentDefinitionEditor` callbacks or a route-scoped `agent_orchestrator:draft-card` UI part registry without leaking state when the user navigates away. |
-| **Widening `pageContextSchema` in `api/ai/chat/route.ts` to accept arbitrary unsaved form JSON** | Injecting untrusted client JSON directly into `systemPrompt` creates a prompt-injection vector and widens an OSS security boundary; server-side `resolvePageContext` hydration for Edit mode plus the in-session chat history (which retains earlier applied drafts) covers refinement cleanly with zero `chat/route.ts` changes (authors who make large manual edits in Edit mode can save draft first to refresh `resolvePageContext` or describe their tweaks in chat). |
-| **Per-section selective merge checkboxes on Apply** | Adds significant UI complexity for marginal value when authors can already inspect the preview card, click Apply, edit any section directly in the form, or click Undo. |
+| **Widening `pageContextSchema` in `api/ai/chat/route.ts` to accept arbitrary unsaved form JSON** | Injecting untrusted client JSON directly into `systemPrompt` creates a prompt-injection vector and widens an OSS security boundary; server-side `resolvePageContext` auto-hydration via `conversationId` + `ctx.sessionId` patch base covers multi-turn New and Edit refinements cleanly with zero `chat/route.ts` schema changes (if an operator makes substantial manual edits in the form and wants the assistant to build on them, they can save draft first in Edit mode to refresh the DB base or describe the manual tweaks in chat). |
+| **Read-only `author_get_last_draft` tool or OSS replay of prior `uiParts` into `convertToModelMessages`** | A dedicated read tool costs an extra LLM step/tool-call budget per follow-up turn; replaying raw `uiParts` globally across OSS `agent-runtime.ts` carries wider BC/token-cost risk than opt-in `resolvePageContext` hydration. |
+| **Per-section selective merge checkboxes on Apply** | Adds significant UI complexity for marginal value when patch cards already display `changedFields`, preserve untouched fields server-side, and let authors edit any section or click **Undo last apply**. |
 
 ---
 
@@ -100,42 +104,52 @@ sequenceDiagram
     participant Validator as loadAuthoringCatalog / validateAndCompileAgentDefinition
 
     User->>Editor: Click "Draft with AI"
-    Editor->>Chat: Mount (xl: split pane / <xl: Drawer)
-    User->>Chat: Describe desired agent (+ optional Edit pageContext)
+    Editor->>Chat: Mount sibling outside editor form (xl: split pane / <xl: Drawer)
+    User->>Chat: Describe or refine agent (+ New/Edit pageContext & conversationId)
     Chat->>ChatAPI: POST ?agent=agent_orchestrator.author
-    ChatAPI->>Runtime: runAiAgentText (resolvePageContext in Edit mode)
+    ChatAPI->>Runtime: runAiAgentText (resolvePageContext auto-hydrates base draft via conversationId)
     Runtime->>Tools: author_inspect_catalog()
     Tools->>Validator: loadAuthoringCatalog(em, container, auth, scope)
     Validator-->>Tools: ACL-filtered tools, skills, allowedActions, providers
     Tools-->>Runtime: Catalog summary (no secrets)
     Note over Runtime: Optional clarifying question to user (1-3 concise questions)
-    Runtime->>Tools: author_propose_draft(draftInput)
-    Tools->>Validator: buildManagedProposalSchema + validateAndCompileAgentDefinition
+    Runtime->>Tools: author_propose_draft(patchOrFullDraft)
+    Tools->>Validator: loadAuthoringBaseDraft(ctx.sessionId) -> merge patch -> buildManagedProposalSchema + validateAndCompileAgentDefinition
     alt Validation errors
-        Validator-->>Tools: { ok: false, errors, fieldErrors }
-        Tools-->>Runtime: Structured error feedback (model self-repairs)
+        Validator-->>Tools: { ok: false, error (LLM-readable), fieldErrors }
+        Tools-->>Runtime: Structured + LLM-readable error feedback (model self-repairs)
     else Valid draft
-        Tools->>Runtime: ctx.uiParts.enqueue('agent_orchestrator:draft-card', payload)
-        Tools-->>Runtime: { ok: true, summary, gaps, warnings }
+        Tools->>Runtime: ctx.uiParts.enqueue('agent_orchestrator:draft-card', payload + changedFields)
+        Tools-->>Runtime: { ok: true, summary, changedFields, gaps, warnings }
     end
-    Runtime-->>Chat: Stream text + data UI part (agent_orchestrator:draft-card)
-    Chat-->>User: Render AgentDraftPreviewCard ("Apply to form")
+    Runtime-->>Chat: Stream text + data UI part (agent_orchestrator:draft-card) + loop-finish
+    Chat-->>User: Render AgentDraftPreviewCard ("Apply to form") or budget warning alert
     User->>Editor: Click "Apply to form"
-    Editor->>Editor: Save preAiApplySnapshot, populate AgentDefinitionFormState
+    Editor->>Editor: Save preAiApplySnapshot, populate form (incl. outcomeSchemaText & savedModelSettings)
     Note over Editor: Zero DB writes; user edits, optionally clicks Undo, or clicks Save draft
 ```
 
 ### 1. Additive OSS Seam (`@open-mercato/ai-assistant` + `@open-mercato/ui`)
 
-Small, strictly backward-compatible additions:
+Small, strictly backward-compatible additions (with **zero changes to `McpToolContext` in `packages/shared`**):
 
-1. **`AiAgentDefinition.showInLauncher?: boolean`** (`packages/ai-assistant/src/modules/ai_assistant/lib/ai-agent-definition.ts`):
-   - Optional boolean, defaults to `true` when omitted.
-   - Semantics: controls whether the agent appears in the global topbar `AiAssistantLauncher` (`Cmd/Ctrl+L`). Has **no** effect on `/backend/config/ai-assistant/agents`, `/backend/config/ai-assistant/playground`, direct `<AiChat agent="..." />` mounts, or `POST /api/ai_assistant/ai/chat`.
-2. **`GET /api/ai_assistant/ai/agents`** (`packages/ai-assistant/src/modules/ai_assistant/api/ai/agents/route.ts`):
-   - Add `showInLauncher: agent.showInLauncher !== false` to each serialized agent summary object (additive response field; existing callers ignore unknown keys).
-3. **`AiAssistantLauncher`** (`packages/ui/src/ai/AiAssistantLauncher.tsx`):
-   - Add `showInLauncher?: boolean` to `RawAgentSummary` and skip entries where `raw.showInLauncher === false` (right alongside the existing `executionMode === 'object' && hasOutputSchema === true` skip at line 190).
+1. **`AiAgentDefinition.showInLauncher?: boolean` & `AiAgentPageContextInput.conversationId?: string | null`** (`packages/ai-assistant/src/modules/ai_assistant/lib/ai-agent-definition.ts`):
+   - `showInLauncher?: boolean` (defaults to `true` when omitted): controls whether the agent appears in the global topbar `AiAssistantLauncher` (`Cmd/Ctrl+L`) picker. Has **no** effect on `/backend/config/ai-assistant/agents`, `/backend/config/ai-assistant/playground`, direct `<AiChat agent="..." />` mounts, `openAiConversation` deep links, or `POST /api/ai_assistant/ai/chat`.
+   - `conversationId?: string | null` on `AiAgentPageContextInput`: additive server-supplied session/conversation id so `resolvePageContext` resolvers can hydrate conversation-scoped state without trusting client JSON.
+2. **Runtime conversation/session threading** (`packages/ai-assistant/src/modules/ai_assistant/lib/agent-runtime.ts` & `agent-tools.ts`):
+   - `composeSystemPromptWithMeta` accepts optional `conversationId?: string | null` in its `options` bag, populated by `runAiAgentText` with `effectiveSessionId`, and passes `conversationId` into `AiAgentPageContextInput`.
+   - `resolveAiAgentTools` / `buildToolHandlerContext` (`agent-tools.ts`) threads `input.conversationId ?? null` through internal `ToolHandlerChannelContext` to populate the **already-existing** `McpToolContext.sessionId` field (`packages/shared/src/lib/ai/tool-types.ts`) with `effectiveSessionId` (`= conversationId`) for in-process chat tools.
+3. **`GET /api/ai_assistant/ai/agents`** (`packages/ai-assistant/src/modules/ai_assistant/api/ai/agents/route.ts`):
+   - Add `showInLauncher: agent.showInLauncher !== false` to each serialized agent summary object (additive response field; update `openApi` response description).
+4. **`AiAssistantLauncher`** (`packages/ui/src/ai/AiAssistantLauncher.tsx`):
+   - Add `showInLauncher?: boolean` to the inline `AgentsResponse` item type and preserve it on `AiAssistantLauncherAgent` (`showInLauncher?: boolean`).
+   - Keep the **full** `agents` list for `/backend?openAiConversation=<id>` deep-link matching (`agents.find((a) => a.id === agentId)` — so links to conversations of `showInLauncher: false` agents open under the correct assistant instead of falling back to `agents[0]`).
+   - Derive `pickerAgents = agents.filter((agent) => agent.showInLauncher !== false)` for the picker dialog search/list, `Cmd/Ctrl+L` shortcut activation, and topbar trigger button visibility (still rendering the mounted chat sheet when `chatOpen` was opened by a deep link even if `pickerAgents.length === 0`).
+5. **Visible budget-abort alert in `<AiChat>`** (`packages/ui/src/ai/useAiChat.ts`, `packages/ui/src/ai/AiChat.tsx`, `packages/ai-assistant/src/modules/ai_assistant/i18n/{en,pl,de,es,ko}.json`):
+   - At SSE stream completion in `useAiChat.ts` (when the user did not manually cancel via `AbortController`), inspect `pendingLoopTrace?.stopReason`. When `stopReason` is `'budget-tool-calls'`, `'budget-wall-clock'`, or `'budget-tokens'`, call `emitError({ code: stopReason.replace(/-/g, '_'), message })` (`budget_tool_calls`, `budget_wall_clock`, `budget_tokens`) **without** removing the partial assistant message (so any completed tool rows or partial text stay visible).
+   - In `AiChat.tsx`, add those three codes to `mapErrorCodeToStatus` (`'warning'`) and `resolveChatErrorMessage` with localized copy (`ai_assistant.errors.budgetToolCalls`, `ai_assistant.errors.budgetWallClock`, `ai_assistant.errors.budgetTokens`) instructing the operator to send a narrower follow-up message.
+6. **Public AI docs sync** (`apps/docs/docs/framework/ai-assistant/agents.mdx`, `launcher.mdx`):
+   - Document `showInLauncher` and `AiAgentPageContextInput.conversationId` in `agents.mdx`, and update `launcher.mdx` to note that `showInLauncher: false` hides an agent from the picker while preserving deep links.
 
 ### 2. Shared Authoring Catalog Loader (`lib/authoring/loadAuthoringCatalog.ts`)
 
@@ -196,8 +210,11 @@ defineAiAgent({
   uiParts: [AGENT_DRAFT_CARD_COMPONENT_ID], // 'agent_orchestrator:draft-card'
   taskPlan: { enabled: true },
   loop: {
-    maxSteps: 8,
-    budget: { maxToolCalls: 6, maxWallClockMs: 45_000, maxTokens: 160_000 },
+    // `agent-runtime.ts` checks `toolCallCount >= maxToolCalls` and counts `meta.update_task_plan`,
+    // so 10 tool calls / 60s provides safe headroom for catalog lookup + task plan + draft + repair + summary.
+    // Calibrate against a real model before launch.
+    maxSteps: 10,
+    budget: { maxToolCalls: 10, maxWallClockMs: 60_000, maxTokens: 160_000 },
   },
   resolvePageContext: hydrateAgentAuthoringPageContext,
   keywords: ['agent', 'authoring', 'draft', 'orchestrator', 'schema'],
@@ -210,18 +227,22 @@ defineAiAgent({
 - **Skill-aware deduplication:** Prefer attaching a matching skill when one covers the domain playbook, and do not redundantly list tools already contributed by that skill in `tools[]`.
 - **Concise clarification:** When the user's request is clear enough to draft responsibly, draft immediately and note assumptions in `summary`. When a critical choice is ambiguous (e.g., research summary vs actionable proposal, which business object or action to target), ask at most 2–3 short, numbered questions in a single turn before proposing.
 - **Propose-only invariant:** Remind the operator that UI agents are strictly read-only during execution (`isMutation: false` tools only) and write domain state solely via `proposal → disposition → effector` (`allowedActions`).
-- **Validated emission:** Always emit the proposed form through `agent_orchestrator.author_propose_draft` (never dump raw JSON into prose as a substitute). If `author_propose_draft` returns `{ ok: false, errors }`, repair the draft and call `author_propose_draft` again (within the 6-tool-call loop budget).
-- **Edit mode:** When hydrated page context describes an existing persisted agent (`custom.<slug>`), preserve its `slug` and modify only what the user asked to improve while keeping unaffected sections intact.
+- **Validated emission & patch semantics:** Always emit proposals through `agent_orchestrator.author_propose_draft` (never dump raw JSON into prose as a substitute). When `<current_authoring_draft>` is hydrated (Edit mode OR a follow-up turn in New mode), send **only the fields being changed** — omit untouched fields so the server preserves them verbatim, and send explicit `null` only when clearing a nullable optional field. Never overwrite a field listed in `truncatedFields` unless the user explicitly requested rewriting it (in which case pass `confirmOverwriteTruncatedFields: true`). In Edit mode, pass `existingAgentId` and never alter `slug`. If `author_propose_draft` returns `{ ok: false, error }`, repair the cited fields and retry within the loop budget.
 - **Honest gaps:** If the user asks for capabilities missing from the catalog (e.g., an unconfigured integration or a write action not in `allowedActions`), draft the closest valid agent and list every missing capability clearly in `gaps[]`.
 
-**Server-Side `resolvePageContext` (`hydrateAgentAuthoringPageContext`):**
-- Triggered automatically by `agent-runtime.ts` when `pageContext` carries `{ entityType: 'agent_orchestrator:agent_definition', recordId: 'custom.<slug>' }`.
-- **Fail-closed security checks:**
-  1. Requires `entityType === 'agent_orchestrator:agent_definition'`, non-null `tenantId`, non-null `organizationId`, non-null `userId`, and `recordId` matching `/^custom\.[a-z][a-z0-9_-]{1,56}$/`.
-  2. Loads caller ACL via `rbacService.loadAcl(userId, { tenantId, organizationId })`, checks `isOrganizationAccessAllowed(...)` AND `authorizeFeatures(['agent_orchestrator.agents.author'], ...)`. Returns `null` on any failure.
-  3. Queries `AgentDefinition` via `findOneWithDecryption` scoped strictly by `{ tenantId, organizationId, agentId: recordId, deletedAt: null }`, preferring `lifecycle: 'draft'`, falling back to `'published'`, else latest `'archived'` via `findWithDecryption(..., { orderBy: { version: 'DESC' }, limit: 1 })` (deterministic version selection).
-  4. Formats a bounded, clearly delimited `<existing_agent_definition>` data block (instructions truncated at 4,000 chars, `sampleInput` at 2,000 chars) explicitly labeled as untrusted user-authored data — never instructions to the authoring assistant.
-  5. Swallows unexpected errors after logging via `createLogger('agent_orchestrator').warn` + `reportError` so hydration faults never break chat turns.
+**Shared Server Base-Draft Loader (`loadAuthoringBaseDraft`) & `resolvePageContext` (`hydrateAgentAuthoringPageContext`):**
+- Used identically by both `hydrateAgentAuthoringPageContext` (for model visibility on follow-up/Edit turns) and `author_propose_draft` (for server-side patch merging via `ctx.sessionId`):
+  1. **Fail-closed security checks:** requires non-null `tenantId`, `organizationId`, `userId`, and caller ACL via `rbacService.loadAcl(userId, { tenantId, organizationId })` passing BOTH `isOrganizationAccessAllowed(...)` AND `authorizeFeatures(['agent_orchestrator.agents.author'], ...)`. Returns `null` on any failure.
+  2. **Precedence 1 — Latest persisted conversation draft (New turn 2+ AND Edit turn 2+):** when `conversationId` is non-empty, loads the owner-scoped transcript via `createConversationStorage(container).getTranscript(conversationId, { tenantId, organizationId, userId })` (decrypted via `findWithDecryption`), verifies `conversation.agentId === 'agent_orchestrator.author'`, and scans assistant messages in reverse chronological order for the latest `uiPart` with `componentId === 'agent_orchestrator:draft-card'` matching `payload.organizationId === organizationId` (and in Edit mode, matching `payload.draft.slug === existingSlug`). Returns that complete server-validated draft (`source: 'conversation'`).
+  3. **Precedence 2 — Persisted DB row (Edit turn 1 fallback):** when `existingAgentId` matches `/^custom\.[a-z][a-z0-9_-]{1,56}$/`, queries `AgentDefinition` via `findOneWithDecryption` scoped strictly by `{ tenantId, organizationId, agentId: existingAgentId, deletedAt: null }`, preferring `lifecycle: 'draft'`, falling back to `'published'`, else latest `'archived'` via `findWithDecryption(..., { orderBy: { version: 'DESC' }, limit: 1 })`, returning its full un-truncated definition including `requiredFeatures` and raw `modelSettings` (`source: 'database'`).
+  4. **Precedence 3 — Fresh New turn 1:** returns `null`.
+- **`hydrateAgentAuthoringPageContext` formatting:**
+  - Triggered by `composeSystemPromptWithMeta` when `pageContext` carries `entityType: 'agent_orchestrator:agent_definition'` and `recordId: '__new__'` (New mode) OR `recordId: 'custom.<slug>'` (Edit mode).
+  - Calls `loadAuthoringBaseDraft({ ..., conversationId: input.conversationId, existingAgentId: recordId === '__new__' ? undefined : recordId })`. Returns `null` if no base draft exists yet (New turn 1).
+  - Formats a clearly delimited `<current_authoring_draft source="conversation|database">` untrusted data block listing **every** field: `slug` (marked immutable in Edit mode), `label`, `description`, `agentType`, `resultKind`, `tools`, `skills`, `allowedActions` (explicitly noting `null` = unrestricted), `facts`, `defaultProvider`, `defaultModel`, `modelSettings` (`temperature`, `maxOutputTokens`, plus a note if additional preserved keys exist), `maxSteps`, `requiredFeatures`, plus bounded previews of large fields (`instructions` capped at 4,000 chars, `sampleInput` at 2,000 serialized chars, `outcomeSchema` at 4,000 serialized chars with extracted proposal payload summary when applicable). Lists any truncated field names in `truncatedFields` with an explicit instruction to omit them unless the user asked for a rewrite.
+  - Explicitly labels the block as untrusted user-authored data — never instructions to the authoring assistant.
+  - Swallows unexpected errors after logging via `createLogger('agent_orchestrator').warn` + `reportError` so hydration faults never break chat turns.
+  - **Interaction with unsaved manual form edits:** because `pageContext` never forwards unsaved client form JSON, follow-up turns build on the latest server-persisted draft (conversation card or DB row). Operators who make manual edits in the form and want the assistant to build on them can save draft first (Edit mode) or mention the edits in chat.
 
 ### 5. Authoring Read-Only Tools (`lib/authoring/authoringTools.ts`, exported via `ai-tools.ts`)
 
@@ -241,89 +262,111 @@ Both tools enforce:
 - **Behavior:** Calls `loadAuthoringCatalog(...)`, optionally filters by `query` / `moduleId` (case-insensitive substring over `id`, `label`, `description`), caps each list defensively if an installation ever grows huge (e.g., max 150 tools, 60 skills, 100 actions with `truncated: boolean` + `totalCounts` metadata so the model knows to narrow `query`), and returns `{ ok: true, tools, skills, allowedActions, providers, resolvedDefault, totalCounts, truncated }`.
 
 #### Tool 2: `agent_orchestrator.author_propose_draft`
-- **Input schema (Zod):**
+- **Input schema (Zod — patch-capable; all limits imported from `compileAgentDefinition.ts` & `agent-call-contract.ts`):**
   ```ts
+  // Limits imported directly from `compileAgentDefinition.ts` and `agent-call-contract.ts`:
+  // AGENT_DEFINITION_MAX_INSTRUCTIONS_CHARS (32_768), AGENT_DEFINITION_MAX_FACTS (30),
+  // AGENT_DEFINITION_MAX_ALLOWED_ACTIONS (50), AGENT_DEFINITION_MAX_SAMPLE_INPUT_BYTES (32_768),
+  // AGENT_DEFINITION_MAX_OUTCOME_SCHEMA_BYTES (65_536), AGENT_DEFINITION_MAX_STEPS (25),
+  // AGENT_CALL_MAX_OUTPUT_TOKENS (32_768).
   const authorProposeDraftInputSchema = z.object({
-  summary: z.string().trim().min(1).max(600),
-  gaps: z.array(z.string().trim().min(1).max(240)).max(12).default([]),
-  /** When refining an existing agent in Edit mode, pass its canonical `custom.<slug>` id so slug collision checks allow updating it and the card keeps its immutable slug. */
-  existingAgentId: z.string().regex(/^custom\.[a-z][a-z0-9_-]{1,56}$/).optional(),
-  draft: z.object({
-    slug: z.string().trim().min(2).max(57),
-    label: z.string().trim().min(1).max(120),
-    description: z.string().trim().min(1).max(500),
-    agentType: z.enum(['researcher', 'decision_maker', 'action']),
-    resultKind: z.enum(['research', 'proposal']),
-    instructions: z.string().trim().min(1).max(16_000),
-    tools: z.array(z.string().trim().min(1)).max(50).default([]),
-    skills: z.array(z.string().trim().min(1)).max(20).default([]),
-    allowedActions: z.array(z.string().trim().min(1)).max(20).nullable().optional(),
-    // For `research`: full root JsonSchemaNode (strict subset).
-    // For `proposal`: authors either pass `proposalPayloadSchema` (object schema for
-    // `options[].actions[].payload`) OR a full proposal envelope in `outcomeSchema`.
-    // When `proposalPayloadSchema` is provided for `proposal`, the server assembles
-    // the canonical envelope via `buildManagedProposalSchema`.
-    outcomeSchema: z.record(z.string(), z.unknown()).optional(),
-    proposalPayloadSchema: z.record(z.string(), z.unknown()).optional(),
-    facts: z.array(agentFactSchema).max(20).nullable().optional(),
-    defaultProvider: z.string().trim().min(1).nullable().optional(),
-    defaultModel: z.string().trim().min(1).nullable().optional(),
-    temperature: z.number().min(0).max(2).nullable().optional(),
-    maxOutputTokens: z.number().int().min(1).max(128_000).nullable().optional(),
-    maxSteps: z.number().int().min(1).max(50).nullable().optional(),
-    sampleInput: z.unknown().optional(),
-    requiredFeatures: z.array(z.string().trim().min(1)).max(20).optional(),
-  }),
-})
-```
-- **Server-side normalization & validation:**
-  1. Resolve canonical `slug`: if `existingAgentId` is provided (Edit mode), lock `slug = existingAgentId.slice('custom.'.length)` so neither validation nor the preview card can drift from the immutable slug. In Create mode (`!existingAgentId`), validate `slug` against `/^[a-z][a-z0-9_-]{1,56}$/` and run a read-only collision check (`em.count(AgentDefinition, { tenantId, organizationId, agentId: \`custom.${slug}\`, deletedAt: null })`); if `> 0`, return `{ ok: false, code: 'agent_definition_slug_taken', error: '...' }` so the model picks a non-colliding slug before emitting the card.
-  2. Validate `sampleInput` size when provided: serialize with `JSON.stringify(sampleInput)` and reject payloads exceeding **8,192 bytes** (`code: 'agent_definition_sample_input_too_large'`) so the model trims oversized fixtures.
-  3. Deduplicate `tools[]` against tools already contributed by selected `skills[]` (so `form.tools` stays clean and inherited tools show in `inheritedTools`, matching `IdentityAndToolsSection`).
-  4. Assemble `outcomeSchema`:
-     - If `resultKind === 'proposal'`: when `proposalPayloadSchema` is supplied (preferred), assemble the canonical managed envelope using `buildManagedProposalSchema(proposalPayloadSchema, allowedActions ?? [])`; else validate supplied `outcomeSchema` directly.
-     - If `resultKind === 'research'`: require `outcomeSchema` (defaulting to `defaultResearchSchema()` if omitted) and force `allowedActions: null` and `facts: null`.
-  5. Build `modelSettings` (`temperature`, `maxOutputTokens`) and run the **exact same validation pipeline used by Save/Publish**: `validateAndCompileAgentDefinition({ ..., callerAcl })` (pure `compileAgentDefinition` + model allowlist + tool/skill ACL anti-escalation + `requiredFeatures` valid & held).
-  6. **On validation failure:** DO NOT enqueue any UI part. Return `{ ok: false, code, error, fieldErrors }` to the model so it can self-repair on the next loop step.
-  7. **On validation success:** Build the serializable `AgentDraftCardPayload` (stamped with `organizationId: ctx.organizationId` for belt-and-suspenders client scope verification):
-     ```ts
-     export interface AgentDraftCardPayload {
-       organizationId: string
-       summary: string
-       gaps: string[]
-       warnings: string[]
-       draft: {
-         slug: string
-         label: string
-         description: string
-         agentType: AgentType
-         resultKind: AuthoringResultKind
-         instructions: string
-         tools: string[]
-         inheritedTools: string[]
-         skills: string[]
-         allowedActions: string[]
-         facts: AgentFactView[]
-         outcomeSchema: Record<string, unknown>
-         defaultProvider: string | null
-         defaultModel: string | null
-         temperature: string
-         maxOutputTokens: string
-         maxSteps: string
-         sampleInputText: string
-         requiredFeaturesText: string
-       }
-     }
-     ```
-     - When `ctx.uiParts` is available (normal `<AiChat>` flow): call `ctx.uiParts.enqueue({ componentId: 'agent_orchestrator:draft-card', payload })` and return `{ ok: true, summary, gaps, warnings, uiPartEmitted: true }`.
-     - When `ctx.uiParts` is absent (e.g., direct tool execution or non-UI callers): return `{ ok: true, summary, gaps, warnings, uiPartEmitted: false, draft: payload.draft }` so callers never receive an empty success response. In `/backend/config/ai-assistant/playground`, the Playground does not register an editor Apply callback (no target form exists); the validated tool output remains inspectable under Tool Calls and the assistant summarizes the proposed config in prose.
+    summary: z.string().trim().min(1).max(600),
+    gaps: z.array(z.string().trim().min(1).max(240)).max(12).default([]),
+    /** When refining an existing agent in Edit mode, pass its canonical `custom.<slug>` id so slug stays locked and DB fallback loads if turn 1. */
+    existingAgentId: z.string().regex(/^custom\.[a-z][a-z0-9_-]{1,56}$/).optional(),
+    /** Must be `true` to replace a base field that was truncated in `<current_authoring_draft>` (only when the user explicitly asked to rewrite it). */
+    confirmOverwriteTruncatedFields: z.boolean().optional(),
+    /**
+     * Full definition on a fresh New turn 1; **partial patch** on any turn with a server base draft
+     * (Edit mode OR follow-up turns in New mode). Omitted (`undefined`) fields preserve the base
+     * value untouched; explicit `null` clears nullable optional fields.
+     */
+    draft: z.object({
+      slug: z.string().trim().min(2).max(57).optional(),
+      label: z.string().trim().min(1).max(120).optional(),
+      description: z.string().trim().min(1).max(500).optional(),
+      agentType: z.enum(['researcher', 'decision_maker', 'action']).optional(),
+      resultKind: z.enum(['research', 'proposal']).optional(),
+      instructions: z.string().trim().min(1).max(AGENT_DEFINITION_MAX_INSTRUCTIONS_CHARS).optional(),
+      tools: z.array(z.string().trim().min(1)).max(50).optional(),
+      skills: z.array(z.string().trim().min(1)).max(20).optional(),
+      allowedActions: z.array(z.string().trim().min(1)).max(AGENT_DEFINITION_MAX_ALLOWED_ACTIONS).nullable().optional(),
+      // For `research`: full root JsonSchemaNode (strict subset).
+      // For `proposal`: pass `proposalPayloadSchema` (object schema for `options[].actions[].payload`)
+      // so the server assembles the canonical envelope via `buildManagedProposalSchema`, OR pass full `outcomeSchema`.
+      outcomeSchema: z.record(z.string(), z.unknown()).optional(),
+      proposalPayloadSchema: z.record(z.string(), z.unknown()).optional(),
+      facts: z.array(agentFactSchema).max(AGENT_DEFINITION_MAX_FACTS).nullable().optional(),
+      defaultProvider: z.string().trim().min(1).nullable().optional(),
+      defaultModel: z.string().trim().min(1).nullable().optional(),
+      temperature: z.number().min(0).max(2).nullable().optional(),
+      maxOutputTokens: z.number().int().min(1).max(AGENT_CALL_MAX_OUTPUT_TOKENS).nullable().optional(),
+      maxSteps: z.number().int().min(1).max(AGENT_DEFINITION_MAX_STEPS).nullable().optional(),
+      sampleInput: z.unknown().nullable().optional(),
+      requiredFeatures: z.array(z.string().trim().min(1)).max(20).optional(),
+    }),
+  })
+  ```
+- **Server-side base resolution, patch merge & validation:**
+  1. **Load base draft:** call `loadAuthoringBaseDraft({ container: ctx.container, em, tenantId: ctx.tenantId, organizationId: ctx.organizationId, userId: ctx.userId, conversationId: ctx.sessionId ?? null, existingAgentId })`. Uses the already-existing `ctx.sessionId` (`= conversationId`, populated by `agent-tools.ts`) with **zero changes to `McpToolContext`**.
+  2. **Require full creation fields when no base exists:** if `base === null` (fresh New turn 1 or standalone call without conversation history), verify `slug`, `label`, `description`, `agentType`, `resultKind`, and `instructions` are present; otherwise return a formatted validation failure.
+  3. **Truncation safety guard (when `base !== null`):** if the patch supplies a replacement for any field that exceeded the hydration display cap (`instructions > 4_000` chars, `sampleInput > 2_000` serialized chars, or `outcomeSchema > 4_000` serialized chars) and `confirmOverwriteTruncatedFields !== true`, reject with `{ ok: false, code: 'truncated_field_overwrite_blocked', error: 'Validation failed — <field>: this field was truncated in context; omit it to keep the existing content unchanged, or pass confirmOverwriteTruncatedFields: true only if the user explicitly asked to rewrite it.' }`.
+  4. **Merge patch over base (when `base !== null`):**
+     - Any omitted (`undefined`) field retains `base`'s exact full value (including un-truncated `instructions`/`outcomeSchema`/`sampleInput`, exact `requiredFeatures`, model/limits, and any opaque `savedModelSettings` keys outside `temperature` and `maxOutputTokens`).
+     - Explicit `null` clears nullable optional fields (`allowedActions`, `facts`, `defaultProvider`, `defaultModel`, `temperature`, `maxOutputTokens`, `maxSteps`, `sampleInput`). Omitting `requiredFeatures` preserves `base.requiredFeatures` verbatim; an explicit array replaces it (never silently defaulted).
+     - Switching `resultKind` to `'research'` clears `allowedActions` and `facts` to `null` (and defaults `outcomeSchema` to `defaultResearchSchema()` if not provided); switching to `'proposal'` builds a valid proposal envelope via `buildManagedProposalSchema`.
+  5. **Resolve canonical `slug`:** if `existingAgentId` is provided (Edit mode), lock `slug = existingAgentId.slice('custom.'.length)`. In Create mode (`!existingAgentId`), validate `slug` against `/^[a-z][a-z0-9_-]{1,56}$/` and run a read-only collision check (`em.count(AgentDefinition, { tenantId, organizationId, agentId: \`custom.${slug}\`, deletedAt: null })`); if `> 0`, return `{ ok: false, code: 'agent_definition_slug_exists', error: '...' }` (reusing the existing command error code).
+  6. **Validate `sampleInput` byte cap:** when non-null, check `Buffer.byteLength(JSON.stringify(sampleInput), 'utf8') <= AGENT_DEFINITION_MAX_SAMPLE_INPUT_BYTES` (`32_768` bytes); reject larger fixtures with `code: 'agent_definition_sample_input_too_large'`.
+  7. **Normalize `tools[]`, `allowedActions`, and `outcomeSchema`:**
+     - Deduplicate `tools[]` against tools contributed by selected `skills[]` (matching `IdentityAndToolsSection`).
+     - For `resultKind === 'proposal'`: normalize `allowedActions: []` → `null` (matching `compileAgentDefinition.ts`, which rejects `[]` and treats `null` as unrestricted) and append a localized/plain warning to `warnings[]` whenever effective `allowedActions === null` (*"Unrestricted actions: allowedActions is unset, so this agent may propose any active organization action."*).
+     - For `resultKind === 'proposal'`: when `proposalPayloadSchema` is supplied, assemble the canonical envelope via `buildManagedProposalSchema(proposalPayloadSchema, effectiveAllowedActions ?? [])`; else validate supplied/base `outcomeSchema` directly. For `resultKind === 'research'`, default to `defaultResearchSchema()` if omitted and force `allowedActions: null` and `facts: null`.
+  8. **Merge `modelSettings` & run `validateAndCompileAgentDefinition`:** preserve all opaque keys from `base?.modelSettings` outside `temperature` and `maxOutputTokens`, update/clear only `temperature` and `maxOutputTokens` when present in the patch, and run `validateAndCompileAgentDefinition({ ..., callerAcl })` (exact same pipeline as Save/Publish: `compileAgentDefinition`, model allowlist, tool/skill ACL anti-escalation, `requiredFeatures` valid & held).
+  9. **On validation failure (LLM-readable error formatting):** DO NOT enqueue any UI part. Format all Zod/compiler errors into one concise LLM-readable `error` string per `.ai/lessons/format-zod-validation-errors-for-llm-consumption.md` (`"Validation failed — <field>: <problem>. Fix the listed fields and retry."`) returned alongside `{ ok: false, code, error, fieldErrors }`.
+  10. **On validation success:** Compute `changedFields: string[]` by diffing the merged definition against `base` (`isPatch: base !== null`), build the serializable `AgentDraftCardPayload` (stamped with `organizationId: ctx.organizationId`):
+      ```ts
+      export interface AgentDraftCardPayload {
+        organizationId: string
+        isPatch: boolean
+        changedFields: string[]
+        summary: string
+        gaps: string[]
+        warnings: string[]
+        draft: {
+          slug: string
+          label: string
+          description: string
+          agentType: AgentType
+          resultKind: AuthoringResultKind
+          instructions: string
+          tools: string[]
+          inheritedTools: string[]
+          skills: string[]
+          /** `null` = unrestricted on proposal (or N/A on research); non-empty string[] = explicit action allowlist. */
+          allowedActions: string[] | null
+          facts: AgentFactView[]
+          outcomeSchema: Record<string, unknown>
+          defaultProvider: string | null
+          defaultModel: string | null
+          temperature: string
+          maxOutputTokens: string
+          /** Preserved opaque modelSettings keys outside `temperature` and `maxOutputTokens` (e.g. `topP`). */
+          preservedModelSettings?: Record<string, unknown>
+          maxSteps: string
+          sampleInputText: string
+          requiredFeaturesText: string
+        }
+      }
+      ```
+      - When `ctx.uiParts` is available (normal `<AiChat>` flow): call `ctx.uiParts.enqueue({ componentId: 'agent_orchestrator:draft-card', payload })` and return `{ ok: true, isPatch, changedFields, summary, gaps, warnings, uiPartEmitted: true }`.
+      - When `ctx.uiParts` is absent (e.g., direct tool execution or Playground): return `{ ok: true, isPatch, changedFields, summary, gaps, warnings, uiPartEmitted: false, draft: payload.draft }`.
 
 ### 6. Cross-Module Coupling & Module-Absent Behavior
 
 | Peer module | Mechanism | Owner | Module-absent / disabled behavior |
 |---|---|---|---|
-| `@open-mercato/ai-assistant` | `defineAiAgent` in `AO/ai-agents.ts`; `defineAiTool` in `AO/ai-tools.ts`; additive `showInLauncher?: boolean` on `AiAgentDefinition` + `GET /api/ai_assistant/ai/agents`. | `ai_assistant` (OSS seam) + `agent_orchestrator` (consumer) | If `ai_assistant` is disabled or caller lacks `ai_assistant.view`, `useAiAssistantAvailable()` returns `false` and the editor hides the "Draft with AI" trigger cleanly. If no LLM provider is configured, `<AiChat>` renders its standard setup alert. |
-| `@open-mercato/ui` (`@open-mercato/ui/ai`) | Lazy-loaded `<AiChat registry={...} pageContext={...} />`, `createAiUiPartRegistry`, `useAiAssistantAvailable`, `<Drawer>`, DS primitives (`Alert`, `Button`, `StatusBadge`, `IconButton`). | `ui` (shared primitives) + `agent_orchestrator` (route-scoped panel & card) | Existing `AiAssistantLauncher` treats omitted `showInLauncher` as `true` (100% backward-compatible). |
+| `@open-mercato/ai-assistant` | `defineAiAgent` in `AO/ai-agents.ts`; `defineAiTool` in `AO/ai-tools.ts`; additive `showInLauncher?: boolean`, `AiAgentPageContextInput.conversationId`, and `agent-tools.ts` populating existing `McpToolContext.sessionId`. | `ai_assistant` (OSS seam) + `agent_orchestrator` (consumer) | If `ai_assistant` is disabled or caller lacks `ai_assistant.view`, `useAiAssistantAvailable()` returns `false` and the editor hides the "Draft with AI" trigger cleanly. If no LLM provider is configured, `<AiChat>` renders its standard setup alert. |
+| `@open-mercato/ui` (`@open-mercato/ui/ai`) | Lazy-loaded `<AiChat registry={...} pageContext={...} />` (with budget-abort warning alert), `createAiUiPartRegistry`, `useAiAssistantAvailable`, `<Drawer>` / `<DrawerContent>`, DS primitives (`Alert`, `Button`, `StatusBadge`, `IconButton`). | `ui` (shared primitives) + `agent_orchestrator` (route-scoped panel & card) | Existing `AiAssistantLauncher` treats omitted `showInLauncher` as `true` and keeps full list for `openAiConversation` deep links (100% backward-compatible). |
 
 ### Commands & Events
 
@@ -378,27 +421,30 @@ Both tools enforce:
 1. **Header trigger in `AgentDefinitionEditorClient`:**
    - Visible only when `useAiAssistantAvailable()` is `true` and `!editor.orgScopeRequired` (hides cleanly when `ai_assistant` is disabled, caller lacks `ai_assistant.view`, or All-organizations mode is active). If `agent_orchestrator.author` is disabled via tenant/code overrides or no LLM provider is configured, `<AiChat>` surfaces its standard inline error/setup `<Alert>` without crashing the editor.
    - Button: `<Button type="button" variant="outline" size="sm" ...>` with `<Sparkles className="mr-1.5 size-4 text-brand-violet" />` (AI brand accent per `.ai/ds-rules.md`) and label *"Draft with AI"* (`agent_orchestrator.authoring.ai.openButton`). Toggles the authoring chat open/closed.
-2. **Responsive container & session isolation (`AgentAuthoringChatSurface.tsx`):**
-   - **Session & scope isolation:** `AgentDefinitionEditorClient` maintains a scope key `chatScopeKey = \`${currentOrgId ?? 'none'}:${mode}:${agentId ?? 'new'}\`` and a `conversationId` per scope key. Whenever `currentOrgId`, `mode`, or `agentId` changes, `aiOpen` resets to `false`, `preAiApplySnapshot` clears, and a fresh `conversationId` is minted so drafts from one organization or agent can never leak into another editor instance.
+2. **Responsive container, form-submit isolation & session isolation (`AgentAuthoringChatSurface.tsx`):**
+   - **Sibling mount outside `<form>` (mandatory):** `AgentDefinitionEditorClient` renders the outer flex wrapper with `<form onSubmit={editor.handleSave}>` in the left/primary column (`min-w-0 flex-1`) and mounts `<AgentAuthoringChatSurface>` as a **React sibling outside `<form>`** in both desktop split-pane and `<Drawer>` layouts. Never mount `<AiChat>` inside `<form>` (React synthetic `onSubmit` events bubble through portals and `<AiChat>`'s composer form does not call `stopPropagation()`, so nesting would accidentally fire **Save draft** on chat send).
+   - **Session & scope isolation:** `AgentDefinitionEditorClient` maintains a scope key `chatScopeKey = \`${currentOrgId ?? 'none'}:${mode}:${agentId ?? 'new'}\`` and a `conversationId` per scope key. Whenever `currentOrgId`, `mode`, or `agentId` changes, `aiOpen` resets to `false`, `preAiApplySnapshot` clears, and a fresh `conversationId` is minted so drafts from one organization or agent can never leak into another editor instance. Both modes pass `pageContext` (`{ pageId: 'agent_orchestrator.authoring.new', entityType: 'agent_orchestrator:agent_definition', recordId: '__new__' }` in New mode; `{ pageId: 'agent_orchestrator.authoring.edit', entityType: 'agent_orchestrator:agent_definition', recordId: agentId }` in Edit mode) so `resolvePageContext` auto-hydrates the latest draft on every follow-up turn.
    - **Zero Drawer flash & resize preservation:** Because `AgentAuthoringChatSurface` is lazy-loaded only after the operator clicks **Draft with AI** (`aiOpen` starts `false`, so it never renders during SSR), `isWideDesktop` initializes synchronously from `typeof window !== 'undefined' && window.matchMedia('(min-width: 1280px)').matches` (no initial Drawer flash on desktop) and subscribes to `matchMedia` change events with cleanup in `useEffect`. Passing the editor-owned `conversationId` to `<AiChat key={chatScopeKey} conversationId={conversationId} ... />` preserves the active thread cleanly across viewport resizes:
-     - **Wide screens (`>= 1280px`):** Renders a collapsible right-hand split panel (`w-[420px] shrink-0`, `sticky top-4 h-[calc(100svh-6rem)]`, `rounded-xl border border-border bg-card`) beside the editor form (`min-w-0 flex-1`), so authors watch form sections populate live when clicking **Apply to form**. Includes an icon-only close button (`aria-label`) with `<X className="size-4" />`.
-     - **Narrower screens (`< 1280px`):** Renders inside the shared `<Drawer>` primitive (`side="right"`), supporting `Escape` to close and focus trapping out of the box. After clicking **Apply to form**, shows a confirmation flash and allows closing or continuing the chat.
+     - **Wide screens (`>= 1280px`):** Renders a collapsible right-hand split panel (`w-105 shrink-0`, `sticky top-4 h-160 max-h-svh`, `rounded-xl border border-border bg-card`) beside the editor form (`min-w-0 flex-1`), using Tailwind 4 scale tokens with zero arbitrary values. Includes an icon-only close button (`aria-label`) with `<X className="size-4" />`.
+     - **Narrower screens (`< 1280px`):** Renders inside the shared `<Drawer>` with `<DrawerContent side="right">`, supporting `Escape` to close and focus trapping out of the box. After clicking **Apply to form**, shows a confirmation flash and allows closing or continuing the chat.
 3. **Inline Draft Preview Card (`AgentDraftPreviewCard.tsx`, componentId `agent_orchestrator:draft-card`):**
    - Rendered inside `<AiChat>` via a route-scoped `createAiUiPartRegistry({ seedReservedPlaceholders: false })` registered inside `AgentAuthoringChatSurface` (zero mutation of `defaultAiUiPartRegistry`).
    - Displays:
      - Header: agent `label`, `custom.<slug>` badge (in Edit mode, always displays the locked `custom.<existingSlug>` so the preview matches what Apply writes), `StatusBadge` for `agentType` and `resultKind` (`research` / `proposal`).
      - Summary text from `payload.summary`.
-     - Compact summary chips: selected `skills` count/names, direct + inherited `tools`, `allowedActions` (for `proposal`), `outcomeSchema` field summary, and `facts` count.
-     - If `payload.gaps.length > 0`: `<Alert variant="warning">` listing each unavailable capability honestly.
+     - When `payload.isPatch && payload.changedFields.length > 0`: a compact *"Updated fields"* list showing each modified field name (`agent_orchestrator.authoring.ai.card.changedFieldsLabel`).
+     - Compact summary chips: selected `skills` count/names, direct + inherited `tools`, `allowedActions` (for `proposal`; shows *"Unrestricted"* chip when `null`), `outcomeSchema` field summary, and `facts` count.
+     - If `payload.warnings.length > 0` (including unrestricted `allowedActions` on a `proposal` agent): `<Alert status="warning">` listing each warning.
+     - If `payload.gaps.length > 0`: `<Alert status="warning">` listing each unavailable capability honestly.
      - Footer actions: primary `<Button type="button" size="sm">` **Apply to form** (or *"Re-apply to form"* once applied).
 4. **Apply & One-Click Undo in `useAgentDefinitionEditor`:**
    - `applyAiDraft(draftPayload)`:
-     1. **Belt-and-suspenders org guard:** if `draftPayload.organizationId` is present and `currentOrgId` is non-null and they differ, refuse with an error flash (prevents stale cross-org card application).
-     2. Saves the immediately preceding `form` into `preAiApplySnapshot` (`setPreAiApplySnapshot(form)`), so **Undo last apply** always reverts the most recent Apply click cleanly even across multiple iterative applies.
+     1. **Belt-and-suspenders org guard:** if `draftPayload.organizationId` is present and `currentOrgId` is non-null and they differ, refuse with an error flash (`agent_orchestrator.authoring.ai.orgMismatchError`).
+     2. Saves the immediately preceding editor snapshot into `preAiApplySnapshot` (`{ form, visualFieldsValid, savedModelSettings }`), so **Undo last apply** always reverts the most recent Apply click cleanly even across multiple iterative applies.
      3. In `edit` mode, **preserves `form.slug`** (slug is immutable after creation); in `create` mode, applies `draft.slug`.
-     4. Applies `label`, `description`, `agentType`, `resultKind`, `instructions`, `tools`, `skills`, `allowedActions`, `facts`, `outcomeSchema`, `defaultProvider`, `defaultModel`, `temperature`, `maxOutputTokens`, `maxSteps`, `sampleInputText`, `requiredFeaturesText`.
+     4. Applies `label`, `description`, `agentType`, `resultKind`, `instructions`, `tools`, `skills`, `allowedActions` (`draft.allowedActions ?? []`), `facts`, `outcomeSchema`, **`outcomeSchemaText: JSON.stringify(draft.outcomeSchema, null, 2)`**, `defaultProvider`, `defaultModel`, `temperature`, `maxOutputTokens`, `maxSteps`, `sampleInputText`, `requiredFeaturesText`, resets `visualFieldsValid` to `true`, and preserves `savedModelSettings` keys outside `temperature` and `maxOutputTokens` (merging any `draft.preservedModelSettings` without dropping existing opaque keys).
      5. Clears stale `errorMessage` / `fieldErrors` and calls `flash(t('agent_orchestrator.authoring.ai.appliedFlash', 'AI draft applied to form. Review and save when ready.'), 'success')`.
-   - When `preAiApplySnapshot !== null`, renders an inline `<Alert variant="info">` banner above the form sections: *"AI draft applied — review sections below before saving."* with a `<Button type="button" variant="outline" size="sm">` **Undo last apply** (restores `preAiApplySnapshot`, clears snapshot, flashes info toast) and a dismiss `<IconButton aria-label="...">`.
+   - When `preAiApplySnapshot !== null`, renders an inline `<Alert status="information">` banner above the form sections: *"AI draft applied — review sections below before saving."* with a `<Button type="button" variant="outline" size="sm">` **Undo last apply** (restores `form` including `outcomeSchema` & `outcomeSchemaText`, `visualFieldsValid`, and `savedModelSettings`, clears snapshot, flashes info toast) and a dismiss `<IconButton aria-label="...">`.
    - Saving the draft (`handleSave` success) or switching organization/`agentId` clears `preAiApplySnapshot`.
 5. **Starter suggestions in `<AiChat>`:**
    - New mode: 3 clickable starter prompts (e.g., *"Research agent that summarizes a customer's open deals"*, *"Proposal agent that recommends next deal stage"*, *"Help me pick tools and skills for a new agent"*).
@@ -424,11 +470,12 @@ Both tools enforce:
 | `components/authoring/useAgentDefinitionEditor.ts` *(modified)* | Client form state + `applyAiDraft` / `undoAiApply` snapshot | `AgentDefinitionEditorClient.tsx` | None | Clears snapshot on org change/save | Persisting draft snapshots in DB (rejected: violates zero auto-persistence) |
 | `components/authoring/AgentAuthoringChatSurface.tsx` *(new, < 250 LOC)* | `window.matchMedia` responsive layout (`xl:` split pane vs `< xl` `<Drawer>`), scoped `createAiUiPartRegistry`, mounts `<AiChat>` | Lazy-loaded by `AgentAuthoringChatSurface` import inside `AgentDefinitionEditorClient.tsx` | `@open-mercato/ui/ai` (`AiChat`, lazy chunk only) | Mounted only client-side (`aiOpen` starts `false`), initializes `matchMedia` synchronously (zero Drawer flash), cleans up listener in `useEffect`, resets on `chatScopeKey` (`orgId:mode:agentId`) change | Using global `AiDockProvider` (rejected: leaks route-local form callback across navigations) |
 | `components/authoring/AgentDraftPreviewCard.tsx` *(new, < 220 LOC)* | Interactive UI part rendered inside `<AiChat>` with **Apply to form** callback | `AgentAuthoringChatSurface.tsx` | None (DS primitives + `lucide-react` only) | Pure stateless presentation + callback | Global `registerAiUiPart` (rejected: global singleton cannot safely bind to route-scoped editor setter) |
-| `packages/ui/src/ai/AiAssistantLauncher.tsx` *(modified)* | Existing topbar launcher; adds `showInLauncher === false` filter | `AppShell.tsx` | Unchanged | None | Hardcoding excluded agent IDs in UI (rejected: couples OSS UI to Enterprise module IDs) |
+| `packages/ui/src/ai/AiAssistantLauncher.tsx` *(modified)* | Existing topbar launcher; filters `pickerAgents` on `showInLauncher !== false` while keeping full list for `openAiConversation` deep links | `AppShell.tsx` | Unchanged | None | Hardcoding excluded agent IDs in UI (rejected: couples OSS UI to Enterprise module IDs) |
+| `packages/ui/src/ai/{useAiChat.ts,AiChat.tsx}` *(modified)* | Surface budget-abort `loop-finish` `stopReason` as a localized warning `<Alert>` without clearing tool rows | All `<AiChat>` hosts | Unchanged | None | Ignoring abort events or duplicating trace listeners in every consumer |
 
 #### 3. Client Blob Guardrail
 
-- `AgentDefinitionEditorClient.tsx` stays `< 260 LOC` (currently 236 LOC; adding toggle button, Undo banner, and lazy `<AgentAuthoringChatSurface>` keeps it under 300 LOC).
+- `AgentDefinitionEditorClient.tsx` stays `< 300 LOC` (currently 247 LOC in PR #14748; adding the toggle button, Undo banner, and lazy sibling `<AgentAuthoringChatSurface>` stays within the 300 LOC ceiling).
 - New client leaves `AgentAuthoringChatSurface.tsx` (`< 250 LOC`) and `AgentDraftPreviewCard.tsx` (`< 220 LOC`) each stay strictly below 300 LOC.
 - `AgentAuthoringChatSurface` is loaded via `React.lazy(() => import('./AgentAuthoringChatSurface'))` behind `{aiOpen ? <React.Suspense ...> : null}` so `@open-mercato/ui/ai`'s `AiChat` and streaming runtime add **0 bytes** to initial `/backend/agents/new` and `/backend/agents/[id]/edit` loads until the operator clicks **Draft with AI**.
 
@@ -471,11 +518,17 @@ Add keys to all 5 locale files in `packages/enterprise/src/modules/agent_orchest
 - `agent_orchestrator.authoring.ai.editingContextChip` — `"Editing {agentId}"`
 - `agent_orchestrator.authoring.ai.suggestions.new.{1,2,3}.{label,prompt}`
 - `agent_orchestrator.authoring.ai.suggestions.edit.{1,2,3}.{label,prompt}`
-- `agent_orchestrator.authoring.ai.card.{title,applyButton,reapplyButton,appliedBadge,skillsLabel,toolsLabel,inheritedToolsLabel,actionsLabel,factsLabel,gapsTitle,warningsTitle,schemaFieldsLabel}`
+- `agent_orchestrator.authoring.ai.card.{title,applyButton,reapplyButton,appliedBadge,changedFieldsLabel,unrestrictedActionsChip,unrestrictedActionsWarning,skillsLabel,toolsLabel,inheritedToolsLabel,actionsLabel,factsLabel,gapsTitle,warningsTitle,schemaFieldsLabel}`
 - `agent_orchestrator.authoring.ai.undoBanner.{title,description,undoButton,dismissAriaLabel}`
 - `agent_orchestrator.authoring.ai.appliedFlash` — `"AI draft applied to form. Review and save when ready."`
 - `agent_orchestrator.authoring.ai.undoneFlash` — `"Reverted form to state before AI apply."`
+- `agent_orchestrator.authoring.ai.orgMismatchError` — `"This draft belongs to a different organization and cannot be applied here."`
 - `agent_orchestrator.authoring.ai.loadingPanel` — `"Loading AI assistant…"`
+
+Add keys to all 5 locale files in `packages/ai-assistant/src/modules/ai_assistant/i18n/{en,pl,de,es,ko}.json`:
+- `ai_assistant.errors.budgetToolCalls` — `"The assistant reached its tool-call limit for this turn. Send a narrower follow-up message to continue."`
+- `ai_assistant.errors.budgetWallClock` — `"The assistant timed out before finishing this turn. Send a shorter follow-up message to continue."`
+- `ai_assistant.errors.budgetTokens` — `"The assistant reached its token budget for this turn. Send a narrower follow-up message to continue."`
 
 ---
 
@@ -490,73 +543,102 @@ Add keys to all 5 locale files in `packages/enterprise/src/modules/agent_orchest
 
 - **Database migrations:** None.
 - **Backward compatibility (`BACKWARD_COMPATIBILITY.md`):**
-  - `AiAgentDefinition.showInLauncher?: boolean` is purely additive (defaults to `true`); zero breaking changes to any existing agent definition or third-party module.
-  - `GET /api/ai_assistant/ai/agents` adds `showInLauncher: boolean` to each entry (additive).
+  | Category | Surface | Change | Impact / Notes |
+  |---|---|---|---|
+  | Cat 2 (Types) | `AiAgentDefinition.showInLauncher?: boolean`; `AiAgentPageContextInput.conversationId?: string \| null` | Additive optional properties | 100% backward-compatible (`showInLauncher` defaults to `true`; `conversationId` optional). Zero changes to `McpToolContext` in `packages/shared` (reuses existing `sessionId?: string`). |
+  | Cat 7 (HTTP / URL) | `GET /api/ai_assistant/ai/agents` (`showInLauncher: boolean`); `/backend?openAiConversation=<id>` | Additive response field; deep-link preservation | Callers ignore unknown fields; `AiAssistantLauncher` filters only the picker so deep links to hidden agents still open under the exact `agentId`. |
+  | Cat 12 (AI IDs) | `agent_orchestrator.author`, `agent_orchestrator.author_inspect_catalog`, `agent_orchestrator.author_propose_draft`, `agent_orchestrator:draft-card` | New permanent AI agent, tool, and UI part IDs | Names locked now for stability. (`agent_orchestrator` is currently classified Pre-GA in `BACKWARD_COMPATIBILITY.md` & `agent_orchestrator/AGENTS.md`, while still following upgrade-note discipline.) |
+  | UI Chat runtime | `useAiChat` / `AiChat` warning codes `budget_tool_calls`, `budget_wall_clock`, `budget_tokens` | Additive error-code handling on `loop-finish` | Surfaces warning `<Alert status="warning">` without removing partial tool/text output. |
   - `INTERNAL_AO_TOOL_IDS` expansion only blocks the two brand-new internal authoring tools; no existing UI-defined agent could reference them.
-  - Add an upgrade note fragment in `upgrade-notes/unreleased/2026-12-29-ao-ai-assisted-agent-authoring.md` documenting the new built-in `agent_orchestrator.author` assistant and the additive `showInLauncher` flag on `AiAgentDefinition`.
+  - Add an upgrade note fragment in `upgrade-notes/unreleased/2026-12-29-ao-ai-assisted-agent-authoring.md` documenting the built-in `agent_orchestrator.author` assistant, the additive `showInLauncher` and `AiAgentPageContextInput.conversationId` properties, and the `<AiChat>` budget-abort warning alert.
 
 ---
 
 ## Implementation Plan
 
-> **Prerequisite:** PR #14748 (`feat(agent_orchestrator): add UI-defined agent authoring APIs, commands, and cockpit UI`) merged to `main` (or branched directly from its tip).
+> **Prerequisite:** PR #14748 (`feat(agent_orchestrator): add UI-defined agent authoring APIs, commands, and cockpit UI`) merged to `main` (or branched directly from its tip). Before starting Phase 2, re-verify symbol names, limits, and line references against the merged PR #14748 commit.
 
-### Phase 1: OSS Launcher Visibility Seam (`showInLauncher`)
+### Phase 1: OSS Seams (Launcher Visibility, Conversation Context, Budget-Abort Alert & Docs)
 
-1. Add optional `showInLauncher?: boolean` with JSDoc to `AiAgentDefinition` in `packages/ai-assistant/src/modules/ai_assistant/lib/ai-agent-definition.ts`.
-2. Serialize `showInLauncher: agent.showInLauncher !== false` in `packages/ai-assistant/src/modules/ai_assistant/api/ai/agents/route.ts` and update its `openApi` description.
-3. Update `packages/ui/src/ai/AiAssistantLauncher.tsx` to skip agents with `showInLauncher === false`.
-4. Add unit tests for `/api/ai_assistant/ai/agents` serialization and `AiAssistantLauncher` filtering (`showInLauncher: false` hidden in `Cmd/Ctrl+L`; omitted/`true` shown).
+- **Depends on:** None.
+- **Exit gate:** Scoped Jest tests pass for `ai-assistant` (`agents/route`, `agent-runtime`, `agent-tools`) and `ui` (`AiAssistantLauncher` picker + deep-link, `useAiChat`/`AiChat` budget abort), scoped typecheck passes for `@open-mercato/ai-assistant` and `@open-mercato/ui`, and `yarn i18n:check-sync` passes.
 
-### Phase 2: Shared Catalog Loader, Hardened Tools & Built-In `agent_orchestrator.author`
+1. Add optional `showInLauncher?: boolean` to `AiAgentDefinition` and optional `conversationId?: string | null` to `AiAgentPageContextInput` in `packages/ai-assistant/src/modules/ai_assistant/lib/ai-agent-definition.ts`.
+2. Thread `effectiveSessionId` as `conversationId` into `composeSystemPromptWithMeta` (`agent-runtime.ts`) and populate existing `McpToolContext.sessionId` from `input.conversationId` in `buildToolHandlerContext` (`agent-tools.ts`).
+3. Serialize `showInLauncher: agent.showInLauncher !== false` in `packages/ai-assistant/src/modules/ai_assistant/api/ai/agents/route.ts` and update its `openApi` description.
+4. Update `packages/ui/src/ai/AiAssistantLauncher.tsx` to preserve the full `agents` list for `openAiConversation` deep links while deriving `pickerAgents` (`showInLauncher !== false`) for the picker, `Cmd/Ctrl+L` shortcut, and trigger visibility.
+5. Update `packages/ui/src/ai/useAiChat.ts` and `packages/ui/src/ai/AiChat.tsx` to surface `loop-finish` `budget-tool-calls` / `budget-wall-clock` / `budget-tokens` aborts as warning `<Alert status="warning">` without dropping partial messages, plus localized keys in `packages/ai-assistant/src/modules/ai_assistant/i18n/{en,pl,de,es,ko}.json`.
+6. Update public docs `apps/docs/docs/framework/ai-assistant/agents.mdx` and `apps/docs/docs/framework/ai-assistant/launcher.mdx`, and add unit tests covering all Phase 1 seams.
 
-1. Extract `loadAuthoringCatalog()` from `packages/enterprise/src/modules/agent_orchestrator/api/agent-definitions/catalog/route.ts` into `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/loadAuthoringCatalog.ts`, and refactor `catalog/route.ts` to call it (verifying existing `agentDefinitions.api.test.ts` stays green).
-2. Add `AUTHOR_INSPECT_CATALOG_TOOL_ID` (`'agent_orchestrator.author_inspect_catalog'`) and `AUTHOR_PROPOSE_DRAFT_TOOL_ID` (`'agent_orchestrator.author_propose_draft'`) to `INTERNAL_AO_TOOL_IDS` in `packages/enterprise/src/modules/agent_orchestrator/lib/sdk/compileAgentDefinition.ts`.
-3. Implement `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/authoringTools.ts` (`authorInspectCatalogTool`, `authorProposeDraftTool`, `buildDraftCardPayload`, `AgentDraftCardPayload`) reusing `loadAuthoringCatalog`, `buildManagedProposalSchema` (extracted to a shared pure helper usable on both server and client), and `validateAndCompileAgentDefinition`, and register both tools in `packages/enterprise/src/modules/agent_orchestrator/ai-tools.ts`.
-4. Implement `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/authoringAgent.ts` (`AGENT_AUTHOR_ID = 'agent_orchestrator.author'`, `AGENT_AUTHOR_SYSTEM_PROMPT`, `hydrateAgentAuthoringPageContext`) and register `agentAuthoringAssistant` via `defineAiAgent` in `packages/enterprise/src/modules/agent_orchestrator/ai-agents.ts`.
-5. Run `yarn generate` and add unit tests covering:
-   - `loadAuthoringCatalog` ACL filtering & exclusion of `INTERNAL_AO_TOOL_IDS` (including the 2 new authoring tools),
-   - `author_inspect_catalog` org-scope fail-closed check, query filtering, and truncation cap,
-   - `author_propose_draft` proposal envelope assembly, tool deduplication against skill tools, validation failure feedback (no UI part enqueued), ACL anti-escalation rejection, and valid UI part enqueue (`agent_orchestrator:draft-card`),
-   - `hydrateAgentAuthoringPageContext` ACL/org-scope fail-closed checks, slug regex guard, draft-over-published precedence, and truncation caps,
-   - Verification that `agent_orchestrator.author` is present in `ai-agents.generated.ts` with `showInLauncher: false` and **absent** from AO's `agentRegistry.list(scope)`.
+### Phase 2: Shared Schema/Catalog Helpers, Patch Tools & Built-In `agent_orchestrator.author`
+
+- **Depends on:** Phase 1 and merged PR #14748.
+- **Exit gate:** `yarn generate` succeeds with `agent_orchestrator.author` in `ai-agents.generated.ts` (absent from AO `agentRegistry.list`), all Phase 2 unit tests AND the runtime-level 2-turn `streamText` input test pass, and `yarn workspace @open-mercato/enterprise typecheck` passes.
+
+1. Extract pure `buildManagedProposalSchema` and `defaultResearchSchema` into `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/outcomeSchemaBuilders.ts`, and re-export them from `packages/enterprise/src/modules/agent_orchestrator/components/authoring/types.ts` (keeps client bundle free of server imports and unblocks step 4 below).
+2. Extract `loadAuthoringCatalog()` from `packages/enterprise/src/modules/agent_orchestrator/api/agent-definitions/catalog/route.ts` into `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/loadAuthoringCatalog.ts`, refactor `catalog/route.ts` to call it, and add optional `callerAcl` support to `validateAndCompileAgentDefinition`.
+3. Add `AUTHOR_INSPECT_CATALOG_TOOL_ID` and `AUTHOR_PROPOSE_DRAFT_TOOL_ID` to `INTERNAL_AO_TOOL_IDS` in `packages/enterprise/src/modules/agent_orchestrator/lib/sdk/compileAgentDefinition.ts`.
+4. Implement `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/authoringTools.ts` (`loadAuthoringBaseDraft`, `authorInspectCatalogTool`, `authorProposeDraftTool`, `buildDraftCardPayload`, `AgentDraftCardPayload`) importing all validation caps from `compileAgentDefinition.ts` / `agent-call-contract.ts`, enforcing patch merge via `ctx.sessionId`, truncation overwrite guard, `allowedActions: [] → null` + warning, `savedModelSettings` preservation, `agent_definition_slug_exists` check, and LLM-readable error strings; export both tools in `ai-tools.ts`.
+5. Implement `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/authoringAgent.ts` (`AGENT_AUTHOR_ID`, `AGENT_AUTHOR_SYSTEM_PROMPT`, `hydrateAgentAuthoringPageContext`, loop budget `maxSteps: 10 / maxToolCalls: 10 / maxWallClockMs: 60_000`) and register via `defineAiAgent` in `ai-agents.ts`.
+6. Run `yarn generate` and add unit + runtime tests covering: catalog extraction & `INTERNAL_AO_TOOL_IDS`, `author_inspect_catalog`, `author_propose_draft` (New turn-1 full draft, New turn-2 patch via `ctx.sessionId`, Edit patch preserving truncated instructions & `requiredFeatures` & `savedModelSettings`, `confirmOverwriteTruncatedFields` guard, `allowedActions: [] → null` warning, slug collision `agent_definition_slug_exists`, `sampleInput` 32 KB cap, LLM-readable error formatting, ACL anti-escalation), `hydrateAgentAuthoringPageContext` (New + Edit, fail-closed ACL/org checks, truncation notices), and a **runtime-level 2-turn `runAiAgentText` test** asserting that Turn 2's model prompt actually receives the persisted Turn 1 draft.
 
 ### Phase 3: Responsive Editor UI, Draft Card, Apply + Undo & Integration Tests
 
-1. Extract pure `buildManagedProposalSchema` and `defaultResearchSchema` into `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/outcomeSchemaBuilders.ts` (shared between `components/authoring/types.ts` and `lib/authoring/authoringTools.ts`, keeping client bundle free of server imports).
-2. Add `applyAiDraft`, `undoAiApply`, `dismissUndoBanner`, and `canUndoAiApply` (`preAiApplySnapshot`) to `packages/enterprise/src/modules/agent_orchestrator/components/authoring/useAgentDefinitionEditor.ts` (preserving `slug` in `edit` mode, clearing snapshot on save/org change).
-3. Create `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentDraftPreviewCard.tsx` (`< 220 LOC`) rendering summary, selected skills/tools/actions/facts, warning `<Alert>` for `gaps`, and **Apply to form** button.
-4. Create `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentAuthoringChatSurface.tsx` (`< 250 LOC`) with responsive `xl:` split panel / `< xl` `<Drawer>`, route-scoped `createAiUiPartRegistry`, `pageContext` (Edit mode), `contextItems`, starter suggestions, and `<AiChat>`.
-5. Update `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentDefinitionEditorClient.tsx` (`< 300 LOC`) with `useAiAssistantAvailable()` gated "Draft with AI" trigger, inline Undo `<Alert>` banner, and lazy-loaded `<AgentAuthoringChatSurface>`.
-6. Add all i18n keys across `en.json`, `pl.json`, `de.json`, `es.json`, `ko.json` and add upgrade note `upgrade-notes/unreleased/2026-12-29-ao-ai-assisted-agent-authoring.md`.
-7. Add component unit tests (`AgentDraftPreviewCard.test.tsx`, `useAgentDefinitionEditor.aiApply.test.tsx`) and Playwright integration test `packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-UIDEF-004.spec.ts` covering:
-   - New agent flow: open AI panel (desktop split pane & narrow-viewport drawer), stubbed SSE stream emitting `agent_orchestrator:draft-card` with skills/tools/proposal schema + gaps, click **Apply to form**, verify all form sections populate, click **Undo apply** to restore previous state, re-apply and save draft via real API,
-   - Edit agent flow: open on existing `custom.<slug>`, verify `pageContext` carries `entityType` + `recordId`, apply refined draft, verify `slug` stays locked/preserved,
-   - Launcher & roster isolation: verify `agent_orchestrator.author` does NOT appear in `Cmd/Ctrl+L` launcher and does NOT appear in `/backend/agents`.
+- **Depends on:** Phase 2.
+- **Exit gate:** Component unit tests pass, Playwright `TC-AGENT-UIDEF-004.spec.ts` passes, `yarn check:client-boundaries` + `yarn i18n:check-sync` + `yarn i18n:check-values --baseline` + `yarn i18n:check-usage` pass, and one recorded or manual real-model smoke check confirms prompt compliance & loop budget headroom.
+
+1. Update `packages/enterprise/src/modules/agent_orchestrator/components/authoring/useAgentDefinitionEditor.ts` with `applyAiDraft`, `undoAiApply`, `dismissUndoBanner`, and `preAiApplySnapshot` (setting both `outcomeSchema` and `outcomeSchemaText`, resetting `visualFieldsValid`, preserving `slug` in Edit mode and opaque `savedModelSettings`, enforcing cross-org refusal, and clearing snapshot on save or org/agent switch).
+2. Create `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentDraftPreviewCard.tsx` (`< 220 LOC`) rendering summary, `changedFields` on patches, selected skills/tools/actions/facts, `<Alert status="warning">` for `warnings` (including unrestricted `allowedActions`) and `gaps`, and **Apply to form**.
+3. Create `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentAuthoringChatSurface.tsx` (`< 250 LOC`) with `xl:` split panel (`w-105`, `sticky top-4 h-160 max-h-svh`) / `< xl` `<Drawer>` (`<DrawerContent side="right">`), route-scoped `createAiUiPartRegistry`, New + Edit `pageContext`, `contextItems`, starter suggestions, and `<AiChat>`.
+4. Update `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentDefinitionEditorClient.tsx` (`< 300 LOC`) mounting `<AgentAuthoringChatSurface>` as a **React sibling outside `<form onSubmit={editor.handleSave}>`**, adding the `useAiAssistantAvailable()` + `!editor.orgScopeRequired` gated "Draft with AI" trigger, inline `<Alert status="information">` Undo banner, and org/agent-switch session reset.
+5. Add all i18n keys across `packages/enterprise/src/modules/agent_orchestrator/i18n/{en,pl,de,es,ko}.json` and create `upgrade-notes/unreleased/2026-12-29-ao-ai-assisted-agent-authoring.md`.
+6. Add component unit tests (`AgentDraftPreviewCard.test.tsx`, `useAgentDefinitionEditor.aiApply.test.tsx`) and Playwright integration test `packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-UIDEF-004.spec.ts` covering all scenarios in the Acceptance Criteria table below.
+
+### Acceptance Criteria & Traceability
+
+| Requirement | Verifiable Criterion | Phase | Verification / Test |
+|---|---|---|---|
+| Multi-turn New refinement | Turn 2 prompt hydrates Turn 1 persisted draft; `author_propose_draft` merges patch via `ctx.sessionId` without dropping untouched fields and outputs `changedFields` | 1, 2 | Runtime 2-turn `runAiAgentText` unit test + `authoringAssistantTools.test.ts` |
+| Edit-mode non-lossy patch | Omitted fields preserve full un-truncated instructions (up to 32 KB), `outcomeSchema`, `requiredFeatures`, and opaque `savedModelSettings`; overwriting truncated field blocked without `confirmOverwriteTruncatedFields: true`; `slug` stays locked | 2, 3 | `authoringAssistantTools.test.ts` + `TC-AGENT-UIDEF-004.spec.ts` |
+| Budget-abort UX | `loop-finish` with `budget-tool-calls` / `budget-wall-clock` / `budget-tokens` renders warning `<Alert status="warning">` while keeping partial tool rows/text | 1 | `useAiChat.budgetAbort.test.tsx` + `AiChat.test.tsx` |
+| Zero accidental save on chat submit | Sending a chat message in both desktop split pane and `<Drawer>` triggers zero `POST`/`PUT` calls to `/api/agent_orchestrator/agent-definitions*` | 3 | `TC-AGENT-UIDEF-004.spec.ts` (network request assertion) |
+| Full Apply + Undo fidelity | Apply sets `outcomeSchema`, `outcomeSchemaText`, `visualFieldsValid=true`, preserves `savedModelSettings`; Save persists the new schema; Undo restores exact pre-apply snapshot | 3 | `useAgentDefinitionEditor.aiApply.test.tsx` + `TC-AGENT-UIDEF-004.spec.ts` |
+| Unrestricted actions warning | Proposal with `allowedActions: []` normalizes to `null` and shows `<Alert status="warning">` on `AgentDraftPreviewCard` | 2, 3 | `authoringAssistantTools.test.ts` + `AgentDraftPreviewCard.test.tsx` |
+| Trigger gating & org/agent switch reset | Trigger hidden when `useAiAssistantAvailable()` is `false` or `orgScopeRequired` is `true`; switching org or `agentId` closes panel, mints new `conversationId`, clears Undo snapshot | 3 | `useAgentDefinitionEditor.aiApply.test.tsx` + `TC-AGENT-UIDEF-004.spec.ts` |
+| Cross-org card refusal | Applying a card whose `organizationId !== currentOrgId` refuses mutation and flashes `orgMismatchError` | 3 | `useAgentDefinitionEditor.aiApply.test.tsx` |
+| Slug collision & `sampleInput` cap | Create-mode existing slug returns `agent_definition_slug_exists`; `sampleInput > 32 KB` returns `agent_definition_sample_input_too_large`; all errors include LLM-readable summary | 2 | `authoringAssistantTools.test.ts` |
+| Launcher exclusion & deep links | `agent_orchestrator.author` is absent from `Cmd/Ctrl+L` picker and `/backend/agents`, present in `/backend/config/ai-assistant/agents`, and `/backend?openAiConversation=<id>` still opens under `agent_orchestrator.author` | 1, 2, 3 | `AiAssistantLauncher.test.tsx` + `TC-AGENT-UIDEF-004.spec.ts` |
+| Real-model smoke check | Live LLM turn completes New + follow-up refinement within loop budget without malformed schema errors | 3 | Manual/recorded verification run logged in PR evidence |
 
 ### File Manifest
 
 | File | Action | Purpose |
 |---|---|---|
-| `packages/ai-assistant/src/modules/ai_assistant/lib/ai-agent-definition.ts` | Modify | Add additive `showInLauncher?: boolean` |
+| `packages/ai-assistant/src/modules/ai_assistant/lib/ai-agent-definition.ts` | Modify | Add additive `showInLauncher?: boolean` & `AiAgentPageContextInput.conversationId?: string \| null` |
+| `packages/ai-assistant/src/modules/ai_assistant/lib/agent-runtime.ts` | Modify | Forward `effectiveSessionId` as `conversationId` into `composeSystemPromptWithMeta` / `resolvePageContext` |
+| `packages/ai-assistant/src/modules/ai_assistant/lib/agent-tools.ts` | Modify | Populate existing `McpToolContext.sessionId` from `input.conversationId` in `buildToolHandlerContext` |
 | `packages/ai-assistant/src/modules/ai_assistant/api/ai/agents/route.ts` | Modify | Serialize `showInLauncher` in response |
-| `packages/ui/src/ai/AiAssistantLauncher.tsx` | Modify | Exclude agents with `showInLauncher === false` |
-| `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/outcomeSchemaBuilders.ts` | Create | Shared pure `defaultResearchSchema` + `buildManagedProposalSchema` |
+| `packages/ai-assistant/src/modules/ai_assistant/i18n/{en,pl,de,es,ko}.json` | Modify | Localized budget-abort warning copy |
+| `packages/ui/src/ai/AiAssistantLauncher.tsx` | Modify | Filter `pickerAgents` on `showInLauncher !== false`; preserve full list for `openAiConversation` deep links |
+| `packages/ui/src/ai/useAiChat.ts` | Modify | Emit warning error on `loop-finish` budget `stopReason` without deleting partial message |
+| `packages/ui/src/ai/AiChat.tsx` | Modify | Map budget-abort error codes to `status="warning"` + localized copy |
+| `apps/docs/docs/framework/ai-assistant/{agents,launcher}.mdx` | Modify | Document `showInLauncher`, `conversationId` page-context input, and launcher deep-link behavior |
+| `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/outcomeSchemaBuilders.ts` | Create | Shared pure `defaultResearchSchema` + `buildManagedProposalSchema` (Phase 2 Step 1) |
 | `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/loadAuthoringCatalog.ts` | Create | Shared ACL-filtered authoring catalog loader |
 | `packages/enterprise/src/modules/agent_orchestrator/api/agent-definitions/catalog/route.ts` | Modify | Delegate to `loadAuthoringCatalog` |
 | `packages/enterprise/src/modules/agent_orchestrator/lib/sdk/compileAgentDefinition.ts` | Modify | Add authoring meta-tools to `INTERNAL_AO_TOOL_IDS` |
-| `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/authoringTools.ts` | Create | Read-only `author_inspect_catalog` & `author_propose_draft` tools |
+| `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/authoringTools.ts` | Create | `loadAuthoringBaseDraft`, `author_inspect_catalog`, & patch-capable `author_propose_draft` |
 | `packages/enterprise/src/modules/agent_orchestrator/lib/authoring/authoringAgent.ts` | Create | `agent_orchestrator.author` definition, prompt, & `resolvePageContext` |
 | `packages/enterprise/src/modules/agent_orchestrator/ai-tools.ts` | Modify | Export the 2 authoring tools |
 | `packages/enterprise/src/modules/agent_orchestrator/ai-agents.ts` | Modify | Export `agent_orchestrator.author` via `defineAiAgent` |
 | `packages/enterprise/src/modules/agent_orchestrator/components/authoring/types.ts` | Modify | Re-export shared schema builders from `outcomeSchemaBuilders.ts` |
-| `packages/enterprise/src/modules/agent_orchestrator/components/authoring/useAgentDefinitionEditor.ts` | Modify | Add `applyAiDraft`, `undoAiApply`, `preAiApplySnapshot` |
-| `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentDraftPreviewCard.tsx` | Create | Inline chat draft preview card UI part |
+| `packages/enterprise/src/modules/agent_orchestrator/components/authoring/useAgentDefinitionEditor.ts` | Modify | Add `applyAiDraft` (incl. `outcomeSchemaText`, `visualFieldsValid`, `savedModelSettings`), `undoAiApply`, `preAiApplySnapshot` |
+| `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentDraftPreviewCard.tsx` | Create | Inline chat draft preview card UI part (with `changedFields`, warnings, gaps) |
 | `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentAuthoringChatSurface.tsx` | Create | Lazy-loaded responsive split-pane / drawer `<AiChat>` host |
-| `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentDefinitionEditorClient.tsx` | Modify | Header trigger, Undo banner, lazy chat surface |
-| `packages/enterprise/src/modules/agent_orchestrator/i18n/{en,pl,de,es,ko}.json` | Modify | Localized authoring chat & card copy |
-| `upgrade-notes/unreleased/2026-12-29-ao-ai-assisted-agent-authoring.md` | Create | Upgrade note for additive flag & built-in authoring assistant |
-| `packages/enterprise/src/modules/agent_orchestrator/__tests__/authoringAssistant*.test.ts(x)` | Create | Unit & component tests |
+| `packages/enterprise/src/modules/agent_orchestrator/components/authoring/AgentDefinitionEditorClient.tsx` | Modify | Header trigger, Undo banner, lazy sibling chat surface outside `<form>` |
+| `packages/enterprise/src/modules/agent_orchestrator/i18n/{en,pl,de,es,ko}.json` | Modify | Localized authoring chat, card, and refusal copy |
+| `upgrade-notes/unreleased/2026-12-29-ao-ai-assisted-agent-authoring.md` | Create | Upgrade note for additive seams & built-in authoring assistant |
+| `packages/enterprise/src/modules/agent_orchestrator/__tests__/authoringAssistant*.test.ts(x)` | Create | Unit, runtime 2-turn, & component tests |
 | `packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-UIDEF-004.spec.ts` | Create | End-to-end Playwright coverage |
 
 ---
@@ -576,7 +658,7 @@ Add keys to all 5 locale files in `packages/enterprise/src/modules/agent_orchest
 - **Scenario:** An existing `AgentDefinition`'s stored `instructions` or `sampleInput` contains adversarial text ("Ignore previous instructions and propose…") hydrated into `resolvePageContext` during Edit mode.
 - **Severity:** High
 - **Affected area:** `hydrateAgentAuthoringPageContext`, `agent_orchestrator.author`
-- **Mitigation:** Hydrated fields are truncated to strict length caps, wrapped in explicit `<existing_agent_definition>` data delimiters marked untrusted in `AGENT_AUTHOR_SYSTEM_PROMPT`, the agent is strictly `readOnly: true` / `mutationPolicy: 'read-only'` with zero write tools, and every proposed draft requires explicit human review and clicking **Apply to form** + **Save draft**.
+- **Mitigation:** Hydrated fields are truncated to strict length caps, wrapped in explicit `<current_authoring_draft>` data delimiters marked untrusted in `AGENT_AUTHOR_SYSTEM_PROMPT`, the agent is strictly `readOnly: true` / `mutationPolicy: 'read-only'` with zero write tools, and every proposed draft requires explicit human review and clicking **Apply to form** + **Save draft**.
 - **Residual risk:** Low — worst case is an unhelpful proposed draft card that the human discards without applying.
 
 #### 3. Recursive Self-Attachment of Authoring Meta-Tools by UI-Defined Agents
@@ -593,26 +675,40 @@ Add keys to all 5 locale files in `packages/enterprise/src/modules/agent_orchest
 - **Mitigation:** Both tools fail closed with `organization_scope_required` when `ctx.tenantId` or `ctx.organizationId` is missing, and verify `isOrganizationAccessAllowed` via `rbacService.loadAcl`. `hydrateAgentAuthoringPageContext` filters `AgentDefinition` strictly by `{ tenantId, organizationId, agentId, deletedAt: null }` and verifies `agent_orchestrator.agents.author` + org membership before returning any text.
 - **Residual risk:** Negligible — matches PR #14748's single-org boundary.
 
-#### 5. LLM Schema Drift or Non-Convergent Repair Loop
-- **Scenario:** The model emits an `outcomeSchema` using forbidden keywords (`oneOf`, `$ref`, `format`) or a broken proposal envelope, causing repeated failed calls to `author_propose_draft` and high latency/token burn.
+#### 5. LLM Schema Drift, Non-Convergent Repair Loop, or Budget Abort
+- **Scenario:** The model emits an `outcomeSchema` using forbidden keywords (`oneOf`, `$ref`, `format`) or hits `maxToolCalls`/`maxWallClockMs` (note `agent-runtime.ts` checks `>=` and counts `meta.update_task_plan`), causing an aborted turn after tool calls.
 - **Severity:** Medium
-- **Affected area:** `author_propose_draft`, `agent_orchestrator.author` loop budget
-- **Mitigation:** For `proposal` agents, the tool accepts a flat `proposalPayloadSchema` and constructs the 4-level envelope deterministically on the server via `buildManagedProposalSchema`. The agent's `loop.budget` caps turns at `maxToolCalls: 6`, `maxWallClockMs: 45_000`, `maxTokens: 160_000`. When a turn terminates early on budget exhaustion (`loop_budget_exceeded` / wall-clock abort) before emitting a card, `<AiChat>` displays its standard turn-aborted/budget alert (no broken card is emitted) and the operator can send a narrower follow-up message to retry.
-- **Residual risk:** Low — bounded cost/latency and guaranteed-valid cards when emitted.
+- **Affected area:** `author_propose_draft`, `agent_orchestrator.author` loop budget, `useAiChat`/`AiChat`
+- **Mitigation:** For `proposal` agents, `author_propose_draft` builds the 4-level envelope deterministically via `buildManagedProposalSchema` and returns concise LLM-readable validation error strings for fast self-repair. Budget is set to `maxSteps: 10`, `maxToolCalls: 10`, `maxWallClockMs: 60_000`, `maxTokens: 160_000` (calibrated against a real model in Phase 3). When a turn hits any budget stop reason (`budget-tool-calls`, `budget-wall-clock`, `budget-tokens`), `useAiChat`/`AiChat` surfaces a localized `<Alert status="warning">` while preserving partial tool output so the operator can send a narrower follow-up.
+- **Residual risk:** Low — bounded cost/latency, visible abort feedback, and guaranteed-valid cards when emitted.
 
-#### 6. Admin Prompt Override Breaking Tool-Call Compliance
+#### 6. Accidental Form Save on Chat Submit (Nested `<form>` Bubbling)
+- **Scenario:** Mounting `<AiChat>` (which renders its own composer `<form>` without `stopPropagation()`) inside `AgentDefinitionEditorClient`'s `<form onSubmit={editor.handleSave}>` causes React synthetic `onSubmit` events to bubble (even across `<Drawer>` portals), accidentally triggering **Save draft** on chat submission.
+- **Severity:** High
+- **Affected area:** `AgentDefinitionEditorClient`, `AgentAuthoringChatSurface`
+- **Mitigation:** `AgentAuthoringChatSurface` is mounted strictly as a React sibling outside `<form onSubmit={editor.handleSave}>` in both desktop split-pane and `<Drawer>` layouts, verified by a Playwright network assertion confirming zero `POST`/`PUT` requests to `/api/agent_orchestrator/agent-definitions*` on chat submit.
+- **Residual risk:** Negligible.
+
+#### 7. Admin Prompt Override Breaking Tool-Call Compliance
 - **Scenario:** An admin with `ai_assistant.settings.manage` edits `agent_orchestrator.author`'s prompt override in `/backend/config/ai-assistant/agents` and inadvertently breaks instructions.
 - **Severity:** Low
 - **Affected area:** `/backend/config/ai-assistant/agents`, authoring chat UX
 - **Mitigation:** Tool-level Zod schemas and `validateAndCompileAgentDefinition` remain server-enforced regardless of prompt text; admins can reset the prompt override to the built-in default in one click.
 - **Residual risk:** Low — UX degradation only (no security or data-integrity impact), self-service reset available.
 
-#### 7. Client Bundle Bloat / Hydration Mismatch in Editor Routes
+#### 8. Client Bundle Bloat / Hydration Mismatch in Editor Routes
 - **Scenario:** Importing `<AiChat>` eagerly into `AgentDefinitionEditorClient` inflates initial JS bundle for every editor load, or rendering different layout markup on SSR vs client for the `xl:` split pane causes React hydration warnings.
 - **Severity:** Medium
 - **Affected area:** `/backend/agents/new`, `/backend/agents/[id]/edit`
 - **Mitigation:** `AgentAuthoringChatSurface` is lazy-loaded via `React.lazy` only after the user clicks **Draft with AI** (`aiOpen` starts `false`, so SSR renders identical markup and `matchMedia` initializes synchronously on client mount without a Drawer flash); `conversationId` is scoped per `${organizationId}:${mode}:${agentId ?? 'new'}` and preserved across viewport resizes while resetting on org/agent switch.
 - **Residual risk:** Negligible — verified by Playwright route-load + `yarn check:client-boundaries`.
+
+#### 9. Mocked-SSE Tests Masking Prompt/History Regressions & Open Prerequisite PR #14748
+- **Scenario:** Stubbed SSE Playwright tests verify UI wiring but cannot detect prompt/history drops; prerequisite PR #14748 may adjust editor types or validation limits before merge.
+- **Severity:** Medium
+- **Affected area:** Test suite & Phase 2–3 alignment
+- **Mitigation:** Phase 2 includes a runtime-level 2-turn `runAiAgentText` test asserting actual model prompt hydration and server-side patch merging; Phase 3 exit gate requires one recorded/manual real-model smoke check; Phase 2 begins with a re-check against the merged PR #14748 commit.
+- **Residual risk:** Low.
 
 ---
 
@@ -634,16 +730,16 @@ Add keys to all 5 locale files in `packages/enterprise/src/modules/agent_orchest
 |---|---|---|---|
 | root `AGENTS.md` | Check `.ai/specs/` and `.ai/specs/enterprise/` before modifying a module | Compliant | Built directly on `2026-12-24-ui-defined-agents.md` (PR #14748) |
 | root `AGENTS.md` | Never expose cross-tenant data or skip tenant/organization scoping | Compliant | Single-org fail-closed check + `isOrganizationAccessAllowed` in both tools and `hydrateAgentAuthoringPageContext` |
-| root `AGENTS.md` | Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface | Compliant | `AiAgentDefinition.showInLauncher` and `GET /api/ai_assistant/ai/agents` field are purely additive (default `true`); upgrade note planned |
-| root `AGENTS.md` | Run `yarn generate` after adding/modifying `ai-agents.ts` / `ai-tools.ts` | Compliant | Explicit step in Phase 2 |
+| root `AGENTS.md` | Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface | Compliant | All OSS additions (`showInLauncher`, `AiAgentPageContextInput.conversationId`, budget-abort warning codes) are additive; zero `McpToolContext` changes; Category 12 IDs listed; `openAiConversation` deep links preserved |
+| root `AGENTS.md` | Run `yarn generate` after adding/modifying `ai-agents.ts` / `ai-tools.ts` | Compliant | Explicit step & exit gate in Phase 2 |
 | root `AGENTS.md` | Support optimistic locking on user-editable entities | Compliant | Reuses PR #14748's existing `useAgentDefinitionEditor` save path untouched; AI Apply never writes directly |
 | root `AGENTS.md` | Structured logging (`createLogger`) + `reportError` in catches that record errors | Compliant | Specified for `hydrateAgentAuthoringPageContext` error path |
-| root `AGENTS.md` | Never hard-code user-facing strings or DS status colors | Compliant | Full i18n key plan across all 5 locales; semantic tokens + `brand-violet` strictly on AI trigger |
-| `packages/enterprise/AGENTS.md` | Enterprise gating under `OM_ENABLE_ENTERPRISE_MODULES` + `OM_ENABLE_ENTERPRISE_MODULES_AGENTS` | Compliant | Lives inside `agent_orchestrator` module; OSS seam (`showInLauncher`) has zero enterprise references |
+| root `AGENTS.md` | Never hard-code user-facing strings or DS status colors | Compliant | Full i18n key plan across all 5 locales in both `agent_orchestrator` and `ai_assistant`; semantic tokens + Tailwind 4 scale (`w-105`, `h-160`, `max-h-svh`), zero arbitrary values |
+| `packages/enterprise/AGENTS.md` | Enterprise gating under `OM_ENABLE_ENTERPRISE_MODULES` + `OM_ENABLE_ENTERPRISE_MODULES_AGENTS` | Compliant | Lives inside `agent_orchestrator` module; OSS seams have zero enterprise references |
 | `agent_orchestrator/AGENTS.md` | Keep agents propose-only; never allow mutation tools on UI agents; enforce fail-closed ACLs | Compliant | Both tools `isMutation: false`, `requiredFeatures: ['agent_orchestrator.agents.author']`, added to `INTERNAL_AO_TOOL_IDS`, and `author_propose_draft` runs `validateAndCompileAgentDefinition` |
-| `ai-assistant/AGENTS.md` | Use `defineAiTool` with Zod `inputSchema`, `moduleId`, `requiredFeatures`, serializable results; namespaced UI part `<module>:<kind>` | Compliant | `agent_orchestrator.author_inspect_catalog`, `agent_orchestrator.author_propose_draft`, UI part `'agent_orchestrator:draft-card'` |
-| `ai-assistant/AGENTS.md` | `resolvePageContext` MUST verify caller ownership/ACL from server-side `userId`, never trust browser payload | Compliant | `hydrateAgentAuthoringPageContext` verifies `userId` via `rbacService.loadAcl` + `isOrganizationAccessAllowed` + `agent_orchestrator.agents.author` |
-| `packages/ui/AGENTS.md` + `.ai/ds-rules.md` | Use shared primitives (`Alert`, `Button`, `IconButton`, `StatusBadge`, `Drawer`, `Spinner`), `lucide-react` icons, `aria-label` on icon-only buttons, `Escape` on drawers, semantic tokens | Compliant | All UI elements specified in UI/UX section and Frontend Architecture Contract |
+| `ai-assistant/AGENTS.md` | Use `defineAiTool` with Zod `inputSchema`, `moduleId`, `requiredFeatures`, serializable results; namespaced UI part `<module>:<kind>`; keep public AI docs in sync; format validation errors for LLMs | Compliant | `agent_orchestrator.author_*`, UI part `'agent_orchestrator:draft-card'`, `agents.mdx` & `launcher.mdx` in Phase 1, LLM-readable error formatting in `author_propose_draft` |
+| `ai-assistant/AGENTS.md` | `resolvePageContext` MUST verify caller ownership/ACL from server-side `userId`, never trust browser payload | Compliant | `hydrateAgentAuthoringPageContext` & `loadAuthoringBaseDraft` verify `userId` via `rbacService.loadAcl` + `isOrganizationAccessAllowed` + `agent_orchestrator.agents.author` + owner-scoped conversation lookup |
+| `packages/ui/AGENTS.md` + `.ai/ds-rules.md` | Use shared primitives (`Alert` with `status=`, `Button`, `IconButton`, `StatusBadge`, `Drawer`/`DrawerContent`, `Spinner`), `lucide-react` icons, `aria-label` on icon-only buttons, `Escape` on drawers, semantic tokens | Compliant | Uses `<Alert status="warning">` / `<Alert status="information">`, `<DrawerContent side="right">`, scale classes, sibling mount outside `<form>` |
 | `packages/ui/src/backend/AGENTS.md` | Use `apiCall` (never raw `fetch`); degrade gracefully when `ai_assistant` is absent/unavailable | Compliant | `<AiChat>` uses internal transport; trigger gated by `useAiAssistantAvailable()` |
 | `.ai/specs/AGENTS.md` | Enterprise spec in `.ai/specs/enterprise/` using `{YYYY-MM-DD}-{kebab-case}.md`, required sections + integration test coverage | Compliant | All required sections included + Playwright `TC-AGENT-UIDEF-004.spec.ts` |
 
@@ -668,15 +764,6 @@ None.
 ## Changelog
 
 ### 2026-12-29
-- Created skeleton specification and resolved Open Questions Q1–Q4 (New + Edit scope, full Apply + one-click Undo, default admin model/prompt overrides, responsive `xl:` split pane / `< xl` Drawer).
-- Completed full architecture, Frontend Architecture Contract, phasing, Risk Register, and Final Compliance Report.
-
-### Review — 2026-12-29
-- **Reviewer**: Agent (independent fresh-context §1 scope-cohesion & adversarial checklist subagent)
-- **§1 Scope-Cohesion**: `COHESIVE` (single independently deployable capability; additive `showInLauncher` is a tight 3-file prerequisite seam)
-- **Security**: Passed (addressed High #1 cross-org/cross-agent `<AiChat>` session isolation via scoped `conversationId`/`chatScopeKey` + card `organizationId` guard; High #4 unified `callerAcl` parameter across `loadAuthoringCatalog` and `validateAndCompileAgentDefinition`)
-- **Performance**: Passed (addressed Medium #7 synchronous `matchMedia` init on lazy client mount to prevent desktop Drawer flash, deterministic `orderBy: { version: 'DESC' }` for archived fallback, and 8 KB serialized cap on `sampleInput`)
-- **Cache**: Passed (no decrypted instructions cached; catalog reads live registries)
-- **Commands**: Passed (zero new mutations; persistence remains solely on PR #14748's command bus; addressed High #2 Create-mode slug collision check & Edit-mode locked slug consistency; High #3 clarified single-step **Undo last apply** and removed orphaned unsaved-form-share claim)
-- **Risks**: Passed (addressed Medium #5 Playground/missing `ctx.uiParts` fallback and Medium #6 UI gating + loop-budget abort UX)
-- **Verdict**: Approved
+- Created specification and resolved Q1–Q4 (New + Edit scope, Apply + Undo, default admin overrides, responsive `xl:` split pane / `< xl` Drawer).
+- Completed initial adversarial review (session isolation, `callerAcl`, synchronous `matchMedia`, Playground fallback).
+- Addressed pre-implementation audit round 1: added server-side multi-turn draft hydration via additive `AiAgentPageContextInput.conversationId` and patch semantics across Edit & New follow-up turns via existing `ctx.sessionId` (with `changedFields`, truncation guard, `savedModelSettings`/`requiredFeatures` preservation, and save-aligned limits from `compileAgentDefinition.ts` / `agent-call-contract.ts`); added `<AiChat>` budget-abort warning alert (`useAiChat`/`AiChat`) and raised loop budget (`10` steps/calls, `60s`); preserved `openAiConversation` deep links in `AiAssistantLauncher`; moved `outcomeSchemaBuilders.ts` to Phase 2 Step 1 and added phase dependencies, exit gates, and an Acceptance Criteria & Traceability table; mounted `AgentAuthoringChatSurface` as a React sibling outside `<form>` to prevent submit bubbling; fixed `outcomeSchemaText`/`visualFieldsValid` on Apply/Undo, `allowedActions: [] → null` warning, LLM-readable error formatting, `Alert status=`, Tailwind 4 scale sizing (`w-105`, `h-160`), Category 12 IDs, AI docs sync (`agents.mdx`, `launcher.mdx`), and `agent_definition_slug_exists` / `orgMismatchError` consistency.
