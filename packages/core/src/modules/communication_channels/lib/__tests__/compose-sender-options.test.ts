@@ -11,7 +11,6 @@ import { createComposeSenderOptionsProvider } from '../compose-sender-options'
 const scope = {
   tenantId: '11111111-1111-4111-8111-111111111111',
   organizationId: '22222222-2222-4222-8222-222222222222',
-  featureOrganizationId: '22222222-2222-4222-8222-222222222222',
   userId: '33333333-3333-4333-8333-333333333333',
 }
 
@@ -22,7 +21,7 @@ describe('createComposeSenderOptionsProvider', () => {
 
   it('returns an empty array without querying channels when the user lacks connect_user_channel', async () => {
     const userHasAllFeatures = jest.fn(async () => false)
-    const em = { fork: jest.fn(() => em) }
+    const em = {}
     const container = {
       resolve: (name: string) => {
         if (name === 'rbacService') return { userHasAllFeatures }
@@ -37,14 +36,14 @@ describe('createComposeSenderOptionsProvider', () => {
     expect(userHasAllFeatures).toHaveBeenCalledWith(
       scope.userId,
       ['communication_channels.connect_user_channel'],
-      { tenantId: scope.tenantId, organizationId: scope.featureOrganizationId },
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
     )
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })
 
   it('returns connected email channels sorted with primary first and attachment capability', async () => {
     const userHasAllFeatures = jest.fn(async () => true)
-    const em = { fork: jest.fn(() => em) }
+    const em = {}
     const adapterRegistry = {
       get: jest.fn((providerKey: string) => ({
         capabilities: { fileSharing: providerKey === 'gmail' },

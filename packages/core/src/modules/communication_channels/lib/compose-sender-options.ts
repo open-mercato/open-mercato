@@ -31,18 +31,15 @@ export function createComposeSenderOptionsProvider(
 
     const rbac = tryResolve<RbacServiceLike>(container, 'rbacService')
     if (typeof rbac?.userHasAllFeatures !== 'function') return []
-    const featureOrganizationId =
-      scope.featureOrganizationId !== undefined ? scope.featureOrganizationId : scope.organizationId
     const canConnectUserChannel = await rbac.userHasAllFeatures(
       scope.userId,
       ['communication_channels.connect_user_channel'],
-      { tenantId: scope.tenantId, organizationId: featureOrganizationId },
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
     )
     if (!canConnectUserChannel) return []
 
-    const baseEm = tryResolve<EntityManager>(container, 'em')
-    if (!baseEm) return []
-    const em = baseEm.fork()
+    const em = tryResolve<EntityManager>(container, 'em')
+    if (!em) return []
 
     const channels = await findWithDecryption(
       em,
@@ -53,7 +50,7 @@ export function createComposeSenderOptionsProvider(
         userId: scope.userId,
         deletedAt: null,
       },
-      { orderBy: { createdAt: 'desc' } },
+      { orderBy: { createdAt: 'desc' }, disableIdentityMap: true },
       { tenantId: scope.tenantId, organizationId: scope.organizationId },
     )
 

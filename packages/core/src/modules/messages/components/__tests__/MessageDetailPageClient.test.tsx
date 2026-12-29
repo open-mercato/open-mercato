@@ -129,8 +129,9 @@ describe('MessageDetailPageClient sidebar feature forwarding', () => {
     ;(useBackendChromePolicy as jest.Mock).mockReturnValue({ state: 'ready', features: ['messages.view'] })
   })
 
-  it('forwards chrome.grantedFeatures to the sidebar injection spot without calling /api/auth/feature-check', () => {
+  it('forwards chromePolicy.features to the sidebar injection spot without calling /api/auth/feature-check', () => {
     const grantedFeatures = ['messages.view', 'communication_channels.assign']
+    ;(useBackendChromePolicy as jest.Mock).mockReturnValue({ state: 'ready', features: grantedFeatures })
     ;(useBackendChrome as jest.Mock).mockReturnValue({
       payload: { grantedFeatures },
       isLoading: false,
@@ -147,7 +148,26 @@ describe('MessageDetailPageClient sidebar feature forwarding', () => {
     })
   })
 
+  it('fails closed to an empty feature list while organization chrome policy is pending', () => {
+    ;(useBackendChromePolicy as jest.Mock).mockReturnValue({ state: 'pending' })
+    ;(useBackendChrome as jest.Mock).mockReturnValue({
+      payload: { grantedFeatures: ['messages.view', 'communication_channels.assign'] },
+      isLoading: true,
+      isReady: true,
+      refresh: jest.fn(),
+    })
+
+    render(<MessageDetailPageClient id="msg-1" />)
+
+    expect(apiCall).not.toHaveBeenCalled()
+    expect(findSidebarSpotProps()?.context).toEqual({
+      messageId: 'msg-1',
+      userFeatures: [],
+    })
+  })
+
   it('passes an empty feature list while backend chrome has not loaded yet', () => {
+    ;(useBackendChromePolicy as jest.Mock).mockReturnValue({ state: 'ready' })
     ;(useBackendChrome as jest.Mock).mockReturnValue({
       payload: null,
       isLoading: true,

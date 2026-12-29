@@ -1,7 +1,9 @@
 /** @jest-environment node */
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+
 const resolveMessageContextMock = jest.fn()
-const resolveFeatureCheckContextMock = jest.fn()
+const resolveAuthorizedOrganizationIdForRequestMock = jest.fn()
 const reportTelemetryErrorMock = jest.fn()
 
 jest.mock('../../../lib/routeHelpers', () => ({
@@ -9,7 +11,8 @@ jest.mock('../../../lib/routeHelpers', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveFeatureCheckContext: (...args: unknown[]) => resolveFeatureCheckContextMock(...args),
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) =>
+    resolveAuthorizedOrganizationIdForRequestMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -20,13 +23,13 @@ import { MESSAGES_COMPOSE_SENDER_OPTIONS_PROVIDER } from '../../../lib/composeSe
 import { GET } from '../route'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
-const organizationId = '22222222-2222-4222-8222-222222222222'
+const homeOrganizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 
 function makeContext(provider?: unknown) {
   return {
     ctx: {
-      auth: { sub: userId, tenantId, orgId: organizationId },
+      auth: { sub: userId, tenantId, orgId: homeOrganizationId },
       container: {
         resolve: jest.fn((name: string) => {
           if (name === MESSAGES_COMPOSE_SENDER_OPTIONS_PROVIDER) return provider
@@ -34,17 +37,14 @@ function makeContext(provider?: unknown) {
         }),
       },
     },
-    scope: { tenantId, organizationId, userId },
+    scope: { tenantId, organizationId: homeOrganizationId, userId },
   }
 }
 
 describe('GET /api/messages/sender-options', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    resolveFeatureCheckContextMock.mockResolvedValue({
-      organizationId,
-      allowedOrganizationIds: [organizationId],
-    })
+    resolveAuthorizedOrganizationIdForRequestMock.mockResolvedValue(homeOrganizationId)
   })
 
   it('returns 401 when unauthenticated', async () => {
@@ -67,12 +67,9 @@ describe('GET /api/messages/sender-options', () => {
     await expect(res.json()).resolves.toEqual({ items: [] })
   })
 
-  it('returns provider sender options with resolved organization feature scope', async () => {
+  it('uses the authorized selected organization instead of the home organization', async () => {
     const selectedOrgId = '44444444-4444-4444-8444-444444444444'
-    resolveFeatureCheckContextMock.mockResolvedValue({
-      organizationId: selectedOrgId,
-      allowedOrganizationIds: [selectedOrgId],
-    })
+    resolveAuthorizedOrganizationIdForRequestMock.mockResolvedValue(selectedOrgId)
     const items = [
       { id: 'chan-1', label: 'Work mail', description: 'me@example.com', isDefault: true, supportsAttachments: true },
     ]
@@ -85,24 +82,22 @@ describe('GET /api/messages/sender-options', () => {
     await expect(res.json()).resolves.toEqual({ items })
     expect(provider).toHaveBeenCalledWith({
       tenantId,
-      organizationId,
-      featureOrganizationId: selectedOrgId,
+      organizationId: selectedOrgId,
       userId,
     })
   })
 
-  it('returns an empty list without invoking the provider when organization scope is empty', async () => {
-    resolveFeatureCheckContextMock.mockResolvedValue({
-      organizationId: null,
-      allowedOrganizationIds: [],
-    })
+  it('propagates CrudHttpError from organization scope resolution (e.g. 403 empty scope)', async () => {
+    resolveAuthorizedOrganizationIdForRequestMock.mockRejectedValue(
+      new CrudHttpError(403, { error: 'Forbidden' }),
+    )
     const provider = jest.fn(async () => [{ id: 'chan-1', label: 'Work mail' }])
     resolveMessageContextMock.mockResolvedValue(makeContext(provider))
 
     const res = await GET(new Request('http://localhost/api/messages/sender-options'))
 
-    expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ items: [] })
+    expect(res.status).toBe(403)
+    await expect(res.json()).resolves.toEqual({ error: 'Forbidden' })
     expect(provider).not.toHaveBeenCalled()
   })
 

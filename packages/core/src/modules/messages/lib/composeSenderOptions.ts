@@ -5,7 +5,6 @@ export const MESSAGES_COMPOSE_SENDER_OPTIONS_PROVIDER = 'messagesComposeSenderOp
 export type ComposeSenderOptionsScope = {
   tenantId: string
   organizationId: string | null
-  featureOrganizationId?: string | null
   userId: string
 }
 

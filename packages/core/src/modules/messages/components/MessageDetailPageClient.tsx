@@ -185,12 +185,18 @@ function MessageConversationDetailItem({
 export function MessageDetailPageClient({ id }: { id: string }) {
   const state = useMessageDetails(id)
   const { payload: chrome } = useBackendChrome()
+  const chromePolicy = useBackendChromePolicy()
   const canCompose = hasFeature(chrome?.grantedFeatures, 'messages.compose')
   const canUseMessageActions = hasFeature(chrome?.grantedFeatures, 'messages.view')
-  // Forward the viewer's granted features from backend chrome into sidebar
-  // injection widgets so feature-gated controls enable for permitted users
-  // without coupling `messages` to downstream module feature IDs.
-  const userFeatures = chrome?.grantedFeatures ?? EMPTY_USER_FEATURES
+  // Forward the viewer's organization-scoped granted features from backend chrome
+  // into sidebar injection widgets so feature-gated controls enable for permitted
+  // users and stay read-only while pending or ungranted without coupling `messages`
+  // to downstream module feature IDs.
+  const userFeatures = React.useMemo<string[]>(() => {
+    if (chromePolicy.state !== 'ready') return EMPTY_USER_FEATURES
+    if (chromePolicy.features) return [...chromePolicy.features]
+    return chrome?.grantedFeatures ?? EMPTY_USER_FEATURES
+  }, [chromePolicy.state, chromePolicy.features, chrome?.grantedFeatures])
   const [activeInlineComposer, setActiveInlineComposer] = React.useState<{
     variant: 'reply' | 'forward'
     messageId: string

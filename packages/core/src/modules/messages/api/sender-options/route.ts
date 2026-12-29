@@ -1,8 +1,9 @@
 import { z } from 'zod'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   MESSAGES_COMPOSE_SENDER_OPTIONS_PROVIDER,
   type ComposeSenderOptionsProvider,
@@ -31,6 +32,29 @@ export async function GET(req: Request) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  let organizationId: string | null = scope.organizationId
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container: ctx.container,
+      auth: ctx.auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return Response.json(error.body, { status: error.status, headers: error.headers })
+    }
+    reportTelemetryError(error, {
+      module: 'messages',
+      code: 'messages.sender_options_org_scope_failed',
+      attributes: {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId ?? undefined,
+      },
+    })
+    return Response.json({ error: 'Failed to resolve organization scope' }, { status: 500 })
+  }
+
   const provider = tryResolve<ComposeSenderOptionsProvider>(
     ctx.container,
     MESSAGES_COMPOSE_SENDER_OPTIONS_PROVIDER,
@@ -39,28 +63,10 @@ export async function GET(req: Request) {
     return Response.json({ items: [] })
   }
 
-  let featureOrganizationId: string | null = scope.organizationId
-  if (ctx.auth) {
-    try {
-      const featureContext = await resolveFeatureCheckContext({
-        container: ctx.container,
-        auth: ctx.auth,
-        request: req,
-      })
-      if (Array.isArray(featureContext.allowedOrganizationIds) && featureContext.allowedOrganizationIds.length === 0) {
-        return Response.json({ items: [] })
-      }
-      featureOrganizationId = featureContext.organizationId
-    } catch {
-      featureOrganizationId = scope.organizationId
-    }
-  }
-
   try {
     const items = await provider({
       tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      featureOrganizationId,
+      organizationId,
       userId: scope.userId,
     })
     return Response.json({ items: Array.isArray(items) ? items : [] })
@@ -70,7 +76,7 @@ export async function GET(req: Request) {
       code: 'messages.sender_options_provider_failed',
       attributes: {
         tenantId: scope.tenantId,
-        organizationId: scope.organizationId ?? undefined,
+        organizationId: organizationId ?? undefined,
       },
     })
     return Response.json({ error: 'Failed to load sender options' }, { status: 500 })
