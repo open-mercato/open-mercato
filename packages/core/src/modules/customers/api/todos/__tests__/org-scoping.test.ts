@@ -1,9 +1,17 @@
 /** @jest-environment node */
 
-import { GET } from '../route'
+import { CustomerEntity, CustomerInteraction, CustomerTodoLink } from '../../../data/entities'
+import { DELETE, GET, POST, PUT } from '../route'
 
 const TENANT_ID = '123e4567-e89b-41d3-a456-426614174010'
 const ORG_1 = '123e4567-e89b-41d3-a456-426614174001'
+const ORG_2 = '123e4567-e89b-41d3-a456-426614174002'
+const ENTITY_ID = '123e4567-e89b-41d3-a456-426614174011'
+const LINK_ID = '123e4567-e89b-41d3-a456-426614174012'
+const TODO_ID = '123e4567-e89b-41d3-a456-426614174013'
+
+const mockCommandBus = { execute: jest.fn() }
+const mockRbacService = { userHasAllFeatures: jest.fn() }
 
 const mockEm = {
   find: jest.fn(),
@@ -14,9 +22,10 @@ const mockEm = {
 
 const mockContainer = {
   resolve: jest.fn((name: string) => {
-    if (name === 'commandBus') return { execute: jest.fn() }
+    if (name === 'commandBus') return mockCommandBus
     if (name === 'em') return mockEm
     if (name === 'queryEngine') return { query: jest.fn() }
+    if (name === 'rbacService') return mockRbacService
     throw new Error(`Unknown dependency: ${name}`)
   }),
 }
@@ -55,11 +64,20 @@ function setFlags(overrides?: { unified?: boolean; legacyAdapters?: boolean }) {
 
 function buildContext(input: {
   organizationIds: string[] | null
+  selectedOrganizationId?: string | null
+  authOrgId?: string | null
   isSuperAdmin?: boolean
   allowedIds?: string[] | null
+  selectionRejected?: boolean
   omitScope?: boolean
 }) {
   const isSuperAdmin = input.isSuperAdmin === true
+  const selectedOrganizationId = Object.prototype.hasOwnProperty.call(input, 'selectedOrganizationId')
+    ? input.selectedOrganizationId ?? null
+    : input.organizationIds?.[0] ?? null
+  const authOrgId = Object.prototype.hasOwnProperty.call(input, 'authOrgId')
+    ? input.authOrgId ?? null
+    : input.organizationIds?.[0] ?? null
   const allowedIds = input.omitScope
     ? undefined
     : (Object.prototype.hasOwnProperty.call(input, 'allowedIds')
@@ -68,21 +86,22 @@ function buildContext(input: {
   const scope = input.omitScope
     ? undefined
     : {
-        selectedId: input.organizationIds?.[0] ?? null,
+        selectedId: selectedOrganizationId,
         filterIds: input.organizationIds,
         allowedIds,
         tenantId: TENANT_ID,
+        ...(input.selectionRejected ? { selectionRejected: true } : {}),
       }
   return {
     auth: {
       sub: isSuperAdmin ? 'superadmin-1' : 'user-1',
       tenantId: TENANT_ID,
-      orgId: input.organizationIds?.[0] ?? null,
+      orgId: authOrgId,
       isSuperAdmin,
     },
     em: mockEm,
     organizationIds: input.organizationIds,
-    selectedOrganizationId: input.organizationIds?.[0] ?? null,
+    selectedOrganizationId,
     scope,
     container: mockContainer,
     commandContext: {
@@ -90,11 +109,11 @@ function buildContext(input: {
       auth: {
         sub: isSuperAdmin ? 'superadmin-1' : 'user-1',
         tenantId: TENANT_ID,
-        orgId: input.organizationIds?.[0] ?? null,
+        orgId: authOrgId,
         isSuperAdmin,
       },
       organizationScope: scope,
-      selectedOrganizationId: input.organizationIds?.[0] ?? null,
+      selectedOrganizationId,
       organizationIds: input.organizationIds,
       request: undefined,
     },
@@ -226,6 +245,291 @@ describe('todos GET organization scoping', () => {
     expect(calls.length).toBeGreaterThan(0)
     for (const call of calls) {
       expect((call[1] as Record<string, unknown>).organizationId).toEqual({ $in: [ORG_1] })
+    }
+  })
+})
+
+describe('todos POST/PUT/DELETE organization scoping', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    setFlags()
+    mockEm.find.mockResolvedValue([])
+    mockEm.findOne.mockResolvedValue(null)
+    mockCommandBus.execute.mockResolvedValue({ result: { interactionId: TODO_ID } })
+    mockRbacService.userHasAllFeatures.mockResolvedValue(true)
+  })
+
+  it('never falls back to unauthorized home auth.orgId when selectedOrganizationId is null under All organizations', async () => {
+    // Home org is ORG_1, but customers.interactions.manage is restricted to ORG_2.
+    mockContext = buildContext({
+      organizationIds: [ORG_2],
+      selectedOrganizationId: null,
+      authOrgId: ORG_1,
+      allowedIds: [ORG_2],
+    })
+    mockEm.findOne.mockResolvedValueOnce(null)
+
+    const res = await POST(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entityId: ENTITY_ID, title: 'Attempt home org fallback' }),
+      }),
+    )
+
+    expect(res.status).toBe(400)
+    expect(res.headers.get('Deprecation')).toBe('true')
+    expect(mockEm.findOne).toHaveBeenCalledWith(
+      CustomerEntity,
+      expect.objectContaining({
+        id: ENTITY_ID,
+        tenantId: TENANT_ID,
+        deletedAt: null,
+        organizationId: { $in: [ORG_2] },
+      }),
+      { fields: ['id', 'organizationId'] },
+    )
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('resolves target organization from an authorized entity when selectedOrganizationId is null', async () => {
+    mockContext = buildContext({
+      organizationIds: [ORG_2],
+      selectedOrganizationId: null,
+      authOrgId: ORG_1,
+      allowedIds: [ORG_2],
+    })
+    mockEm.findOne.mockResolvedValueOnce({ id: ENTITY_ID, organizationId: ORG_2 })
+    mockRbacService.userHasAllFeatures.mockResolvedValueOnce(true)
+
+    const res = await POST(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entityId: ENTITY_ID, title: 'Authorized Org B task' }),
+      }),
+    )
+
+    expect(res.status).toBe(201)
+    expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith(
+      'user-1',
+      ['customers.interactions.manage'],
+      { tenantId: TENANT_ID, organizationId: ORG_2 },
+    )
+    expect(mockCommandBus.execute).toHaveBeenCalledWith(
+      'customers.interactions.create',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          tenantId: TENANT_ID,
+          organizationId: ORG_2,
+          entityId: ENTITY_ID,
+        }),
+        ctx: expect.objectContaining({ selectedOrganizationId: ORG_2 }),
+      }),
+    )
+  })
+
+  it('denies POST with 403 when inferred entity organization lacks customers.interactions.manage', async () => {
+    mockContext = buildContext({
+      organizationIds: null,
+      selectedOrganizationId: null,
+      authOrgId: ORG_1,
+      allowedIds: null,
+    })
+    mockEm.findOne.mockResolvedValueOnce({ id: ENTITY_ID, organizationId: ORG_1 })
+    mockRbacService.userHasAllFeatures.mockResolvedValueOnce(false)
+
+    const res = await POST(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entityId: ENTITY_ID, title: 'Forbidden Org A task' }),
+      }),
+    )
+
+    expect(res.status).toBe(403)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects POST, PUT, and DELETE with 403 on explicitly empty organization scope', async () => {
+    mockContext = buildContext({
+      organizationIds: [],
+      selectedOrganizationId: null,
+      authOrgId: ORG_1,
+      allowedIds: [],
+    })
+
+    const postRes = await POST(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entityId: ENTITY_ID, title: 'Blocked' }),
+      }),
+    )
+    const putRes = await PUT(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: TODO_ID, title: 'Blocked' }),
+      }),
+    )
+    const deleteRes = await DELETE(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: LINK_ID }),
+      }),
+    )
+
+    expect(postRes.status).toBe(403)
+    expect(putRes.status).toBe(403)
+    expect(deleteRes.status).toBe(403)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects POST, PUT, and DELETE with 422 when organization selection was rejected', async () => {
+    mockContext = buildContext({
+      organizationIds: [ORG_2],
+      selectedOrganizationId: null,
+      authOrgId: ORG_1,
+      allowedIds: [ORG_2],
+      selectionRejected: true,
+    })
+
+    const postRes = await POST(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entityId: ENTITY_ID, title: 'Rejected selection' }),
+      }),
+    )
+    const putRes = await PUT(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: TODO_ID, title: 'Rejected selection' }),
+      }),
+    )
+    const deleteRes = await DELETE(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: LINK_ID }),
+      }),
+    )
+
+    expect(postRes.status).toBe(422)
+    expect(putRes.status).toBe(422)
+    expect(deleteRes.status).toBe(422)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects POST, PUT, and DELETE with 422 when concrete om_selected_org cookie mismatches resolved scope.selectedId', async () => {
+    mockContext = buildContext({
+      organizationIds: [ORG_2],
+      selectedOrganizationId: ORG_2,
+      authOrgId: ORG_1,
+      allowedIds: [ORG_2],
+    })
+    const staleHeaders = {
+      'content-type': 'application/json',
+      cookie: `om_selected_org=${ORG_1}`,
+    }
+
+    const postRes = await POST(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'POST',
+        headers: staleHeaders,
+        body: JSON.stringify({ entityId: ENTITY_ID, title: 'Mismatched cookie' }),
+      }),
+    )
+    const putRes = await PUT(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'PUT',
+        headers: staleHeaders,
+        body: JSON.stringify({ id: TODO_ID, title: 'Mismatched cookie' }),
+      }),
+    )
+    const deleteRes = await DELETE(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'DELETE',
+        headers: staleHeaders,
+        body: JSON.stringify({ id: LINK_ID }),
+      }),
+    )
+
+    expect(postRes.status).toBe(422)
+    expect(putRes.status).toBe(422)
+    expect(deleteRes.status).toBe(422)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('denies POST, PUT, and DELETE with 403 when selectedOrganizationId is outside allowedIds', async () => {
+    mockContext = buildContext({
+      organizationIds: [ORG_2],
+      selectedOrganizationId: ORG_1,
+      authOrgId: ORG_1,
+      allowedIds: [ORG_2],
+    })
+
+    const postRes = await POST(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entityId: ENTITY_ID, title: 'Out of scope' }),
+      }),
+    )
+    const putRes = await PUT(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: TODO_ID, title: 'Out of scope' }),
+      }),
+    )
+    const deleteRes = await DELETE(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: LINK_ID }),
+      }),
+    )
+
+    expect(postRes.status).toBe(403)
+    expect(putRes.status).toBe(403)
+    expect(deleteRes.status).toBe(403)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('scopes PUT and DELETE legacy todo lookups to authorized organizationIds', async () => {
+    mockContext = buildContext({
+      organizationIds: [ORG_2],
+      selectedOrganizationId: ORG_2,
+      authOrgId: ORG_1,
+      allowedIds: [ORG_2],
+    })
+    mockEm.findOne.mockResolvedValue(null)
+
+    await PUT(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: TODO_ID, linkId: LINK_ID, title: 'Scoped update' }),
+      }),
+    )
+    await DELETE(
+      new Request('http://localhost/api/customers/todos', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: LINK_ID }),
+      }),
+    )
+
+    const interactionCalls = mockEm.findOne.mock.calls.filter(([ctor]) => ctor === CustomerInteraction)
+    const linkCalls = mockEm.findOne.mock.calls.filter(([ctor]) => ctor === CustomerTodoLink)
+    expect(interactionCalls.length).toBeGreaterThan(0)
+    expect(linkCalls.length).toBeGreaterThan(0)
+    for (const [, where] of [...interactionCalls, ...linkCalls]) {
+      expect((where as Record<string, unknown>).organizationId).toEqual({ $in: [ORG_2] })
     }
   })
 })
