@@ -6,7 +6,7 @@ import { withModelFactoryOverride } from '../model-factory-context'
 import { defineAiAgent } from '../ai-agent-definition'
 import { seedAgentRegistryForTests } from '../agent-registry'
 import { AiAgentRuntimeOverrideRepository } from '../../data/repositories/AiAgentRuntimeOverrideRepository'
-import { AiTenantModelAllowlistRepository } from '../../data/repositories/AiTenantModelAllowlistRepository'
+import { AiTenantModelAllowlistRepository, type AiTenantModelAllowlistSnapshot } from '../../data/repositories/AiTenantModelAllowlistRepository'
 import type { AiAgentRuntimeOverride } from '../../data/entities'
 import type { TenantAllowlistSnapshot } from '../model-allowlist'
 import * as attachmentParts from '../attachment-parts'
@@ -29,20 +29,24 @@ jest.mock('ai', () => {
 })
 
 function makeContainerWithRepos(options: {
-  runtimeOverride?: { providerId?: string | null; modelId?: string | null } | null
+  agentOverride?: { providerId?: string | null; modelId?: string | null } | null
+  tenantOverride?: { providerId?: string | null; modelId?: string | null } | null
   tenantAllowlist?: { allowedProviders?: string[] | null; allowedModelsByProvider?: Record<string, string[]> | null } | null
 } = {}): AwilixContainer {
   const em = { findOne: jest.fn(async () => null) }
   jest.spyOn(AiAgentRuntimeOverrideRepository.prototype, 'getExact').mockResolvedValue(
-    options.runtimeOverride ? (options.runtimeOverride as unknown as AiAgentRuntimeOverride) : null,
+    options.agentOverride ? (options.agentOverride as unknown as AiAgentRuntimeOverride) : null,
   )
-  jest.spyOn(AiAgentRuntimeOverrideRepository.prototype, 'getDefault').mockResolvedValue(null)
+  jest.spyOn(AiAgentRuntimeOverrideRepository.prototype, 'getDefault').mockResolvedValue(
+    options.tenantOverride ? (options.tenantOverride as unknown as AiAgentRuntimeOverride) : null,
+  )
   jest.spyOn(AiTenantModelAllowlistRepository.prototype, 'getSnapshot').mockResolvedValue(
     options.tenantAllowlist
       ? ({
           allowedProviders: options.tenantAllowlist.allowedProviders ?? null,
           allowedModelsByProvider: options.tenantAllowlist.allowedModelsByProvider ?? {},
-        } satisfies TenantAllowlistSnapshot)
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        } satisfies AiTenantModelAllowlistSnapshot)
       : null,
   )
   return {
@@ -84,8 +88,23 @@ describe('resolveAgentTargetModelMetadata', () => {
         expectedModalities: ['text'],
       },
       {
-        name: 'tenant override honored when allowRuntimeOverride is true',
+        name: 'per-agent override takes precedence over agent and tenant defaults',
         agent: { id: 'support.b', moduleId: 'support', defaultProvider: 'deepinfra', defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
+        env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
+        agentOverride: { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
+        tenantOverride: { providerId: 'deepinfra', modelId: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
+        expectedModalities: ['text', 'image', 'pdf'],
+      },
+      {
+        name: 'agent default takes precedence over tenant fallback',
+        agent: { id: 'support.pinned', moduleId: 'support', defaultProvider: 'deepinfra', defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
+        env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
+        tenantOverride: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
+        expectedModalities: ['text'],
+      },
+      {
+        name: 'tenant override applies when the agent has no default',
+        agent: { id: 'support.fallback', moduleId: 'support' },
         env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
         tenantOverride: { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
         expectedModalities: ['text', 'image', 'pdf'],
@@ -120,7 +139,8 @@ describe('resolveAgentTargetModelMetadata', () => {
 
     for (const tc of cases) {
       const container = makeContainerWithRepos({
-        runtimeOverride: tc.tenantOverride ?? null,
+        agentOverride: tc.agentOverride ?? null,
+        tenantOverride: tc.tenantOverride ?? null,
         tenantAllowlist: tc.tenantAllowlist ?? null,
       })
       const meta = await resolveAgentTargetModelMetadata({
@@ -139,6 +159,7 @@ describe('resolveAgentTargetModelMetadata', () => {
         agentDefaultModel: tc.agent.defaultModel,
         agentDefaultProvider: tc.agent.defaultProvider,
         allowRuntimeOverride: tc.agent.allowRuntimeOverride,
+        agentOverride: tc.agentOverride,
         tenantOverride: tc.tenantOverride,
         requestOverride: tc.requestOverride,
         tenantAllowlist: tc.tenantAllowlist
@@ -231,7 +252,28 @@ describe('resolveAgentTargetModelMetadata', () => {
       inputModalities: ['text'],
     })
 
-    // 2) Slash-pinned agent default wins over unpaired higher-tier provider hint (matches resolveModelSelection)
+    // 2) A higher-tier configured provider excludes a conflicting agent default.
+    const providerMeta = await withModelFactoryOverride(overrideSpy, async () =>
+      resolveAgentTargetModelMetadata({
+        agentId: 'support.replay_provider',
+        agent: {
+          id: 'support.replay_provider',
+          moduleId: 'support',
+          defaultModel: 'anthropic/claude-sonnet-4-6',
+        },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        requestOverride: { providerId: 'deepinfra' },
+        env: {},
+      }),
+    )
+    expect(providerMeta).toEqual({
+      providerId: 'deepinfra',
+      modelId: 'zai-org/GLM-5.1',
+      inputModalities: ['text'],
+    })
+
+    // A slash-qualified model still wins over a provider hint at the same tier.
     const slashMeta = await withModelFactoryOverride(overrideSpy, async () =>
       resolveAgentTargetModelMetadata({
         agentId: 'support.replay_slash',
@@ -239,10 +281,10 @@ describe('resolveAgentTargetModelMetadata', () => {
           id: 'support.replay_slash',
           moduleId: 'support',
           defaultModel: 'anthropic/claude-sonnet-4-6',
+          defaultProvider: 'deepinfra',
         },
         tenantId: 'tenant-1',
         organizationId: 'org-1',
-        requestOverride: { providerId: 'deepinfra' },
         env: {},
       }),
     )
