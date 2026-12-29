@@ -31,6 +31,12 @@ describe('withBasePath', () => {
     expect(withBasePath('/application', '/app')).toBe('/app/application')
   })
 
+  test('normalizes unnormalized explicit basePath arguments', () => {
+    expect(withBasePath('/api/foo', '/')).toBe('/api/foo')
+    expect(withBasePath('/api/foo', '/app/')).toBe('/app/api/foo')
+    expect(withBasePath('/api/foo', 'app')).toBe('/app/api/foo')
+  })
+
   test('leaves absolute, protocol-relative and relative URLs alone', () => {
     expect(withBasePath('https://example.com/api', '/app')).toBe('https://example.com/api')
     expect(withBasePath('//example.com/api', '/app')).toBe('//example.com/api')
@@ -41,6 +47,8 @@ describe('withBasePath', () => {
 describe('stripBasePath', () => {
   test('removes the prefix only at a segment boundary', () => {
     expect(stripBasePath('/app/backend', '/app')).toBe('/backend')
+    expect(stripBasePath('/app/backend', '/app/')).toBe('/backend')
+    expect(stripBasePath('/app/backend', '/')).toBe('/app/backend')
     expect(stripBasePath('/app', '/app')).toBe('/')
     expect(stripBasePath('/application', '/app')).toBe('/application')
     expect(stripBasePath('/backend', '')).toBe('/backend')

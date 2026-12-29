@@ -2,14 +2,17 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import {
+  buildClearSessionCookieOptions,
   buildSessionCookieOptions,
   getStaffAuthCookieName,
   getStaffSessionCookieName,
 } from '@open-mercato/shared/lib/auth/cookies'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthFromRequestDetailed } from '@open-mercato/shared/lib/auth/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -19,7 +22,8 @@ import { EMBEDDED_MODE_COOKIE, buildEmbeddedModeCookieOptions } from '@open-merc
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { resolveLoginClientMeta } from '@open-mercato/core/modules/auth/lib/loginClientMeta'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { buildSafeRedirectResponse, resolveTrustedRedirectBase } from '@open-mercato/core/modules/auth/lib/requestRedirect'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
@@ -44,8 +48,28 @@ const exchangeRateLimitConfig = readEndpointRateLimitConfig('LOGIN_TOKEN_EXCHANG
 
 const LOGIN_FALLBACK_PATH = '/login'
 const EXCHANGE_POST_MAX_BYTES = 16 * 1024
+const MFA_PENDING_MAX_AGE_SECONDS = 10 * 60
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' }
 
 export const metadata = { requireAuth: false }
+
+type LoginMfaAdmissionResult =
+  | { status: 'not_required' | 'enrollment_required' | 'bypassed' }
+  | { status: 'challenge'; challengeId: string; pendingToken: string }
+
+type LoginMfaAdmissionPort = {
+  admit: (
+    identity: {
+      subject: string
+      tenantId: string | null
+      organizationId: string | null
+      email: string
+      roles: string[]
+      sessionId: string
+    },
+    options?: { source?: string },
+  ) => Promise<LoginMfaAdmissionResult>
+}
 
 function hardenRedirect(res: NextResponse): NextResponse {
   res.headers.set('Cache-Control', 'no-store')
@@ -72,13 +96,48 @@ function switchAccountRedirect(req: Request, rawToken: string, queryRedirect: st
   return hardenRedirect(buildSafeRedirectResponse(req, buildLoginTokenSwitchAccountPath(rawToken, { redirect: queryRedirect, confirm }), 303))
 }
 
-async function resolveCurrentSessionUserId(req: Request): Promise<string | null> {
+function isNonNavigationCrossSiteGet(req: Request, method: 'GET' | 'POST', crossSite: boolean): boolean {
+  if (method !== 'GET' || !crossSite) return false
+  const fetchMode = req.headers.get('sec-fetch-mode')?.trim().toLowerCase() ?? ''
+  const fetchDest = req.headers.get('sec-fetch-dest')?.trim().toLowerCase() ?? ''
+  return (fetchMode !== '' && fetchMode !== 'navigate') || (fetchDest !== '' && fetchDest !== 'document')
+}
+
+async function resolveCurrentSessionUserId(
+  req: Request,
+): Promise<{ ok: true; userId: string | null } | { ok: false }> {
   try {
-    const current = await getAuthFromRequest(req)
-    if (!current || current.isApiKey || !current.sub) return null
-    return String(current.sub)
-  } catch {
-    return null
+    const resolved = await resolveAuthFromRequestDetailed(req)
+    if (resolved.status === 'error') {
+      const err = new Error('[internal] Failed to resolve current session during login token exchange')
+      logger.warn('Login token exchange aborted: current session check errored')
+      reportTelemetryError(err, { module: 'auth', code: 'auth.login_token_exchange_session_check_failed' })
+      return { ok: false }
+    }
+    const current = resolved.auth
+    if (!current || current.isApiKey || !current.sub) return { ok: true, userId: null }
+    return { ok: true, userId: String(current.sub) }
+  } catch (error) {
+    logger.warn('Login token exchange aborted: current session check threw', { err: error })
+    reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchange_session_check_failed' })
+    return { ok: false }
+  }
+}
+
+async function revokeProvisionalSession(auth: AuthService, sessionId: string): Promise<void> {
+  try {
+    await auth.deleteSessionById(sessionId)
+  } catch (error) {
+    logger.error('Failed to revoke provisional login-token session', { err: error, sessionId })
+    reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchange_revoke_failed' })
+  }
+}
+
+function applyEmbeddedModeCookie(res: NextResponse, embedded: boolean): void {
+  if (embedded) {
+    res.cookies.set(EMBEDDED_MODE_COOKIE, '1', buildEmbeddedModeCookieOptions())
+  } else {
+    res.cookies.set(EMBEDDED_MODE_COOKIE, '', { ...buildEmbeddedModeCookieOptions(), maxAge: 0 })
   }
 }
 
@@ -88,7 +147,7 @@ async function exchange(
   queryRedirect: string | null,
   options: ExchangeOptions,
 ): Promise<NextResponse> {
-  if (!isLoginTokenFeatureEnabled()) return new NextResponse(null, { status: 404 })
+  if (!isLoginTokenFeatureEnabled()) return new NextResponse(null, { status: 404, headers: NO_STORE_HEADERS })
 
   const { error: rateLimitError } = await checkAuthRateLimit({ req, ipConfig: exchangeRateLimitConfig })
   if (rateLimitError) return rateLimitError
@@ -96,6 +155,9 @@ async function exchange(
   if (!isWellFormedLoginToken(rawToken)) return failRedirect(req)
 
   const crossSite = isCrossSiteBrowserRequest(req)
+  // Cross-site subresource/iframe GETs omit SameSite=Lax session cookies and must
+  // not silently overwrite an existing staff session.
+  if (isNonNavigationCrossSiteGet(req, options.method, crossSite)) return failRedirect(req)
   // A cross-site POST carries no SameSite=Lax session cookies, so an existing
   // session is invisible here. Bounce through the same-origin switch page, which
   // re-posts the token from this origin where the session check can run.
@@ -105,7 +167,9 @@ async function exchange(
   const em = container.resolve('em') as EntityManager
   const now = new Date()
 
-  const currentUserId = await resolveCurrentSessionUserId(req)
+  const sessionCheck = await resolveCurrentSessionUserId(req)
+  if (!sessionCheck.ok) return failRedirect(req)
+  const currentUserId = sessionCheck.userId
   if (currentUserId) {
     const pending = await peekLoginToken(em, rawToken, now)
     if (!pending) {
@@ -133,14 +197,17 @@ async function exchange(
     {},
     { tenantId, organizationId: record.organizationId ?? null },
   )
-  if (!user || user.isConfirmed === false || !(await isStaffTenantActive(em, tenantId))) {
+  if (
+    !user
+    || user.isConfirmed === false
+    || (user.kind && user.kind !== 'human')
+    || !(await isStaffTenantActive(em, tenantId))
+  ) {
     logger.warn('Login token exchange rejected', { reason: 'user_unavailable', loginTokenId: String(record.id) })
     return failRedirect(req)
   }
   const organizationId = user.organizationId ? String(user.organizationId) : null
-  const rbac = container.resolve('rbacService') as RbacService
-  const acl = await rbac.loadAcl(String(user.id), { tenantId, organizationId })
-  if (acl?.isSuperAdmin) {
+  if (await isUserEffectivelySuperAdmin(em, String(user.id))) {
     logger.warn('Login token exchange rejected', { reason: 'super_admin_target', loginTokenId: String(record.id) })
     return failRedirect(req)
   }
@@ -152,7 +219,7 @@ async function exchange(
   const auth = container.resolve('authService') as AuthService
   let created: Awaited<ReturnType<AuthService['createSession']>>
   try {
-    created = await auth.createSession(user, sessionExpiresAt)
+    created = await auth.createSession(user, sessionExpiresAt, { kind: 'login_token', disallowSuperAdmin: true })
   } catch (error) {
     if (isAuthSessionRejectedError(error)) return failRedirect(req)
     logger.warn('Login token exchange could not create a session', { loginTokenId: String(record.id) })
@@ -160,7 +227,87 @@ async function exchange(
     return failRedirect(req)
   }
   const roles = await auth.getUserRoles(user, tenantId)
+
+  const mfaAdmission = tryResolve<LoginMfaAdmissionPort>(container, 'loginMfaAdmissionService') ?? null
+  let mfaChallenge: { challengeId: string; pendingToken: string } | null = null
+  if (mfaAdmission && typeof mfaAdmission.admit === 'function') {
+    try {
+      const admission = await mfaAdmission.admit(
+        {
+          subject: String(user.id),
+          tenantId,
+          organizationId,
+          email: user.email,
+          roles,
+          sessionId: String(created.session.id),
+        },
+        { source: 'auth/login-tokens/exchange' },
+      )
+      if (admission.status === 'challenge') {
+        mfaChallenge = { challengeId: admission.challengeId, pendingToken: admission.pendingToken }
+      }
+    } catch (error) {
+      await revokeProvisionalSession(auth, String(created.session.id))
+      logger.warn('Login token exchange aborted: MFA admission failed', { err: error, loginTokenId: String(record.id) })
+      reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchange_mfa_failed' })
+      return failRedirect(req)
+    }
+  }
+
   await auth.updateLastLoginAt(user)
+  const scope = { tenantId, organizationId }
+  const signInEventsEnabled = parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) === true
+  const loginSuccessPayload = signInEventsEnabled
+    ? {
+        id: String(user.id),
+        email: user.email,
+        ...scope,
+        ...resolveLoginClientMeta(req, container),
+        attemptId: String(created.session.id),
+        ...(mfaChallenge ? { mfaPending: true } : {}),
+      }
+    : { id: String(user.id), email: user.email, ...scope }
+  const loginSuccessOptions = signInEventsEnabled
+    ? { ...scope, persistent: true, skipPersistentSubscribersInline: true }
+    : scope
+
+  logger.info('Login token exchanged', {
+    loginTokenId: String(record.id),
+    userId: String(user.id),
+    tenantId,
+    sessionExpiresAt: sessionExpiresAt.toISOString(),
+    embedded: record.embedded === true,
+    mfaPending: Boolean(mfaChallenge),
+  })
+  void emitAuthEvent('auth.login.success', loginSuccessPayload, loginSuccessOptions).catch((error) => {
+    logger.warn('Failed to emit auth.login.success event', { err: error, loginTokenId: String(record.id) })
+    reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_login_event_failed' })
+  })
+  void emitAuthEvent('auth.login_token.exchanged', {
+    id: String(record.id),
+    userId: String(user.id),
+    sessionId: String(created.session.id),
+    ...scope,
+  }, scope).catch((error) => {
+    logger.warn('Failed to emit auth.login_token.exchanged event', { err: error, loginTokenId: String(record.id) })
+    reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchanged_event_failed' })
+  })
+
+  if (mfaChallenge) {
+    const challengeUrl = `/login?mfa=sso&challengeId=${encodeURIComponent(mfaChallenge.challengeId)}`
+    const pending = hardenRedirect(buildSafeRedirectResponse(req, challengeUrl, 303))
+    pending.cookies.set(
+      getStaffAuthCookieName(),
+      mfaChallenge.pendingToken,
+      buildSessionCookieOptions({ maxAge: Math.min(MFA_PENDING_MAX_AGE_SECONDS, sessionMaxAgeSeconds) }),
+    )
+    pending.cookies.set(getStaffSessionCookieName(), '', buildClearSessionCookieOptions())
+    pending.cookies.set(SELECTED_ORGANIZATION_COOKIE, '', { path: '/', maxAge: 0 })
+    pending.cookies.set(SELECTED_TENANT_COOKIE, '', { path: '/', maxAge: 0 })
+    applyEmbeddedModeCookie(pending, record.embedded === true)
+    return pending
+  }
+
   const token = signJwt({
     sub: String(user.id),
     sid: String(created.session.id),
@@ -170,31 +317,13 @@ async function exchange(
     roles,
   }, undefined, sessionMaxAgeSeconds)
 
-  const scope = { tenantId, organizationId }
-  logger.info('Login token exchanged', {
-    loginTokenId: String(record.id),
-    userId: String(user.id),
-    tenantId,
-    sessionExpiresAt: sessionExpiresAt.toISOString(),
-    embedded: record.embedded === true,
-  })
-  void emitAuthEvent('auth.login.success', { id: String(user.id), email: user.email, ...scope }, scope).catch(() => undefined)
-  void emitAuthEvent('auth.login_token.exchanged', {
-    id: String(record.id),
-    userId: String(user.id),
-    sessionId: String(created.session.id),
-    ...scope,
-  }, scope).catch(() => undefined)
-
   const res = hardenRedirect(buildSafeRedirectResponse(req, resolveRedirectTarget(req, queryRedirect, record.redirectPath), 303))
   const sessionCookieOptions = buildSessionCookieOptions({ maxAge: sessionMaxAgeSeconds })
   res.cookies.set(getStaffAuthCookieName(), token, sessionCookieOptions)
   res.cookies.set(getStaffSessionCookieName(), created.token, sessionCookieOptions)
   res.cookies.set(SELECTED_ORGANIZATION_COOKIE, '', { path: '/', maxAge: 0 })
   res.cookies.set(SELECTED_TENANT_COOKIE, '', { path: '/', maxAge: 0 })
-  if (record.embedded) {
-    res.cookies.set(EMBEDDED_MODE_COOKIE, '1', { ...buildEmbeddedModeCookieOptions(), maxAge: sessionMaxAgeSeconds })
-  }
+  applyEmbeddedModeCookie(res, record.embedded === true)
   return res
 }
 

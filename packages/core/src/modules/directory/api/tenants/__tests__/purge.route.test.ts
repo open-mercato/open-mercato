@@ -1,18 +1,28 @@
 /** @jest-environment node */
 import { POST } from '@open-mercato/core/modules/directory/api/tenants/purge/route'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { runTenantHardPurge, TenantHardPurgeError } from '@open-mercato/core/modules/directory/lib/tenantHardPurge'
 
 const OWN_TENANT = '11111111-1111-4111-8111-111111111111'
 const TARGET = '22222222-2222-4222-8222-222222222222'
+const THIRD_TENANT = '33333333-3333-4333-8333-333333333333'
 
+const rbacMock = { loadAcl: jest.fn() }
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => ({}) }),
+  createRequestContainer: async () => ({
+    resolve: (name: string) => (name === 'rbacService' ? rbacMock : {}),
+  }),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
+jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
+  enforceIpRateLimit: jest.fn(async () => null),
+  rateLimitErrorSchema: { _def: {} },
 }))
 const runAfterSuccessMock = jest.fn(async () => undefined)
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
@@ -43,6 +53,7 @@ describe('POST /api/directory/tenants/purge', () => {
     process.env = { ...ORIGINAL_ENV, OM_TENANT_PURGE_API_ENABLED: 'true' }
     authMock.mockResolvedValue({ sub: 'root', tenantId: OWN_TENANT, orgId: null })
     superAdminMock.mockResolvedValue(true)
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: ['directory.tenants.purge'] })
     purgeMock.mockResolvedValue({
       tenantId: TARGET, dryRun: true, tables: [], totalRows: 0, externalCleanup: { cacheCleared: false, searchPurgedEntities: 0 },
     })
@@ -70,8 +81,22 @@ describe('POST /api/directory/tenants/purge', () => {
     expect((await POST(request({ tenantId: TARGET }))).status).toBe(403)
   })
 
-  test('refuses the caller tenant', async () => {
+  test('refuses the caller tenant and actor home tenant when switched', async () => {
     expect((await POST(request({ tenantId: OWN_TENANT }))).status).toBe(409)
+    authMock.mockResolvedValue({ sub: 'root', tenantId: THIRD_TENANT, actorTenantId: OWN_TENANT, orgId: null })
+    expect((await POST(request({ tenantId: OWN_TENANT }))).status).toBe(409)
+    expect((await POST(request({ tenantId: THIRD_TENANT }))).status).toBe(409)
+    const okRes = await POST(request({ tenantId: TARGET, dryRun: false, confirm: TARGET }))
+    expect(okRes.status).toBe(200)
+    expect(runRouteMutationGuards).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ tenantId: OWN_TENANT }),
+    }))
+  })
+
+  test('refuses API keys that lack an explicit directory.tenants.purge grant', async () => {
+    authMock.mockResolvedValue({ sub: 'api_key:1', isApiKey: true, tenantId: OWN_TENANT, orgId: null })
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: ['*'] })
+    expect((await POST(request({ tenantId: TARGET }))).status).toBe(403)
   })
 
   test('requires confirmation for a real purge', async () => {
@@ -83,10 +108,12 @@ describe('POST /api/directory/tenants/purge', () => {
     expect(runAfterSuccessMock).toHaveBeenCalledWith(TARGET)
   })
 
-  test('maps purge refusals to client errors', async () => {
+  test('maps purge refusals and interlock conflicts to client errors', async () => {
     purgeMock.mockRejectedValueOnce(new TenantHardPurgeError('foreign_key_blocked', '[internal] blocked'))
     expect((await POST(request({ tenantId: TARGET }))).status).toBe(409)
     purgeMock.mockRejectedValueOnce(new TenantHardPurgeError('tenant_not_found', '[internal] missing'))
     expect((await POST(request({ tenantId: TARGET }))).status).toBe(404)
+    purgeMock.mockRejectedValueOnce(new CrudHttpError(409, { error: 'Privacy purge active' }))
+    expect((await POST(request({ tenantId: TARGET }))).status).toBe(409)
   })
 })

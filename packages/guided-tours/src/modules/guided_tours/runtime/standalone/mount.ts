@@ -54,7 +54,7 @@ export function mountStandaloneRuntime(
   if (!shouldMountStandalone(config, isFramed())) return () => {}
   const win = window
   const navigate = options.navigate ?? ((path: string) => win.location.assign(withBasePath(path)))
-  const replace = options.replace ?? ((url: string) => win.history.replaceState(win.history.state, '', url))
+  const replace = options.replace ?? ((url: string) => win.history.replaceState(win.history.state, '', withBasePath(url)))
   const container = win.document.createElement('div')
   container.setAttribute('data-slot', 'guided-tour-standalone-root')
   win.document.body.appendChild(container)

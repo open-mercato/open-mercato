@@ -23,7 +23,7 @@ test.describe('TC-AUTH-EMBEDDED-001: embedded layout mode', () => {
     )
     expect(shellAsides).toBe(0)
 
-    await page.goto('/backend/customers/people', { waitUntil: 'domcontentloaded' })
+    await page.goto('/backend/users', { waitUntil: 'domcontentloaded' })
     await expect(shell).toHaveAttribute('data-embedded', 'true')
 
     await page.goto('/backend?embed=0', { waitUntil: 'domcontentloaded' })

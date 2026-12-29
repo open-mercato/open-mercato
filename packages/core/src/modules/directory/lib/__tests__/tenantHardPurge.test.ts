@@ -51,6 +51,29 @@ describe('buildTenantPurgeTargets', () => {
   test('rejects unsafe identifiers', () => {
     expect(() => buildTenantPurgeTargets({ tenantTables: ['bad"name'], foreignKeys: [] }, TENANT)).toThrow('[internal]')
   })
+
+  test('targets organization_id-only tables before organizations, augments nullable tenant_id FKs, and collects self-null columns', () => {
+    const extended: TenantPurgeSchema = {
+      tenantTables: ['organizations', 'roles', 'role_sidebar_preferences', 'carts'],
+      nullableTenantTables: ['role_sidebar_preferences'],
+      organizationTables: ['forms_encryption_key'],
+      foreignKeys: [
+        { childTable: 'role_sidebar_preferences', childColumn: 'role_id', parentTable: 'roles', parentColumn: 'id', deleteRule: 'a' },
+        { childTable: 'carts', childColumn: 'proposed_to_cart_id', parentTable: 'carts', parentColumn: 'id', deleteRule: 'r', childNullable: true },
+      ],
+    }
+    const targets = buildTenantPurgeTargets(extended, TENANT)
+    const order = targets.map((t) => t.table)
+    expect(order.indexOf('forms_encryption_key')).toBeLessThan(order.indexOf('organizations'))
+    const formKey = targets.find((t) => t.table === 'forms_encryption_key')!
+    expect(formKey.strategy).toBe('org_column')
+    expect(formKey.predicate).toContain('"organizations"')
+    const prefs = targets.find((t) => t.table === 'role_sidebar_preferences')!
+    expect(prefs.predicate).toContain('"tenant_id" is null')
+    expect(prefs.predicate).toContain('"roles"')
+    const carts = targets.find((t) => t.table === 'carts')!
+    expect(carts.selfNullColumns).toEqual(['proposed_to_cart_id'])
+  })
 })
 
 describe('tenant purge configuration', () => {
@@ -61,8 +84,9 @@ describe('tenant purge configuration', () => {
 })
 
 describe('parsePurgeTenantArgs', () => {
-  test('dry run needs no confirmation', () => {
+  test('dry run needs no confirmation and supports --tenant=<uuid>', () => {
     expect(parsePurgeTenantArgs(['--tenant-id', TENANT, '--dry-run'])).toEqual({ tenantId: TENANT, dryRun: true, confirm: null, json: false })
+    expect(parsePurgeTenantArgs([`--tenant=${TENANT}`, '--dry-run'])).toEqual({ tenantId: TENANT, dryRun: true, confirm: null, json: false })
   })
 
   test('real purge requires the tenant id as confirmation', () => {

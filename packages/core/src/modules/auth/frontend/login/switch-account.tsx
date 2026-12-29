@@ -33,17 +33,22 @@ function readSwitchRequest(hash: string): SwitchRequest | null {
 export default function LoginTokenSwitchAccountPage() {
   const t = useT()
   const formRef = useRef<HTMLFormElement>(null)
+  const capturedRequestRef = useRef<SwitchRequest | null | undefined>(undefined)
   const [state, setState] = useState<PageState>({ kind: 'reading' })
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
-    const request = readSwitchRequest(window.location.hash)
-    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    if (capturedRequestRef.current === undefined) {
+      capturedRequestRef.current = readSwitchRequest(window.location.hash)
+      window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    }
+    const request = capturedRequestRef.current
     setState(request ? { kind: 'ready', request } : { kind: 'invalid' })
   }, [])
 
   useEffect(() => {
     if (state.kind !== 'ready' || state.request.confirm) return
+    setSubmitting(true)
     formRef.current?.submit()
   }, [state])
 

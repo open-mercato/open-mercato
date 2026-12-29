@@ -10,7 +10,13 @@ import { generateAuthToken, hashAuthToken } from '@open-mercato/core/modules/aut
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
-import { AuthSessionRejectedError, matchesPasswordSessionProof, type PasswordSessionProof } from '../lib/sessionEligibility'
+import { isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import {
+  AuthSessionRejectedError,
+  matchesLoginTokenSessionProof,
+  matchesPasswordSessionProof,
+  type SessionEligibilityProof,
+} from '../lib/sessionEligibility'
 import { isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
 
 const logger = createLogger('auth').child({ component: 'auth-service' })
@@ -138,11 +144,19 @@ export class AuthService {
   }
 
 
-  async createSession(user: User, expiresAt: Date, proof?: PasswordSessionProof): Promise<{ session: Session; token: string }> {
+  async createSession(user: User, expiresAt: Date, proof?: SessionEligibilityProof): Promise<{ session: Session; token: string }> {
     if (!proof) return this.createSessionWithEntityManager(this.em, user, expiresAt)
     return this.em.transactional(async (txEm) => {
       const currentUser = await this.findLockedSessionUser(txEm, user)
-      if (!currentUser || !matchesPasswordSessionProof(currentUser, proof)) throw new AuthSessionRejectedError()
+      if (!currentUser) throw new AuthSessionRejectedError()
+      if (proof.kind === 'password') {
+        if (!matchesPasswordSessionProof(currentUser, proof)) throw new AuthSessionRejectedError()
+      } else {
+        if (!matchesLoginTokenSessionProof(currentUser)) throw new AuthSessionRejectedError()
+        if (proof.disallowSuperAdmin !== false && await isUserEffectivelySuperAdmin(txEm, String(currentUser.id))) {
+          throw new AuthSessionRejectedError()
+        }
+      }
       return this.createSessionWithEntityManager(txEm, currentUser, expiresAt)
     })
   }

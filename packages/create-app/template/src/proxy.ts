@@ -27,10 +27,19 @@ export function proxy(req: NextRequest): NextResponse | Promise<NextResponse> {
     ],
   })
   // `?embed=1` / `?embed=0` toggles the per-browser-session embedded layout mode
-  // (see @open-mercato/shared/lib/embedded/mode).
-  const embedToggle = parseEmbeddedModeToggle(req.nextUrl.searchParams.get(EMBEDDED_MODE_QUERY_PARAM))
+  // (see @open-mercato/shared/lib/embedded/mode). Only navigation GET/HEAD requests
+  // (not Next.js RSC prefetches) may mutate the cookie.
+  const isPrefetch =
+    req.headers.get('next-router-prefetch') !== null
+    || (req.headers.get('purpose') ?? '').toLowerCase().includes('prefetch')
+  const embedToggle =
+    (req.method === 'GET' || req.method === 'HEAD') && !isPrefetch
+      ? parseEmbeddedModeToggle(req.nextUrl.searchParams.get(EMBEDDED_MODE_QUERY_PARAM))
+      : null
   if (embedToggle !== null) {
-    requestHeaders.set('cookie', rewriteCookieHeader(requestHeaders.get('cookie'), EMBEDDED_MODE_COOKIE, embedToggle ? '1' : null))
+    const rewrittenCookie = rewriteCookieHeader(requestHeaders.get('cookie'), EMBEDDED_MODE_COOKIE, embedToggle ? '1' : null)
+    if (rewrittenCookie) requestHeaders.set('cookie', rewrittenCookie)
+    else requestHeaders.delete('cookie')
   }
   const passThrough = () => {
     requestHeaders.set('x-next-url', req.nextUrl.pathname)

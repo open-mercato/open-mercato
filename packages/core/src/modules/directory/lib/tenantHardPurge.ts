@@ -6,7 +6,7 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { acquireTenantLifecycleLock } from './tenantLifecycleLock'
+import { acquireTenantLifecycleLock, assertTenantPurgeInterlock } from './tenantLifecycleLock'
 import { emitDirectoryEvent } from '../events'
 
 const logger = createLogger('directory').child({ component: 'tenant-hard-purge' })
@@ -14,7 +14,10 @@ const logger = createLogger('directory').child({ component: 'tenant-hard-purge' 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SQL_IDENT_RE = /^[a-z_][a-z0-9_]*$/
 const TENANTS_TABLE = 'tenants'
+const ORGANIZATIONS_TABLE = 'organizations'
 const TENANT_COLUMN = 'tenant_id'
+const ORGANIZATION_COLUMN = 'organization_id'
+const LAST_TENANT_LOCK_KEY = 'directory_tenant_purge_last_tenant'
 const MAX_CHILD_DEPTH = 4
 const FK_VIOLATION = '23503'
 
@@ -26,18 +29,22 @@ export type TenantPurgeForeignKey = {
   parentTable: string
   parentColumn: string
   deleteRule: FkDeleteRule
+  childNullable?: boolean
 }
 
 export type TenantPurgeSchema = {
   tenantTables: string[]
+  nullableTenantTables?: string[]
+  organizationTables?: string[]
   foreignKeys: TenantPurgeForeignKey[]
 }
 
 export type TenantPurgeTarget = {
   table: string
-  strategy: 'tenant_root' | 'tenant_column' | 'fk_child'
+  strategy: 'tenant_root' | 'tenant_column' | 'org_column' | 'fk_child'
   predicate: string
   params: string[]
+  selfNullColumns?: string[]
 }
 
 export type TenantPurgeTableCount = {
@@ -86,15 +93,41 @@ async function runSql<T>(runner: SqlRunner, sql: string, params: unknown[] = [])
 }
 
 export async function loadTenantPurgeSchema(runner: SqlRunner): Promise<TenantPurgeSchema> {
-  const tenantRows = await runSql<{ table_name: string }>(
+  const tenantRows = await runSql<{ table_name: string; is_nullable: boolean }>(
     runner,
-    `select c.table_name as table_name
-       from information_schema.columns c
-       join information_schema.tables t
-         on t.table_schema = c.table_schema and t.table_name = c.table_name and t.table_type = 'BASE TABLE'
-      where c.table_schema = current_schema() and c.column_name = ?
-      order by c.table_name`,
+    `select cl.relname as table_name, (not a.attnotnull) as is_nullable
+       from pg_catalog.pg_attribute a
+       join pg_catalog.pg_class cl on cl.oid = a.attrelid
+       join pg_catalog.pg_namespace n on n.oid = cl.relnamespace
+      where n.nspname = current_schema()
+        and cl.relkind = 'r'
+        and a.attnum > 0
+        and not a.attisdropped
+        and a.attname = ?
+      order by cl.relname`,
     [TENANT_COLUMN],
+  )
+  const orgRows = await runSql<{ table_name: string }>(
+    runner,
+    `select cl.relname as table_name
+       from pg_catalog.pg_attribute a
+       join pg_catalog.pg_class cl on cl.oid = a.attrelid
+       join pg_catalog.pg_namespace n on n.oid = cl.relnamespace
+      where n.nspname = current_schema()
+        and cl.relkind = 'r'
+        and a.attnum > 0
+        and not a.attisdropped
+        and a.attname = ?
+        and not exists (
+          select 1
+            from pg_catalog.pg_attribute ta
+           where ta.attrelid = cl.oid
+             and ta.attnum > 0
+             and not ta.attisdropped
+             and ta.attname = ?
+        )
+      order by cl.relname`,
+    [ORGANIZATION_COLUMN, TENANT_COLUMN],
   )
   const fkRows = await runSql<{
     child_table: string
@@ -102,21 +135,32 @@ export async function loadTenantPurgeSchema(runner: SqlRunner): Promise<TenantPu
     parent_table: string
     parent_column: string
     delete_rule: string
+    child_nullable: boolean
   }>(
     runner,
     `select cl.relname as child_table, a.attname as child_column,
             pcl.relname as parent_table, pa.attname as parent_column,
-            con.confdeltype::text as delete_rule
-       from pg_constraint con
-       join pg_class cl on cl.oid = con.conrelid
-       join pg_namespace n on n.oid = cl.relnamespace
-       join pg_class pcl on pcl.oid = con.confrelid
-       join pg_attribute a on a.attrelid = con.conrelid and a.attnum = con.conkey[1]
-       join pg_attribute pa on pa.attrelid = con.confrelid and pa.attnum = con.confkey[1]
-      where con.contype = 'f' and n.nspname = current_schema() and array_length(con.conkey, 1) = 1`,
+            con.confdeltype::text as delete_rule,
+            (not a.attnotnull) as child_nullable
+       from pg_catalog.pg_constraint con
+       join pg_catalog.pg_class cl on cl.oid = con.conrelid
+       join pg_catalog.pg_namespace n on n.oid = cl.relnamespace
+       join pg_catalog.pg_class pcl on pcl.oid = con.confrelid
+       join pg_catalog.pg_namespace pn on pn.oid = pcl.relnamespace
+       join pg_catalog.pg_attribute a on a.attrelid = con.conrelid and a.attnum = con.conkey[1]
+       join pg_catalog.pg_attribute pa on pa.attrelid = con.confrelid and pa.attnum = con.confkey[1]
+      where con.contype = 'f'
+        and n.nspname = current_schema()
+        and pn.nspname = current_schema()
+        and cl.relkind = 'r'
+        and pcl.relkind = 'r'
+        and array_length(con.conkey, 1) = 1`,
   )
+  const validTenantRows = tenantRows.filter((row) => SQL_IDENT_RE.test(row.table_name))
   return {
-    tenantTables: tenantRows.map((row) => row.table_name).filter((name) => SQL_IDENT_RE.test(name)),
+    tenantTables: validTenantRows.map((row) => row.table_name),
+    nullableTenantTables: validTenantRows.filter((row) => row.is_nullable).map((row) => row.table_name),
+    organizationTables: orgRows.map((row) => row.table_name).filter((name) => SQL_IDENT_RE.test(name)),
     foreignKeys: fkRows
       .filter((row) => [row.child_table, row.child_column, row.parent_table, row.parent_column].every((v) => SQL_IDENT_RE.test(v)))
       .map((row) => ({
@@ -125,56 +169,115 @@ export async function loadTenantPurgeSchema(runner: SqlRunner): Promise<TenantPu
         parentTable: row.parent_table,
         parentColumn: row.parent_column,
         deleteRule: (['a', 'r', 'c', 'n', 'd'].includes(row.delete_rule) ? row.delete_rule : 'a') as FkDeleteRule,
+        childNullable: Boolean(row.child_nullable),
       })),
   }
 }
 
 /**
  * Builds the tenant-scoped delete predicates. Every predicate is anchored on the
- * tenant id parameter: either `tenant_id = ?`, the tenant root row, or a
- * foreign-key subquery chain that ends in one of those. Nothing is ever
- * selected without a tenant anchor, so other tenants cannot be matched.
+ * tenant id parameter: either `tenant_id = ?`, the tenant root row, an
+ * `organization_id` subquery against `organizations`, or a foreign-key subquery
+ * chain that ends in one of those. Nothing is ever selected without a tenant
+ * anchor, so other tenants cannot be matched.
  */
 export function buildTenantPurgeTargets(schema: TenantPurgeSchema, tenantId: string): TenantPurgeTarget[] {
   const targets = new Map<string, TenantPurgeTarget>()
-  targets.set(TENANTS_TABLE, {
+  const nullableTenantSet = new Set(schema.nullableTenantTables ?? [])
+  const selfNullByTable = new Map<string, Set<string>>()
+
+  for (const fk of schema.foreignKeys) {
+    if (fk.childTable === fk.parentTable && fk.childNullable && (fk.deleteRule === 'r' || fk.deleteRule === 'a')) {
+      quoteIdent(fk.childTable)
+      quoteIdent(fk.childColumn)
+      const cols = selfNullByTable.get(fk.childTable) ?? new Set<string>()
+      cols.add(fk.childColumn)
+      selfNullByTable.set(fk.childTable, cols)
+    }
+  }
+
+  const withSelfNulls = (target: TenantPurgeTarget): TenantPurgeTarget => {
+    const cols = selfNullByTable.get(target.table)
+    return cols && cols.size > 0
+      ? { ...target, selfNullColumns: Array.from(cols).sort((a, b) => a.localeCompare(b, 'en')) }
+      : target
+  }
+
+  targets.set(TENANTS_TABLE, withSelfNulls({
     table: TENANTS_TABLE,
     strategy: 'tenant_root',
     predicate: `${quoteIdent('id')} = ?`,
     params: [tenantId],
-  })
+  }))
   for (const table of schema.tenantTables) {
     if (table === TENANTS_TABLE) continue
     quoteIdent(table)
-    targets.set(table, {
+    targets.set(table, withSelfNulls({
       table,
       strategy: 'tenant_column',
       predicate: `${quoteIdent(TENANT_COLUMN)} = ?`,
       params: [tenantId],
-    })
+    }))
   }
-  const blockingKeys = schema.foreignKeys.filter((fk) => fk.deleteRule === 'a' || fk.deleteRule === 'r')
+  if (targets.has(ORGANIZATIONS_TABLE)) {
+    for (const table of schema.organizationTables ?? []) {
+      if (table === TENANTS_TABLE || targets.has(table)) continue
+      quoteIdent(table)
+      targets.set(table, withSelfNulls({
+        table,
+        strategy: 'org_column',
+        predicate: `${quoteIdent(ORGANIZATION_COLUMN)} in (select ${quoteIdent('id')} from ${quoteIdent(ORGANIZATIONS_TABLE)} where ${quoteIdent(TENANT_COLUMN)} = ?)`,
+        params: [tenantId],
+      }))
+    }
+  }
+
+  const blockingKeys = schema.foreignKeys.filter(
+    (fk) => (fk.deleteRule === 'a' || fk.deleteRule === 'r') && fk.childTable !== fk.parentTable,
+  )
+  const appliedEdges = new Set<string>()
+
   for (let depth = 0; depth < MAX_CHILD_DEPTH; depth += 1) {
     const additions = new Map<string, { clauses: string[]; params: string[] }>()
     for (const fk of blockingKeys) {
-      if (targets.has(fk.childTable)) continue
       const parent = targets.get(fk.parentTable)
       if (!parent) continue
+      const edgeKey = `${fk.childTable}.${fk.childColumn}->${fk.parentTable}.${fk.parentColumn}`
+      if (appliedEdges.has(edgeKey)) continue
+
+      const existing = targets.get(fk.childTable)
+      const canAugmentNullableTenant = existing?.strategy === 'tenant_column' && nullableTenantSet.has(fk.childTable)
+      const canAugmentFkChild = existing?.strategy === 'fk_child'
+      if (existing && !canAugmentNullableTenant && !canAugmentFkChild) continue
+
+      const fkClause = `${quoteIdent(fk.childColumn)} in (select ${quoteIdent(fk.parentColumn)} from ${quoteIdent(fk.parentTable)} where ${parent.predicate})`
+      const clause = canAugmentNullableTenant
+        ? `(${quoteIdent(TENANT_COLUMN)} is null and ${fkClause})`
+        : fkClause
+
       const entry = additions.get(fk.childTable) ?? { clauses: [], params: [] }
-      entry.clauses.push(
-        `${quoteIdent(fk.childColumn)} in (select ${quoteIdent(fk.parentColumn)} from ${quoteIdent(fk.parentTable)} where ${parent.predicate})`,
-      )
+      entry.clauses.push(clause)
       entry.params.push(...parent.params)
       additions.set(fk.childTable, entry)
+      appliedEdges.add(edgeKey)
     }
     if (additions.size === 0) break
     for (const [table, entry] of additions) {
-      targets.set(table, {
-        table,
-        strategy: 'fk_child',
-        predicate: entry.clauses.length === 1 ? entry.clauses[0] : `(${entry.clauses.join(' or ')})`,
-        params: entry.params,
-      })
+      const existing = targets.get(table)
+      if (existing) {
+        targets.set(table, {
+          ...existing,
+          predicate: `(${existing.predicate} or ${entry.clauses.join(' or ')})`,
+          params: [...existing.params, ...entry.params],
+        })
+      } else {
+        targets.set(table, withSelfNulls({
+          table,
+          strategy: 'fk_child',
+          predicate: entry.clauses.length === 1 ? entry.clauses[0] : `(${entry.clauses.join(' or ')})`,
+          params: entry.params,
+        }))
+      }
     }
   }
   return orderTargetsForDeletion(Array.from(targets.values()), schema.foreignKeys)
@@ -189,13 +292,17 @@ export function orderTargetsForDeletion(targets: TenantPurgeTarget[], foreignKey
     parentsOf.set(table, new Set())
     childCount.set(table, 0)
   }
-  for (const fk of foreignKeys) {
-    if (fk.childTable === fk.parentTable) continue
-    if (!byTable.has(fk.childTable) || !byTable.has(fk.parentTable)) continue
-    const parents = parentsOf.get(fk.childTable)!
-    if (parents.has(fk.parentTable)) continue
-    parents.add(fk.parentTable)
-    childCount.set(fk.parentTable, (childCount.get(fk.parentTable) ?? 0) + 1)
+  const addEdge = (childTable: string, parentTable: string) => {
+    if (childTable === parentTable) return
+    if (!byTable.has(childTable) || !byTable.has(parentTable)) return
+    const parents = parentsOf.get(childTable)!
+    if (parents.has(parentTable)) return
+    parents.add(parentTable)
+    childCount.set(parentTable, (childCount.get(parentTable) ?? 0) + 1)
+  }
+  for (const fk of foreignKeys) addEdge(fk.childTable, fk.parentTable)
+  for (const target of targets) {
+    if (target.strategy === 'org_column') addEdge(target.table, ORGANIZATIONS_TABLE)
   }
   const ready = Array.from(byTable.keys()).filter((table) => childCount.get(table) === 0).sort((left, right) => left.localeCompare(right, 'en'))
   const ordered: TenantPurgeTarget[] = []
@@ -236,6 +343,14 @@ async function countTarget(runner: SqlRunner, target: TenantPurgeTarget): Promis
 }
 
 async function deleteTarget(runner: SqlRunner, target: TenantPurgeTarget): Promise<number> {
+  for (const col of target.selfNullColumns ?? []) {
+    const quotedCol = quoteIdent(col)
+    await runner.execute(
+      `update ${quoteIdent(target.table)} set ${quotedCol} = null where (${target.predicate}) and ${quotedCol} is not null`,
+      target.params,
+      'run',
+    )
+  }
   const rows = await runSql<{ count: string | number }>(
     runner,
     `with deleted as (delete from ${quoteIdent(target.table)} where ${target.predicate} returning 1) select count(*)::bigint as count from deleted`,
@@ -257,6 +372,7 @@ async function deleteWithRetries(runner: SqlRunner, targets: TenantPurgeTarget[]
         await runner.execute('release savepoint om_tenant_purge', [], 'run')
       } catch (error) {
         await runner.execute('rollback to savepoint om_tenant_purge', [], 'run')
+        await runner.execute('release savepoint om_tenant_purge', [], 'run')
         if (!isForeignKeyViolation(error)) throw error
         blocked.push(target)
       }
@@ -272,7 +388,11 @@ async function deleteWithRetries(runner: SqlRunner, targets: TenantPurgeTarget[]
   return targets.map((target) => ({ table: target.table, strategy: target.strategy, rows: deleted.get(target.table) ?? 0 }))
 }
 
-type SearchServiceLike = { purge: (entityId: string, tenantId: string) => Promise<void> }
+type FulltextStrategyLike = { clearIndex?: (tenantId: string) => Promise<void> }
+type SearchServiceLike = {
+  purge: (entityId: string, tenantId: string) => Promise<void>
+  getStrategy?: (strategyId: string) => FulltextStrategyLike | undefined
+}
 type SearchIndexerLike = { getAllEntityConfigs?: () => Array<{ entityId: string }> }
 type RbacCacheLike = { invalidateTenantCache?: (tenantId: string) => Promise<void> }
 
@@ -282,28 +402,42 @@ async function cleanupExternalStores(container: AwilixContainer, tenantId: strin
   try {
     const rbac = tryResolve<RbacCacheLike>(container, 'rbacService')
     await rbac?.invalidateTenantCache?.(tenantId)
+  } catch (error) {
+    logger.warn('Tenant purge RBAC cache invalidation failed', { err: error, tenantId })
+    reportTelemetryError(error, { module: 'directory', code: 'directory.tenant_purge_rbac_cache_cleanup_failed' })
+  }
+  try {
     const cache = tryResolve<CacheStrategy>(container, 'cache')
     if (cache) {
       await runWithCacheTenant(tenantId, () => cache.clear())
       cacheCleared = true
     }
   } catch (error) {
-    logger.warn('Tenant purge cache cleanup failed', { tenantId })
+    logger.warn('Tenant purge cache cleanup failed', { err: error, tenantId })
     reportTelemetryError(error, { module: 'directory', code: 'directory.tenant_purge_cache_cleanup_failed' })
   }
-  try {
-    const search = tryResolve<SearchServiceLike>(container, 'searchService')
-    const indexer = tryResolve<SearchIndexerLike>(container, 'searchIndexer')
-    const entityIds = Array.from(new Set((indexer?.getAllEntityConfigs?.() ?? []).map((cfg) => cfg.entityId).filter(Boolean)))
-    if (search && typeof search.purge === 'function') {
-      for (const entityId of entityIds) {
+  const search = tryResolve<SearchServiceLike>(container, 'searchService')
+  const indexer = tryResolve<SearchIndexerLike>(container, 'searchIndexer')
+  const entityIds = Array.from(new Set((indexer?.getAllEntityConfigs?.() ?? []).map((cfg) => cfg.entityId).filter(Boolean)))
+  if (search && typeof search.purge === 'function') {
+    for (const entityId of entityIds) {
+      try {
         await search.purge(entityId, tenantId)
         searchPurgedEntities += 1
+      } catch (error) {
+        logger.warn('Tenant purge search entity cleanup failed', { err: error, tenantId, entityId })
+        reportTelemetryError(error, { module: 'directory', code: 'directory.tenant_purge_search_cleanup_failed' })
       }
     }
+  }
+  try {
+    const fulltext = search?.getStrategy?.('fulltext')
+    if (fulltext && typeof fulltext.clearIndex === 'function') {
+      await fulltext.clearIndex(tenantId)
+    }
   } catch (error) {
-    logger.warn('Tenant purge search cleanup failed', { tenantId })
-    reportTelemetryError(error, { module: 'directory', code: 'directory.tenant_purge_search_cleanup_failed' })
+    logger.warn('Tenant purge fulltext index cleanup failed', { err: error, tenantId })
+    reportTelemetryError(error, { module: 'directory', code: 'directory.tenant_purge_fulltext_cleanup_failed' })
   }
   return { cacheCleared, searchPurgedEntities }
 }
@@ -335,11 +469,15 @@ export async function runTenantHardPurge(
   const isolated = em.fork({ clear: true, freshEventManager: true, useContext: false })
   const tables = await isolated.transactional(async (tx) => {
     await acquireTenantLifecycleLock(tx, tenantId)
+    if (!options.dryRun) {
+      await assertTenantPurgeInterlock(container, tx, tenantId, 'delete')
+      await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [LAST_TENANT_LOCK_KEY], 'run')
+    }
     const tenantRows = await runSql<{ id: string }>(tx, `select id from ${quoteIdent(TENANTS_TABLE)} where id = ? for update`, [tenantId])
     if (!tenantRows.length) throw new TenantHardPurgeError('tenant_not_found', '[internal] Tenant not found')
     const otherTenants = await runSql<{ count: string | number }>(
       tx,
-      `select count(*)::bigint as count from ${quoteIdent(TENANTS_TABLE)} where id <> ?`,
+      `select count(*)::bigint as count from ${quoteIdent(TENANTS_TABLE)} where id <> ? and deleted_at is null and is_active = true`,
       [tenantId],
     )
     if (Number(otherTenants[0]?.count ?? 0) === 0) {
@@ -359,11 +497,16 @@ export async function runTenantHardPurge(
     ? { cacheCleared: false, searchPurgedEntities: 0 }
     : await cleanupExternalStores(container, tenantId)
   if (!options.dryRun) {
-    void emitDirectoryEvent('directory.tenant.purged', {
-      id: tenantId,
-      totalRows,
-      actorId: options.actorId ?? null,
-    }, { tenantId: null, organizationId: null }).catch(() => undefined)
+    try {
+      await emitDirectoryEvent('directory.tenant.purged', {
+        id: tenantId,
+        totalRows,
+        actorId: options.actorId ?? null,
+      }, { tenantId: null, organizationId: null })
+    } catch (error) {
+      logger.warn('Failed to emit directory.tenant.purged event', { err: error, tenantId })
+      reportTelemetryError(error, { module: 'directory', code: 'directory.tenant_purge_event_emit_failed' })
+    }
   }
   logger.info(options.dryRun ? 'Tenant purge dry run' : 'Tenant purged', {
     tenantId,

@@ -186,4 +186,19 @@ describe.each([
     const response = await handler(new NextRequest('http://localhost/backend'))
     expect(response.cookies.get('om_embedded')).toBeUndefined()
   })
+
+  it('ignores ?embed= on RSC prefetch and non-GET/HEAD requests', async () => {
+    const prefetch = await handler(new NextRequest('http://localhost/backend?embed=1', {
+      headers: { 'next-router-prefetch': '1' },
+    }))
+    expect(prefetch.cookies.get('om_embedded')).toBeUndefined()
+
+    const purposePrefetch = await handler(new NextRequest('http://localhost/backend?embed=1', {
+      headers: { purpose: 'prefetch' },
+    }))
+    expect(purposePrefetch.cookies.get('om_embedded')).toBeUndefined()
+
+    const post = await handler(new NextRequest('http://localhost/backend?embed=1', { method: 'POST' }))
+    expect(post.cookies.get('om_embedded')).toBeUndefined()
+  })
 })

@@ -6,7 +6,8 @@ export class Migration20261221120000_auth_login_tokens extends Migration {
     this.addSql(`alter table "login_tokens" add constraint "login_tokens_token_unique" unique ("token");`)
     this.addSql(`create index "login_tokens_expires_at_idx" on "login_tokens" ("expires_at");`)
     this.addSql(`create index "login_tokens_tenant_id_idx" on "login_tokens" ("tenant_id");`)
-    this.addSql(`alter table "login_tokens" add constraint "login_tokens_user_id_foreign" foreign key ("user_id") references "users" ("id");`)
+    this.addSql(`create index "login_tokens_user_id_idx" on "login_tokens" ("user_id");`)
+    this.addSql(`alter table "login_tokens" add constraint "login_tokens_user_id_foreign" foreign key ("user_id") references "users" ("id") on delete cascade;`)
   }
 
   override down(): void {

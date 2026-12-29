@@ -9,6 +9,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -18,7 +19,7 @@ import { loginTokenIssueSchema } from '@open-mercato/core/modules/auth/data/vali
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
-import { assertActorCanAccessUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { assertActorCanAccessUserTarget, isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import {
   buildLoginTokenExchangePath,
   isLoginTokenFeatureEnabled,
@@ -51,9 +52,13 @@ function jsonError(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: noStoreHeaders })
 }
 
-async function apiKeyHasExplicitIssueGrant(auth: NonNullable<AuthContext>, rbac: RbacService): Promise<boolean> {
+async function apiKeyHasExplicitIssueGrant(
+  auth: NonNullable<AuthContext>,
+  rbac: RbacService,
+  scope: { tenantId: string | null; organizationId: string | null; tenantWide?: boolean },
+): Promise<boolean> {
   if (!auth.sub) return false
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
+  const acl = await rbac.loadAcl(auth.sub, scope)
   const explicitGrants = (acl?.features ?? []).filter((grant) => grant !== '*' && !grant.endsWith('.*'))
   return authorizeFeatures([LOGIN_TOKEN_ISSUE_FEATURE], { grantedFeatures: explicitGrants })
 }
@@ -65,11 +70,11 @@ async function resolveCallerIsSuperAdmin(auth: NonNullable<AuthContext>, rbac: R
   return acl?.isSuperAdmin === true
 }
 
-export async function POST(req: Request) {
+export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   const { translate } = await resolveTranslations()
   if (!isLoginTokenFeatureEnabled()) return jsonError(translate('auth.loginTokens.errors.disabled', 'Not found'), 404)
 
-  const auth = await getAuthFromRequest(req)
+  const auth = ctx?.auth ?? await getAuthFromRequest(req)
   if (!auth) return jsonError(translate('auth.loginTokens.errors.unauthorized', 'Unauthorized'), 401)
 
   const { error: rateLimitError } = await checkAuthRateLimit({ req, ipConfig: issueRateLimitConfig })
@@ -104,9 +109,14 @@ export async function POST(req: Request) {
     return jsonError(translate('auth.loginTokens.errors.callerNotAllowed', 'Login tokens can only be issued with an API key'), 403)
   }
 
-  // Wildcard grants (`*`, `auth.*`) or role-level super-admin flags do not cover this
-  // feature for API keys: minting sign-in links must be granted to the key's role by name.
-  if (auth.isApiKey && !callerIsSuperAdmin && !(await apiKeyHasExplicitIssueGrant(auth, rbac))) {
+  // Non-super-admin API keys cannot rely on wildcard grants (`*`, `auth.*`):
+  // minting sign-in links must be granted explicitly by name in the target scope.
+  // Tenant-wide super-admin API keys (`callerIsSuperAdmin`) are allowed.
+  if (
+    auth.isApiKey
+    && !callerIsSuperAdmin
+    && !(await apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }))
+  ) {
     return jsonError(translate('auth.loginTokens.errors.explicitGrantRequired', 'This API key needs an explicit auth.login_tokens.issue grant'), 403)
   }
 
@@ -117,6 +127,18 @@ export async function POST(req: Request) {
   const targetOrganizationId = user.organizationId ? String(user.organizationId) : null
   if (input.tenantId && input.tenantId !== targetTenantId) return notFound()
   if (!callerIsSuperAdmin && (!auth.tenantId || auth.tenantId !== targetTenantId)) return notFound()
+
+  if (
+    auth.isApiKey
+    && !callerIsSuperAdmin
+    && !(await apiKeyHasExplicitIssueGrant(auth, rbac, {
+      tenantId: targetTenantId,
+      organizationId: targetOrganizationId,
+      ...(targetOrganizationId === null ? { tenantWide: true } : {}),
+    }))
+  ) {
+    return jsonError(translate('auth.loginTokens.errors.explicitGrantRequired', 'This API key needs an explicit auth.login_tokens.issue grant'), 403)
+  }
 
   if (!callerIsSuperAdmin) {
     try {
@@ -136,10 +158,15 @@ export async function POST(req: Request) {
     }
   }
 
-  if (user.isConfirmed === false || !(await isStaffTenantActive(em, targetTenantId))) return notFound()
+  if (
+    user.isConfirmed === false
+    || (user.kind && user.kind !== 'human')
+    || !(await isStaffTenantActive(em, targetTenantId))
+  ) {
+    return notFound()
+  }
 
-  const targetAcl = await rbac.loadAcl(String(user.id), { tenantId: targetTenantId, organizationId: targetOrganizationId })
-  if (targetAcl?.isSuperAdmin) {
+  if (await isUserEffectivelySuperAdmin(em, String(user.id))) {
     return jsonError(translate('auth.loginTokens.errors.superAdminTarget', 'Login tokens cannot be issued for super administrators'), 403)
   }
 
@@ -184,7 +211,10 @@ export async function POST(req: Request) {
     userId: String(user.id),
     issuedBy,
     ...eventScope,
-  }, eventScope).catch(() => undefined)
+  }, eventScope).catch((error) => {
+    logger.warn('Failed to emit auth.login_token.issued event', { err: error, loginTokenId: String(record.id) })
+    reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_issued_event_failed' })
+  })
 
   return NextResponse.json({
     ok: true,

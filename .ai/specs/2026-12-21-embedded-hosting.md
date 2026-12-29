@@ -172,8 +172,8 @@ Shell server ──mercato directory purge-tenant / POST /app/api/directory/tena
 - **Scenario**: a tenant admin with `auth.*` calls the issue route from the browser.
 - **Severity**: High
 - **Affected area**: auth sessions
-- **Mitigation**: interactive non-super-admin callers get a 403. API keys are created deliberately with a role.
-- **Residual risk**: an API key whose role has `auth.*` can issue tokens within its own tenant and organization scope. Document this for operators.
+- **Mitigation**: interactive non-super-admin callers get a 403, and non-super-admin API keys must hold `auth.login_tokens.issue` explicitly by name in the target user's scope (wildcard grants such as `auth.*` or `*` do not satisfy it).
+- **Residual risk**: operators still need to guard API keys that carry an explicit `auth.login_tokens.issue` grant or super-admin access.
 
 #### Purge deletes shared data referenced across tenants
 - **Scenario**: a row in another tenant references a purged row.

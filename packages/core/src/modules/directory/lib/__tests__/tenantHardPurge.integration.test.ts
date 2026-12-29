@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { Client } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createContainer } from 'awilix'
+import { asValue, createContainer } from 'awilix'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { TENANT_PURGE_INTERLOCK_DI_KEY } from '../tenantLifecycleLock'
 import { runTenantHardPurge, TenantHardPurgeError } from '../tenantHardPurge'
 
 jest.mock('../../events', () => ({ emitDirectoryEvent: jest.fn(async () => undefined) }))
@@ -56,13 +58,15 @@ describeWithPostgres('runTenantHardPurge against PostgreSQL', () => {
     })
     await client.connect()
     await client.query(`
-      create table tenants (id uuid primary key);
+      create table tenants (id uuid primary key, is_active boolean not null default true, deleted_at timestamptz null);
       create table organizations (id uuid primary key, tenant_id uuid not null references tenants(id), parent_id uuid references organizations(id));
       create table users (id uuid primary key, tenant_id uuid not null, organization_id uuid references organizations(id));
       create table sessions (id uuid primary key, user_id uuid not null references users(id));
       create table session_audits (id uuid primary key, session_id uuid not null references sessions(id));
       create table user_prefs (id uuid primary key, user_id uuid not null references users(id) on delete cascade);
       create table notes (id uuid primary key, tenant_id uuid, user_id uuid references users(id));
+      create table carts (id uuid primary key, tenant_id uuid not null, proposed_to_cart_id uuid null references carts(id) on delete restrict);
+      create table forms_encryption_key (id uuid primary key, organization_id uuid not null);
       create table text_logs (id uuid primary key, tenant_id text);
       create table global_settings (id uuid primary key, value text);
     `)
@@ -82,7 +86,9 @@ describeWithPostgres('runTenantHardPurge against PostgreSQL', () => {
     const orgChild = randomUUID()
     const user = randomUUID()
     const session = randomUUID()
-    await client.query('insert into tenants (id) values ($1)', [tenantId])
+    const cartA = randomUUID()
+    const cartB = randomUUID()
+    await client.query('insert into tenants (id, is_active, deleted_at) values ($1, true, null)', [tenantId])
     await client.query('insert into organizations (id, tenant_id) values ($1, $2)', [orgRoot, tenantId])
     await client.query('insert into organizations (id, tenant_id, parent_id) values ($1, $2, $3)', [orgChild, tenantId, orgRoot])
     await client.query('insert into users (id, tenant_id, organization_id) values ($1, $2, $3)', [user, tenantId, orgChild])
@@ -90,19 +96,23 @@ describeWithPostgres('runTenantHardPurge against PostgreSQL', () => {
     await client.query('insert into session_audits (id, session_id) values ($1, $2)', [randomUUID(), session])
     await client.query('insert into user_prefs (id, user_id) values ($1, $2)', [randomUUID(), user])
     await client.query('insert into notes (id, tenant_id, user_id) values ($1, $2, $3)', [randomUUID(), tenantId, user])
+    await client.query('insert into notes (id, tenant_id, user_id) values ($1, null, $2)', [randomUUID(), user])
+    await client.query('insert into carts (id, tenant_id, proposed_to_cart_id) values ($1, $2, null)', [cartA, tenantId])
+    await client.query('insert into carts (id, tenant_id, proposed_to_cart_id) values ($1, $2, $3)', [cartB, tenantId, cartA])
+    await client.query('insert into forms_encryption_key (id, organization_id) values ($1, $2)', [randomUUID(), orgChild])
     await client.query('insert into text_logs (id, tenant_id) values ($1, $2)', [randomUUID(), tenantId])
     return { user }
   }
 
   async function countAll(): Promise<Record<string, number>> {
-    const tables = ['tenants', 'organizations', 'users', 'sessions', 'session_audits', 'user_prefs', 'notes', 'text_logs', 'global_settings']
+    const tables = ['tenants', 'organizations', 'users', 'sessions', 'session_audits', 'user_prefs', 'notes', 'carts', 'forms_encryption_key', 'text_logs', 'global_settings']
     const result: Record<string, number> = {}
     for (const table of tables) result[table] = Number((await client.query(`select count(*) from ${table}`)).rows[0].count)
     return result
   }
 
   beforeEach(async () => {
-    await client.query('truncate tenants, organizations, users, sessions, session_audits, user_prefs, notes, text_logs, global_settings cascade')
+    await client.query('truncate tenants, organizations, users, sessions, session_audits, user_prefs, notes, carts, forms_encryption_key, text_logs, global_settings cascade')
     await seedTenant(tenantA)
     await seedTenant(tenantB)
     await client.query('insert into global_settings (id, value) values ($1, $2)', [randomUUID(), 'keep'])
@@ -113,7 +123,7 @@ describeWithPostgres('runTenantHardPurge against PostgreSQL', () => {
     const result = await runTenantHardPurge(em, emptyContainer, { tenantId: tenantA, dryRun: true })
     expect(await countAll()).toEqual(before)
     const byTable = Object.fromEntries(result.tables.map((entry) => [entry.table, entry.rows]))
-    expect(byTable).toMatchObject({ tenants: 1, organizations: 2, users: 1, sessions: 1, session_audits: 1, notes: 1, text_logs: 1 })
+    expect(byTable).toMatchObject({ tenants: 1, organizations: 2, users: 1, sessions: 1, session_audits: 1, notes: 2, carts: 2, forms_encryption_key: 1, text_logs: 1 })
     expect(byTable.global_settings).toBeUndefined()
   })
 
@@ -122,11 +132,11 @@ describeWithPostgres('runTenantHardPurge against PostgreSQL', () => {
       .rejects.toMatchObject({ code: 'confirmation_mismatch' })
   })
 
-  it('deletes every row of the tenant and leaves other tenants untouched', async () => {
+  it('deletes every row of the tenant (including self-ref RESTRICT, org-only, and nullable tenant_id FKs) and leaves other tenants untouched', async () => {
     const result = await runTenantHardPurge(em, emptyContainer, { tenantId: tenantA, dryRun: false, confirm: tenantA })
-    expect(result.totalRows).toBeGreaterThanOrEqual(8)
+    expect(result.totalRows).toBeGreaterThanOrEqual(12)
     expect(await countAll()).toEqual({
-      tenants: 1, organizations: 2, users: 1, sessions: 1, session_audits: 1, user_prefs: 1, notes: 1, text_logs: 1, global_settings: 1,
+      tenants: 1, organizations: 2, users: 1, sessions: 1, session_audits: 1, user_prefs: 1, notes: 2, carts: 2, forms_encryption_key: 1, text_logs: 1, global_settings: 1,
     })
     const remainingTenant = await client.query('select id from tenants')
     expect(remainingTenant.rows[0].id).toBe(tenantB)
@@ -141,10 +151,26 @@ describeWithPostgres('runTenantHardPurge against PostgreSQL', () => {
     expect(await countAll()).toEqual(before)
   })
 
-  it('refuses to purge the only tenant of the installation', async () => {
-    await runTenantHardPurge(em, emptyContainer, { tenantId: tenantB, dryRun: false, confirm: tenantB })
+  it('refuses to purge the only active tenant of the installation (ignoring soft-deleted/inactive tenants)', async () => {
+    await client.query('update tenants set deleted_at = now() where id = $1', [tenantB])
     await expect(runTenantHardPurge(em, emptyContainer, { tenantId: tenantA, dryRun: true }))
       .rejects.toMatchObject({ code: 'last_tenant' })
+    await client.query('update tenants set deleted_at = null, is_active = false where id = $1', [tenantB])
+    await expect(runTenantHardPurge(em, emptyContainer, { tenantId: tenantA, dryRun: true }))
+      .rejects.toMatchObject({ code: 'last_tenant' })
+  })
+
+  it('enforces assertTenantPurgeInterlock before deleting', async () => {
+    const blockedContainer = createContainer()
+    blockedContainer.register({
+      [TENANT_PURGE_INTERLOCK_DI_KEY]: asValue({
+        assertCanMutateTenant: async () => {
+          throw new CrudHttpError(409, { error: 'Privacy purge in progress' })
+        },
+      }),
+    })
+    await expect(runTenantHardPurge(em, blockedContainer, { tenantId: tenantA, dryRun: false, confirm: tenantA }))
+      .rejects.toMatchObject({ status: 409 })
   })
 
   it('reports unknown tenants', async () => {

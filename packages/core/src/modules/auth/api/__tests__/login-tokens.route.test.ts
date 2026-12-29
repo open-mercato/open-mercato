@@ -1,8 +1,9 @@
 /** @jest-environment node */
 import { POST as issue } from '@open-mercato/core/modules/auth/api/login-tokens/route'
 import { GET as exchangeGet, POST as exchangePost } from '@open-mercato/core/modules/auth/api/login-tokens/exchange/route'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, resolveAuthFromRequestDetailed } from '@open-mercato/shared/lib/auth/server'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import { isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { consumeLoginToken, issueLoginToken, peekLoginToken } from '@open-mercato/core/modules/auth/lib/loginTokens'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -19,13 +20,16 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 const rbacMock = { loadAcl: jest.fn() }
 const authServiceMock = {
   createSession: jest.fn(),
+  deleteSessionById: jest.fn(async () => undefined),
   getUserRoles: jest.fn(async () => ['employee']),
   updateLastLoginAt: jest.fn(async () => undefined),
 }
+let mfaAdmissionMock: { admit: jest.Mock } | null = null
 const containerMock = {
   resolve: jest.fn((name: string) => {
     if (name === 'rbacService') return rbacMock
     if (name === 'authService') return authServiceMock
+    if (name === 'loginMfaAdmissionService') return mfaAdmissionMock
     if (name === 'em') return {}
     return null
   }),
@@ -36,6 +40,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
+  resolveAuthFromRequestDetailed: jest.fn(),
   isSuperAdminAuth: (auth: Record<string, unknown> | null) => auth?.isSuperAdmin === true,
 }))
 jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signJwt: jest.fn(() => 'jwt-token') }))
@@ -50,6 +55,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
 }))
 jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
   assertActorCanAccessUserTarget: jest.fn(async () => undefined),
+  isUserEffectivelySuperAdmin: jest.fn(async () => false),
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(async () => ({ allowedIds: null })),
@@ -66,6 +72,8 @@ jest.mock('@open-mercato/core/modules/auth/lib/loginTokens', () => {
 })
 
 const getAuthMock = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
+const resolveAuthDetailedMock = resolveAuthFromRequestDetailed as jest.MockedFunction<typeof resolveAuthFromRequestDetailed>
+const isSuperAdminTargetMock = isUserEffectivelySuperAdmin as jest.MockedFunction<typeof isUserEffectivelySuperAdmin>
 const tenantActiveMock = isStaffTenantActive as jest.MockedFunction<typeof isStaffTenantActive>
 const issueMock = issueLoginToken as jest.MockedFunction<typeof issueLoginToken>
 const consumeMock = consumeLoginToken as jest.MockedFunction<typeof consumeLoginToken>
@@ -89,6 +97,8 @@ describe('POST /api/auth/login-tokens', () => {
     process.env = { ...ORIGINAL_ENV, OM_LOGIN_TOKENS_ENABLED: 'true' }
     mockFindOne.mockResolvedValue(targetUser)
     rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['auth.login_tokens.issue'] })
+    isSuperAdminTargetMock.mockResolvedValue(false)
+    mfaAdmissionMock = null
     getAuthMock.mockResolvedValue({ sub: 'api_key:1', keyId: 'key-1', isApiKey: true, tenantId: TENANT_ID, orgId: null })
     issueMock.mockImplementation(async (_em, input) => ({
       token: RAW_TOKEN,
@@ -172,7 +182,24 @@ describe('POST /api/auth/login-tokens', () => {
   })
 
   test('refuses super-admin targets', async () => {
-    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: true })
+    isSuperAdminTargetMock.mockResolvedValue(true)
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(403)
+    expect(issueMock).not.toHaveBeenCalled()
+  })
+
+  test('refuses non-human user targets', async () => {
+    mockFindOne.mockResolvedValue({ ...targetUser, kind: 'agent' })
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(404)
+    expect(issueMock).not.toHaveBeenCalled()
+  })
+
+  test('refuses multi-role tenant API key lacking explicit grant in target user organization', async () => {
+    rbacMock.loadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
+      if (scope.organizationId === null) return { isSuperAdmin: false, features: ['auth.login_tokens.issue', 'auth.*'] }
+      return { isSuperAdmin: false, features: ['auth.*'] }
+    })
     const res = await issue(issueRequest({ userId: USER_ID }))
     expect(res.status).toBe(403)
     expect(issueMock).not.toHaveBeenCalled()
@@ -211,9 +238,11 @@ describe('login token exchange', () => {
     mockFindOne.mockResolvedValue(targetUser)
     tenantActiveMock.mockResolvedValue(true)
     rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false })
+    isSuperAdminTargetMock.mockResolvedValue(false)
+    mfaAdmissionMock = null
     consumeMock.mockResolvedValue({ ...sessionRecord } as never)
     peekMock.mockResolvedValue({ ...sessionRecord } as never)
-    getAuthMock.mockResolvedValue(null)
+    resolveAuthDetailedMock.mockResolvedValue({ auth: null, status: 'missing' })
     authServiceMock.createSession.mockResolvedValue({ session: { id: 'session-1' }, token: 'refresh-token' })
   })
 
@@ -261,21 +290,80 @@ describe('login token exchange', () => {
     expect(location.pathname).toBe('/backend/customers')
   })
 
-  test('bounds the session lifetime and sets the embedded cookie when requested', async () => {
+  test('bounds the session lifetime and sets the embedded cookie as a browser-session cookie when requested', async () => {
     const bound = new Date(Date.now() + 10 * 60 * 1000)
     consumeMock.mockResolvedValue({ ...sessionRecord, embedded: true, sessionExpiresAt: bound } as never)
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
-    expect(authServiceMock.createSession).toHaveBeenCalledWith(targetUser, bound)
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(targetUser, bound, { kind: 'login_token', disallowSuperAdmin: true })
+    const setCookies = res.headers.getSetCookie()
+    const embeddedCookie = setCookies.find((entry) => entry.startsWith('om_embedded=1'))
+    expect(embeddedCookie).toBeDefined()
+    expect(embeddedCookie).not.toMatch(/Max-Age=/i)
     const cookies = res.headers.get('set-cookie') ?? ''
-    expect(cookies).toContain('om_embedded=1')
     expect(cookies).toMatch(/auth_token=jwt-token;[^;]*;[^;]*;\s*Max-Age=(59\d|600);/)
   })
 
+  test('clears an existing embedded cookie when the token is non-embedded', async () => {
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    const embeddedCookie = res.headers.getSetCookie().find((entry) => entry.startsWith('om_embedded='))
+    expect(embeddedCookie).toMatch(/^om_embedded=;.*Max-Age=0/i)
+  })
+
   test('refuses super-admin users at exchange time', async () => {
-    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: true })
+    isSuperAdminTargetMock.mockResolvedValue(true)
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
     expect(res.headers.get('location')).toContain('/login')
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('refuses non-human users at exchange time', async () => {
+    mockFindOne.mockResolvedValue({ ...targetUser, kind: 'service' })
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.headers.get('location')).toContain('/login')
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('rejects cross-site non-navigation GET requests without consuming the token', async () => {
+    const res = await exchangeGet(new Request(`http://localhost/api/auth/login-tokens/exchange?token=${RAW_TOKEN}`, {
+      method: 'GET',
+      headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' },
+    }))
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toContain('/login')
+    expect(consumeMock).not.toHaveBeenCalled()
+  })
+
+  test('fails closed when current session check returns error', async () => {
+    resolveAuthDetailedMock.mockResolvedValue({ auth: null, status: 'error' })
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toContain('/login')
+    expect(consumeMock).not.toHaveBeenCalled()
+  })
+
+  test('enforces MFA challenge when loginMfaAdmissionService requires a second factor', async () => {
+    mfaAdmissionMock = {
+      admit: jest.fn(async () => ({ status: 'challenge', challengeId: 'chal-1', pendingToken: 'mfa-pending-jwt' })),
+    }
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.status).toBe(303)
+    const location = new URL(res.headers.get('location') ?? '', 'http://localhost')
+    expect(location.pathname).toBe('/login')
+    expect(location.searchParams.get('mfa')).toBe('sso')
+    expect(location.searchParams.get('challengeId')).toBe('chal-1')
+    const setCookies = res.headers.getSetCookie()
+    expect(setCookies.find((entry) => entry.startsWith('auth_token=mfa-pending-jwt;'))).toBeDefined()
+    expect(setCookies.find((entry) => entry.startsWith('session_token=;'))).toBeDefined()
+  })
+
+  test('revokes provisional session and fails closed if loginMfaAdmissionService throws', async () => {
+    mfaAdmissionMock = {
+      admit: jest.fn(async () => { throw new Error('mfa backend down') }),
+    }
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toContain('/login')
+    expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('session-1')
   })
 
   test('refuses deactivated users', async () => {
@@ -344,7 +432,7 @@ describe('login token exchange', () => {
   }
 
   test('asks for confirmation instead of replacing a different user session', async () => {
-    getAuthMock.mockResolvedValue({ sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    resolveAuthDetailedMock.mockResolvedValue({ auth: { sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never, status: 'authenticated' })
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
     expect(res.status).toBe(303)
     const fragment = switchFragment(res)
@@ -355,14 +443,14 @@ describe('login token exchange', () => {
   })
 
   test('signs in directly when the current session already belongs to the token user', async () => {
-    getAuthMock.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    resolveAuthDetailedMock.mockResolvedValue({ auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID } as never, status: 'authenticated' })
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
     expect(consumeMock).toHaveBeenCalled()
     expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=jwt-token')
   })
 
   test('rejects an unusable token before asking to switch', async () => {
-    getAuthMock.mockResolvedValue({ sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    resolveAuthDetailedMock.mockResolvedValue({ auth: { sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never, status: 'authenticated' })
     peekMock.mockResolvedValue(null)
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
     expect(new URL(res.headers.get('location') ?? '', 'http://localhost').pathname).toBe('/login')
@@ -370,7 +458,7 @@ describe('login token exchange', () => {
   })
 
   test('switches accounts after a same-origin confirmation post', async () => {
-    getAuthMock.mockResolvedValue({ sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    resolveAuthDetailedMock.mockResolvedValue({ auth: { sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never, status: 'authenticated' })
     const res = await exchangePost(formPost(
       { token: RAW_TOKEN, confirmSwitch: '1' },
       { origin: 'http://localhost', 'sec-fetch-site': 'same-origin' },
@@ -380,7 +468,7 @@ describe('login token exchange', () => {
   })
 
   test('ignores confirmSwitch on a GET', async () => {
-    getAuthMock.mockResolvedValue({ sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    resolveAuthDetailedMock.mockResolvedValue({ auth: { sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never, status: 'authenticated' })
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}&confirmSwitch=1`))
     expect(switchFragment(res).get('confirm')).toBe('1')
     expect(consumeMock).not.toHaveBeenCalled()
@@ -397,7 +485,7 @@ describe('login token exchange', () => {
     expect(fragment.get('redirect')).toBe('/backend/calendar')
     expect(fragment.get('confirm')).toBeNull()
     expect(consumeMock).not.toHaveBeenCalled()
-    expect(getAuthMock).not.toHaveBeenCalled()
+    expect(resolveAuthDetailedMock).not.toHaveBeenCalled()
     expect(res.headers.get('set-cookie')).toBeNull()
   })
 })

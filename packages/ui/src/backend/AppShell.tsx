@@ -1739,7 +1739,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
               context={injectionContext}
             />
             {renderedTopbarInjectedActions}
-            <AiAssistantLauncher variant="topbar" />
+            {embedded ? null : <AiAssistantLauncher variant="topbar" />}
             {embedded ? null : rightHeaderSlot ? (
               rightHeaderSlot
             ) : (

@@ -6,9 +6,13 @@ export const privacy: PrivacyModuleDeclaration = {
       key: 'auth:retention-prune',
       name: 'Auth credential retention prune',
       description:
-        'Prunes expired or revoked sessions and used, expired, or deleted password resets on an installation-wide daily schedule.',
-      tables: ['sessions', 'password_resets'],
-      envVars: ['OM_AUTH_SESSIONS_RETENTION_DAYS', 'OM_AUTH_PASSWORD_RESETS_RETENTION_DAYS'],
+        'Prunes expired or revoked sessions, used/expired/deleted password resets, and used or expired login tokens on an installation-wide daily schedule.',
+      tables: ['sessions', 'password_resets', 'login_tokens'],
+      envVars: [
+        'OM_AUTH_SESSIONS_RETENTION_DAYS',
+        'OM_AUTH_PASSWORD_RESETS_RETENTION_DAYS',
+        'OM_AUTH_LOGIN_TOKENS_RETENTION_DAYS',
+      ],
     },
   ],
   tenantPurge: {

@@ -32,7 +32,7 @@ export function urlWithoutTourParam(win: Window): string {
   const params = new URLSearchParams(win.location.search)
   params.delete(TOUR_QUERY_PARAM)
   const query = params.toString()
-  return `${win.location.pathname}${query ? `?${query}` : ''}${win.location.hash}`
+  return `${stripBasePath(win.location.pathname)}${query ? `?${query}` : ''}${win.location.hash}`
 }
 
 export function pickAutoStartTour(tours: GuidedTourListItem[]): GuidedTourListItem | null {

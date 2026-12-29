@@ -11,6 +11,7 @@ import {
 } from '@open-mercato/shared/lib/branding/tenantBranding'
 import { TenantBrandStyle } from '@open-mercato/ui/theme/TenantBrandStyle'
 import { AppShell } from '@open-mercato/ui/backend/AppShell'
+import { AuthSessionGuard } from '@open-mercato/ui/backend/AuthSessionGuard'
 import { EMBEDDED_MODE_COOKIE, isEmbeddedModeCookieValue } from '@open-mercato/shared/lib/embedded/mode'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
@@ -182,6 +183,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
           profileSectionTitle={translate('profile.page.title', 'Profile')}
           profilePathPrefixes={profilePathPrefixes}
         >
+          {embedded ? <AuthSessionGuard serverUserId={auth?.sub ?? null} /> : null}
           <PageInjectionBoundary path={path} context={injectionContext}>
             {children}
           </PageInjectionBoundary>

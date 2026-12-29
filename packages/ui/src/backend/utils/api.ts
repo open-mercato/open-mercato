@@ -256,7 +256,7 @@ function formatForbiddenAccessMessage(options?: { requiredRoles?: string[] | nul
 export function notifyForbiddenAccess(options?: { requiredRoles?: string[] | null; requiredFeatures?: string[] | null }) {
   if (typeof window === 'undefined') return
   // Portal routes have their own customer auth — keep the existing no-op contract.
-  if (/\/[^/]+\/portal(\/|$)/.test(window.location.pathname)) return
+  if (isPortalPathname(readPathname())) return
   try {
     flash(formatForbiddenAccessMessage(options), 'warning')
   } catch {

@@ -53,7 +53,7 @@ curl -X POST https://demo.example.com/app/api/auth/login-tokens \
   -d '{"userId":"<staff user uuid>","embedded":true,"redirect":"/backend","sessionTtlSeconds":3600}'
 ```
 
-The response includes `token`, `expiresAt`, `sessionExpiresAt` and `exchangePath`. `exchangePath` already includes the base path. Point the iframe at `exchangePath`. To keep the token out of the URL, send a form POST with a `token` field to the same path instead.
+The response includes `token`, `expiresAt`, `sessionExpiresAt` and `exchangePath`. `exchangePath` already includes the base path and `?token=<rawToken>`. Point the iframe at `exchangePath`. To keep the token out of the URL, send a form POST (`application/x-www-form-urlencoded`) with a `token` field to `<basePath>/api/auth/login-tokens/exchange` (without the query string) instead.
 
 Rules:
 

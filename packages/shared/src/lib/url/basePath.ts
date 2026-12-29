@@ -37,18 +37,20 @@ function hasBasePathPrefix(path: string, basePath: string): boolean {
  * carry the prefix are returned unchanged, so the helper is idempotent.
  */
 export function withBasePath(path: string, basePath: string = getBasePath()): string {
-  if (!basePath || typeof path !== 'string') return path
+  const normalizedBase = normalizeBasePath(basePath)
+  if (!normalizedBase || typeof path !== 'string') return path
   if (!path.startsWith('/') || path.startsWith('//')) return path
-  if (hasBasePathPrefix(path, basePath)) return path
-  if (path === '/') return basePath
-  return `${basePath}${path}`
+  if (hasBasePathPrefix(path, normalizedBase)) return path
+  if (path === '/') return normalizedBase
+  return `${normalizedBase}${path}`
 }
 
 /** Removes the base path prefix from a browser pathname, returning an app-relative path. */
 export function stripBasePath(pathname: string, basePath: string = getBasePath()): string {
-  if (!basePath || typeof pathname !== 'string') return pathname
-  if (!hasBasePathPrefix(pathname, basePath)) return pathname
-  const rest = pathname.slice(basePath.length)
+  const normalizedBase = normalizeBasePath(basePath)
+  if (!normalizedBase || typeof pathname !== 'string') return pathname
+  if (!hasBasePathPrefix(pathname, normalizedBase)) return pathname
+  const rest = pathname.slice(normalizedBase.length)
   if (!rest) return '/'
   return rest.startsWith('/') ? rest : `/${rest}`
 }

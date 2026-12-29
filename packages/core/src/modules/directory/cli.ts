@@ -10,6 +10,7 @@ import {
   normalizeLegalEntityIdentity,
   type LegalEntityService,
 } from './lib/legalEntity'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runTenantHardPurge, TenantHardPurgeError, type TenantHardPurgeResult } from './lib/tenantHardPurge'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -160,6 +161,8 @@ export function parsePurgeTenantArgs(rest: string[]): PurgeTenantCliArgs {
       i += 1
     } else if (arg.startsWith('--tenant-id=')) {
       tenantId = arg.slice('--tenant-id='.length).trim()
+    } else if (arg.startsWith('--tenant=')) {
+      tenantId = arg.slice('--tenant='.length).trim()
     } else if (arg === '--confirm') {
       confirm = (rest[i + 1] ?? '').trim() || null
       i += 1
@@ -185,7 +188,9 @@ export function formatPurgeTenantReport(result: TenantHardPurgeResult): string[]
     `${result.dryRun ? 'Dry run' : 'Purged'} tenant ${result.tenantId}: ${result.totalRows} row(s) across ${result.tables.length} table(s)`,
   ]
   for (const entry of result.tables) lines.push(`  ${entry.table.padEnd(48)} ${String(entry.rows).padStart(8)}  (${entry.strategy})`)
-  if (!result.dryRun) {
+  if (result.dryRun) {
+    lines.push('Note: ON DELETE CASCADE child tables without tenant_id are deleted by PostgreSQL cascade and omitted from dry-run counts.')
+  } else {
     lines.push(`Cache cleared: ${result.externalCleanup.cacheCleared ? 'yes' : 'no'}; search entities purged: ${result.externalCleanup.searchPurgedEntities}`)
   }
   return lines
@@ -202,6 +207,10 @@ const purgeTenantCommand: ModuleCli = {
       if (args.json) console.log(JSON.stringify(result))
       else for (const line of formatPurgeTenantReport(result)) console.log(line)
     } catch (error) {
+      if (isCrudHttpError(error)) {
+        const message = typeof error.body?.error === 'string' ? error.body.error : `HTTP ${error.status}`
+        throw new Error(`Tenant purge refused (${error.status}): ${message}`)
+      }
       if (error instanceof TenantHardPurgeError) {
         throw new Error(`Tenant purge refused (${error.code}): ${error.message.replace('[internal] ', '')}`)
       }

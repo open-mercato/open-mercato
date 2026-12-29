@@ -9,9 +9,11 @@ spec: .ai/specs/2026-12-21-embedded-hosting.md
 hashes. No existing table changes.
 
 **ACL** — two new features: `auth.login_tokens.issue` (granted to `superadmin` by default) and
-`directory.tenants.purge` (already covered by the super-admin `directory.tenants.*` grant). Run
-`yarn mercato auth sync-role-acls` on existing tenants. Roles with an `auth.*` wildcard match
-the new feature, but the issue route still refuses interactive non-super-admin callers.
+`directory.tenants.purge` (already covered by the super-admin `directory.tenants.*` grant for
+interactive super-admin sessions). Run `yarn mercato auth sync-role-acls` on existing tenants.
+API keys require explicit `auth.login_tokens.issue` and `directory.tenants.purge` grants by name
+(wildcards such as `auth.*` or `*` do not count for API keys), and `POST /api/auth/login-tokens`
+refuses interactive non-super-admin callers.
 
 **Operators** — every feature is off by default, so no action is needed to keep current behavior.
 - `OM_BASE_PATH` (build time) serves the app under a prefix such as `/app`.

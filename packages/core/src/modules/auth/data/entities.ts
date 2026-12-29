@@ -313,11 +313,12 @@ export class PasswordReset {
 @Entity({ tableName: 'login_tokens' })
 @Index({ name: 'login_tokens_expires_at_idx', properties: ['expiresAt'] })
 @Index({ name: 'login_tokens_tenant_id_idx', properties: ['tenantId'] })
+@Index({ name: 'login_tokens_user_id_idx', properties: ['user'] })
 export class LoginToken {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
 
-  @ManyToOne(() => User)
+  @ManyToOne(() => User, { deleteRule: 'cascade' })
   user!: User
 
   @Property({ name: 'tenant_id', type: 'uuid' })

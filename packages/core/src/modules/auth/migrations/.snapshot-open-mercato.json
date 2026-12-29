@@ -1685,6 +1685,16 @@
           "constraint": false,
           "primary": false,
           "unique": false
+        },
+        {
+          "keyName": "login_tokens_user_id_idx",
+          "columnNames": [
+            "user_id"
+          ],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false
         }
       ],
       "checks": [],
@@ -1698,7 +1708,8 @@
           "referencedColumnNames": [
             "id"
           ],
-          "referencedTableName": "public.users"
+          "referencedTableName": "public.users",
+          "deleteRule": "cascade"
         }
       },
       "nativeEnums": {}
