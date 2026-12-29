@@ -74,6 +74,22 @@ describe('buildTenantPurgeTargets', () => {
     const carts = targets.find((t) => t.table === 'carts')!
     expect(carts.selfNullColumns).toEqual(['proposed_to_cart_id'])
   })
+
+  test('re-expands dependent clauses when a parent predicate grows across depth passes', () => {
+    const chained: TenantPurgeSchema = {
+      tenantTables: ['roles', 'role_groups', 'role_group_items'],
+      nullableTenantTables: ['role_groups', 'role_group_items'],
+      foreignKeys: [
+        { childTable: 'role_group_items', childColumn: 'group_id', parentTable: 'role_groups', parentColumn: 'id', deleteRule: 'a' },
+        { childTable: 'role_groups', childColumn: 'role_id', parentTable: 'roles', parentColumn: 'id', deleteRule: 'a' },
+      ],
+    }
+    const targets = buildTenantPurgeTargets(chained, TENANT)
+    const items = targets.find((t) => t.table === 'role_group_items')!
+    expect(items.predicate).toContain('"role_groups"')
+    expect(items.predicate).toContain('"roles"')
+    expect(items.params.length).toBe(3)
+  })
 })
 
 describe('tenant purge configuration', () => {

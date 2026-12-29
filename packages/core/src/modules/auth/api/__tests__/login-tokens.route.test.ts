@@ -488,4 +488,13 @@ describe('login token exchange', () => {
     expect(resolveAuthDetailedMock).not.toHaveBeenCalled()
     expect(res.headers.get('set-cookie')).toBeNull()
   })
+
+  test('revokes the provisional session and fails closed if getUserRoles throws after createSession', async () => {
+    authServiceMock.getUserRoles.mockRejectedValueOnce(new Error('roles lookup failed'))
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.status).toBe(303)
+    expect(new URL(res.headers.get('location') ?? '', 'http://localhost').pathname).toBe('/login')
+    expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('session-1')
+    expect(res.headers.get('set-cookie')).toBeNull()
+  })
 })

@@ -1,8 +1,10 @@
 /** @jest-environment node */
+import { NextResponse } from 'next/server'
 import { POST } from '@open-mercato/core/modules/directory/api/tenants/purge/route'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { enforceIpRateLimit } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { runTenantHardPurge, TenantHardPurgeError } from '@open-mercato/core/modules/directory/lib/tenantHardPurge'
 
@@ -22,6 +24,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   enforceIpRateLimit: jest.fn(async () => null),
+  RATE_LIMIT_FALLBACK_KEY: 'global',
   rateLimitErrorSchema: { _def: {} },
 }))
 const runAfterSuccessMock = jest.fn(async () => undefined)
@@ -115,5 +118,22 @@ describe('POST /api/directory/tenants/purge', () => {
     expect((await POST(request({ tenantId: TARGET }))).status).toBe(404)
     purgeMock.mockRejectedValueOnce(new CrudHttpError(409, { error: 'Privacy purge active' }))
     expect((await POST(request({ tenantId: TARGET }))).status).toBe(409)
+  })
+
+  test('passes a direct-mode fallback rate-limit key, telemetry metadata, and returns no-store on 429', async () => {
+    const rateLimitMock = enforceIpRateLimit as jest.MockedFunction<typeof enforceIpRateLimit>
+    rateLimitMock.mockResolvedValueOnce(NextResponse.json({ error: 'Too many requests' }, { status: 429 }))
+    const res = await POST(request({ tenantId: TARGET }))
+    expect(res.status).toBe(429)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    const options = rateLimitMock.mock.calls[0]?.[2]
+    expect(options).toMatchObject({
+      telemetryModule: 'directory',
+      telemetryCode: 'directory.tenant_purge_rate_limit_failed',
+    })
+    expect(typeof options?.key).toBe('function')
+    const resolveKey = options?.key as (clientIp: string | null) => string | null
+    expect(resolveKey(null)).toBe('actor:root')
+    expect(resolveKey('203.0.113.5')).toBe('203.0.113.5')
   })
 })

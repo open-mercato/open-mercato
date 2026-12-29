@@ -522,7 +522,7 @@ export async function getAuthFromCookies(container?: AppContainer): Promise<Auth
   return (await resolveAuthFromCookiesDetailed(container)).auth
 }
 
-export async function resolveAuthFromRequestDetailed(req: Request): Promise<AuthResolution> {
+export async function resolveAuthFromRequestDetailed(req: Request, container?: AppContainer): Promise<AuthResolution> {
   // Deliberately ahead of the MFA-pending gate below: the envelope carries a context that was
   // already gated by its producer (see `attachTrustedAuthContext`), not raw request credentials.
   const trusted = readTrustedAuthContext(req)
@@ -561,7 +561,7 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
         }
       }
       if (payload) {
-        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token)
+        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token, container)
         if (canonicalAuth) {
           return {
             auth: applySuperAdminScope(canonicalAuth, tenantCookie, orgCookie),

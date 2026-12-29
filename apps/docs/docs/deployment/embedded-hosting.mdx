@@ -78,9 +78,9 @@ yarn mercato directory purge-tenant --tenant-id <uuid> --dry-run
 yarn mercato directory purge-tenant --tenant-id <uuid> --confirm <uuid>
 ```
 
-A run without `--confirm` only reports row counts per table. The command refuses to purge the last remaining tenant.
+Pass `--dry-run` to preview row counts per table without deleting; running without `--dry-run` or a matching `--confirm <uuid>` is refused. The command refuses to purge the last remaining active tenant.
 
-The HTTP variant, `POST /api/directory/tenants/purge`, requires `OM_TENANT_PURGE_API_ENABLED=true`, the `directory.tenants.purge` feature and a super administrator. It refuses to purge the caller's own tenant.
+The HTTP variant, `POST /api/directory/tenants/purge`, requires `OM_TENANT_PURGE_API_ENABLED=true`, the `directory.tenants.purge` feature and a super administrator. API keys calling this endpoint must hold `directory.tenants.purge` explicitly by name (wildcards such as `*` or `directory.tenants.*` do not count). Requests default to `dryRun: true`; pass `dryRun: false` together with a matching `confirm` tenant UUID to execute the purge. It refuses to purge the caller's own tenant (including their home tenant when switched via tenant switcher).
 
 :::warning Not a GDPR erasure
 A hard purge is an operational tool for throwaway tenants. It also deletes evidence that the privacy tooling keeps on purpose. Use the GDPR erasure flows for data-subject requests, and the soft tenant delete for normal offboarding.

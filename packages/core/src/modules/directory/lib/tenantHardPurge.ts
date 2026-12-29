@@ -235,48 +235,57 @@ export function buildTenantPurgeTargets(schema: TenantPurgeSchema, tenantId: str
   const blockingKeys = schema.foreignKeys.filter(
     (fk) => (fk.deleteRule === 'a' || fk.deleteRule === 'r') && fk.childTable !== fk.parentTable,
   )
-  const appliedEdges = new Set<string>()
+  const baseTargets = new Map<string, { predicate: string; params: string[] }>()
+  for (const [table, target] of targets) {
+    baseTargets.set(table, { predicate: target.predicate, params: [...target.params] })
+  }
+  const edgeClauses = new Map<string, Map<string, { parentPredicate: string; clause: string; params: string[] }>>()
 
   for (let depth = 0; depth < MAX_CHILD_DEPTH; depth += 1) {
-    const additions = new Map<string, { clauses: string[]; params: string[] }>()
+    const changedTables = new Set<string>()
     for (const fk of blockingKeys) {
       const parent = targets.get(fk.parentTable)
       if (!parent) continue
-      const edgeKey = `${fk.childTable}.${fk.childColumn}->${fk.parentTable}.${fk.parentColumn}`
-      if (appliedEdges.has(edgeKey)) continue
 
       const existing = targets.get(fk.childTable)
       const canAugmentNullableTenant = existing?.strategy === 'tenant_column' && nullableTenantSet.has(fk.childTable)
       const canAugmentFkChild = existing?.strategy === 'fk_child'
       if (existing && !canAugmentNullableTenant && !canAugmentFkChild) continue
 
+      const edgeKey = `${fk.childTable}.${fk.childColumn}->${fk.parentTable}.${fk.parentColumn}`
+      const tableEdges = edgeClauses.get(fk.childTable) ?? new Map()
+      const previousEdge = tableEdges.get(edgeKey)
+      if (previousEdge && previousEdge.parentPredicate === parent.predicate) continue
+
       const fkClause = `${quoteIdent(fk.childColumn)} in (select ${quoteIdent(fk.parentColumn)} from ${quoteIdent(fk.parentTable)} where ${parent.predicate})`
       const clause = canAugmentNullableTenant
         ? `(${quoteIdent(TENANT_COLUMN)} is null and ${fkClause})`
         : fkClause
 
-      const entry = additions.get(fk.childTable) ?? { clauses: [], params: [] }
-      entry.clauses.push(clause)
-      entry.params.push(...parent.params)
-      additions.set(fk.childTable, entry)
-      appliedEdges.add(edgeKey)
+      tableEdges.set(edgeKey, { parentPredicate: parent.predicate, clause, params: [...parent.params] })
+      edgeClauses.set(fk.childTable, tableEdges)
+      changedTables.add(fk.childTable)
     }
-    if (additions.size === 0) break
-    for (const [table, entry] of additions) {
+    if (changedTables.size === 0) break
+    for (const table of changedTables) {
+      const tableEdges = edgeClauses.get(table)!
+      const base = baseTargets.get(table)
+      const clauses: string[] = []
+      const params: string[] = []
+      if (base) {
+        clauses.push(base.predicate)
+        params.push(...base.params)
+      }
+      for (const edge of tableEdges.values()) {
+        clauses.push(edge.clause)
+        params.push(...edge.params)
+      }
+      const predicate = clauses.length === 1 ? clauses[0] : `(${clauses.join(' or ')})`
       const existing = targets.get(table)
       if (existing) {
-        targets.set(table, {
-          ...existing,
-          predicate: `(${existing.predicate} or ${entry.clauses.join(' or ')})`,
-          params: [...existing.params, ...entry.params],
-        })
+        targets.set(table, { ...existing, predicate, params })
       } else {
-        targets.set(table, withSelfNulls({
-          table,
-          strategy: 'fk_child',
-          predicate: entry.clauses.length === 1 ? entry.clauses[0] : `(${entry.clauses.join(' or ')})`,
-          params: entry.params,
-        }))
+        targets.set(table, withSelfNulls({ table, strategy: 'fk_child', predicate, params }))
       }
     }
   }

@@ -11,9 +11,10 @@ hashes. No existing table changes.
 **ACL** — two new features: `auth.login_tokens.issue` (granted to `superadmin` by default) and
 `directory.tenants.purge` (already covered by the super-admin `directory.tenants.*` grant for
 interactive super-admin sessions). Run `yarn mercato auth sync-role-acls` on existing tenants.
-API keys require explicit `auth.login_tokens.issue` and `directory.tenants.purge` grants by name
-(wildcards such as `auth.*` or `*` do not count for API keys), and `POST /api/auth/login-tokens`
-refuses interactive non-super-admin callers.
+Non-super-admin API keys require an explicit `auth.login_tokens.issue` grant by name, and all API
+keys require an explicit `directory.tenants.purge` grant by name (wildcards such as `auth.*`,
+`directory.tenants.*`, or `*` do not count); `POST /api/auth/login-tokens` refuses interactive
+non-super-admin callers.
 
 **Operators** — every feature is off by default, so no action is needed to keep current behavior.
 - `OM_BASE_PATH` (build time) serves the app under a prefix such as `/app`.

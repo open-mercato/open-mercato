@@ -105,9 +105,10 @@ function isNonNavigationCrossSiteGet(req: Request, method: 'GET' | 'POST', cross
 
 async function resolveCurrentSessionUserId(
   req: Request,
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
 ): Promise<{ ok: true; userId: string | null } | { ok: false }> {
   try {
-    const resolved = await resolveAuthFromRequestDetailed(req)
+    const resolved = await resolveAuthFromRequestDetailed(req, container)
     if (resolved.status === 'error') {
       const err = new Error('[internal] Failed to resolve current session during login token exchange')
       logger.warn('Login token exchange aborted: current session check errored')
@@ -167,7 +168,7 @@ async function exchange(
   const em = container.resolve('em') as EntityManager
   const now = new Date()
 
-  const sessionCheck = await resolveCurrentSessionUserId(req)
+  const sessionCheck = await resolveCurrentSessionUserId(req, container)
   if (!sessionCheck.ok) return failRedirect(req)
   const currentUserId = sessionCheck.userId
   if (currentUserId) {
@@ -226,12 +227,12 @@ async function exchange(
     reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchange_session_failed' })
     return failRedirect(req)
   }
-  const roles = await auth.getUserRoles(user, tenantId)
-
-  const mfaAdmission = tryResolve<LoginMfaAdmissionPort>(container, 'loginMfaAdmissionService') ?? null
+  let roles: string[]
   let mfaChallenge: { challengeId: string; pendingToken: string } | null = null
-  if (mfaAdmission && typeof mfaAdmission.admit === 'function') {
-    try {
+  try {
+    roles = await auth.getUserRoles(user, tenantId)
+    const mfaAdmission = tryResolve<LoginMfaAdmissionPort>(container, 'loginMfaAdmissionService') ?? null
+    if (mfaAdmission && typeof mfaAdmission.admit === 'function') {
       const admission = await mfaAdmission.admit(
         {
           subject: String(user.id),
@@ -246,15 +247,14 @@ async function exchange(
       if (admission.status === 'challenge') {
         mfaChallenge = { challengeId: admission.challengeId, pendingToken: admission.pendingToken }
       }
-    } catch (error) {
-      await revokeProvisionalSession(auth, String(created.session.id))
-      logger.warn('Login token exchange aborted: MFA admission failed', { err: error, loginTokenId: String(record.id) })
-      reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchange_mfa_failed' })
-      return failRedirect(req)
     }
+    await auth.updateLastLoginAt(user)
+  } catch (error) {
+    await revokeProvisionalSession(auth, String(created.session.id))
+    logger.warn('Login token exchange aborted after session creation', { err: error, loginTokenId: String(record.id) })
+    reportTelemetryError(error, { module: 'auth', code: 'auth.login_token_exchange_mfa_failed' })
+    return failRedirect(req)
   }
-
-  await auth.updateLastLoginAt(user)
   const scope = { tenantId, organizationId }
   const signInEventsEnabled = parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) === true
   const loginSuccessPayload = signInEventsEnabled

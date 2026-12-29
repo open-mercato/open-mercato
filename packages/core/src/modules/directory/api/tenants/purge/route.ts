@@ -11,7 +11,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { enforceIpRateLimit, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { enforceIpRateLimit, RATE_LIMIT_FALLBACK_KEY, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { tenantPurgeSchema } from '@open-mercato/core/modules/directory/data/validators'
@@ -44,7 +44,8 @@ const noStoreHeaders = { 'Cache-Control': 'no-store' }
 
 async function apiKeyHasExplicitPurgeGrant(auth: NonNullable<AuthContext>, rbac: RbacService | undefined): Promise<boolean> {
   if (!auth.sub || !rbac || typeof rbac.loadAcl !== 'function') return false
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: null, tenantWide: true })
+  const grantTenantId = (typeof auth.actorTenantId === 'string' ? auth.actorTenantId : auth.tenantId) ?? null
+  const acl = await rbac.loadAcl(auth.sub, { tenantId: grantTenantId, organizationId: null, tenantWide: true })
   const explicitGrants = (acl?.features ?? []).filter((grant) => grant !== '*' && !grant.endsWith('.*'))
   return authorizeFeatures([TENANT_PURGE_FEATURE], { grantedFeatures: explicitGrants })
 }
@@ -59,9 +60,15 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (!auth) return jsonError('directory.tenantPurge.errors.unauthorized', 'Unauthorized', 401)
 
   const rateLimitResponse = await enforceIpRateLimit(req, purgeRateLimitConfig, {
+    key: (clientIp) => clientIp ?? (auth.sub ? `actor:${auth.sub}` : RATE_LIMIT_FALLBACK_KEY),
     errorMessage: translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
+    telemetryModule: 'directory',
+    telemetryCode: 'directory.tenant_purge_rate_limit_failed',
   })
-  if (rateLimitResponse) return rateLimitResponse
+  if (rateLimitResponse) {
+    rateLimitResponse.headers.set('Cache-Control', 'no-store')
+    return rateLimitResponse
+  }
 
   const parsed = tenantPurgeSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) return jsonError('directory.tenantPurge.errors.invalidRequest', 'Invalid tenant purge request', 422)
