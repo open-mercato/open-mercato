@@ -1,5 +1,6 @@
 import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { readFile } from 'node:fs/promises'
 import { API_KEY_VERIFICATION_THROTTLE_HEADER, ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
@@ -45,6 +46,61 @@ import {
 } from '../../lib/model-allowlist'
 
 const logger = createLogger('ai_assistant')
+
+function crudErrorResponse(error: CrudHttpError): NextResponse {
+  return NextResponse.json(error.body, {
+    status: error.status,
+    ...(error.headers ? { headers: error.headers } : {}),
+  })
+}
+
+async function resolveSettingsAuth(req: NextRequest) {
+  try {
+    const auth = await getAiRequestAuth(req)
+    if (!auth?.sub) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    return auth
+  } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    throw error
+  }
+}
+
+async function authorizeSettingsMutation(req: NextRequest) {
+  const auth = await resolveSettingsAuth(req)
+  if (auth instanceof NextResponse) return auth
+
+  const { t } = await resolveTranslations()
+  if (auth.isApiKey || !auth.tenantId) {
+    return NextResponse.json({ error: t('api.errors.forbidden'), code: 'forbidden' }, { status: 403 })
+  }
+
+  const container = await getAiRequestContainer(req)
+  const manager = container.resolve<RbacService>('rbacService')
+  if (
+    !await manager.userHasAllFeatures(auth.sub, ['ai_assistant.settings.manage'], {
+      tenantId: auth.tenantId,
+      organizationId: auth.orgId,
+    })
+  ) {
+    return NextResponse.json({ error: t('api.errors.forbidden'), code: 'forbidden' }, { status: 403 })
+  }
+
+  try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId: auth.tenantId,
+      features: ['ai_assistant.settings.manage'],
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    throw error
+  }
+
+  return { auth, container, t }
+}
 
 async function baseurlNotAllowlistedResponse(code = 'baseurl_not_allowlisted') {
   const { translate } = await resolveTranslations()
@@ -110,7 +166,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation error: unknown provider, invalid URL, or baseURL not allowlisted.' },
         { status: 401, description: 'Unauthenticated.' },
-        { status: 403, description: 'Caller lacks ai_assistant.settings.manage.' },
+        { status: 403, description: 'Caller lacks tenant-wide all-organization ai_assistant.settings.manage access.' },
       ],
     },
     DELETE: {
@@ -129,7 +185,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 401, description: 'Unauthenticated.' },
-        { status: 403, description: 'Caller lacks ai_assistant.settings.manage.' },
+        { status: 403, description: 'Caller lacks tenant-wide all-organization ai_assistant.settings.manage access.' },
       ],
     },
   },
@@ -149,12 +205,9 @@ export const metadata = {
  * and availableProviders[].defaultModels.
  */
 export async function GET(req: NextRequest) {
-  const auth = await getAiRequestAuth(req)
-  if (!auth?.sub) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
   try {
+    const auth = await resolveSettingsAuth(req)
+    if (auth instanceof NextResponse) return auth
     const env = process.env as Record<string, string | undefined>
     const configuredProviderHint = env.OM_AI_PROVIDER?.trim() || null
     const registryProviders = llmProviderRegistry.list()
@@ -527,18 +580,18 @@ export async function GET(req: NextRequest) {
  * must match `AI_RUNTIME_BASEURL_ALLOWLIST` for the effective provider.
  */
 export async function PUT(req: NextRequest) {
-  const auth = await getAiRequestAuth(req)
-  if (!auth?.sub) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  let authorized: Exclude<Awaited<ReturnType<typeof authorizeSettingsMutation>>, NextResponse>
+  try {
+    const result = await authorizeSettingsMutation(req)
+    if (result instanceof NextResponse) return result
+    authorized = result
+  } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    reportAiAssistantError(error, 'ai_assistant.settings_put_failed')
+    logger.error('AI Settings — PUT error', { err: error })
+    return NextResponse.json({ error: 'Failed to save runtime override.' }, { status: 500 })
   }
-
-  const { t } = await resolveTranslations()
-  if (auth.isApiKey || !auth.tenantId) return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
-  const scopeContainer = await getAiRequestContainer(req)
-  const manager = scopeContainer.resolve<RbacService>('rbacService')
-  if (!await manager.userHasAllFeatures(auth.sub, ['ai_assistant.settings.manage'], {
-    tenantId: auth.tenantId, organizationId: auth.orgId,
-  })) return NextResponse.json({ error: t('api.errors.forbidden'), code: 'forbidden' }, { status: 403 })
+  const { auth, container, t } = authorized
 
   let parsedBody: unknown
   try {
@@ -586,12 +639,11 @@ export async function PUT(req: NextRequest) {
   let putEffectiveAllowlist: ReturnType<typeof intersectAllowlists> | null = null
   if (providerId || modelId || hasRuntimeOverrideAllowlistWrite) {
     try {
-      const previewContainer = await getAiRequestContainer(req)
       const knownIdsForCheck = llmProviderRegistry.list().map((p) => p.id)
       let snapshot: TenantAllowlistSnapshot | null = null
       if (auth.tenantId) {
         try {
-          const em = previewContainer.resolve<EntityManager>('em')
+          const em = container.resolve<EntityManager>('em')
           const allowlistRepo = new AiTenantModelAllowlistRepository(em)
           snapshot = await allowlistRepo.getSnapshot({
             tenantId: auth.tenantId,
@@ -711,7 +763,6 @@ export async function PUT(req: NextRequest) {
   }
 
   try {
-    const container = await getAiRequestContainer(req)
     const em = container.resolve<EntityManager>('em')
     const repo = new AiAgentRuntimeOverrideRepository(em, container, req)
     const scope = { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null }
@@ -798,7 +849,7 @@ export async function PUT(req: NextRequest) {
     if (error instanceof AiAgentRuntimeOverrideValidationError) {
       return NextResponse.json({ error: error.message, code: 'provider_unknown' }, { status: 400 })
     }
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
     reportAiAssistantError(error, 'ai_assistant.settings_put_failed')
     logger.error('AI Settings — PUT error', { err: error })
     return NextResponse.json({ error: 'Failed to save runtime override.' }, { status: 500 })
@@ -814,36 +865,24 @@ export async function PUT(req: NextRequest) {
  * Idempotent — returns `{ cleared: false }` when no active row was found.
  */
 export async function DELETE(req: NextRequest) {
-  const auth = await getAiRequestAuth(req)
-  if (!auth?.sub) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  let parsedBody: unknown = {}
   try {
-    parsedBody = await req.json()
-  } catch {
-    // Body is optional for DELETE — empty body is fine
-  }
+    const authorized = await authorizeSettingsMutation(req)
+    if (authorized instanceof NextResponse) return authorized
+    const { auth, container } = authorized
 
-  const bodyResult = runtimeOverrideClearSchema.safeParse(parsedBody)
-  if (!bodyResult.success) {
-    return NextResponse.json(
-      { error: 'Invalid request body.', code: 'validation_error', issues: bodyResult.error.issues },
-      { status: 400 },
-    )
-  }
+    let parsedBody: unknown = {}
+    try {
+      parsedBody = await req.json()
+    } catch {
+      // Body is optional for DELETE — empty body is fine
+    }
 
-  try {
-    const container = await getAiRequestContainer(req)
-    const rbacService = container.resolve<RbacService>('rbacService')
-    const canManage = await rbacService.userHasAllFeatures(
-      auth.sub,
-      ['ai_assistant.settings.manage'],
-      { tenantId: auth.tenantId, organizationId: auth.orgId },
-    )
-    if (!canManage) {
-      return NextResponse.json({ error: 'Forbidden', code: 'forbidden' }, { status: 403 })
+    const bodyResult = runtimeOverrideClearSchema.safeParse(parsedBody)
+    if (!bodyResult.success) {
+      return NextResponse.json(
+        { error: 'Invalid request body.', code: 'validation_error', issues: bodyResult.error.issues },
+        { status: 400 },
+      )
     }
 
     const em = container.resolve<EntityManager>('em')
@@ -857,7 +896,7 @@ export async function DELETE(req: NextRequest) {
     })
     return NextResponse.json({ cleared })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
     reportAiAssistantError(error, 'ai_assistant.settings_delete_failed')
     logger.error('AI Settings — DELETE error', { err: error })
     return NextResponse.json({ error: 'Failed to clear runtime override.' }, { status: 500 })
