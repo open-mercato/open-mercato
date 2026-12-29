@@ -36,7 +36,7 @@ export async function consumeErrorEmailBudget(
     })
     reportTelemetryError(error, {
       module: 'checkout',
-      code: 'checkout.error_email_budget.resolver_unavailable',
+      code: 'checkout.error_email_budget_resolver_unavailable',
     })
     return true
   }
@@ -56,7 +56,7 @@ export async function consumeErrorEmailBudget(
       })
       reportTelemetryError(error, {
         module: 'checkout',
-        code: 'checkout.error_email_budget.config_failed',
+        code: 'checkout.error_email_budget_config_failed',
       })
       return true
     }
@@ -79,7 +79,7 @@ export async function consumeErrorEmailBudget(
       })
       reportTelemetryError(error, {
         module: 'checkout',
-        code: 'checkout.error_email_budget.consume_failed',
+        code: 'checkout.error_email_budget_consume_failed',
         attributes: { bucket },
       })
       return true

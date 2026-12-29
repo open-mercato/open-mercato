@@ -30,6 +30,7 @@ test.describe('TC-CHKT-EMAIL-002: Pay-link payment-failure email budget', () => 
 
     const rateLimitsEnabled = process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled'
     const recipientLimit = Number(process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS ?? 3)
+    const startRecipientLimit = Number(process.env.RATE_LIMIT_CHECKOUT_START_EMAIL_RECIPIENT_POINTS ?? 3)
 
     await seedSystemEmailChannel(request, token)
     await clearCapturedSystemEmails(request, token)
@@ -122,7 +123,7 @@ test.describe('TC-CHKT-EMAIL-002: Pay-link payment-failure email budget', () => 
 
       expect(secondErrorEmails.length).toBe(1)
       if (rateLimitsEnabled) {
-        expect(firstStartEmails.length).toBe(recipientLimit)
+        expect(firstStartEmails.length).toBe(Math.min(attempts, startRecipientLimit))
         expect(firstErrorEmails.length).toBe(recipientLimit)
       } else {
         expect(firstErrorEmails.length).toBe(attempts)

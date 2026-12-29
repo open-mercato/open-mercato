@@ -1,5 +1,7 @@
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import * as rateLimitConfig from '@open-mercato/shared/lib/ratelimit/config'
+import { ERROR_CODE_SHAPE } from '@open-mercato/shared/lib/telemetry/error-code'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import { consumeStartEmailBudget } from '../startEmailBudget'
 import { consumeErrorEmailBudget } from '../errorEmailBudget'
 
@@ -66,6 +68,8 @@ describe('checkout error email budgets', () => {
   })
 
   it('fails open when the limiter is degraded, throws, or is missing from DI', async () => {
+    const reportErrorSpy = jest.spyOn(telemetryRuntime, 'reportTelemetryError')
+
     expect(await consumeErrorEmailBudget(
       containerFor({ consume: jest.fn().mockResolvedValue({ allowed: true, degraded: true }) }),
       scope,
@@ -78,6 +82,23 @@ describe('checkout error email budgets', () => {
       { resolve: () => { throw new Error('missing rateLimiterService') } },
       scope,
     )).toBe(true)
+    jest.spyOn(rateLimitConfig, 'readRateLimitConfig').mockImplementationOnce(() => {
+      throw new Error('invalid strategy')
+    })
+    expect(await consumeErrorEmailBudget(
+      containerFor({ consume: jest.fn().mockResolvedValue({ allowed: true }) }),
+      scope,
+    )).toBe(true)
+
+    const reportedCodes = reportErrorSpy.mock.calls.map(([, ctx]) => ctx?.code)
+    expect(reportedCodes).toEqual([
+      'checkout.error_email_budget_consume_failed',
+      'checkout.error_email_budget_resolver_unavailable',
+      'checkout.error_email_budget_config_failed',
+    ])
+    for (const code of reportedCodes) {
+      expect(code).toMatch(ERROR_CODE_SHAPE)
+    }
   })
 
   it('fails open on a Redis configuration outage instead of blocking failure receipts', async () => {
