@@ -675,6 +675,18 @@ const deleteEvidenceSubmissionCommand: CommandHandler<{ body?: Record<string, un
     ensureTenantScope(ctx, record.tenantId, 'eudr.errors.evidenceSubmissionNotFound')
     ensureOrganizationScope(ctx, record.organizationId)
 
+    if (record.statementId) {
+      const statement = await entityManager.findOne(EudrDueDiligenceStatement, {
+        id: record.statementId,
+        tenantId: record.tenantId,
+        organizationId: record.organizationId,
+        deletedAt: null,
+      })
+      if (!statement || statement.status !== 'draft' || statement.commodity !== record.commodity) {
+        throw new CrudHttpError(400, { error: 'eudr.gate.evidenceMismatch' })
+      }
+    }
+
     const snapshot = await loadEvidenceSubmissionSnapshot(entityManager, entityId)
     record.deletedAt = new Date()
     await entityManager.flush()
