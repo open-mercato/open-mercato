@@ -321,10 +321,16 @@ async function verifyDeviceReplayAccess(
   if (operation === 'redo') {
     if (readOnly) {
       const candidate = input ?? extractStoredDeviceRedoInput(logEntry)
-      if (candidate !== null && candidate !== undefined) {
-        const parsed = deviceReplaySchemas[commandKind].safeParse(candidate)
-        if (parsed.success) replayInput = parsed.data
+      if (candidate === null || candidate === undefined) {
+        const { translate } = await resolveTranslations()
+        throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
       }
+      const parsed = deviceReplaySchemas[commandKind].safeParse(candidate)
+      if (!parsed.success) {
+        const { translate } = await resolveTranslations()
+        throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
+      }
+      replayInput = parsed.data
     } else {
       replayInput = deviceReplaySchemas[commandKind].parse(input)
     }

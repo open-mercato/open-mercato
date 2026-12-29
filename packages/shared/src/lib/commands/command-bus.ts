@@ -2147,12 +2147,19 @@ export class CommandBus {
               replayEm = rootEm
             }
           } catch (err) {
+            if (isCrudHttpError(err) && err.status === 403) throw err
+            logger.warn('Command replay failed to resolve or fork EntityManager for replay authorization', {
+              err,
+              commandId: handler.id,
+              operation,
+              rbacRequiresEm,
+            })
+            reportTelemetryError(err, {
+              module: 'shared',
+              code: 'shared.replay_em_fork_failed',
+              attributes: { commandId: handler.id, operation },
+            })
             if (rbacRequiresEm) {
-              if (isCrudHttpError(err) && err.status === 403) throw err
-              logger.warn('Command replay denied: failed to fork EntityManager for live RBAC check', {
-                commandId: handler.id,
-                operation,
-              })
               throw forbidden('Forbidden')
             }
           }

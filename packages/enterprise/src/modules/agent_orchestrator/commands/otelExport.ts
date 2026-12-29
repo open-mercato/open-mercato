@@ -169,6 +169,7 @@ export const updateOtelExportSettingsCommand: CommandHandler<
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.agents.manage'],
+    tenantWide: true,
     canReplay: async ({ operation, ctx, logEntry }) => {
       const payload = extractUndoPayload<OtelExportSettingsUndoPayload>(logEntry)
       const tenantId = payload?.tenantId ?? logEntry.tenantId ?? null
@@ -262,19 +263,26 @@ export const updateOtelExportSettingsCommand: CommandHandler<
       payload: { undo },
     }
   },
-  async authorizeReplay({ ctx, logEntry }) {
+  async authorizeReplay({ operation, ctx, logEntry }) {
     const payload = extractUndoPayload<OtelExportSettingsUndoPayload>(logEntry)
     if (!payload?.tenantId) {
       throw new CrudHttpError(400, { error: '[internal] otel export settings undo payload is missing' })
     }
     assertTenantMatchesActor(ctx, payload.tenantId)
     await assertTenantWideFeatures(ctx, payload.tenantId, OTEL_EXPORT_WRITE_FEATURES)
-    if (requestsContentExport(payload.before)) {
+    const targetState = operation === 'undo'
+      ? (payload.before ?? logEntry.snapshotBefore ?? null)
+      : (payload.after ?? logEntry.snapshotAfter ?? null)
+    const parsedTarget = readStoredSettings(targetState)
+    if (requestsContentExport(targetState)) {
       await assertTenantWideFeatures(ctx, payload.tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES)
+      if (operation === 'redo' && parsedTarget) {
+        const contentError = resolveOtelExportContentError(parsedTarget, resolveOtelExportDeployment())
+        if (contentError) throw new CrudHttpError(422, { error: contentError })
+      }
     }
-    const before = readStoredSettings(payload.before)
-    if (before) {
-      const destinationError = resolveOtelExportDestinationSettingError(before, resolveOtelExportDeployment())
+    if (parsedTarget) {
+      const destinationError = resolveOtelExportDestinationSettingError(parsedTarget, resolveOtelExportDeployment())
       if (destinationError) throw new CrudHttpError(422, { error: destinationError })
     }
   },

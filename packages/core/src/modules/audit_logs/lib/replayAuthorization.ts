@@ -283,24 +283,33 @@ export async function isAuditReplayScopeAuthorized(
     // Organization-hierarchy commands (`directory.organizations.*`) log with
     // `organizationId: null` and authorize against the actor's allowed organization
     // scope (`scope.allowedIds`), not the single home/selected `filterIds`.
+    // When `scope.allowedIds === null`, base org membership is unrestricted across
+    // the tenant while `access` still restricts to the audit feature's org allowlist.
     const hierarchyScope: Pick<OrganizationScope, 'filterIds' | 'allowedIds'> = {
       allowedIds: input.scope.allowedIds,
       filterIds: input.scope.allowedIds,
     }
+    const isInHierarchyBaseScope = (targetOrgId: string): boolean => (
+      input.scope.allowedIds === null
+        ? true
+        : isAuditReplayOrganizationAllowed({
+            scope: hierarchyScope,
+            organizationId: input.organizationId,
+            targetOrganizationId: targetOrgId,
+            canReplayTenant: input.canReplayTenant,
+            isTenantWide: false,
+            personalNullOrgSelfReplay: false,
+          })
+    )
 
-    if (isAuditReplayOrganizationAllowed({
-      scope: hierarchyScope,
-      organizationId: input.organizationId,
-      targetOrganizationId: effectiveTargetOrganizationId,
-      canReplayTenant: input.canReplayTenant,
-      isTenantWide: false,
-      personalNullOrgSelfReplay: false,
-    })) {
-      return isOrganizationTargetAuthorizedByFeatureAccess(input.em, {
+    if (isInHierarchyBaseScope(effectiveTargetOrganizationId)) {
+      const directAllowed = await isOrganizationTargetAuthorizedByFeatureAccess(input.em, {
         tenantId,
         targetOrganizationId: effectiveTargetOrganizationId,
         access,
       })
+      if (directAllowed) return true
+      if (input.scope.allowedIds !== null) return false
     }
 
     if (!input.em) return false
@@ -309,14 +318,7 @@ export async function isAuditReplayScopeAuthorized(
       targetOrganizationId: effectiveTargetOrganizationId,
       recordedParentOrganizationId: input.recordedParentOrganizationId ?? null,
       access,
-      isParentAllowed: (parentOrganizationId) => isAuditReplayOrganizationAllowed({
-        scope: hierarchyScope,
-        organizationId: input.organizationId,
-        targetOrganizationId: parentOrganizationId,
-        canReplayTenant: input.canReplayTenant,
-        isTenantWide: false,
-        personalNullOrgSelfReplay: false,
-      }),
+      isParentAllowed: isInHierarchyBaseScope,
     })
   }
 

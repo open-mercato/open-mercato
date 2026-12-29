@@ -596,7 +596,11 @@ export async function hasLiveMessagesEmailFeature(
       return await rbac.userHasAllFeatures(userId, ['messages.email'], scope)
     }
     return false
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'messages',
+      code: 'messages.replay_email_feature_check_failed',
+    })
     return false
   }
 }

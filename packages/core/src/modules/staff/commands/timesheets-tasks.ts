@@ -85,6 +85,7 @@ import {
   lockLiveProjectForWrite,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
   scopeForDecryption,
@@ -533,7 +534,7 @@ async function evaluateTaskReplayAccess(params: {
     ?? (isTaskSnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null)
   const after = payload?.after
     ?? (isTaskSnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
-  const inputRecord = input && typeof input === 'object' ? (input as Record<string, unknown>) : null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
 
   const scope = resolveStaffReplayScope(
     ctx,

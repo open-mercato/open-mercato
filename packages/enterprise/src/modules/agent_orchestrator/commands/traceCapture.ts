@@ -87,6 +87,7 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.agents.manage', 'agent_orchestrator.trace.view_content'],
+    tenantWide: true,
     canReplay: async ({ ctx, logEntry }) => {
       const payload = extractUndoPayload<TraceCapturePolicyUndoPayload>(logEntry)
       const tenantId = payload?.tenantId ?? logEntry.tenantId ?? null

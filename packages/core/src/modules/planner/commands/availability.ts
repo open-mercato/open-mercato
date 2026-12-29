@@ -196,15 +196,9 @@ async function authorizeAvailabilityRuleReplay(
     ?? readNonEmptyString(logEntry.resourceId)
     ?? readNonEmptyString(redoInput?.id)
 
-  const resolvedEm = resolveOptionalPlannerEm(ctx, em)
-  const liveRecord = resolvedEm && ruleId
-    ? await resolvedEm.findOne(PlannerAvailabilityRule, { id: ruleId })
-    : null
-
   const tenantIds = new Set<string>()
   const organizationIds = new Set<string>()
   for (const candidate of [
-    liveRecord?.tenantId,
     before?.tenantId,
     after?.tenantId,
     readNonEmptyString(redoInput?.tenantId),
@@ -214,7 +208,6 @@ async function authorizeAvailabilityRuleReplay(
     if (normalized) tenantIds.add(normalized)
   }
   for (const candidate of [
-    liveRecord?.organizationId,
     before?.organizationId,
     after?.organizationId,
     readNonEmptyString(redoInput?.organizationId),
@@ -230,10 +223,26 @@ async function authorizeAvailabilityRuleReplay(
   for (const tenantId of tenantIds) ensureTenantScope(ctx, tenantId)
   for (const organizationId of organizationIds) ensureOrganizationScope(ctx, organizationId)
 
-  const targetOrganizationId = readNonEmptyString(liveRecord?.organizationId)
-    ?? readNonEmptyString(operation === 'undo' ? before?.organizationId ?? after?.organizationId : after?.organizationId ?? before?.organizationId)
+  const scopedTenantId = readNonEmptyString(operation === 'undo' ? before?.tenantId ?? after?.tenantId : after?.tenantId ?? before?.tenantId)
+    ?? readNonEmptyString(redoInput?.tenantId)
+    ?? readNonEmptyString(logEntry.tenantId)
+  const scopedOrgId = readNonEmptyString(operation === 'undo' ? before?.organizationId ?? after?.organizationId : after?.organizationId ?? before?.organizationId)
     ?? readNonEmptyString(redoInput?.organizationId)
     ?? readNonEmptyString(logEntry.organizationId)
+
+  const resolvedEm = resolveOptionalPlannerEm(ctx, em)
+  const liveRecord = resolvedEm && ruleId && scopedTenantId && scopedOrgId
+    ? await resolvedEm.findOne(PlannerAvailabilityRule, {
+        id: ruleId,
+        tenantId: scopedTenantId,
+        organizationId: scopedOrgId,
+      })
+    : null
+
+  if (liveRecord?.tenantId) ensureTenantScope(ctx, liveRecord.tenantId)
+  if (liveRecord?.organizationId) ensureOrganizationScope(ctx, liveRecord.organizationId)
+
+  const targetOrganizationId = readNonEmptyString(liveRecord?.organizationId) ?? scopedOrgId
 
   const requiresUnavailability = [
     liveRecord?.kind,
@@ -242,39 +251,10 @@ async function authorizeAvailabilityRuleReplay(
     readNonEmptyString(redoInput?.kind),
   ].includes('unavailability')
 
-  if (commandKind === 'create') {
-    const subjectType = readNonEmptyString(after?.subjectType)
-      ?? readNonEmptyString(liveRecord?.subjectType)
-      ?? readNonEmptyString(redoInput?.subjectType)
-    const subjectId = readNonEmptyString(after?.subjectId)
-      ?? readNonEmptyString(liveRecord?.subjectId)
-      ?? readNonEmptyString(redoInput?.subjectId)
-    if (!subjectType || !subjectId) {
-      throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
-    }
-    await assertAvailabilityWriteAccess(
-      ctx,
-      { subjectType, subjectId, requiresUnavailability, organizationId: targetOrganizationId },
-      translate,
-    )
-    return
-  }
-
-  if (commandKind === 'delete') {
-    const subjectType = readNonEmptyString(before?.subjectType) ?? readNonEmptyString(liveRecord?.subjectType)
-    const subjectId = readNonEmptyString(before?.subjectId) ?? readNonEmptyString(liveRecord?.subjectId)
-    if (!subjectType || !subjectId) {
-      throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
-    }
-    await assertAvailabilityWriteAccess(
-      ctx,
-      { subjectType, subjectId, requiresUnavailability, organizationId: targetOrganizationId },
-      translate,
-    )
-    return
-  }
-
-  // update: verify write access on primary subject and forbid non-canManageAll subjectType/subjectId changes
+  // Verify write access on the primary subject and forbid non-canManageAll replay
+  // whenever any observed subject (live record, before/after snapshots, redo input)
+  // differs from the actor's own member subject (prevents self-only actors from
+  // undoing or overwriting a rule that was reassigned to another member).
   const candidates: AvailabilityReplaySubject[] = []
   const pushSubject = (subjectTypeRaw: unknown, subjectIdRaw: unknown) => {
     const subjectType = readNonEmptyString(subjectTypeRaw)
@@ -282,8 +262,13 @@ async function authorizeAvailabilityRuleReplay(
     if (subjectType && subjectId) candidates.push({ subjectType, subjectId })
   }
   pushSubject(liveRecord?.subjectType, liveRecord?.subjectId)
-  pushSubject(before?.subjectType, before?.subjectId)
-  pushSubject(after?.subjectType, after?.subjectId)
+  if (commandKind === 'create') {
+    pushSubject(after?.subjectType, after?.subjectId)
+    pushSubject(before?.subjectType, before?.subjectId)
+  } else {
+    pushSubject(before?.subjectType, before?.subjectId)
+    pushSubject(after?.subjectType, after?.subjectId)
+  }
   if (redoInput && (redoInput.subjectType !== undefined || redoInput.subjectId !== undefined)) {
     const fallback = candidates[0]
     pushSubject(

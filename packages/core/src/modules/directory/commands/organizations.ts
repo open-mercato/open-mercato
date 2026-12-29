@@ -440,8 +440,9 @@ async function assertOrganizationReplayAccess(
   parentId: string | null,
   childParents: ChildParentSnapshot[],
   removingTarget = false,
+  resolvedScope?: OrganizationActorScope,
 ): Promise<void> {
-  const scope = await resolveLockedOrganizationActorScope(em, ctx, tenantId)
+  const scope = resolvedScope ?? await resolveLockedOrganizationActorScope(em, ctx, tenantId)
   if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
   await assertOrganizationReplayTargetInScope(em, scope, tenantId, snapshot.id, parentId)
   const replayTargetIds = new Set<string>([snapshot.id])
@@ -585,7 +586,6 @@ async function verifyOrganizationReplayAccess(
     const childrenBefore = payload?.childrenBefore ?? []
     const tenantId = after?.tenantId ?? normalizeTenantId(logEntry.tenantId ?? null) ?? null
     if (!tenantId) throw forbidden('Forbidden')
-    await assertOrganizationUndoTenantAccess(ctx, tenantId)
     const scope = await resolveLockedOrganizationActorScope(effectiveEm, ctx, tenantId)
     if (!after) {
       if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
@@ -593,7 +593,7 @@ async function verifyOrganizationReplayAccess(
     }
     assertOrganizationCreateRootAccess(scope, after.parentId)
     if (operation === 'undo') {
-      await assertOrganizationReplayAccess(effectiveEm, ctx, after, tenantId, null, childrenBefore, true)
+      await assertOrganizationReplayAccess(effectiveEm, ctx, after, tenantId, null, childrenBefore, true, scope)
     } else {
       await assertOrganizationReplayAccess(
         effectiveEm,
@@ -603,6 +603,7 @@ async function verifyOrganizationReplayAccess(
         after.parentId,
         after.childParents.map((entry) => ({ ...entry, parentId: after.id })),
         false,
+        scope,
       )
     }
     return
@@ -618,7 +619,6 @@ async function verifyOrganizationReplayAccess(
       ?? normalizeTenantId(logEntry.tenantId ?? null)
       ?? null
     if (!tenantId) throw forbidden('Forbidden')
-    await assertOrganizationUndoTenantAccess(ctx, tenantId)
     const scope = await resolveLockedOrganizationActorScope(effectiveEm, ctx, tenantId)
     if (!snapshot) {
       if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
@@ -632,6 +632,7 @@ async function verifyOrganizationReplayAccess(
       snapshot.parentId,
       snapshot.childParents ?? [],
       false,
+      scope,
     )
     if (operation === 'redo') {
       const inputRecord = asRecord(input)
@@ -649,7 +650,6 @@ async function verifyOrganizationReplayAccess(
   const before = payload?.before ?? null
   const tenantId = before?.tenantId ?? normalizeTenantId(logEntry.tenantId ?? null) ?? null
   if (!tenantId) throw forbidden('Forbidden')
-  await assertOrganizationUndoTenantAccess(ctx, tenantId)
   const scope = await resolveLockedOrganizationActorScope(effectiveEm, ctx, tenantId)
   if (!before) {
     if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
@@ -663,6 +663,7 @@ async function verifyOrganizationReplayAccess(
     before.parentId,
     before.childParents ?? [],
     operation === 'redo',
+    scope,
   )
 }
 

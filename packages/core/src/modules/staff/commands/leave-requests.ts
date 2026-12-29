@@ -43,6 +43,7 @@ import {
   normalizeStaffReplayId,
   requireTeamMember,
   resolveStaffReplayEm,
+  resolveStaffReplayInputRecord,
   resolveStaffReplayScope,
   scopeForDecryption,
   scopedStaffSnapshotWhere,
@@ -386,7 +387,7 @@ async function evaluateLeaveRequestReplayAccess(params: {
     ?? (isLeaveRequestSnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null)
   const after = payload?.after
     ?? (isLeaveRequestSnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
-  const inputRecord = input && typeof input === 'object' ? (input as Record<string, unknown>) : null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
 
   const scope = resolveStaffReplayScope(
     ctx,

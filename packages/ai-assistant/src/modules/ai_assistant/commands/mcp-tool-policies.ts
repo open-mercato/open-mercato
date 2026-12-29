@@ -12,7 +12,7 @@ import {
 import { resolveOperationLookupScope } from '@open-mercato/shared/lib/commands/operation-recovery'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { conflict, CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { acquireAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -77,6 +77,12 @@ type ReplayRbac = {
     required: readonly string[],
     scope: { tenantId: string },
   ): Promise<{ unrestricted: boolean }>
+  resolveFeatureOrganizationAccessWithEntityManager?: (
+    em: EntityManager,
+    userId: string,
+    required: readonly string[],
+    scope: { tenantId: string },
+  ) => Promise<{ unrestricted: boolean }>
 }
 
 function collectChangedToolNames(
@@ -232,11 +238,18 @@ async function authorizeMcpToolPolicyReplay({
     if (!allowed) throw forbidden()
 
     if (organizationId === null) {
-      const access = await rbac.resolveFeatureOrganizationAccess(
-        actorId,
-        [MCP_TOOL_POLICY_MANAGE_FEATURE],
-        { tenantId },
-      )
+      const access = typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function'
+        ? await rbac.resolveFeatureOrganizationAccessWithEntityManager(
+            em,
+            actorId,
+            [MCP_TOOL_POLICY_MANAGE_FEATURE],
+            { tenantId },
+          )
+        : await rbac.resolveFeatureOrganizationAccess(
+            actorId,
+            [MCP_TOOL_POLICY_MANAGE_FEATURE],
+            { tenantId },
+          )
       if (!access?.unrestricted) {
         throw new CrudHttpError(403, {
           error: translate(
@@ -319,8 +332,9 @@ const canReplayMcpToolPolicy: CommandReplayCanReplayCheck = async ({ operation, 
     const targetOverrides = operation === 'undo' ? payload.beforeOverrides : payload.afterOverrides
     assertOverridesWithinCurrentCeiling(targetOverrides, (_key, fallback) => fallback)
     return true
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

@@ -37,6 +37,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveStaffReplayInputRecord,
   resolveStaffReplayScope,
   scopeForDecryption,
   scopedStaffSnapshotWhere,
@@ -267,7 +268,7 @@ async function evaluateTeamMemberCreateReplayAccess(params: {
   const payload = extractUndoPayload<TeamMemberUndoPayload>(logEntry)
   const afterSnapshot = payload?.after
     ?? (isTeamMemberSnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
-  const inputRecord = input && typeof input === 'object' ? (input as Partial<StaffTeamMemberCreateInput>) : null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input) as Partial<StaffTeamMemberCreateInput> | null
 
   const scope = resolveStaffReplayScope(
     ctx,
@@ -300,7 +301,7 @@ async function evaluateTeamMemberCreateReplayAccess(params: {
   if (!afterSnapshot && !liveMember) return false
   if (afterSnapshot && !isSelfProfileSnapshotAllowed(afterSnapshot, userId)) return false
   if (liveMember && !isSelfProfileEntityAllowed(liveMember, userId)) return false
-  if (operation === 'redo' && !isSelfProfileInputAllowed(input, userId)) return false
+  if (operation === 'redo' && !isSelfProfileInputAllowed(inputRecord ?? input, userId)) return false
   return true
 }
 

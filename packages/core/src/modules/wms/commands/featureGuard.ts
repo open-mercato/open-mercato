@@ -79,6 +79,8 @@ export function extractReplayTargetScope(
     ? (payload.before as Record<string, unknown>).before
     : undefined
   const entry = logEntry && typeof logEntry === 'object' ? (logEntry as Record<string, unknown>) : null
+  let tenantId: string | null = null
+  let organizationId: string | null = null
   for (const candidate of [
     payload?.after,
     nestedAfter,
@@ -86,9 +88,16 @@ export function extractReplayTargetScope(
     nestedBefore,
     entry?.snapshotAfter,
     entry?.snapshotBefore,
+    entry,
   ]) {
     const scope = readScopeFromRecord(candidate)
-    if (scope) return scope
+    if (!scope) continue
+    if (tenantId === null && scope.tenantId !== null) tenantId = scope.tenantId
+    if (organizationId === null && scope.organizationId !== null) organizationId = scope.organizationId
+    if (tenantId !== null && organizationId !== null) break
+  }
+  if (tenantId !== null || organizationId !== null) {
+    return { tenantId, organizationId }
   }
   if (entry) {
     return {

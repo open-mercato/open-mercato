@@ -573,20 +573,22 @@ async function computeReplayEligibility(args: {
   const canUndoById = new Map<string, boolean>()
   const canRedoById = new Map<string, boolean>()
 
-  const latestUndoableByResource = new Map<string, string>()
-  let fallbackLatestUndoableId: string | null = null
+  const latestUndoableByResource = new Map<string, { id: string; ts: number }>()
+  let fallbackLatestUndoable: { id: string; ts: number } | null = null
   const latestUndoneByResource = new Map<string, { id: string; ts: number }>()
   let fallbackLatestUndone: { id: string; ts: number } | null = null
 
   for (const entry of args.redactedItems) {
     const key = buildActionResourceKey(entry)
     if (entry.executionState === 'done' && entry.undoToken && !entry.strippedAt) {
+      const ts = toTimestampMs(entry.createdAt)
       if (key) {
-        if (!latestUndoableByResource.has(key)) {
-          latestUndoableByResource.set(key, entry.id)
+        const existing = latestUndoableByResource.get(key)
+        if (!existing || ts > existing.ts) {
+          latestUndoableByResource.set(key, { id: entry.id, ts })
         }
-      } else if (!fallbackLatestUndoableId) {
-        fallbackLatestUndoableId = entry.id
+      } else if (!fallbackLatestUndoable || ts > fallbackLatestUndoable.ts) {
+        fallbackLatestUndoable = { id: entry.id, ts }
       }
     } else if (entry.executionState === 'undone' && !entry.strippedAt) {
       const ts = toTimestampMs(entry.updatedAt)
@@ -601,8 +603,10 @@ async function computeReplayEligibility(args: {
     }
   }
 
-  const undoCandidateIds = new Set<string>(latestUndoableByResource.values())
-  if (fallbackLatestUndoableId) undoCandidateIds.add(fallbackLatestUndoableId)
+  const undoCandidateIds = new Set<string>(
+    Array.from(latestUndoableByResource.values(), (entry) => entry.id),
+  )
+  if (fallbackLatestUndoable) undoCandidateIds.add(fallbackLatestUndoable.id)
 
   const redoCandidateIds = new Set<string>(
     Array.from(latestUndoneByResource.values(), (entry) => entry.id),

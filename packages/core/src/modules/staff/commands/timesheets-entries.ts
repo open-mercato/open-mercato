@@ -85,6 +85,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
   scopeForDecryption,
@@ -1155,7 +1156,7 @@ async function evaluateStandardTimeEntryReplayAccess(params: {
     ?? (isTimeEntrySnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null)
   const after = payload?.after
     ?? (isTimeEntrySnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
-  const inputRecord = input && typeof input === 'object' ? (input as Record<string, unknown>) : null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
 
   const scope = resolveStaffReplayScope(
     ctx,
@@ -1290,7 +1291,7 @@ async function evaluateStrictOwnerTimerReplayAccess(params: {
   const beforeState = payload?.before ?? null
   const snapBefore = isTimeEntrySnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null
   const snapAfter = isTimeEntrySnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null
-  const inputRecord = input && typeof input === 'object' ? (input as Record<string, unknown>) : null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
 
   const scope = resolveStaffReplayScope(
     ctx,

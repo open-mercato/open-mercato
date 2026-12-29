@@ -64,6 +64,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
   scopedStaffSnapshotWhere,
@@ -326,7 +327,7 @@ async function evaluateTaskCommentReplayAccess(params: {
     ?? (isCommentSnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null)
   const after = payload?.after
     ?? (isCommentSnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
-  const inputRecord = input && typeof input === 'object' ? (input as Record<string, unknown>) : null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
 
   const scope = resolveStaffReplayScope(
     ctx,

@@ -143,6 +143,7 @@ export const updateWebSearchSettingsCommand: CommandHandler<
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.agents.manage'],
+    tenantWide: true,
     canReplay: async ({ operation, ctx, logEntry }) => {
       const payload = extractUndoPayload<WebSearchSettingsUndoPayload>(logEntry)
       const tenantId = payload?.tenantId ?? logEntry.tenantId ?? null

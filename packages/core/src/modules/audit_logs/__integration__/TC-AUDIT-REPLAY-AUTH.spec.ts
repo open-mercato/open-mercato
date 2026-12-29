@@ -27,7 +27,7 @@ import {
 } from '@open-mercato/core/helpers/integration/undoHarness'
 
 export const integrationMeta = {
-  dependsOnModules: ['audit_logs', 'auth', 'directory', 'customers', 'catalog', 'api_keys', 'sales', 'warranty_claims'],
+  dependsOnModules: ['audit_logs', 'auth', 'directory', 'customers', 'catalog', 'api_keys', 'sales', 'warranty_claims', 'feature_toggles'],
 }
 
 type ActionListResponse = {
@@ -751,6 +751,203 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
         await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${encodeURIComponent(companyId)}`, {
           token: superadminToken,
           selectedOrgId: orgId,
+        }).catch(() => undefined)
+      }
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, roleId)
+      await deleteOrganizationIfExists(request, superadminToken, orgId)
+    }
+  })
+
+  test('evaluates org-scoped replay against selected/target organization when selectedOrg differs from homeOrg', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
+    const tenantId = expectId(adminScope.tenantId, 'tenantId')
+    const stamp = randomUUID()
+    const password = `Aa1!${randomUUID()}`
+
+    let homeOrgId: string | null = null
+    let targetOrgId: string | null = null
+    let homeRoleId: string | null = null
+    let targetRoleId: string | null = null
+    let userId: string | null = null
+    let companyId: string | null = null
+
+    try {
+      homeOrgId = await createOrganizationFixture(request, superadminToken, { name: `ReplayHome Org ${stamp}`, tenantId })
+      targetOrgId = await createOrganizationFixture(request, superadminToken, { name: `ReplayTarget Org ${stamp}`, tenantId })
+      homeRoleId = await createRoleFixture(request, superadminToken, { name: `replay-home-role-${stamp}`, tenantId })
+      targetRoleId = await createRoleFixture(request, superadminToken, { name: `replay-target-role-${stamp}`, tenantId })
+
+      const auditFeatures = ['audit_logs.view_self', 'audit_logs.undo_self', 'audit_logs.redo_self', 'customers.companies.view']
+      // User holds customers.companies.manage on BOTH orgs initially so they can create in targetOrgId
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: homeRoleId,
+        features: [...auditFeatures, 'customers.companies.manage'],
+        organizations: [homeOrgId],
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: targetRoleId,
+        features: [...auditFeatures, 'customers.companies.manage'],
+        organizations: [targetOrgId],
+      })
+
+      const email = `replay-multiorg-${stamp}@example.test`
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: homeOrgId,
+        roles: [homeRoleId, targetRoleId],
+      })
+      const userToken = await getAuthToken(request, email, password)
+
+      // Create company in targetOrgId (selectedOrg !== homeOrg)
+      const createRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/companies', {
+        token: userToken,
+        selectedOrgId: targetOrgId,
+        data: { displayName: `MultiOrg Co ${stamp}` },
+      })
+      expect(createRes.status()).toBe(201)
+      companyId = expectId((await readJsonSafe<{ id?: string }>(createRes))?.id, 'companyId')
+      const createOp = expectOperation(createRes, 'customers.companies.create')
+
+      // Revoke customers.companies.manage in targetOrgId while KEEPING it in homeOrgId
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: targetRoleId,
+        features: auditFeatures,
+        organizations: [targetOrgId],
+      })
+
+      const listDeniedRes = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(companyId)}&limit=10`,
+        { token: userToken, selectedOrgId: targetOrgId },
+      )
+      expect(listDeniedRes.status()).toBe(200)
+      const listDenied = await readJsonSafe<ActionListResponse>(listDeniedRes)
+      expect(listDenied?.items?.find((item) => item.id === createOp.logId)?.canUndo).toBe(false)
+
+      const deniedUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token: userToken,
+        selectedOrgId: targetOrgId,
+        data: { undoToken: createOp.undoToken },
+      })
+      expect(deniedUndo.status()).toBe(403)
+
+      // Re-grant customers.companies.manage in targetOrgId while REVOKING it in homeOrgId:
+      // undo & redo in targetOrgId must succeed even though homeOrgId lacks the feature.
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: homeRoleId,
+        features: auditFeatures,
+        organizations: [homeOrgId],
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: targetRoleId,
+        features: [...auditFeatures, 'customers.companies.manage'],
+        organizations: [targetOrgId],
+      })
+
+      const listAllowedRes = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(companyId)}&limit=10`,
+        { token: userToken, selectedOrgId: targetOrgId },
+      )
+      expect(listAllowedRes.status()).toBe(200)
+      const listAllowed = await readJsonSafe<ActionListResponse>(listAllowedRes)
+      expect(listAllowed?.items?.find((item) => item.id === createOp.logId)?.canUndo).toBe(true)
+
+      const allowedUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token: userToken,
+        selectedOrgId: targetOrgId,
+        data: { undoToken: createOp.undoToken },
+      })
+      expect(allowedUndo.status()).toBe(200)
+      const redoRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/redo', {
+        token: userToken,
+        selectedOrgId: targetOrgId,
+        data: { logId: createOp.logId },
+      })
+      expect(redoRes.status()).toBe(200)
+    } finally {
+      if (companyId && targetOrgId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${encodeURIComponent(companyId)}`, {
+          token: superadminToken,
+          selectedOrgId: targetOrgId,
+        }).catch(() => undefined)
+      }
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, targetRoleId)
+      await deleteRoleIfExists(request, superadminToken, homeRoleId)
+      await deleteOrganizationIfExists(request, superadminToken, targetOrgId)
+      await deleteOrganizationIfExists(request, superadminToken, homeOrgId)
+    }
+  })
+
+  test('enforces requireSuperAdmin on global feature toggle replay (denies tenant admin, allows superadmin)', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
+    const tenantId = expectId(adminScope.tenantId, 'tenantId')
+    const stamp = randomUUID().replace(/-/g, '').slice(0, 12)
+    const password = `Aa1!${randomUUID()}`
+
+    let orgId: string | null = null
+    let roleId: string | null = null
+    let userId: string | null = null
+    let toggleId: string | null = null
+
+    try {
+      orgId = await createOrganizationFixture(request, superadminToken, { name: `ReplaySuperAdmin Org ${stamp}`, tenantId })
+      roleId = await createRoleFixture(request, superadminToken, { name: `replay-non-sa-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: [
+          'feature_toggles.global.manage',
+          'feature_toggles.view',
+          'audit_logs.view_self',
+          'audit_logs.view_tenant',
+          'audit_logs.undo_self',
+          'audit_logs.undo_tenant',
+          'audit_logs.redo_self',
+          'audit_logs.redo_tenant',
+        ],
+        organizations: null,
+      })
+      const email = `replay-non-sa-${stamp}@example.test`
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: orgId,
+        roles: [roleId],
+      })
+      const nonSuperAdminToken = await getAuthToken(request, email, password)
+
+      const createRes = await apiRequest(request, 'POST', '/api/feature_toggles/global', {
+        token: superadminToken,
+        data: {
+          identifier: `replay_sa_gate_${stamp}`,
+          name: `Replay SuperAdmin Gate ${stamp}`,
+          type: 'boolean',
+          defaultValue: false,
+        },
+      })
+      expect(createRes.status()).toBe(201)
+      toggleId = expectId((await readJsonSafe<{ id?: string }>(createRes))?.id, 'toggleId')
+      const createOp = expectOperation(createRes, 'feature_toggles.global.create')
+
+      // Non-superadmin tenant admin holding feature_toggles.global.manage + audit_logs.undo_tenant is denied
+      const nonSaUndo = await undoByToken(request, nonSuperAdminToken, createOp.undoToken)
+      expect([400, 403]).toContain(nonSaUndo.status())
+
+      // Superadmin succeeds on undo and redo
+      const undoneLogId = await undoOk(request, superadminToken, createOp.undoToken, 'superadmin undo of global toggle')
+      const saRedo = await redoByLogId(request, superadminToken, undoneLogId)
+      expect(saRedo.status()).toBe(200)
+    } finally {
+      if (toggleId) {
+        await apiRequest(request, 'DELETE', `/api/feature_toggles/global?id=${encodeURIComponent(toggleId)}`, {
+          token: superadminToken,
         }).catch(() => undefined)
       }
       await deleteUserIfExists(request, superadminToken, userId)

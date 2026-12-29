@@ -20,7 +20,7 @@ import { emitCommunicationChannelsEvent } from '../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { MessagesClearChannelInboxStatesService } from '../../messages/lib/channelInboxRecipient'
 
@@ -69,13 +69,14 @@ async function resolveActorFeatures(
       organizationId: scope.organizationId ?? null,
     }
     const resolvedEm = em ?? ctx.transactionalEm
+    const aclScope = {
+      ...baseScope,
+      ...(scope.organizationId == null ? { tenantWide: true } : {}),
+    }
     const acl = typeof rbac.loadAclWithEntityManager === 'function' && resolvedEm
-      ? await rbac.loadAclWithEntityManager(resolvedEm, actorUserId, {
-          ...baseScope,
-          ...(scope.organizationId == null ? { tenantWide: true } : {}),
-        })
+      ? await rbac.loadAclWithEntityManager(resolvedEm, actorUserId, aclScope)
       : typeof rbac.loadAcl === 'function'
-        ? await rbac.loadAcl(actorUserId, baseScope)
+        ? await rbac.loadAcl(actorUserId, aclScope)
         : null
     return acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch (err) {
@@ -468,7 +469,8 @@ function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): Enti
   if (ctx.transactionalEm) return ctx.transactionalEm
   try {
     const resolved = ctx.container?.resolve?.('em') as EntityManager | undefined
-    return resolved && typeof resolved === 'object' ? resolved : null
+    if (!resolved || typeof resolved !== 'object') return null
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
   } catch {
     return null
   }
@@ -666,8 +668,9 @@ const canReplayReassignConversation: CommandReplayCanReplayCheck = async ({
 }) => {
   try {
     return await evaluateReassignConversationReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

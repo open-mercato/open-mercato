@@ -204,6 +204,23 @@ export function normalizeStaffReplayId(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
+export function resolveStaffReplayInputRecord(
+  logEntry: { commandPayload?: unknown } | null | undefined,
+  input?: unknown,
+): Record<string, unknown> | null {
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    return input as Record<string, unknown>
+  }
+  const commandPayload = logEntry?.commandPayload
+  if (commandPayload && typeof commandPayload === 'object' && !Array.isArray(commandPayload)) {
+    const storedRedoInput = (commandPayload as Record<string, unknown>).__redoInput
+    if (storedRedoInput && typeof storedRedoInput === 'object' && !Array.isArray(storedRedoInput)) {
+      return storedRedoInput as Record<string, unknown>
+    }
+  }
+  return null
+}
+
 export function resolveStaffReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager {
   if (
     explicitEm

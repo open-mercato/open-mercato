@@ -2,6 +2,7 @@ import {
   enforceCommandReplayAuthorization,
   evaluateCommandReplayAuthorization,
   normalizeReplayFeatureRequirement,
+  resolveEffectiveReplayScope,
   type ReplayRbacService,
 } from '../replay-authorization'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '../types'
@@ -605,5 +606,95 @@ describe('replay-authorization evaluator', () => {
       expect(err).toBeInstanceOf(CrudHttpError)
       expect((err as CrudHttpError).status).toBe(403)
     }
+  })
+
+  test('includeDeletedOrganization enforces acl.organizations for UserAcl-restricted users, deny-all allowlists, and org-pinned API keys', async () => {
+    const handler: Pick<CommandHandler, 'id' | 'replayAuthorization'> = {
+      id: 'directory.organizations.delete',
+      replayAuthorization: {
+        features: ['directory.organizations.manage'],
+        resolveScope: () => ({
+          tenantId: TENANT_ID,
+          organizationId: ORG_B_ID,
+          includeDeletedOrganization: true,
+          recordedParentOrganizationId: PARENT_ORG_ID,
+        }),
+      },
+    }
+
+    // UserAcl restricted to ORG_A_ID must be denied on ORG_B_ID / PARENT_ORG_ID even when acl.features includes the feature
+    const restrictedRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['directory.organizations.manage'],
+        organizations: [ORG_A_ID],
+      }),
+    }
+    expect((await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: null }),
+      ctx: makeContext({}, restrictedRbac),
+      em: fakeEm,
+    })).allowed).toBe(false)
+
+    // Explicit empty deny-all allowlist (`organizations: []`) must be denied
+    const emptyOrgRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['directory.organizations.manage'],
+        organizations: [],
+      }),
+    }
+    expect((await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: null }),
+      ctx: makeContext({}, emptyOrgRbac),
+      em: fakeEm,
+    })).allowed).toBe(false)
+
+    // Org-pinned non-delegated API key scoped to ORG_A_ID must be denied on ORG_B_ID
+    expect((await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: null, actorUserId: `api_key:${API_KEY_ID}` }),
+      ctx: makeContext({ auth: { sub: `api_key:${API_KEY_ID}`, tenantId: TENANT_ID, orgId: ORG_A_ID, isApiKey: true } as CommandRuntimeContext['auth'] }, restrictedRbac),
+      em: fakeEm,
+    })).allowed).toBe(false)
+
+    // Allowed when recordedParentOrganizationId is within acl.organizations
+    const parentAllowedRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['directory.organizations.manage'],
+        organizations: [PARENT_ORG_ID],
+      }),
+    }
+    expect((await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: null }),
+      ctx: makeContext({}, parentAllowedRbac),
+      em: fakeEm,
+    })).allowed).toBe(true)
+  })
+
+  test('personalNullOrgSelfReplay is ignored when resolveScope returns a non-null organizationId', async () => {
+    const scope = await resolveEffectiveReplayScope({
+      policy: {
+        features: ['communication_channels.manage'],
+        resolveScope: () => ({
+          tenantId: TENANT_ID,
+          organizationId: ORG_B_ID,
+          personalNullOrgSelfReplay: true,
+        }),
+      },
+      operation: 'undo',
+      ctx: makeContext({ selectedOrganizationId: ORG_A_ID }),
+      logEntry: makeLog({ organizationId: ORG_B_ID }),
+    })
+    expect(scope.personalNullOrgSelfReplay).toBe(false)
+    expect(scope.effectiveOrganizationId).toBe(ORG_B_ID)
   })
 })

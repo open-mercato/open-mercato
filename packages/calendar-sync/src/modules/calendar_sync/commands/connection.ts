@@ -12,7 +12,7 @@ import {
 } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -223,6 +223,14 @@ async function evaluateConnectionReplayAccess(params: {
         : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) === null)
     if (!allowedUnrestricted) return false
   }
+  if (operation === 'redo') {
+    try {
+      if (commandOrganizationId(ctx) !== finalOrgRes.value) return false
+    } catch (err) {
+      if (isCrudHttpError(err)) return false
+      throw err
+    }
+  }
 
   if (normalizeUserId(conn.userId) !== actorUserId) return false
   if (before?.userId && normalizeUserId(before.userId) !== actorUserId) return false
@@ -250,8 +258,9 @@ const canReplayConnectionUpdate: CommandReplayCanReplayCheck = async ({
 }) => {
   try {
     return await evaluateConnectionReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

@@ -12,7 +12,7 @@ import {
 } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -158,8 +158,12 @@ async function evaluateEventLinkReplayAccess(params: {
   try {
     ensureTenantScope(ctx, tenantIdRes.value)
     ensureOrganizationScope(ctx, orgIdRes.value)
-  } catch {
-    return false
+    if (operation === 'redo' && commandOrganizationId(ctx) !== orgIdRes.value) {
+      return false
+    }
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 
   const linkId = after?.id ?? before?.id ?? (typeof logEntry.resourceId === 'string' && logEntry.resourceId.trim().length > 0 ? logEntry.resourceId.trim() : null)
@@ -222,8 +226,9 @@ const canReplayEventLinkUpdate: CommandReplayCanReplayCheck = async ({
 }) => {
   try {
     return await evaluateEventLinkReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

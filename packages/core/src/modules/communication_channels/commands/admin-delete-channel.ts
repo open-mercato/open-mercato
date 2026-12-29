@@ -12,7 +12,7 @@ import type {
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
@@ -83,7 +83,8 @@ function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): Enti
   if (ctx.transactionalEm) return ctx.transactionalEm
   try {
     const resolved = ctx.container?.resolve?.('em') as EntityManager | undefined
-    return resolved && typeof resolved === 'object' ? resolved : null
+    if (!resolved || typeof resolved !== 'object') return null
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
   } catch {
     return null
   }
@@ -239,8 +240,9 @@ const canReplayAdminDeleteChannel: CommandReplayCanReplayCheck = async ({
 }) => {
   try {
     return await evaluateAdminDeleteChannelReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

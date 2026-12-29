@@ -9,6 +9,7 @@ import {
   type CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Message, MessageConfirmation, MessageRecipient } from '../data/entities'
 import { confirmMessageSchema } from '../data/validators'
 import { isTechnicalSenderMessage } from '../lib/technicalSender'
@@ -17,6 +18,7 @@ import {
   ensureMessageReplayScope,
   isMessageSenderOwnerForReplay,
   messageReplayForbidden,
+  normalizeMessageOwnerId,
   readOptionalString,
   resolveConsistentId,
   resolveConsistentOrganizationId,
@@ -60,7 +62,10 @@ async function evaluateConfirmMessageReplayAccess(params: {
 }): Promise<boolean> {
   const { operation, input, ctx, logEntry, em: explicitEm } = params
   const actorUserId = resolveMessageReplayActorUserId(ctx)
-  if (!actorUserId) return false
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
   const em = resolveMessageReplayEm(ctx, explicitEm)
   if (!em) return false
 
@@ -130,18 +135,21 @@ async function evaluateConfirmMessageReplayAccess(params: {
       })
   if (!isSender && !recipient) return false
 
-  const afterConfirmedBy = readOptionalString(after?.confirmedByUserId)
-  if (afterConfirmedBy && afterConfirmedBy !== actorUserId) return false
+  const afterConfirmedBy = normalizeMessageOwnerId(readOptionalString(after?.confirmedByUserId))
+  if (afterConfirmedBy && afterConfirmedBy !== normalizedActorUserId) return false
+  let liveConfirmedBy: string | null = null
   if (operation === 'undo') {
     const confirmation = await em.findOne(MessageConfirmation, {
       messageId,
       tenantId: tenantRes.value,
       organizationId: orgRes.value,
     })
-    if (confirmation?.confirmedByUserId && confirmation.confirmedByUserId !== actorUserId) {
+    liveConfirmedBy = normalizeMessageOwnerId(confirmation?.confirmedByUserId)
+    if (liveConfirmedBy && liveConfirmedBy !== normalizedActorUserId) {
       return false
     }
   }
+  if (!logActorId && !afterConfirmedBy && !liveConfirmedBy) return false
 
   return true
 }
@@ -166,8 +174,9 @@ const canReplayConfirmMessage: CommandReplayCanReplayCheck = async ({
 }) => {
   try {
     return await evaluateConfirmMessageReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

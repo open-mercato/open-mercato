@@ -85,6 +85,7 @@ export const updateAutoApprovalPolicyCommand: CommandHandler<
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.agents.manage'],
+    tenantWide: true,
     canReplay: async ({ ctx, logEntry }) => {
       const payload = extractUndoPayload<AutoApprovalPolicyUndoPayload>(logEntry)
       const tenantId = payload?.tenantId ?? logEntry.tenantId ?? null

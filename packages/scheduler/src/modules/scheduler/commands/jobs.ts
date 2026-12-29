@@ -511,8 +511,11 @@ async function authorizeScheduleReplay(
   const primarySnapshot = commandKind === 'create' ? after : before
   const scheduleId = primarySnapshot?.id ?? before?.id ?? after?.id ?? inputId ?? logEntry?.resourceId ?? null
 
-  const em = explicitEm ?? ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
-  const existing = scheduleId ? await em.findOne(ScheduledJob, { id: scheduleId }) : null
+  const resolvedFallbackEm = explicitEm ?? ctx.transactionalEm ?? (() => {
+    const resolved = ctx.container.resolve<EntityManager>('em')
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
+  })()
+  const existing = scheduleId ? await resolvedFallbackEm.findOne(ScheduledJob, { id: scheduleId }) : null
 
   const targets: ScheduleAuthorizationTarget[] = []
   if (existing) targets.push(existing)
@@ -624,14 +627,37 @@ function createScheduleReplayScopeResolver(
       ?? (operation === 'redo' && commandKind === 'create'
         ? resolveRedoSnapshot<ScheduleSnapshot>(logEntry)
         : null)
+    const rawRedoInput = operation === 'redo' ? readRecordedRedoInput(logEntry.commandPayload) : undefined
+    const redoInputRecord = rawRedoInput && typeof rawRedoInput === 'object' && !Array.isArray(rawRedoInput)
+      ? (rawRedoInput as Record<string, unknown>)
+      : null
+    const redoInputId = typeof redoInputRecord?.id === 'string' && redoInputRecord.id.trim().length > 0
+      ? redoInputRecord.id.trim()
+      : null
+    const redoInputScope: Pick<ScheduleSnapshot, 'scopeType' | 'tenantId' | 'organizationId'> | null =
+      redoInputRecord && commandKind === 'create' && ('scopeType' in redoInputRecord || 'tenantId' in redoInputRecord || 'organizationId' in redoInputRecord)
+        ? {
+            scopeType: typeof redoInputRecord.scopeType === 'string'
+              ? (redoInputRecord.scopeType as ScheduleSnapshot['scopeType'])
+              : (after?.scopeType ?? 'organization'),
+            tenantId: redoInputRecord.tenantId !== undefined
+              ? (typeof redoInputRecord.tenantId === 'string' ? redoInputRecord.tenantId : null)
+              : (after?.tenantId ?? null),
+            organizationId: redoInputRecord.organizationId !== undefined
+              ? (typeof redoInputRecord.organizationId === 'string' ? redoInputRecord.organizationId : null)
+              : (after?.organizationId ?? null),
+          }
+        : null
+
     const primarySnapshot = commandKind === 'create' ? after : before
-    const scheduleId = primarySnapshot?.id ?? before?.id ?? after?.id ?? logEntry?.resourceId ?? null
+    const scheduleId = primarySnapshot?.id ?? before?.id ?? after?.id ?? redoInputId ?? logEntry?.resourceId ?? null
 
     const resolvedEm = (em as EntityManager | null | undefined)
       ?? ctx.transactionalEm
       ?? (() => {
         try {
-          return ctx.container?.resolve<EntityManager>('em') ?? null
+          const resolved = ctx.container?.resolve<EntityManager>('em') ?? null
+          return resolved && typeof resolved.fork === 'function' ? resolved.fork() : resolved
         } catch {
           return null
         }
@@ -640,7 +666,7 @@ function createScheduleReplayScopeResolver(
       ? await resolvedEm.findOne(ScheduledJob, { id: scheduleId })
       : null
 
-    const sources = [existing, primarySnapshot, before, after].filter(
+    const sources = [existing, primarySnapshot, before, after, redoInputScope].filter(
       (source): source is Pick<ScheduleSnapshot, 'scopeType' | 'tenantId' | 'organizationId'> => Boolean(source),
     )
 

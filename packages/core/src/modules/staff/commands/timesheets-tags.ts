@@ -67,6 +67,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
   scopedStaffSnapshotWhere,
@@ -1189,7 +1190,7 @@ async function evaluateTagAssignmentReplayAccess(params: {
   if (!userId) return false
 
   const payload = extractUndoPayload<AssignmentUndoPayload>(logEntry)
-  const inputRecord = input && typeof input === 'object' ? (input as Record<string, unknown>) : null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
 
   const scope = resolveStaffReplayScope(
     ctx,

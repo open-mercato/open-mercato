@@ -463,5 +463,48 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
       })
       await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
     })
+
+    it('case 6: allows mixed-role actor with unrestricted base org scope (allowedIds: null) and org-restricted audit feature on non-home live and deleted child orgs', async () => {
+      const harness = createReplayHarness(action)
+      harness.log.organizationId = null
+      harness.input.auth = { sub: actorId, tenantId: 'tenant', orgId: 'parent' }
+      harness.input.organizationId = 'parent'
+      harness.input.targetOrganizationId = 'sibling'
+      harness.input.includeDeletedOrganization = true
+      harness.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: false,
+        features: [`audit_logs.${action}_self`, 'directory.organizations.view'],
+        organizations: null,
+      })
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: (orgs: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
+          orgs
+            .filter((org) => org.id === 'parent' || org.id === 'sibling' || org.ancestorIds?.includes('sibling'))
+            .map((org) => org.id),
+      })
+
+      await expect(harness.authorize()).resolves.toBeUndefined()
+
+      // Soft-deleted child under sibling also passes
+      harness.input.targetOrganizationId = 'sibling-deleted-child'
+      harness.input.recordedParentOrganizationId = 'sibling'
+      harness.findOne.mockResolvedValue({
+        id: 'sibling-deleted-child',
+        deletedAt: new Date('2026-12-26T10:00:00.000Z'),
+        ancestorIds: ['sibling'],
+      })
+      await expect(harness.authorize()).resolves.toBeUndefined()
+
+      // Out-of-feature org remains denied
+      harness.input.targetOrganizationId = 'org-outside'
+      harness.input.recordedParentOrganizationId = 'org-outside-parent'
+      harness.findOne.mockResolvedValue({
+        id: 'org-outside',
+        deletedAt: null,
+        ancestorIds: [],
+      })
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+    })
   })
 })

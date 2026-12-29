@@ -648,8 +648,9 @@ function makeSenderMessageReplayHooks(kind: SenderMessageReplayKind): {
     canReplay: async ({ operation, ctx, logEntry, em }) => {
       try {
         return await evaluateSenderMessageReplayAccess(kind, { operation, ctx, logEntry, em })
-      } catch {
-        return false
+      } catch (err) {
+        if (isCrudHttpError(err)) return false
+        throw err
       }
     },
   }
@@ -912,8 +913,9 @@ const authorizeUpdateDraftReplay: NonNullable<CommandHandler['authorizeReplay']>
 const canReplayUpdateDraft: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
   try {
     return await evaluateUpdateDraftReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 
@@ -930,8 +932,9 @@ const authorizeDeleteForActorReplay: NonNullable<CommandHandler['authorizeReplay
 const canReplayDeleteForActor: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
   try {
     return await evaluateDeleteForActorReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

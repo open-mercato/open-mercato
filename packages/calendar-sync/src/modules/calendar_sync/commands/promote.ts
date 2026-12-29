@@ -13,7 +13,7 @@ import {
 } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   CalendarConnection,
@@ -52,7 +52,8 @@ function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): Enti
   if (ctx.transactionalEm) return ctx.transactionalEm
   try {
     const resolved = ctx.container?.resolve?.('em') as EntityManager | undefined
-    return resolved && typeof resolved === 'object' ? resolved : null
+    if (!resolved || typeof resolved !== 'object') return null
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
   } catch {
     return null
   }
@@ -113,8 +114,12 @@ async function evaluatePromoteReplayAccess(params: {
   try {
     ensureTenantScope(ctx, tenantId)
     ensureOrganizationScope(ctx, organizationId)
-  } catch {
-    return false
+    if (operation === 'redo' && commandOrganizationId(ctx) !== organizationId) {
+      return false
+    }
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 
   if (storedInput?.externalEventId) {
@@ -187,8 +192,9 @@ const canReplayPromoteExternalEvent: CommandReplayCanReplayCheck = async ({
 }) => {
   try {
     return await evaluatePromoteReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

@@ -1732,6 +1732,26 @@ async function canReplayUser(
         organizationId: ctx.auth?.orgId ?? null,
         targetUserId: userId,
       })
+      const requiresCurrentUserManagement =
+        (commandKind === 'create' && operation === 'undo')
+        || (commandKind === 'delete' && operation === 'redo')
+        || (
+          commandKind === 'update'
+          && (
+            'email' in replayInput
+            || 'isConfirmed' in replayInput
+            || 'organizationId' in replayInput
+            || Array.isArray(replayInput.roles)
+          )
+        )
+      if (requiresCurrentUserManagement && actorUserId !== userId) {
+        await assertCommandActorCanManageCurrentUser(
+          ctx,
+          resolvedEm,
+          { id: userId, deletedAt: null },
+          { requireBoundRbac: false },
+        )
+      }
     }
 
     const desiredState = operation === 'undo'

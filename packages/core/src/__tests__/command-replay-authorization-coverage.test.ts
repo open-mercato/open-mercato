@@ -1647,7 +1647,9 @@ function buildRepoIndex(): RepoIndex {
           }
         } else if (callee === 'registerDictionaryEntryCommands' && node.arguments.length >= 1) {
           const cfg = unwrap(node.arguments[0])
-          if (cfg && ts.isObjectLiteralExpression(cfg)) {
+          if (!cfg || !ts.isObjectLiteralExpression(cfg)) {
+            unparsedRegistrations.push(`${file}:${line} (non-object registerDictionaryEntryCommands config)`)
+          } else {
             const reqNode = getPropertyInit(cfg, 'requiredFeatures')
             const authNode = getPropertyInit(cfg, 'replayAuthorization')
             const req = reqNode ? evalFeatureReq(reqNode, ctx) : null
@@ -1664,6 +1666,9 @@ function buildRepoIndex(): RepoIndex {
                     'sales.adjustment-kinds',
                   ]
                 : []
+            if (prefixes.length === 0) {
+              unparsedRegistrations.push(`${file}:${line} (dynamic registerDictionaryEntryCommands commandPrefix)`)
+            }
             const policy: ParsedPolicy | null =
               auth ??
               (req && req.ok
@@ -2281,9 +2286,15 @@ describe('command replayAuthorization CI guard', () => {
               errors.push(`${commandId} @ ${entry.path} (${rec.file}): stricter-route must have declarative policy`)
               continue
             }
-            const groups = rec.policy.features ?? rec.policy.redoFeatures ?? []
-            if (!hasNoWeakerAlternative(groups, routeFeatures)) {
-              errors.push(`${commandId} @ ${entry.path} [${method}] (${rec.file}): stricter-route policy must be a superset of [${routeFeatures.join(', ')}]`)
+            const opGroups: Array<{ label: string; groups: string[][] | undefined }> = [
+              { label: 'undo', groups: rec.policy.undoFeatures ?? rec.policy.features },
+              { label: 'redo', groups: rec.policy.redoFeatures ?? rec.policy.features },
+              ...(rec.policy.selfUndoFeatures ? [{ label: 'selfUndo', groups: rec.policy.selfUndoFeatures }] : []),
+            ]
+            for (const { label, groups } of opGroups) {
+              if (!groups || !hasNoWeakerAlternative(groups, routeFeatures)) {
+                errors.push(`${commandId} @ ${entry.path} [${method}] (${rec.file}): stricter-route ${label} policy must be a superset of [${routeFeatures.join(', ')}]`)
+              }
             }
             continue
           }

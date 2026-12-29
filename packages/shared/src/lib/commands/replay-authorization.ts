@@ -96,7 +96,6 @@ export type ReplayAuthorizationDenialReason =
   | 'superadmin_required'
   | 'missing_features'
   | 'can_replay_denied'
-  | 'scope_resolution_failed'
 
 export interface CommandReplayEvaluationResult {
   readonly allowed: boolean
@@ -212,6 +211,7 @@ export async function resolveEffectiveReplayScope(args: {
 
   const personalNullOrgSelfReplay = Boolean(
     rawScope.personalNullOrgSelfReplay === true
+    && rawScope.organizationId === null
     && !policyTenantWide
     && rawScope.tenantWide !== true
     && ctx.auth
@@ -291,14 +291,29 @@ async function checkLiveFeatures(
   return false
 }
 
+function aclAllowsOrganizationScope(
+  acl: ReplayAclSnapshot,
+  organizationId: string | null,
+  tenantWide = false,
+): boolean {
+  if (acl.isSuperAdmin || !acl.organizations) return true
+  if (acl.organizations.includes('__all__')) return true
+  if (tenantWide) return false
+  if (!organizationId) return acl.organizations.length > 0
+  return acl.organizations.includes(organizationId)
+}
+
 function aclSatisfiesAnyFeatureSet(
   acl: ReplayAclSnapshot | null,
   featureSets: readonly (readonly string[])[],
+  scope: { organizationId: string | null; tenantWide?: boolean },
 ): boolean {
   if (!acl) return false
+  const scopeAllowed = aclAllowsOrganizationScope(acl, scope.organizationId, scope.tenantWide === true)
   return featureSets.some((featureSet) => authorizeFeatures(featureSet, {
     grantedFeatures: acl.isSuperAdmin ? ['*'] : acl.features,
     unrestricted: acl.isSuperAdmin,
+    scopeAllowed,
   }))
 }
 
@@ -341,7 +356,7 @@ async function checkLiveTenantWideFeatures(
     organizationId: null,
     tenantWide: true,
   })
-  return aclSatisfiesAnyFeatureSet(acl, featureSets)
+  return aclSatisfiesAnyFeatureSet(acl, featureSets, { organizationId: null, tenantWide: true })
 }
 
 export async function evaluateCommandReplayAuthorization(
@@ -492,14 +507,18 @@ export async function evaluateCommandReplayAuthorization(
         organizationId: resolvedScope.effectiveOrganizationId,
         includeDeletedOrganization: true,
       })
-      featureAllowed = aclSatisfiesAnyFeatureSet(targetAcl, featureSets)
+      featureAllowed = aclSatisfiesAnyFeatureSet(targetAcl, featureSets, {
+        organizationId: resolvedScope.effectiveOrganizationId,
+      })
       if (!featureAllowed && resolvedScope.recordedParentOrganizationId) {
         const parentAcl = await loadLiveAcl(rbac, em, userId, {
           tenantId: resolvedScope.tenantId,
           organizationId: resolvedScope.recordedParentOrganizationId,
           includeDeletedOrganization: true,
         })
-        featureAllowed = aclSatisfiesAnyFeatureSet(parentAcl, featureSets)
+        featureAllowed = aclSatisfiesAnyFeatureSet(parentAcl, featureSets, {
+          organizationId: resolvedScope.recordedParentOrganizationId,
+        })
       }
     } else {
       for (const featureSet of featureSets) {

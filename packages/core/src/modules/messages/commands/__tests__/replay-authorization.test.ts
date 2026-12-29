@@ -728,6 +728,39 @@ describe('messages replay authorization (#13937)', () => {
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: senderCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: outsiderCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+
+      // Sender (another participant) must be rejected on redo even when snapshotAfter is omitted
+      const logWithoutSnapshot: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: RECIPIENT_ID,
+        commandPayload: { __redoInput: redoInput },
+      }
+      await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: senderCtx, logEntry: logWithoutSnapshot })).rejects.toMatchObject({ status: 403 })
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry: logWithoutSnapshot, ctx: senderCtx, em, mode: 'preview' })).allowed).toBe(false)
+    })
+
+    it('recipients.mark_read denies replay preview when live recipient row is deleted', async () => {
+      const handler = getHandler('messages.recipients.mark_read')
+      const em = createMockEm({
+        messages: { [MESSAGE_ID]: makeMessageRow() },
+        recipients: [{ id: RECIPIENT_ROW_ID, messageId: MESSAGE_ID, recipientUserId: RECIPIENT_ID, deletedAt: new Date('2026-12-26T12:00:00.000Z') }],
+      })
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: RECIPIENT_ID,
+        commandPayload: {
+          undo: {
+            before: { id: RECIPIENT_ROW_ID, messageId: MESSAGE_ID, recipientUserId: RECIPIENT_ID, status: 'unread', readAt: null, archivedAt: null },
+            after: { id: RECIPIENT_ROW_ID, messageId: MESSAGE_ID, recipientUserId: RECIPIENT_ID, status: 'read', readAt: '2026-12-26T00:00:00.000Z', archivedAt: null },
+          },
+        },
+      }
+      const recipientCtx = createCtx({ userId: RECIPIENT_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.view'] }) })
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em, mode: 'preview' })).allowed).toBe(false)
     })
   })
 })

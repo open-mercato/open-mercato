@@ -10,6 +10,7 @@ import {
   type CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
 import { Message, MessageChannelInboxState, MessageRecipient } from '../data/entities'
 import { emitMessagesEvent, type MessagesEventId } from '../events'
@@ -18,6 +19,7 @@ import {
   assertOrganizationAccess,
   ensureMessageReplayScope,
   messageReplayForbidden,
+  normalizeMessageOwnerId,
   readOptionalString,
   resolveConsistentId,
   resolveConsistentOrganizationId,
@@ -171,7 +173,10 @@ async function evaluateRecipientReplayAccess(params: {
 }): Promise<boolean> {
   const { operation, input, ctx, logEntry, em: explicitEm } = params
   const actorUserId = resolveMessageReplayActorUserId(ctx)
-  if (!actorUserId) return false
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
   const em = resolveMessageReplayEm(ctx, explicitEm)
   if (!em) return false
 
@@ -181,7 +186,7 @@ async function evaluateRecipientReplayAccess(params: {
   const redoInput = resolveMessageRedoInput(operation, input, logEntry)
   if (operation === 'redo') {
     if (!redoInput) return false
-    if (readOptionalString(redoInput.userId) !== actorUserId) return false
+    if (normalizeMessageOwnerId(readOptionalString(redoInput.userId)) !== normalizedActorUserId) return false
   }
 
   const messageIdRes = resolveConsistentId([
@@ -251,11 +256,12 @@ async function evaluateRecipientReplayAccess(params: {
     after?.recipientUserId,
     liveRecipientUserId,
     operation === 'redo' ? readOptionalString(redoInput?.userId) : null,
-  ].filter((value): value is string => typeof value === 'string' && value.length > 0)
+  ]
+    .map((value) => normalizeMessageOwnerId(value))
+    .filter((value): value is string => value !== null)
 
-  if (candidateUserIds.length === 0) return false
-  if (!liveRecipientUserId && !before && !after) return false
-  return candidateUserIds.every((candidate) => candidate === actorUserId)
+  if (!liveRecipientUserId || candidateUserIds.length === 0) return false
+  return candidateUserIds.every((candidate) => candidate === normalizedActorUserId)
 }
 
 const authorizeRecipientReplay = async (args: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
@@ -271,8 +277,9 @@ const authorizeRecipientReplay = async (args: CommandReplayAuthorizationArgs<unk
 const canReplayRecipientMutation: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
   try {
     return await evaluateRecipientReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 

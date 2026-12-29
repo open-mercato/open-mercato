@@ -723,6 +723,45 @@ describe('feature_toggles.overrides commands', () => {
             expect(em.create).not.toHaveBeenCalled()
             expect(em.flush).not.toHaveBeenCalled()
         })
+
+        it('authorizeReplay rejects mismatched log/snapshot/input tenantId with 403', async () => {
+            const command = loadRedoCommand()
+            const { ctx } = buildRedoContext()
+            const otherTenantId = 'd0eebc99-9c0b-4ef8-bb6d-6bb9bd380a44'
+            const authedCtx = {
+                ...ctx,
+                auth: { sub: 'admin-user', tenantId, orgId: null },
+            } as unknown as CommandRuntimeContext
+
+            await expect(
+                command.authorizeReplay!({
+                    operation: 'undo',
+                    input: undefined,
+                    ctx: authedCtx,
+                    logEntry: {
+                        tenantId,
+                        commandPayload: {
+                            undo: {
+                                before: { ...before, tenantId: otherTenantId },
+                                after,
+                            },
+                        },
+                    },
+                }),
+            ).rejects.toMatchObject({ status: 403 })
+
+            await expect(
+                command.authorizeReplay!({
+                    operation: 'redo',
+                    input: { ...input, tenantId: otherTenantId },
+                    ctx: authedCtx,
+                    logEntry: {
+                        tenantId,
+                        commandPayload: { undo: { before, after } },
+                    },
+                }),
+            ).rejects.toMatchObject({ status: 403 })
+        })
     })
 
     describe('changeOverrideStateCommand buildLog', () => {

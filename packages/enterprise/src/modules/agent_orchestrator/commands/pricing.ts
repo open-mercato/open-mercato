@@ -159,6 +159,7 @@ export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideI
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.pricing.manage'],
+    tenantWide: true,
     canReplay: ({ ctx, logEntry }) => canReplayPricingOverride({ ctx, logEntry }),
   },
   async execute(rawInput, ctx) {
@@ -223,6 +224,7 @@ export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideI
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.pricing.manage'],
+    tenantWide: true,
     canReplay: ({ ctx, logEntry }) => canReplayPricingOverride({ ctx, logEntry }),
   },
   async execute(rawInput, ctx) {

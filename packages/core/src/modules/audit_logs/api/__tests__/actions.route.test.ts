@@ -1562,7 +1562,10 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({
         unrestricted: false,
-        filterOrganizationIds: () => [],
+        filterOrganizationIds: (orgs: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
+          orgs
+            .filter((org) => org.id === 'org-parent' || org.ancestorIds?.includes('org-parent'))
+            .map((org) => org.id),
       })
       mockRbac.loadAcl.mockImplementation(async (_sub: string, scope: { organizationId: string | null; includeDeletedOrganization?: boolean }) => ({
         isSuperAdmin: false,
@@ -1653,6 +1656,47 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       } finally {
         reportSpy.mockRestore()
       }
+    })
+
+    it('selects the newest done entry by createdAt for canUndo regardless of list sort order', async () => {
+      const commandId = 'test.actions.sorted_undo_candidate'
+      await registerTestCommand({
+        id: commandId,
+        replayAuthorization: { features: ['catalog.products.manage'] },
+      })
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          makeActionLogEntry({
+            id: 'older-entry',
+            commandId,
+            createdAt: new Date('2026-12-26T10:00:00.000Z'),
+            updatedAt: new Date('2026-12-26T10:00:00.000Z'),
+          }),
+          makeActionLogEntry({
+            id: 'newer-entry',
+            commandId,
+            createdAt: new Date('2026-12-26T11:00:00.000Z'),
+            updatedAt: new Date('2026-12-26T11:00:00.000Z'),
+          }),
+        ],
+        total: 2,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions?sortField=createdAt&sortDir=asc'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.items.find((i: { id: string }) => i.id === 'older-entry').canUndo).toBe(false)
+      expect(data.items.find((i: { id: string }) => i.id === 'newer-entry').canUndo).toBe(true)
     })
   })
 })

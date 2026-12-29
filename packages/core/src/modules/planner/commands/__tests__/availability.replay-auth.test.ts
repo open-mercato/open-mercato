@@ -485,4 +485,43 @@ describe('planner availability replay authorization', () => {
       await expect(deleteRuleSet.undo!({ input: {}, ctx: allowedHarness.ctx, logEntry: badLog })).rejects.toMatchObject({ status })
     }
   })
+
+  it('planner.availability.{create,delete} deny self-only actor when liveRecord was reassigned to another member', async () => {
+    const ownSnap = {
+      id: RULE_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      subjectType: 'member',
+      subjectId: SELF_MEMBER_ID,
+      kind: 'availability',
+    }
+    const reassignedLive = {
+      ...ownSnap,
+      subjectId: OTHER_MEMBER_ID,
+    }
+    const logEntry: CommandUndoLogEntry = {
+      id: 'log-reassigned',
+      resourceId: RULE_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: { undo: { before: ownSnap, after: ownSnap } },
+    }
+    const selfHarness = makeHarness({ manageAvailability: false, liveRule: reassignedLive })
+    for (const handler of [createRule, deleteRule]) {
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: selfHarness.ctx,
+        logEntry,
+      })).rejects.toMatchObject({ status: 403 })
+      await expect(evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'undo',
+        logEntry,
+        ctx: selfHarness.ctx,
+        em: selfHarness.em,
+        mode: 'preview',
+      })).resolves.toMatchObject({ allowed: false })
+    }
+  })
 })

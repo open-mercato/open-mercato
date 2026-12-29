@@ -12,7 +12,7 @@ import {
 } from '@open-mercato/shared/lib/commands'
 import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Message } from '../data/entities'
@@ -30,6 +30,7 @@ import {
   getAttachmentIdsForMessage,
   isMessageSenderOwnerForReplay,
   messageReplayForbidden,
+  normalizeMessageOwnerId,
   readOptionalString,
   resolveConsistentId,
   resolveConsistentOrganizationId,
@@ -100,14 +101,17 @@ async function evaluateDraftAttachmentReplayAccess(params: {
 }): Promise<boolean> {
   const { operation, input, ctx, logEntry, em: explicitEm } = params
   const actorUserId = resolveMessageReplayActorUserId(ctx)
-  if (!actorUserId) return false
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
   const em = resolveMessageReplayEm(ctx, explicitEm)
   if (!em) return false
 
   const redoInput = resolveMessageRedoInput(operation, input, logEntry)
   if (operation === 'redo') {
     if (!redoInput) return false
-    if (readOptionalString(redoInput.userId) !== actorUserId) return false
+    if (normalizeMessageOwnerId(readOptionalString(redoInput.userId)) !== normalizedActorUserId) return false
   }
 
   const messageIdRes = resolveConsistentId([
@@ -163,8 +167,9 @@ const authorizeDraftAttachmentReplay = async (args: CommandReplayAuthorizationAr
 const canReplayDraftAttachments: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
   try {
     return await evaluateDraftAttachmentReplayAccess({ operation, ctx, logEntry, em })
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 }
 
