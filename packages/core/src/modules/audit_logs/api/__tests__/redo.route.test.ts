@@ -78,9 +78,11 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
       selectedId: 'org-1', filterIds: ['org-1'], allowedIds: null, tenantId: 'tenant-1',
     }))
     mockRbac.userHasAllFeaturesWithEntityManager.mockImplementation(
-      async (_em, _userId, features: string[]) => features[0]?.endsWith('_self') === true,
+      async (_em, _userId, features: string[]) => features.every((feature) => feature.endsWith('_self')),
     )
-    mockRbac.userHasAllFeatures.mockResolvedValue(false)
+    mockRbac.userHasAllFeatures.mockImplementation(
+      async (_userId, features: string[]) => features.every((feature) => feature.endsWith('_self')),
+    )
     mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({
       unrestricted: true,
       filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
@@ -811,6 +813,9 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
       })
       const crudRes = await POST(makeRequest({ logId: 'log-crud-err' }))
       expect(crudRes.status).toBe(403)
+      await expect(crudRes.json()).resolves.toMatchObject({
+        error: "You don't have permission to redo this change.",
+      })
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
       expect(reportSpy).not.toHaveBeenCalled()
 

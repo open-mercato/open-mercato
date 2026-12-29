@@ -5,7 +5,6 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandReplayOperation,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
@@ -168,6 +167,7 @@ async function evaluateEventLinkReplayAccess(params: {
 
   const linkId = after?.id ?? before?.id ?? (typeof logEntry.resourceId === 'string' && logEntry.resourceId.trim().length > 0 ? logEntry.resourceId.trim() : null)
   let liveLinkConnectionId: string | null = null
+  let liveLinkInteractionId: string | null = null
   let liveLinkOwnerVerified = false
   if (linkId) {
     const liveLink = await em.findOne(
@@ -175,14 +175,34 @@ async function evaluateEventLinkReplayAccess(params: {
       { id: linkId, tenantId: tenantIdRes.value, organizationId: orgIdRes.value },
       { populate: ['connection'] },
     )
-    if (liveLink?.connection) {
-      if (liveLink.connection.id) liveLinkConnectionId = liveLink.connection.id
-      if (liveLink.connection.userId !== undefined) {
-        if (normalizeUserId(liveLink.connection.userId) !== actorUserId) return false
-        liveLinkOwnerVerified = true
+    if (liveLink) {
+      if (liveLink.interactionId) liveLinkInteractionId = liveLink.interactionId
+      if (liveLink.connection) {
+        if (liveLink.connection.id) liveLinkConnectionId = liveLink.connection.id
+        if (liveLink.connection.userId !== undefined) {
+          if (normalizeUserId(liveLink.connection.userId) !== actorUserId) return false
+          const connectionTenantMatches = !liveLink.connection.tenantId || liveLink.connection.tenantId === tenantIdRes.value
+          const connectionOrgMatches = !liveLink.connection.organizationId || liveLink.connection.organizationId === orgIdRes.value
+          if (
+            liveLink.deletedAt == null
+            && liveLink.connection.deletedAt == null
+            && connectionTenantMatches
+            && connectionOrgMatches
+          ) {
+            liveLinkOwnerVerified = true
+          }
+        }
       }
     }
   }
+
+  const interactionIdRes = resolveConsistentId([
+    redoInput?.interactionId,
+    after?.interactionId,
+    before?.interactionId,
+    liveLinkInteractionId,
+  ])
+  if (!interactionIdRes.ok) return false
 
   const connectionIdRes = resolveConsistentId([
     redoInput?.connectionId,
@@ -203,6 +223,7 @@ async function evaluateEventLinkReplayAccess(params: {
     if (conn.organizationId && conn.organizationId !== orgIdRes.value) return false
     return normalizeUserId(conn.userId) === actorUserId
   }
+  if (operation === 'redo') return false
   return liveLinkOwnerVerified
 }
 
@@ -216,20 +237,6 @@ const authorizeEventLinkReplay = async (
     logEntry: args.logEntry,
   })
   if (!allowed) throw await createEventLinkReplayForbiddenError()
-}
-
-const canReplayEventLinkUpdate: CommandReplayCanReplayCheck = async ({
-  operation,
-  ctx,
-  logEntry,
-  em,
-}) => {
-  try {
-    return await evaluateEventLinkReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
 }
 
 const updateEventLinkCommand: CommandHandler<
@@ -247,7 +254,6 @@ const updateEventLinkCommand: CommandHandler<
   id: 'calendar_sync.event_link.update',
   replayAuthorization: {
     features: ['calendar_sync.connect', 'customers.interactions.manage'],
-    canReplay: canReplayEventLinkUpdate,
   },
   authorizeReplay: authorizeEventLinkReplay,
   async prepare(rawInput, ctx) {

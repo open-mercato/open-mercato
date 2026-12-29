@@ -74,9 +74,11 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
       selectedId: 'org-1', filterIds: ['org-1'], allowedIds: null, tenantId: 'tenant-1',
     }))
     mockRbac.userHasAllFeaturesWithEntityManager.mockImplementation(
-      async (_em, _userId, features: string[]) => features[0]?.endsWith('_self') === true,
+      async (_em, _userId, features: string[]) => features.every((feature) => feature.endsWith('_self')),
     )
-    mockRbac.userHasAllFeatures.mockResolvedValue(false)
+    mockRbac.userHasAllFeatures.mockImplementation(
+      async (_userId, features: string[]) => features.every((feature) => feature.endsWith('_self')),
+    )
     mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({
       unrestricted: true,
       filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
@@ -389,6 +391,41 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
       const res = await POST(makeRequest({ undoToken: 'token-1' }))
       expect(res.status).toBe(409)
       await expect(res.json()).resolves.toEqual({ error: expected, code: 'record_modified', details: { resourceId: 'order-42' } })
+    } finally {
+      translateSpy.mockRestore()
+    }
+  })
+
+  it('translates generic 403 Forbidden command rejections into audit_logs.error.undo_forbidden', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    const target = {
+      id: 'log-1',
+      actorUserId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      resourceKind: 'customers.company',
+      resourceId: 'company-1',
+      executionState: 'done',
+    }
+    mockLogs.findByUndoToken.mockResolvedValue(target)
+    mockLogs.latestUndoableForResource.mockResolvedValue(target)
+    const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+    mockCommandBus.undo.mockRejectedValue(new CrudHttpError(403, { error: 'Forbidden' }))
+    const i18n = await import('@open-mercato/shared/lib/i18n/server')
+    const translateSpy = jest.spyOn(i18n, 'resolveTranslations').mockResolvedValue({
+      translate: (key: string, fallback?: string) => key === 'audit_logs.error.undo_forbidden'
+        ? 'Nie masz uprawnień do cofnięcia tej zmiany.'
+        : fallback ?? key,
+    } as Awaited<ReturnType<typeof i18n.resolveTranslations>>)
+    try {
+      const res = await POST(makeRequest({ undoToken: 'token-1' }))
+      expect(res.status).toBe(403)
+      await expect(res.json()).resolves.toEqual({ error: 'Nie masz uprawnień do cofnięcia tej zmiany.' })
     } finally {
       translateSpy.mockRestore()
     }
@@ -754,6 +791,9 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
       })
       const crudRes = await POST(makeRequest({ undoToken: 'token-crud-err' }))
       expect(crudRes.status).toBe(403)
+      await expect(crudRes.json()).resolves.toMatchObject({
+        error: "You don't have permission to undo this change.",
+      })
       expect(mockCommandBus.undo).not.toHaveBeenCalled()
       expect(reportSpy).not.toHaveBeenCalled()
 

@@ -1,11 +1,9 @@
 import { NextResponse } from 'next/server'
-import type { AwilixContainer } from 'awilix'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
-import type { FeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -20,34 +18,13 @@ import { crudFormSectionSinkSnapshotProtocol } from '@open-mercato/shared/lib/cr
 import { isRecord } from '@open-mercato/shared/lib/utils'
 import { ACTION_LOG_FILTER_TYPES } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  actionLogBelongsToAuth,
-  resolveActionLogActorSubject,
-  resolveCanonicalAuthSubject,
-  type CanonicalActorSubject,
-} from '@open-mercato/shared/lib/commands/actor-subject'
-import {
-  commandRegistry,
-  evaluateCommandReplayAuthorization,
-  resolveEffectiveReplayScope,
-  type CommandHandler,
-  type CommandReplayOperation,
-  type CommandRuntimeContext,
-  type CommandUndoLogEntry,
-  type ReplayAclSnapshot,
-  type ReplayFeatureOrganizationAccess,
-  type ReplayRbacService,
-} from '@open-mercato/shared/lib/commands'
-import { isAuditReplayScopeAuthorized } from '@open-mercato/core/modules/audit_logs/lib/replayAuthorization'
+import { resolveCanonicalAuthSubject } from '@open-mercato/shared/lib/commands/actor-subject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
 import { getEnrichersForEntity } from '@open-mercato/shared/lib/crud/enricher-registry'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const AUDIT_ACTION_LOG_ENRICHER_ENTITY = 'audit_logs.action_log'
-const logger = createLogger('audit_logs').child({ component: 'actions-list' })
 
 function publicActionLogContext(context: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!isRecord(context?.extensions)) return context
@@ -156,8 +133,6 @@ const auditActionItemSchema = z.object({
   snapshotAfter: z.unknown().nullable(),
   changes: z.record(z.string(), z.unknown()).nullable(),
   context: z.record(z.string(), z.unknown()).nullable(),
-  canUndo: z.boolean().optional(),
-  canRedo: z.boolean().optional(),
 })
 
 const auditActionResponseSchema = z.object({
@@ -324,18 +299,6 @@ export async function GET(req: Request) {
     ? await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
     : (entry: { commandId: string; actionLabel: string | null }) => entry.actionLabel
 
-  const { canUndoById, canRedoById } = await computeReplayEligibility({
-    rawItems: list.items,
-    redactedItems,
-    auth,
-    canonicalAuthSubject,
-    featureContext,
-    rbac,
-    em,
-    container,
-    request: req,
-  })
-
   const items = redactedItems.map((entry) => ({
     id: entry.id,
     commandId: entry.commandId,
@@ -359,8 +322,6 @@ export async function GET(req: Request) {
     snapshotAfter: entry.snapshotAfter,
     changes: entry.changesJson,
     context: publicActionLogContext(entry.contextJson),
-    canUndo: canUndoById.get(entry.id) ?? false,
-    canRedo: canRedoById.get(entry.id) ?? false,
   }))
 
   const enrichedItems = await enrichActionItems(items, {
@@ -380,416 +341,6 @@ export async function GET(req: Request) {
     total: list.total,
     totalPages: list.totalPages,
   })
-}
-
-type ActionLogRowLike = CommandUndoLogEntry & {
-  id: string
-  executionState: string
-  undoToken?: string | null
-  strippedAt?: Date | string | null
-  updatedAt?: Date | string | null
-}
-
-function buildActionResourceKey(entry: { resourceKind?: string | null; resourceId?: string | null }): string | null {
-  const kind = typeof entry.resourceKind === 'string' ? entry.resourceKind.trim() : ''
-  const id = typeof entry.resourceId === 'string' ? entry.resourceId.trim() : ''
-  if (!kind && !id) return null
-  return `${kind}::${id}`
-}
-
-function toTimestampMs(value: Date | string | null | undefined): number {
-  if (value instanceof Date) {
-    const ms = value.getTime()
-    return Number.isFinite(ms) ? ms : 0
-  }
-  if (typeof value === 'string') {
-    const ms = Date.parse(value)
-    return Number.isFinite(ms) ? ms : 0
-  }
-  return 0
-}
-
-function buildFeatureSetCacheKey(required: readonly string[]): string {
-  return [...new Set(required)].sort((left, right) => left.localeCompare(right)).join('\0')
-}
-
-function createMemoizedReplayRbac(rbac: RbacService): ReplayRbacService {
-  const aclCache = new Map<string, Promise<ReplayAclSnapshot>>()
-  const featuresCache = new Map<string, Promise<boolean>>()
-  const orgAccessCache = new Map<string, Promise<ReplayFeatureOrganizationAccess>>()
-
-  const memoizedLoadAcl = (
-    invoke: () => Promise<ReplayAclSnapshot>,
-    userId: string,
-    scope: {
-      tenantId: string | null
-      organizationId: string | null
-      tenantWide?: boolean
-      includeDeletedOrganization?: boolean
-    },
-  ): Promise<ReplayAclSnapshot> => {
-    const key = `${userId}\0${scope.tenantId ?? ''}\0${scope.organizationId ?? ''}\0${scope.tenantWide ? '1' : '0'}\0${scope.includeDeletedOrganization ? '1' : '0'}`
-    const cached = aclCache.get(key)
-    if (cached) return cached
-    const pending = invoke().catch((err) => {
-      aclCache.delete(key)
-      throw err
-    })
-    aclCache.set(key, pending)
-    return pending
-  }
-
-  const memoizedHasAllFeatures = (
-    invoke: () => Promise<boolean>,
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ): Promise<boolean> => {
-    const key = `${userId}\0${scope.tenantId ?? ''}\0${scope.organizationId ?? ''}\0${buildFeatureSetCacheKey(required)}`
-    const cached = featuresCache.get(key)
-    if (cached) return cached
-    const pending = invoke().catch((err) => {
-      featuresCache.delete(key)
-      throw err
-    })
-    featuresCache.set(key, pending)
-    return pending
-  }
-
-  const memoizedOrgAccess = (
-    invoke: () => Promise<ReplayFeatureOrganizationAccess>,
-    userId: string,
-    required: readonly string[],
-    input: { tenantId: string | null },
-  ): Promise<ReplayFeatureOrganizationAccess> => {
-    const key = `${userId}\0${input.tenantId ?? ''}\0${buildFeatureSetCacheKey(required)}`
-    const cached = orgAccessCache.get(key)
-    if (cached) return cached
-    const pending = invoke().catch((err) => {
-      orgAccessCache.delete(key)
-      throw err
-    })
-    orgAccessCache.set(key, pending)
-    return pending
-  }
-
-  return new Proxy(rbac as unknown as Record<string | symbol, unknown>, {
-    get(target, prop) {
-      if (prop === 'loadAcl' && typeof target.loadAcl === 'function') {
-        const fn = target.loadAcl as NonNullable<ReplayRbacService['loadAcl']>
-        return (
-          userId: string,
-          scope: {
-            tenantId: string | null
-            organizationId: string | null
-            tenantWide?: boolean
-            includeDeletedOrganization?: boolean
-          },
-        ) => memoizedLoadAcl(() => fn.call(target, userId, scope), userId, scope)
-      }
-      if (prop === 'loadAclWithEntityManager' && typeof target.loadAclWithEntityManager === 'function') {
-        const fn = target.loadAclWithEntityManager as NonNullable<ReplayRbacService['loadAclWithEntityManager']>
-        return (
-          emArg: unknown,
-          userId: string,
-          scope: {
-            tenantId: string | null
-            organizationId: string | null
-            tenantWide?: boolean
-            includeDeletedOrganization?: boolean
-          },
-        ) => memoizedLoadAcl(() => fn.call(target, emArg, userId, scope), userId, scope)
-      }
-      if (prop === 'userHasAllFeatures' && typeof target.userHasAllFeatures === 'function') {
-        const fn = target.userHasAllFeatures as NonNullable<ReplayRbacService['userHasAllFeatures']>
-        return (
-          userId: string,
-          required: string[],
-          scope: { tenantId: string | null; organizationId: string | null },
-        ) => memoizedHasAllFeatures(() => fn.call(target, userId, required, scope), userId, required, scope)
-      }
-      if (prop === 'userHasAllFeaturesWithEntityManager' && typeof target.userHasAllFeaturesWithEntityManager === 'function') {
-        const fn = target.userHasAllFeaturesWithEntityManager as NonNullable<ReplayRbacService['userHasAllFeaturesWithEntityManager']>
-        return (
-          emArg: unknown,
-          userId: string,
-          required: string[],
-          scope: { tenantId: string | null; organizationId: string | null },
-        ) => memoizedHasAllFeatures(() => fn.call(target, emArg, userId, required, scope), userId, required, scope)
-      }
-      if (prop === 'resolveFeatureOrganizationAccess' && typeof target.resolveFeatureOrganizationAccess === 'function') {
-        const fn = target.resolveFeatureOrganizationAccess as NonNullable<ReplayRbacService['resolveFeatureOrganizationAccess']>
-        return (
-          userId: string,
-          required: readonly string[],
-          input: { tenantId: string | null },
-        ) => memoizedOrgAccess(() => fn.call(target, userId, required, input), userId, required, input)
-      }
-      if (prop === 'resolveFeatureOrganizationAccessWithEntityManager' && typeof target.resolveFeatureOrganizationAccessWithEntityManager === 'function') {
-        const fn = target.resolveFeatureOrganizationAccessWithEntityManager as NonNullable<ReplayRbacService['resolveFeatureOrganizationAccessWithEntityManager']>
-        return (
-          emArg: unknown,
-          userId: string,
-          required: readonly string[],
-          input: { tenantId: string | null },
-        ) => memoizedOrgAccess(() => fn.call(target, emArg, userId, required, input), userId, required, input)
-      }
-      const value = Reflect.get(target, prop, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  }) as unknown as ReplayRbacService
-}
-
-async function checkMemoizedAuditFeature(
-  rbac: ReplayRbacService,
-  em: EntityManager,
-  userId: string,
-  feature: string,
-  scope: { tenantId: string | null; organizationId: string | null },
-): Promise<boolean> {
-  if (typeof rbac.userHasAllFeatures === 'function') {
-    return rbac.userHasAllFeatures(userId, [feature], scope)
-  }
-  if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function') {
-    return rbac.userHasAllFeaturesWithEntityManager(em, userId, [feature], scope)
-  }
-  return false
-}
-
-async function computeReplayEligibility(args: {
-  rawItems: readonly ActionLogRowLike[]
-  redactedItems: readonly ActionLogRowLike[]
-  auth: NonNullable<AuthContext>
-  canonicalAuthSubject: CanonicalActorSubject
-  featureContext: FeatureCheckContext
-  rbac: RbacService
-  em: EntityManager
-  container: AwilixContainer
-  request: Request
-}): Promise<{
-  canUndoById: Map<string, boolean>
-  canRedoById: Map<string, boolean>
-}> {
-  const canUndoById = new Map<string, boolean>()
-  const canRedoById = new Map<string, boolean>()
-
-  const latestUndoableByResource = new Map<string, { id: string; ts: number }>()
-  let fallbackLatestUndoable: { id: string; ts: number } | null = null
-  const latestUndoneByResource = new Map<string, { id: string; ts: number }>()
-  let fallbackLatestUndone: { id: string; ts: number } | null = null
-
-  for (const entry of args.redactedItems) {
-    const key = buildActionResourceKey(entry)
-    if (entry.executionState === 'done' && entry.undoToken && !entry.strippedAt) {
-      const ts = toTimestampMs(entry.createdAt)
-      if (key) {
-        const existing = latestUndoableByResource.get(key)
-        if (!existing || ts > existing.ts) {
-          latestUndoableByResource.set(key, { id: entry.id, ts })
-        }
-      } else if (!fallbackLatestUndoable || ts > fallbackLatestUndoable.ts) {
-        fallbackLatestUndoable = { id: entry.id, ts }
-      }
-    } else if (entry.executionState === 'undone' && !entry.strippedAt) {
-      const ts = toTimestampMs(entry.updatedAt)
-      if (key) {
-        const existing = latestUndoneByResource.get(key)
-        if (!existing || ts > existing.ts) {
-          latestUndoneByResource.set(key, { id: entry.id, ts })
-        }
-      } else if (!fallbackLatestUndone || ts > fallbackLatestUndone.ts) {
-        fallbackLatestUndone = { id: entry.id, ts }
-      }
-    }
-  }
-
-  const undoCandidateIds = new Set<string>(
-    Array.from(latestUndoableByResource.values(), (entry) => entry.id),
-  )
-  if (fallbackLatestUndoable) undoCandidateIds.add(fallbackLatestUndoable.id)
-
-  const redoCandidateIds = new Set<string>(
-    Array.from(latestUndoneByResource.values(), (entry) => entry.id),
-  )
-  if (fallbackLatestUndone) redoCandidateIds.add(fallbackLatestUndone.id)
-
-  if (undoCandidateIds.size === 0 && redoCandidateIds.size === 0) {
-    return { canUndoById, canRedoById }
-  }
-
-  const rawById = new Map<string, ActionLogRowLike>()
-  for (const raw of args.rawItems) {
-    rawById.set(raw.id, raw)
-  }
-
-  const memoizedRbac = createMemoizedReplayRbac(args.rbac)
-  const previewContainer = new Proxy(args.container as unknown as Record<string | symbol, unknown>, {
-    get(target, prop) {
-      if (prop === 'resolve') {
-        const resolveFn = target.resolve as (token: string, opts?: unknown) => unknown
-        return (token: string, opts?: unknown) => {
-          if (token === 'rbacService') return memoizedRbac
-          return resolveFn.call(target, token, opts)
-        }
-      }
-      if (prop === 'hasRegistration' && typeof target.hasRegistration === 'function') {
-        const hasFn = target.hasRegistration as (token: string) => boolean
-        return (token: string) => token === 'rbacService' || hasFn.call(target, token)
-      }
-      const value = Reflect.get(target, prop, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  }) as unknown as AwilixContainer
-
-  const previewCtx: CommandRuntimeContext = {
-    container: previewContainer,
-    auth: args.auth,
-    organizationScope: args.featureContext.scope,
-    selectedOrganizationId: args.featureContext.scope.selectedId ?? args.featureContext.organizationId ?? null,
-    organizationIds: args.featureContext.scope.filterIds ?? null,
-    request: args.request,
-  }
-
-  let singleOrganizationId: string | null = args.featureContext.organizationId ?? null
-  let singleOrgAllowed = true
-  if (singleOrganizationId === null) {
-    try {
-      singleOrganizationId = resolveSingleOrganizationIdOrDeny(args.featureContext.scope, args.auth)
-    } catch {
-      singleOrganizationId = null
-      singleOrgAllowed = false
-    }
-  }
-
-  const handlerCache = new Map<string, Promise<CommandHandler<unknown, unknown> | null>>()
-  const loadHandlerCached = (commandId: string): Promise<CommandHandler<unknown, unknown> | null> => {
-    const cached = handlerCache.get(commandId)
-    if (cached) return cached
-    const pending = commandRegistry.load(commandId).catch((err) => {
-      handlerCache.delete(commandId)
-      throw err
-    })
-    handlerCache.set(commandId, pending)
-    return pending
-  }
-
-  const evaluateCandidate = async (
-    rawLog: ActionLogRowLike | undefined,
-    operation: CommandReplayOperation,
-  ): Promise<boolean> => {
-    if (!rawLog) return false
-    try {
-      const selfFeature = operation === 'undo' ? 'audit_logs.undo_self' : 'audit_logs.redo_self'
-      const tenantFeature = operation === 'undo' ? 'audit_logs.undo_tenant' : 'audit_logs.redo_tenant'
-      const auditFeatureScope = {
-        tenantId: args.auth.tenantId ?? null,
-        organizationId: args.featureContext.organizationId ?? null,
-      }
-
-      const canSelf = await checkMemoizedAuditFeature(
-        memoizedRbac,
-        args.em,
-        args.auth.sub,
-        selfFeature,
-        auditFeatureScope,
-      )
-      if (!canSelf) return false
-
-      const targetActorSubject = resolveActionLogActorSubject(rawLog)
-      const isLegacyApiKeyOwner = rawLog.actorUserId === args.canonicalAuthSubject.storageId
-        && args.canonicalAuthSubject.kind === 'api_key'
-        && rawLog.contextJson?.actorSubject === undefined
-      if (rawLog.actorUserId && !targetActorSubject && !isLegacyApiKeyOwner) {
-        return false
-      }
-
-      const canTenant = await checkMemoizedAuditFeature(
-        memoizedRbac,
-        args.em,
-        args.auth.sub,
-        tenantFeature,
-        auditFeatureScope,
-      )
-      if (rawLog.actorUserId && !actionLogBelongsToAuth(rawLog, args.auth) && !canTenant) {
-        return false
-      }
-      if (rawLog.tenantId && rawLog.tenantId !== (args.auth.tenantId ?? null)) {
-        return false
-      }
-      if (!canTenant && !singleOrgAllowed) {
-        return false
-      }
-
-      const commandId = typeof rawLog.commandId === 'string' ? rawLog.commandId.trim() : ''
-      if (!commandId) return false
-      const handler = await loadHandlerCached(commandId)
-      if (!handler) return false
-
-      const resolvedScope = await resolveEffectiveReplayScope({
-        policy: handler.replayAuthorization,
-        operation,
-        ctx: previewCtx,
-        logEntry: rawLog,
-        em: args.em,
-      })
-
-      const scopedOrgId = canTenant ? (args.featureContext.organizationId ?? null) : singleOrganizationId
-      const auditScopeOk = await isAuditReplayScopeAuthorized({
-        em: args.em,
-        rbac: memoizedRbac,
-        auth: args.auth,
-        log: rawLog,
-        scope: args.featureContext.scope,
-        organizationId: scopedOrgId,
-        canReplayTenant: canTenant,
-        selfFeature,
-        tenantFeature,
-        targetOrganizationId: resolvedScope.organizationId,
-        isTenantWide: resolvedScope.isTenantWide,
-        personalNullOrgSelfReplay: resolvedScope.personalNullOrgSelfReplay,
-        includeDeletedOrganization: resolvedScope.includeDeletedOrganization,
-        recordedParentOrganizationId: resolvedScope.recordedParentOrganizationId,
-        useEntityManager: false,
-      })
-      if (!auditScopeOk) return false
-
-      const evaluation = await evaluateCommandReplayAuthorization({
-        handler,
-        operation,
-        logEntry: rawLog,
-        ctx: previewCtx,
-        em: args.em,
-        rbacService: memoizedRbac,
-        mode: 'preview',
-        preResolvedScope: resolvedScope,
-      })
-      return evaluation.allowed
-    } catch (err) {
-      if (!isCrudHttpError(err)) {
-        logger.warn('Failed to evaluate action replay eligibility', {
-          err,
-          logId: rawLog.id,
-          commandId: rawLog.commandId,
-          operation,
-        })
-        reportTelemetryError(err, {
-          module: 'audit_logs',
-          code: 'audit_logs.replay_preview_evaluation_failed',
-          attributes: { operation, commandId: rawLog.commandId },
-        })
-      }
-      return false
-    }
-  }
-
-  for (const id of undoCandidateIds) {
-    canUndoById.set(id, await evaluateCandidate(rawById.get(id), 'undo'))
-  }
-  for (const id of redoCandidateIds) {
-    canRedoById.set(id, await evaluateCandidate(rawById.get(id), 'redo'))
-  }
-
-  return { canUndoById, canRedoById }
 }
 
 /**

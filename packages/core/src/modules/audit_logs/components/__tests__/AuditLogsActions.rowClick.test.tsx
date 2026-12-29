@@ -611,41 +611,44 @@ describe('AuditLogsActions row controls', () => {
     )
   })
 
-  it('hides row and header Undo buttons when canUndo is false without shifting Undo to an older entry for the same resource', async () => {
+  it('selects the newest done entry by createdAt even when items are sorted ascending', async () => {
     const items: ActionLogItem[] = [
-      { ...baseItem, id: 'log-latest', actionLabel: 'Latest edit', undoToken: 'token-latest', canUndo: false },
-      { ...baseItem, id: 'log-older', actionLabel: 'Older edit', undoToken: 'token-older', canUndo: true },
+      { ...baseItem, id: 'log-older', actionLabel: 'Older edit', undoToken: 'token-older', createdAt: '2025-01-01T10:00:00.000Z' },
+      { ...baseItem, id: 'log-latest', actionLabel: 'Latest edit', undoToken: 'token-latest', createdAt: '2025-01-02T10:00:00.000Z' },
     ]
     renderWithProviders(<AuditLogsActions items={items} onRefresh={jest.fn()} />, {
-      dict: { 'audit_logs.actions.undo_record': 'Undo row', 'audit_logs.actions.undo': 'Undo header' },
+      dict: { 'audit_logs.actions.undo_record': 'Undo {action}', 'audit_logs.actions.undo': 'Undo header' },
     })
 
-    await screen.findByText('Latest edit')
-    expect(screen.queryByRole('button', { name: 'Undo row' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Undo header' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Undo Latest edit' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo Older edit' })).not.toBeInTheDocument()
   })
 
-  it('hides row Redo button and contributed Redo menu item when canRedo is false', async () => {
-    const undoneUnauthorized: ActionLogItem = {
-      ...baseItem,
-      id: 'log-undone-denied',
-      executionState: 'undone',
-      undoToken: null,
-      canRedo: false,
+  it('passes translated forbidden messages when undo or redo returns 403 Forbidden', async () => {
+    jest.mocked(apiCallOrThrow)
+      .mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+      .mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+    const onUndoError = jest.fn()
+    const onRedoError = jest.fn()
+    const dict = {
+      'audit_logs.actions.undo_record': 'Undo row',
+      'audit_logs.actions.redo_record': 'Redo row',
+      'audit_logs.error.undo_forbidden': "You don't have permission to undo this change.",
+      'audit_logs.error.redo_forbidden': "You don't have permission to redo this change.",
     }
-    const view = renderWithProviders(<AuditLogsActions items={[undoneUnauthorized]} onRefresh={jest.fn()} />, {
-      dict: { 'audit_logs.actions.redo_record': 'Redo row' },
-    })
-    await screen.findByText('Delete product')
-    expect(screen.queryByRole('button', { name: 'Redo row' })).not.toBeInTheDocument()
+    const view = renderWithProviders(
+      <AuditLogsActions items={[baseItem]} onRefresh={jest.fn()} onUndoError={onUndoError} />,
+      { dict },
+    )
+    fireEvent.click(await findRowButton('Undo row'))
+    await waitFor(() => expect(onUndoError).toHaveBeenCalledWith("You don't have permission to undo this change."))
     view.unmount()
 
-    addInspectAction()
-    renderWithProviders(<AuditLogsActions items={[undoneUnauthorized]} onRefresh={jest.fn()} />, {
-      dict: { 'audit_logs.actions.redo_record': 'Redo row' },
-    })
-    fireEvent.click(await findRowButton('Open actions'))
-    expect(await screen.findByRole('menuitem', { name: 'Inspect record' })).toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: 'Redo row' })).not.toBeInTheDocument()
+    renderWithProviders(
+      <AuditLogsActions items={[{ ...baseItem, executionState: 'undone', undoToken: null }]} onRefresh={jest.fn()} onRedoError={onRedoError} />,
+      { dict },
+    )
+    fireEvent.click(await findRowButton('Redo row'))
+    await waitFor(() => expect(onRedoError).toHaveBeenCalledWith("You don't have permission to redo this change."))
   })
 })

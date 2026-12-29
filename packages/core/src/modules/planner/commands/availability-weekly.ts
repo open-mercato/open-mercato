@@ -160,7 +160,10 @@ function extractStoredWeeklyRedoInput(
   logEntry: CommandUndoLogEntry,
 ): Record<string, unknown> | null {
   const direct = asPlainRecord(input)
-  if (direct && !('undo' in direct)) return direct
+  if (direct) {
+    if ('__redoInput' in direct) return asPlainRecord(direct.__redoInput)
+    return direct
+  }
   const payload = asPlainRecord(logEntry.commandPayload)
   if (payload && '__redoInput' in payload) {
     return asPlainRecord(payload.__redoInput)
@@ -302,32 +305,11 @@ async function authorizeWeeklyAvailabilityReplay(params: {
   }
 }
 
-async function canReplayWeeklyAvailability(params: {
-  operation: CommandReplayOperation
-  ctx: CommandRuntimeContext
-  logEntry: CommandUndoLogEntry
-  em: unknown
-}): Promise<boolean> {
-  try {
-    await authorizeWeeklyAvailabilityReplay({
-      operation: params.operation,
-      input: undefined,
-      ctx: params.ctx,
-      logEntry: params.logEntry,
-      em: params.em,
-    })
-    return true
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
 
 const replaceWeeklyAvailabilityCommand: CommandHandler<PlannerAvailabilityWeeklyReplaceInput, { ok: true }> = {
   id: 'planner.availability.weekly.replace',
   replayAuthorization: {
     custom: true,
-    canReplay: canReplayWeeklyAvailability,
   },
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityWeeklyReplaceInput>) =>
     authorizeWeeklyAvailabilityReplay(params),

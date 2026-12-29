@@ -2,7 +2,6 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayCanReplayCheck,
   CommandReplayScope,
   CommandReplayScopeResolver,
   CommandRuntimeContext,
@@ -11,7 +10,7 @@ import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/c
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
-import { CrudHttpError, conflict, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, conflict, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import {
   enforceCommandOptimisticLockWithGuards,
   enforceRecordGoneIsConflict,
@@ -590,23 +589,6 @@ function readRecordedRedoInput(payload: unknown): unknown {
   return (payload as Record<string, unknown>).__redoInput
 }
 
-function createScheduleCanReplay(commandKind: ScheduleReplayCommandKind): CommandReplayCanReplayCheck {
-  return async ({ operation, ctx, logEntry, em }) => {
-    try {
-      await authorizeScheduleReplay(commandKind, {
-        operation,
-        input: operation === 'redo' ? readRecordedRedoInput(logEntry.commandPayload) : undefined,
-        ctx,
-        logEntry,
-      }, em as EntityManager | undefined)
-      return true
-    } catch (err) {
-      if (isCrudHttpError(err)) return false
-      throw err
-    }
-  }
-}
-
 function isScheduleSnapshotLike(
   value: unknown,
 ): value is Pick<ScheduleSnapshot, 'scopeType' | 'tenantId' | 'organizationId'> & { id?: string } {
@@ -705,7 +687,7 @@ function createScheduleReplayScopeResolver(
       }
     }
 
-    const preferred = existing ?? primarySnapshot ?? before ?? after
+    const preferred = existing ?? primarySnapshot ?? before ?? after ?? redoInputScope
     return {
       tenantId: resolvedTenantId,
       organizationId: normalizeNonEmptyOrganizationId(preferred?.organizationId),
@@ -722,7 +704,6 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
   replayAuthorization: {
     features: ['scheduler.jobs.manage'],
     resolveScope: createScheduleReplayScopeResolver('create'),
-    canReplay: createScheduleCanReplay('create'),
   },
   authorizeReplay: (params) => authorizeScheduleReplay('create', params),
 
@@ -876,7 +857,6 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
   replayAuthorization: {
     features: ['scheduler.jobs.manage'],
     resolveScope: createScheduleReplayScopeResolver('update'),
-    canReplay: createScheduleCanReplay('update'),
   },
   authorizeReplay: (params) => authorizeScheduleReplay('update', params),
 
@@ -1186,7 +1166,6 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
   replayAuthorization: {
     features: ['scheduler.jobs.manage'],
     resolveScope: createScheduleReplayScopeResolver('delete'),
-    canReplay: createScheduleCanReplay('delete'),
   },
   authorizeReplay: (params) => authorizeScheduleReplay('delete', params),
 

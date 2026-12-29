@@ -11,6 +11,7 @@ Use this digest after app call sites and generated facts identify a named framew
 - `captureAfter(input, result, ctx)` can capture the after snapshot.
 - `buildLog({ input, result, ctx, snapshots })` returns action-log metadata; returning `null` or `skipLog` suppresses a normal log entry.
 - `undo({ input, ctx, logEntry })` and `redo(...)` are only valid when the handler owns a reversible contract. Undo payload is stored under `commandPayload`, not `logEntry.payload`; use the shared undo extractor.
+- `replayAuthorization` is **mandatory and fail-closed** on every handler that defines `undo`: `CommandBus` denies undo and redo with HTTP `403 Forbidden` whenever `replayAuthorization` is omitted. Declare `{ features: [...] }` (or split `undoFeatures`/`redoFeatures`/`selfUndoFeatures`, `requireSuperAdmin`, `tenantWide`, `resolveScope`, `{ custom: true }` with `authorizeReplay`, or `{ deny: true }` for intentionally non-replayable commands) so replay enforces the same live RBAC and tenant/organization boundaries as the mutation route.
 
 `CommandRuntimeContext` carries authentication, selected organization scope, the DI container, optional request and sync origin, bulk-import suppression, and an optional `transactionalEm`. A handler must preserve this scope and reuse `transactionalEm` when supplied instead of opening an independent transaction.
 

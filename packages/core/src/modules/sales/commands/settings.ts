@@ -188,13 +188,9 @@ const saveQuoteValiditySettingsCommand: CommandHandler<QuoteValiditySettingsSave
   atomicReplay: true,
   async authorizeReplay({ logEntry, ctx }) {
     const scope = quoteValidityReplayScopeSchema.parse(logEntry)
+    if (ctx.systemActor === true && !ctx.auth) return
     ensureTenantScope(ctx, scope.tenantId)
     ensureOrganizationScope(ctx, scope.organizationId)
-    const rbac = ctx.container.resolve('rbacService') as RbacService
-    if (!ctx.auth?.sub || !(await rbac.userHasAllFeatures(ctx.auth.sub, ['sales.settings.manage'], scope))) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(403, { error: translate('sales.documents.errors.forbidden', 'Forbidden') })
-    }
   },
   async execute(rawInput, ctx) {
     const input = quoteValiditySettingsSaveSchema.parse(rawInput)

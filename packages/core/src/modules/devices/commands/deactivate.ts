@@ -16,7 +16,6 @@ import { emitDevicesEvent } from '../events'
 import {
   authorizeDeviceReplay,
   applySnapshot,
-  canReplayDevice,
   deviceEvents,
   deviceIndexer,
   resolveDeviceReplayScope,
@@ -33,7 +32,6 @@ const deactivateDeviceCommand: CommandHandler<
   replayAuthorization: {
     features: [['devices.manage'], ['devices.admin']],
     resolveScope: (params) => resolveDeviceReplayScope('deactivate', params),
-    canReplay: (params) => canReplayDevice('deactivate', params),
   },
   authorizeReplay: (params) => authorizeDeviceReplay('deactivate', params),
   async prepare(rawInput, ctx) {

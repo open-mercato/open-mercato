@@ -56,9 +56,13 @@ export function LastOperationBanner() {
             markUndoRefused(token, operationOwner)
             if (operationOwner === getOperationStorageKey()) router.refresh()
           }
-          const message =
-            (call.result && typeof call.result.error === 'string' && call.result.error) ||
+          const rawMessage =
+            (call.result && typeof call.result.error === 'string' && call.result.error.trim()) ||
             ''
+          const message = call.status === 403
+            && (!rawMessage || rawMessage.toLowerCase() === 'forbidden' || rawMessage.startsWith('[internal]'))
+            ? t('audit_logs.error.undo_forbidden', "You don't have permission to undo this change.")
+            : rawMessage
           throw new Error(message || t('audit_logs.banner.undo_failed', 'Failed to undo'))
         }
         completed.push(token)

@@ -57,6 +57,30 @@ const coded409ErrorSchema = errorSchema.extend({
   code: z.string().optional(),
 })
 
+function isGenericOrInternalForbiddenMessage(message: unknown): boolean {
+  if (typeof message !== 'string') return true
+  const trimmed = message.trim()
+  return trimmed.length === 0 || trimmed.toLowerCase() === 'forbidden' || trimmed.startsWith('[internal]')
+}
+
+async function formatRedoCrudErrorBody(
+  status: number,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const { translate } = await resolveTranslations()
+  const translated = translateCrudErrorBody(body, translate)
+  if (status === 403 && isGenericOrInternalForbiddenMessage(translated.error)) {
+    return {
+      ...translated,
+      error: translate(
+        'audit_logs.error.redo_forbidden',
+        "You don't have permission to redo this change.",
+      ),
+    }
+  }
+  return translated
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -162,8 +186,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Redo preflight rejected', { err, logId: log.id })
-      const { translate } = await resolveTranslations()
-      return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+      return NextResponse.json(await formatRedoCrudErrorBody(err.status, err.body), { status: err.status })
     }
     logger.warn('Redo preflight scope resolution failed', {
       err,
@@ -287,8 +310,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Redo rejected', { err })
-      const { translate } = await resolveTranslations()
-      return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+      return NextResponse.json(await formatRedoCrudErrorBody(err.status, err.body), { status: err.status })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

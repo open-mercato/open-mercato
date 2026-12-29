@@ -5,7 +5,6 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandReplayScopeResolver,
   type CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
@@ -317,34 +316,12 @@ const resolveMcpToolPolicyReplayScope: CommandReplayScopeResolver = ({ logEntry 
   }
 }
 
-const canReplayMcpToolPolicy: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry }) => {
-  try {
-    const payload = readVerifiedReplayPayload(logEntry, ctx)
-    ensureTenantScope(ctx, payload.scope.tenantId)
-    if (
-      ctx.systemActor !== true
-      && payload.scope.organizationId === null
-      && operation === 'redo'
-      && resolveOperationLookupScope(ctx).organizationId !== null
-    ) {
-      return false
-    }
-    const targetOverrides = operation === 'undo' ? payload.beforeOverrides : payload.afterOverrides
-    assertOverridesWithinCurrentCeiling(targetOverrides, (_key, fallback) => fallback)
-    return true
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
-
 export const saveMcpToolPolicyCommand: CommandHandler<SaveMcpToolPolicyInput, SaveMcpToolPolicyResult> = {
   id: MCP_TOOL_POLICY_SAVE_COMMAND_ID,
   atomicReplay: true,
   replayAuthorization: {
     features: [MCP_TOOL_POLICY_MANAGE_FEATURE],
     resolveScope: resolveMcpToolPolicyReplayScope,
-    canReplay: canReplayMcpToolPolicy,
   },
   authorizeReplay: authorizeMcpToolPolicyReplay,
 

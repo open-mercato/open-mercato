@@ -4,11 +4,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   registerCommand,
   type CommandHandler,
-  type CommandReplayCanReplayCheck,
+  type CommandReplayAuthorizationArgs,
 } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import {
   enforceCommandOptimisticLockWithGuards,
   optimisticLockConflictFromUniqueViolation,
@@ -83,7 +83,7 @@ const authorizeSettingsReplay = async ({
   operation,
   ctx,
   logEntry,
-}: Pick<Parameters<CommandReplayCanReplayCheck>[0], 'operation' | 'ctx' | 'logEntry'>): Promise<void> => {
+}: CommandReplayAuthorizationArgs<CalendarSyncSettingsUpdateInput>): Promise<void> => {
   const actorUserId = typeof ctx.auth?.sub === 'string' ? ctx.auth.sub.trim() : ''
   if (!actorUserId) throw forbidden()
 
@@ -108,16 +108,6 @@ const authorizeSettingsReplay = async ({
   }
 }
 
-const canReplaySettings: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry }) => {
-  try {
-    await authorizeSettingsReplay({ operation, ctx, logEntry })
-    return true
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
-
 const updateSettingsCommand: CommandHandler<
   CalendarSyncSettingsUpdateInput,
   {
@@ -132,7 +122,6 @@ const updateSettingsCommand: CommandHandler<
   id: 'calendar_sync.settings.update',
   replayAuthorization: {
     features: ['calendar_sync.configure'],
-    canReplay: canReplaySettings,
   },
   authorizeReplay: authorizeSettingsReplay,
   async prepare(_rawInput, ctx) {

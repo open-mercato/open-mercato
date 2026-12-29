@@ -1,7 +1,6 @@
 import { randomUUID } from 'crypto'
 import type {
   CommandHandler,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandRuntimeContext,
   CommandUndoLogEntry,
@@ -444,8 +443,6 @@ async function evaluateLeaveRequestReplayAccess(params: {
   return true
 }
 
-const canReplayLeaveRequest: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateLeaveRequestReplayAccess({ operation, ctx, logEntry, em })
 
 const leaveRequestReplayAuthorization = {
   features: [
@@ -453,7 +450,6 @@ const leaveRequestReplayAuthorization = {
     ['staff.leave_requests.send'],
     ['staff.my_leave_requests.send'],
   ] as const,
-  canReplay: canReplayLeaveRequest,
 }
 
 const authorizeLeaveRequestReplay = async (params: {

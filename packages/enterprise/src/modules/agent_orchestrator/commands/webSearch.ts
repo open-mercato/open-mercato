@@ -143,17 +143,6 @@ export const updateWebSearchSettingsCommand: CommandHandler<
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.agents.manage'],
-    tenantWide: true,
-    canReplay: async ({ operation, ctx, logEntry }) => {
-      const payload = extractUndoPayload<WebSearchSettingsUndoPayload>(logEntry)
-      const tenantId = payload?.tenantId ?? logEntry.tenantId ?? null
-      if (!tenantId) return false
-      const actorTenantId = ctx.auth?.tenantId ?? null
-      if (actorTenantId !== null && actorTenantId !== tenantId) return false
-      if (!(await hasWebSearchWriteAccess(ctx.container, ctx.auth, tenantId))) return false
-      if (operation === 'undo' && payload?.credentialsChanged !== false) return false
-      return true
-    },
   },
   async execute(rawInput, ctx) {
     const input = updateWebSearchSettingsSchema.parse(rawInput)

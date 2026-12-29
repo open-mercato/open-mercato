@@ -102,15 +102,6 @@ describe('translations replay authorization', () => {
       }
 
       const translationsOnlyCtx = makeCtx(['translations.manage'])
-      const previewDenied = await evaluateCommandReplayAuthorization({
-        handler,
-        operation: 'undo',
-        logEntry,
-        ctx: translationsOnlyCtx,
-        em: translationsOnlyCtx.container.resolve('em'),
-        mode: 'preview',
-      })
-      expect(previewDenied.allowed).toBe(false)
       await expect(
         handler.authorizeReplay!({
           operation: 'undo',
@@ -129,15 +120,14 @@ describe('translations replay authorization', () => {
       ).rejects.toMatchObject({ status: 403 })
 
       const fullAccessCtx = makeCtx(['translations.manage', 'wms.manage_warehouses'])
-      const previewAllowed = await evaluateCommandReplayAuthorization({
+      const evalAllowed = await evaluateCommandReplayAuthorization({
         handler,
         operation: 'undo',
         logEntry,
         ctx: fullAccessCtx,
         em: fullAccessCtx.container.resolve('em'),
-        mode: 'preview',
       })
-      expect(previewAllowed.allowed).toBe(true)
+      expect(evalAllowed.allowed).toBe(true)
       await expect(
         handler.authorizeReplay!({
           operation: 'undo',

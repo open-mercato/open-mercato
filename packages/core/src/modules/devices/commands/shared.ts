@@ -439,27 +439,3 @@ export async function authorizeDeviceReplay(
     readOnly: false,
   })
 }
-
-export async function canReplayDevice(
-  commandKind: DeviceReplayCommandKind,
-  params: {
-    operation: CommandReplayOperation
-    ctx: CommandRuntimeContext
-    logEntry: CommandUndoLogEntry
-    em: unknown
-  },
-): Promise<boolean> {
-  try {
-    await verifyDeviceReplayAccess(commandKind, {
-      operation: params.operation,
-      input: undefined,
-      ctx: params.ctx,
-      logEntry: params.logEntry,
-      em: params.em,
-      readOnly: true,
-    })
-    return true
-  } catch {
-    return false
-  }
-}

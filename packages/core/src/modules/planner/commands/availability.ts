@@ -138,7 +138,10 @@ function readNonEmptyString(value: unknown): string | null {
 
 function extractStoredRedoRecord(input: unknown, logEntry: CommandUndoLogEntry): Record<string, unknown> | null {
   const direct = asPlainRecord(input)
-  if (direct && !('undo' in direct)) return direct
+  if (direct) {
+    if ('__redoInput' in direct) return asPlainRecord(direct.__redoInput)
+    return direct
+  }
   const payload = asPlainRecord(logEntry.commandPayload)
   if (payload && '__redoInput' in payload) {
     return asPlainRecord(payload.__redoInput)
@@ -313,35 +316,11 @@ async function authorizeAvailabilityRuleReplay(
   }
 }
 
-async function canReplayAvailabilityRule(
-  commandKind: AvailabilityRuleReplayKind,
-  params: {
-    operation: CommandReplayOperation
-    ctx: CommandRuntimeContext
-    logEntry: CommandUndoLogEntry
-    em: unknown
-  },
-): Promise<boolean> {
-  try {
-    await authorizeAvailabilityRuleReplay(commandKind, {
-      operation: params.operation,
-      input: undefined,
-      ctx: params.ctx,
-      logEntry: params.logEntry,
-      em: params.em,
-    })
-    return true
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
 
 const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreateInput, { ruleId: string }> = {
   id: 'planner.availability.create',
   replayAuthorization: {
     custom: true,
-    canReplay: (params) => canReplayAvailabilityRule('create', params),
   },
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityRuleCreateInput>) =>
     authorizeAvailabilityRuleReplay('create', params),
@@ -440,7 +419,6 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
   id: 'planner.availability.update',
   replayAuthorization: {
     custom: true,
-    canReplay: (params) => canReplayAvailabilityRule('update', params),
   },
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityRuleUpdateInput>) =>
     authorizeAvailabilityRuleReplay('update', params),
@@ -533,7 +511,6 @@ const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: s
   id: 'planner.availability.delete',
   replayAuthorization: {
     custom: true,
-    canReplay: (params) => canReplayAvailabilityRule('delete', params),
   },
   authorizeReplay: (params: CommandReplayAuthorizationArgs<{ id?: string }>) =>
     authorizeAvailabilityRuleReplay('delete', params),

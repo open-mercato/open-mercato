@@ -18,7 +18,6 @@ import { registerCommand } from "@open-mercato/shared/lib/commands";
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayCanReplayCheck,
   CommandRuntimeContext,
   CommandUndoLogEntry,
   ReplayRbacService,
@@ -4583,17 +4582,36 @@ async function evaluateDocumentUpdateNumberReplayAccess(
     readNonEmptyString(afterHeader?.id) ??
     readNonEmptyString(redoInput?.id) ??
     readNonEmptyString(logEntry.resourceId);
+  const beforeTenantId = readNonEmptyString(beforeHeader?.tenantId);
+  const afterTenantId = readNonEmptyString(afterHeader?.tenantId);
+  const beforeOrgId = readNonEmptyString(beforeHeader?.organizationId);
+  const afterOrgId = readNonEmptyString(afterHeader?.organizationId);
+  if (
+    (beforeTenantId && afterTenantId && beforeTenantId !== afterTenantId) ||
+    (beforeOrgId && afterOrgId && beforeOrgId !== afterOrgId)
+  ) {
+    return false;
+  }
+
   const tenantId =
-    readNonEmptyString(beforeHeader?.tenantId) ??
-    readNonEmptyString(afterHeader?.tenantId) ??
+    beforeTenantId ??
+    afterTenantId ??
     readNonEmptyString(redoInput?.tenantId) ??
     readNonEmptyString(logEntry.tenantId) ??
     readNonEmptyString(ctx.auth?.tenantId);
   const organizationId =
-    readNonEmptyString(beforeHeader?.organizationId) ??
-    readNonEmptyString(afterHeader?.organizationId) ??
+    beforeOrgId ??
+    afterOrgId ??
     readNonEmptyString(redoInput?.organizationId) ??
     readNonEmptyString(logEntry.organizationId);
+
+  if (!tenantId || !organizationId) return false;
+  try {
+    ensureTenantScope(ctx, tenantId);
+    ensureOrganizationScope(ctx, organizationId);
+  } catch {
+    return false;
+  }
 
   const liveDoc =
     documentId && tenantId && organizationId
@@ -4626,18 +4644,15 @@ async function evaluateDocumentUpdateNumberReplayAccess(
   if (!requiresNumberEdit) return true;
   if (!readNonEmptyString(ctx.auth?.sub)) return false;
   if (!tenantId || !organizationId) return false;
+  try {
+    ensureTenantScope(ctx, tenantId);
+    ensureOrganizationScope(ctx, organizationId);
+  } catch {
+    return false;
+  }
   return hasLiveNumberEditFeature(ctx, em, { tenantId, organizationId });
 }
 
-function createDocumentUpdateCanReplay(kind: SalesDocumentNumberKind): CommandReplayCanReplayCheck {
-  return async ({ operation, ctx, logEntry, em }) =>
-    evaluateDocumentUpdateNumberReplayAccess(kind, {
-      operation,
-      ctx,
-      logEntry,
-      em: resolveReplayEm(ctx, em),
-    });
-}
 
 function createDocumentUpdateAuthorizeReplay(kind: SalesDocumentNumberKind) {
   return async ({ operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
@@ -4699,20 +4714,15 @@ async function evaluateDocumentCreateNumberReplayAccess(
     readNonEmptyString(logEntry.organizationId);
 
   if (!tenantId || !organizationId) return false;
+  try {
+    ensureTenantScope(ctx, tenantId);
+    ensureOrganizationScope(ctx, organizationId);
+  } catch {
+    return false;
+  }
   return hasLiveNumberEditFeature(ctx, em, { tenantId, organizationId });
 }
 
-function createDocumentCreateCanReplay(
-  kind: SalesDocumentNumberKind | "convert_to_order",
-): CommandReplayCanReplayCheck {
-  return async ({ operation, ctx, logEntry, em }) =>
-    evaluateDocumentCreateNumberReplayAccess(kind, {
-      operation,
-      ctx,
-      logEntry,
-      em: resolveReplayEm(ctx, em),
-    });
-}
 
 function createDocumentCreateAuthorizeReplay(kind: SalesDocumentNumberKind | "convert_to_order") {
   return async ({ operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
@@ -6350,7 +6360,6 @@ const createQuoteCommand = {
   id: "sales.quotes.create",
   replayAuthorization: {
     features: ["sales.quotes.manage"],
-    canReplay: createDocumentCreateCanReplay("quote"),
   },
   authorizeReplay: createDocumentCreateAuthorizeReplay("quote"),
   async execute(
@@ -7218,7 +7227,6 @@ const updateQuoteCommand = {
   id: "sales.quotes.update",
   replayAuthorization: {
     features: ["sales.quotes.manage"],
-    canReplay: createDocumentUpdateCanReplay("quote"),
   },
   authorizeReplay: createDocumentUpdateAuthorizeReplay("quote"),
   prepareSnapshotInsideTransaction: true,
@@ -7576,7 +7584,6 @@ const updateOrderCommand = {
   id: "sales.orders.update",
   replayAuthorization: {
     features: ["sales.orders.manage"],
-    canReplay: createDocumentUpdateCanReplay("order"),
   },
   authorizeReplay: createDocumentUpdateAuthorizeReplay("order"),
   outputSchema: orderUpdateOutputSchema,
@@ -8053,7 +8060,6 @@ const createOrderCommand = {
   id: "sales.orders.create",
   replayAuthorization: {
     features: ["sales.orders.manage"],
-    canReplay: createDocumentCreateCanReplay("order"),
   },
   authorizeReplay: createDocumentCreateAuthorizeReplay("order"),
   outputSchema: orderIdOutputSchema,
@@ -8667,7 +8673,6 @@ const convertQuoteToOrderCommand = {
   id: "sales.quotes.convert_to_order",
   replayAuthorization: {
     features: ["sales.quotes.manage", "sales.orders.manage"],
-    canReplay: createDocumentCreateCanReplay("convert_to_order"),
   },
   authorizeReplay: createDocumentCreateAuthorizeReplay("convert_to_order"),
   prepareSnapshotInsideTransaction: true,
@@ -12349,7 +12354,6 @@ const createInvoiceCommand: CommandHandler<
   id: "sales.invoices.create",
   replayAuthorization: {
     features: ["sales.invoices.manage"],
-    canReplay: createDocumentCreateCanReplay("invoice"),
   },
   authorizeReplay: createDocumentCreateAuthorizeReplay("invoice"),
   async execute(rawInput, ctx) {
@@ -12700,7 +12704,6 @@ const updateInvoiceCommand: CommandHandler<
   id: "sales.invoices.update",
   replayAuthorization: {
     features: ["sales.invoices.manage"],
-    canReplay: createDocumentUpdateCanReplay("invoice"),
   },
   authorizeReplay: createDocumentUpdateAuthorizeReplay("invoice"),
   async prepare(input, ctx) {
@@ -13132,7 +13135,6 @@ const createCreditMemoCommand: CommandHandler<
   id: "sales.credit_memos.create",
   replayAuthorization: {
     features: ["sales.credit_memos.manage"],
-    canReplay: createDocumentCreateCanReplay("credit_memo"),
   },
   authorizeReplay: createDocumentCreateAuthorizeReplay("credit_memo"),
   async execute(rawInput, ctx) {
@@ -13479,7 +13481,6 @@ const updateCreditMemoCommand: CommandHandler<
   id: "sales.credit_memos.update",
   replayAuthorization: {
     features: ["sales.credit_memos.manage"],
-    canReplay: createDocumentUpdateCanReplay("credit_memo"),
   },
   authorizeReplay: createDocumentUpdateAuthorizeReplay("credit_memo"),
   async execute(rawInput, ctx) {

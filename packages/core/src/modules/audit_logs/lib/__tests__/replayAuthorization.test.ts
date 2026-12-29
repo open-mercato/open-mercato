@@ -308,14 +308,28 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
   })
 
   describe('directory.organizations.* unified includeDeletedOrganization rule', () => {
+    const TENANT_UUID = '11111111-1111-4111-8111-111111111110'
+    const ORG_HOME_UUID = '11111111-1111-4111-8111-111111111112'
+    const ORG_PARENT_UUID = '11111111-1111-4111-8111-111111111113'
+    const ORG_SIBLING_UUID = '11111111-1111-4111-8111-111111111114'
+    const ORG_DELETED_OTHER_UUID = '11111111-1111-4111-8111-111111111115'
+    const ORG_DELETED_CHILD_UUID = '11111111-1111-4111-8111-111111111116'
+    const ORG_DELETED_OUTSIDE_UUID = '11111111-1111-4111-8111-111111111117'
+    const ORG_LIVE_OUTSIDE_UUID = '11111111-1111-4111-8111-111111111118'
+    const ORG_SIBLING_DELETED_CHILD_UUID = '11111111-1111-4111-8111-111111111119'
+    const ORG_OUTSIDE_UUID = '11111111-1111-4111-8111-111111111120'
+    const ORG_OUTSIDE_PARENT_UUID = '11111111-1111-4111-8111-111111111121'
+    const ORG_OTHER_UUID = '11111111-1111-4111-8111-111111111122'
+
     it('case 1: allows superadmin with concrete org selected to replay soft-deleted organization', async () => {
       const harness = createReplayHarness(action)
-      harness.input.auth = { sub: actorId, tenantId: 'tenant', orgId: 'org-home', isSuperAdmin: true }
-      harness.input.organizationId = 'org-home'
-      harness.input.targetOrganizationId = 'org-deleted-other'
+      harness.log.tenantId = TENANT_UUID
+      harness.input.auth = { sub: actorId, tenantId: TENANT_UUID, orgId: ORG_HOME_UUID, isSuperAdmin: true }
+      harness.input.organizationId = ORG_HOME_UUID
+      harness.input.targetOrganizationId = ORG_DELETED_OTHER_UUID
       harness.input.includeDeletedOrganization = true
       harness.log.organizationId = null
-      harness.find.mockResolvedValue([{ id: 'org-home', descendantIds: [] }])
+      harness.find.mockResolvedValue([{ id: ORG_HOME_UUID, descendantIds: [] }])
       harness.loadAclWithEntityManager.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
       harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
       harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
@@ -328,12 +342,13 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
 
     it('case 2: allows unrestricted tenant admin with unrelated org selected (#2398)', async () => {
       const harness = createReplayHarness(action)
-      harness.input.auth = { sub: actorId, tenantId: 'tenant', orgId: 'org-home' }
-      harness.input.organizationId = 'org-home'
-      harness.input.targetOrganizationId = 'org-sibling'
+      harness.log.tenantId = TENANT_UUID
+      harness.input.auth = { sub: actorId, tenantId: TENANT_UUID, orgId: ORG_HOME_UUID }
+      harness.input.organizationId = ORG_HOME_UUID
+      harness.input.targetOrganizationId = ORG_SIBLING_UUID
       harness.input.includeDeletedOrganization = true
       harness.log.organizationId = null
-      harness.find.mockResolvedValue([{ id: 'org-home', descendantIds: [] }])
+      harness.find.mockResolvedValue([{ id: ORG_HOME_UUID, descendantIds: [] }])
       harness.loadAclWithEntityManager.mockResolvedValue({
         isSuperAdmin: false,
         features: [`audit_logs.${action}_self`, `audit_logs.${action}_tenant`],
@@ -350,17 +365,24 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
 
     it('case 3a: allows org-restricted manager via recordedParentOrganizationId for soft-deleted child when audit feature covers parent, and denies mixed-role bypass', async () => {
       const harness = createReplayHarness(action)
+      harness.input.auth = { sub: actorId, tenantId: TENANT_UUID, orgId: ORG_PARENT_UUID }
+      harness.input.organizationId = ORG_PARENT_UUID
+      harness.log.tenantId = TENANT_UUID
       harness.log.organizationId = null
-      harness.input.targetOrganizationId = 'org-deleted-child'
+      harness.find.mockResolvedValue([{ id: ORG_PARENT_UUID, descendantIds: [] }])
+      harness.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: false, features: [`audit_logs.${action}_self`], organizations: [ORG_PARENT_UUID],
+      })
+      harness.input.targetOrganizationId = ORG_DELETED_CHILD_UUID
       harness.input.includeDeletedOrganization = true
-      harness.input.recordedParentOrganizationId = 'parent'
+      harness.input.recordedParentOrganizationId = ORG_PARENT_UUID
       harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
         unrestricted: false,
         filterOrganizationIds: (orgs: readonly { id: string }[]) =>
-          orgs.filter((org) => org.id === 'parent').map((org) => org.id),
+          orgs.filter((org) => org.id === ORG_PARENT_UUID).map((org) => org.id),
       })
       harness.findOne.mockResolvedValue({
-        id: 'org-deleted-child',
+        id: ORG_DELETED_CHILD_UUID,
         deletedAt: new Date('2026-12-26T10:00:00.000Z'),
         ancestorIds: [],
       })
@@ -371,26 +393,33 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
       harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
         unrestricted: false,
         filterOrganizationIds: (orgs: readonly { id: string }[]) =>
-          orgs.filter((org) => org.id === 'other-org').map((org) => org.id),
+          orgs.filter((org) => org.id === ORG_OTHER_UUID).map((org) => org.id),
       })
       await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
     })
 
     it('case 3b: allows org-restricted manager via direct or ancestor grant in filterOrganizationIds', async () => {
       const harness = createReplayHarness(action)
+      harness.input.auth = { sub: actorId, tenantId: TENANT_UUID, orgId: ORG_PARENT_UUID }
+      harness.input.organizationId = ORG_PARENT_UUID
+      harness.log.tenantId = TENANT_UUID
       harness.log.organizationId = null
-      harness.input.targetOrganizationId = 'org-deleted-child'
+      harness.find.mockResolvedValue([{ id: ORG_PARENT_UUID, descendantIds: [] }])
+      harness.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: false, features: [`audit_logs.${action}_self`], organizations: [ORG_PARENT_UUID],
+      })
+      harness.input.targetOrganizationId = ORG_DELETED_CHILD_UUID
       harness.input.includeDeletedOrganization = true
       harness.input.recordedParentOrganizationId = null
       harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
         unrestricted: false,
         filterOrganizationIds: (orgs: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
-          orgs.filter((org) => org.ancestorIds?.includes('parent')).map((org) => org.id),
+          orgs.filter((org) => org.ancestorIds?.includes(ORG_PARENT_UUID)).map((org) => org.id),
       })
       harness.findOne.mockResolvedValue({
-        id: 'org-deleted-child',
+        id: ORG_DELETED_CHILD_UUID,
         deletedAt: new Date('2026-12-26T10:00:00.000Z'),
-        ancestorIds: ['parent'],
+        ancestorIds: [ORG_PARENT_UUID],
       })
 
       await expect(harness.authorize()).resolves.toBeUndefined()
@@ -398,25 +427,32 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
 
     it('case 4: denies org-restricted manager for out-of-scope deleted org, live out-of-scope org, and root-org create', async () => {
       const harness = createReplayHarness(action)
+      harness.input.auth = { sub: actorId, tenantId: TENANT_UUID, orgId: ORG_PARENT_UUID }
+      harness.input.organizationId = ORG_PARENT_UUID
+      harness.log.tenantId = TENANT_UUID
       harness.log.organizationId = null
-      harness.input.targetOrganizationId = 'org-deleted-outside'
+      harness.find.mockResolvedValue([{ id: ORG_PARENT_UUID, descendantIds: [] }])
+      harness.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: false, features: [`audit_logs.${action}_self`], organizations: [ORG_PARENT_UUID],
+      })
+      harness.input.targetOrganizationId = ORG_DELETED_OUTSIDE_UUID
       harness.input.includeDeletedOrganization = true
-      harness.input.recordedParentOrganizationId = 'sibling'
+      harness.input.recordedParentOrganizationId = ORG_SIBLING_UUID
       harness.findOne.mockResolvedValue({
-        id: 'org-deleted-outside',
+        id: ORG_DELETED_OUTSIDE_UUID,
         deletedAt: new Date('2026-12-26T10:00:00.000Z'),
-        ancestorIds: ['sibling'],
+        ancestorIds: [ORG_SIBLING_UUID],
       })
       await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
 
       // Live out-of-scope org must not pass the deleted-org fallback
       harness.findOne.mockResolvedValue({
-        id: 'org-live-outside',
+        id: ORG_LIVE_OUTSIDE_UUID,
         deletedAt: null,
-        ancestorIds: ['parent'],
+        ancestorIds: [ORG_PARENT_UUID],
       })
-      harness.input.targetOrganizationId = 'org-live-outside'
-      harness.input.recordedParentOrganizationId = 'parent'
+      harness.input.targetOrganizationId = ORG_LIVE_OUTSIDE_UUID
+      harness.input.recordedParentOrganizationId = ORG_PARENT_UUID
       await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
 
       // Root-org create (isTenantWide: true, targetOrganizationId: null) is denied for org-restricted manager
@@ -428,24 +464,25 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
 
     it('case 5: allows org-restricted manager to replay a live sibling org in allowedIds when home filterIds only holds primary org, while blocking mixed-role bypass', async () => {
       const harness = createReplayHarness(action)
+      harness.log.tenantId = TENANT_UUID
       harness.log.organizationId = null
-      harness.input.auth = { sub: actorId, tenantId: 'tenant', orgId: 'parent' }
-      harness.input.organizationId = 'parent'
-      harness.input.targetOrganizationId = 'sibling'
+      harness.input.auth = { sub: actorId, tenantId: TENANT_UUID, orgId: ORG_PARENT_UUID }
+      harness.input.organizationId = ORG_PARENT_UUID
+      harness.input.targetOrganizationId = ORG_SIBLING_UUID
       harness.input.includeDeletedOrganization = true
       harness.find.mockResolvedValue([
-        { id: 'parent', descendantIds: [] },
-        { id: 'sibling', descendantIds: [] },
+        { id: ORG_PARENT_UUID, descendantIds: [] },
+        { id: ORG_SIBLING_UUID, descendantIds: [] },
       ])
       harness.loadAclWithEntityManager.mockResolvedValue({
         isSuperAdmin: false,
         features: [`audit_logs.${action}_self`],
-        organizations: ['parent', 'sibling'],
+        organizations: [ORG_PARENT_UUID, ORG_SIBLING_UUID],
       })
       harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
         unrestricted: false,
         filterOrganizationIds: (orgs: readonly { id: string }[]) =>
-          orgs.filter((org) => org.id === 'parent' || org.id === 'sibling').map((org) => org.id),
+          orgs.filter((org) => org.id === ORG_PARENT_UUID || org.id === ORG_SIBLING_UUID).map((org) => org.id),
       })
 
       await expect(harness.authorize()).resolves.toBeUndefined()
@@ -454,10 +491,10 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
       harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
         unrestricted: false,
         filterOrganizationIds: (orgs: readonly { id: string }[]) =>
-          orgs.filter((org) => org.id === 'parent').map((org) => org.id),
+          orgs.filter((org) => org.id === ORG_PARENT_UUID).map((org) => org.id),
       })
       harness.findOne.mockResolvedValue({
-        id: 'sibling',
+        id: ORG_SIBLING_UUID,
         deletedAt: null,
         ancestorIds: [],
       })
@@ -466,11 +503,13 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
 
     it('case 6: allows mixed-role actor with unrestricted base org scope (allowedIds: null) and org-restricted audit feature on non-home live and deleted child orgs', async () => {
       const harness = createReplayHarness(action)
+      harness.log.tenantId = TENANT_UUID
       harness.log.organizationId = null
-      harness.input.auth = { sub: actorId, tenantId: 'tenant', orgId: 'parent' }
-      harness.input.organizationId = 'parent'
-      harness.input.targetOrganizationId = 'sibling'
+      harness.input.auth = { sub: actorId, tenantId: TENANT_UUID, orgId: ORG_PARENT_UUID }
+      harness.input.organizationId = ORG_PARENT_UUID
+      harness.input.targetOrganizationId = ORG_SIBLING_UUID
       harness.input.includeDeletedOrganization = true
+      harness.find.mockResolvedValue([{ id: ORG_PARENT_UUID, descendantIds: [] }])
       harness.loadAclWithEntityManager.mockResolvedValue({
         isSuperAdmin: false,
         features: [`audit_logs.${action}_self`, 'directory.organizations.view'],
@@ -480,27 +519,27 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
         unrestricted: false,
         filterOrganizationIds: (orgs: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
           orgs
-            .filter((org) => org.id === 'parent' || org.id === 'sibling' || org.ancestorIds?.includes('sibling'))
+            .filter((org) => org.id === ORG_PARENT_UUID || org.id === ORG_SIBLING_UUID || org.ancestorIds?.includes(ORG_SIBLING_UUID))
             .map((org) => org.id),
       })
 
       await expect(harness.authorize()).resolves.toBeUndefined()
 
       // Soft-deleted child under sibling also passes
-      harness.input.targetOrganizationId = 'sibling-deleted-child'
-      harness.input.recordedParentOrganizationId = 'sibling'
+      harness.input.targetOrganizationId = ORG_SIBLING_DELETED_CHILD_UUID
+      harness.input.recordedParentOrganizationId = ORG_SIBLING_UUID
       harness.findOne.mockResolvedValue({
-        id: 'sibling-deleted-child',
+        id: ORG_SIBLING_DELETED_CHILD_UUID,
         deletedAt: new Date('2026-12-26T10:00:00.000Z'),
-        ancestorIds: ['sibling'],
+        ancestorIds: [ORG_SIBLING_UUID],
       })
       await expect(harness.authorize()).resolves.toBeUndefined()
 
       // Out-of-feature org remains denied
-      harness.input.targetOrganizationId = 'org-outside'
-      harness.input.recordedParentOrganizationId = 'org-outside-parent'
+      harness.input.targetOrganizationId = ORG_OUTSIDE_UUID
+      harness.input.recordedParentOrganizationId = ORG_OUTSIDE_PARENT_UUID
       harness.findOne.mockResolvedValue({
-        id: 'org-outside',
+        id: ORG_OUTSIDE_UUID,
         deletedAt: null,
         ancestorIds: [],
       })

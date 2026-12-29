@@ -206,7 +206,6 @@ const createRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
     features: ['auth.roles.manage'],
     tenantWide: true,
     resolveScope: resolveRoleReplayScope,
-    canReplay: (params) => canReplayRole('create', params),
   },
   stabilizeReplay: stabilizeRoleReplay,
   authorizeReplay: (params) => authorizeRoleReplay('create', params),
@@ -414,7 +413,6 @@ const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
     features: ['auth.roles.manage'],
     tenantWide: true,
     resolveScope: resolveRoleReplayScope,
-    canReplay: (params) => canReplayRole('update', params),
   },
   stabilizeReplay: stabilizeRoleReplay,
   authorizeReplay: (params) => authorizeRoleReplay('update', params),
@@ -691,7 +689,6 @@ const deleteRoleCommand: CommandHandler<{ body?: Record<string, unknown>; query?
     features: ['auth.roles.manage'],
     tenantWide: true,
     resolveScope: resolveRoleReplayScope,
-    canReplay: (params) => canReplayRole('delete', params),
   },
   stabilizeReplay: stabilizeRoleReplay,
   authorizeReplay: (params) => authorizeRoleReplay('delete', params),
@@ -958,173 +955,6 @@ async function resolveRoleReplayScope(params: {
   }
 }
 
-async function hasRoleReplayFeatureReadOnly(
-  rbacService: RbacService,
-  em: EntityManager,
-  actorUserId: string,
-  feature: string,
-  scope: { tenantId: string | null; organizationId: string | null },
-): Promise<boolean> {
-  if (typeof rbacService.userHasAllFeaturesWithEntityManager === 'function') {
-    return rbacService.userHasAllFeaturesWithEntityManager(em, actorUserId, [feature], scope)
-  }
-  if (typeof rbacService.userHasAllFeatures === 'function') {
-    return rbacService.userHasAllFeatures(actorUserId, [feature], scope)
-  }
-  const acl = typeof rbacService.loadAclWithEntityManager === 'function'
-    ? await rbacService.loadAclWithEntityManager(em, actorUserId, scope)
-    : typeof rbacService.loadAcl === 'function'
-      ? await rbacService.loadAcl(actorUserId, scope)
-      : null
-  if (!acl) return false
-  return authorizeFeatures([feature], {
-    grantedFeatures: acl.isSuperAdmin ? ['*'] : (Array.isArray(acl.features) ? acl.features : []),
-    unrestricted: acl.isSuperAdmin === true,
-  })
-}
-
-async function canReplayRole(
-  commandKind: RoleReplayCommandKind,
-  params: {
-    operation: CommandReplayOperation
-    ctx: CommandRuntimeContext
-    logEntry: CommandUndoLogEntry
-    em: unknown
-  },
-): Promise<boolean> {
-  const { operation, ctx, logEntry, em } = params
-  if (ctx.systemActor === true && !ctx.auth) return true
-  const actorUserId = ctx.auth?.sub
-  if (!actorUserId) return false
-
-  try {
-    const resolvedEm = resolveOptionalRoleEm(ctx, em)
-    const rbacService = tryResolve<RbacService>(ctx.container, 'rbacService')
-    if (!resolvedEm || !rbacService) return false
-
-    const undoPayload = extractUndoPayload<RoleUndoPayload>(logEntry)
-    const before = undoPayload?.before ?? null
-    const after = undoPayload?.after ?? null
-    const roleId = logEntry.resourceId ?? before?.id ?? after?.id ?? null
-    if (!roleId) return false
-
-    const currentRole = await findOneWithDecryption(
-      resolvedEm,
-      Role,
-      { id: roleId, deletedAt: null },
-      {},
-      { tenantId: null, organizationId: null },
-    )
-    if (currentRole) {
-      await assertActorCanAccessRoleTarget({
-        em: resolvedEm,
-        rbacService,
-        requireBoundRbac: false,
-        actorUserId,
-        tenantId: ctx.auth?.tenantId ?? null,
-        organizationId: ctx.auth?.orgId ?? null,
-        targetRoleId: roleId,
-      })
-      await assertActorCanModifySuperAdminRoleTarget({
-        em: resolvedEm,
-        rbacService,
-        requireBoundRbac: false,
-        actorUserId,
-        tenantId: ctx.auth?.tenantId ?? null,
-        organizationId: ctx.auth?.orgId ?? null,
-        targetRoleId: roleId,
-      })
-    }
-
-    const storedReplayInput = extractStoredReplayInput(undefined, logEntry)
-    const replayInput = Object.keys(storedReplayInput).length
-      ? storedReplayInput
-      : deriveRoleUpdateReplayInput(before, after)
-    const movesTenant = commandKind === 'update'
-      && 'tenantId' in replayInput
-      && before?.tenantId !== after?.tenantId
-    if (movesTenant) {
-      const actorAcl = typeof rbacService.loadAclWithEntityManager === 'function'
-        ? await rbacService.loadAclWithEntityManager(resolvedEm, actorUserId, {
-            tenantId: ctx.auth?.tenantId ?? null,
-            organizationId: null,
-            tenantWide: true,
-          })
-        : await rbacService.loadAcl(actorUserId, {
-            tenantId: ctx.auth?.tenantId ?? null,
-            organizationId: null,
-            tenantWide: true,
-          })
-      if (!actorAcl?.isSuperAdmin) return false
-    }
-
-    const desiredState = operation === 'undo'
-      ? commandKind === 'create' ? null : before
-      : commandKind === 'delete' ? null : after
-    if (desiredState && !currentRole) {
-      const actorAcl = typeof rbacService.loadAclWithEntityManager === 'function'
-        ? await rbacService.loadAclWithEntityManager(resolvedEm, actorUserId, {
-            tenantId: ctx.auth?.tenantId ?? null,
-            organizationId: ctx.auth?.orgId ?? null,
-          })
-        : await rbacService.loadAcl(actorUserId, {
-            tenantId: ctx.auth?.tenantId ?? null,
-            organizationId: ctx.auth?.orgId ?? null,
-          })
-      if (!actorAcl?.isSuperAdmin) {
-        assertRoleTenantInScope(ctx.auth?.tenantId ?? null, desiredState.tenantId)
-      }
-    }
-
-    const restoresAcls = Boolean(
-      desiredState
-        && desiredState.acls.length > 0
-        && (commandKind !== 'update' || movesTenant),
-    )
-    if (restoresAcls && desiredState) {
-      const hasAclManage = await hasRoleReplayFeatureReadOnly(
-        rbacService,
-        resolvedEm,
-        actorUserId,
-        'auth.acl.manage',
-        {
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-        },
-      )
-      if (!hasAclManage) return false
-      for (const acl of desiredState.acls) {
-        await assertActorCanGrantAcl({
-          em: resolvedEm,
-          rbacService,
-          requireBoundRbac: false,
-          actorUserId,
-          tenantId: acl.tenantId,
-          organizationId: null,
-          features: acl.features,
-          isSuperAdmin: acl.isSuperAdmin,
-          organizations: acl.organizations,
-        })
-      }
-    }
-
-    return true
-  } catch (err) {
-    if (!isCrudHttpError(err)) {
-      createLogger('auth').child({ component: 'roles-replay-auth' }).warn('Unexpected error during role replay preview check', {
-        commandKind,
-        operation,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      getTelemetryRuntime()?.reportError(err, {
-        module: 'auth',
-        code: 'auth.role_replay_preview_failed',
-        attributes: { commandKind, operation },
-      })
-    }
-    return false
-  }
-}
 
 async function authorizeRoleReplay(
   commandKind: RoleReplayCommandKind,
@@ -1228,7 +1058,13 @@ async function authorizeRoleReplay(
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.auth?.orgId ?? null,
     })
-    if (!actorAcl.isSuperAdmin) assertRoleTenantInScope(ctx.auth?.tenantId ?? null, desiredState.tenantId)
+    if (!actorAcl.isSuperAdmin) {
+      const actorTenantId = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
+      const desiredTenantId = normalizeTenantId(desiredState.tenantId) ?? null
+      if (!actorTenantId || !desiredTenantId || actorTenantId !== desiredTenantId) {
+        throw new CrudHttpError(404, { error: 'Role not found' })
+      }
+    }
   }
   const restoresAcls = Boolean(
     desiredState

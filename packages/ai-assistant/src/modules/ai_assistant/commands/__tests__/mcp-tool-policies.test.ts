@@ -521,14 +521,12 @@ describe('saveMcpToolPolicyCommand', () => {
     })
   })
 
-  it('declares replayAuthorization with resolveScope and canReplay parity for org and tenant scopes', async () => {
+  it('declares replayAuthorization with resolveScope parity for org and tenant scopes', async () => {
     const policy = saveMcpToolPolicyCommand.replayAuthorization
     expect(policy).toBeDefined()
     expect(policy && 'features' in policy ? policy.features : null).toEqual(['ai_assistant.mcp_policies.manage'])
     const resolveScope = policy && 'resolveScope' in policy ? policy.resolveScope : undefined
-    const canReplay = policy && 'canReplay' in policy ? policy.canReplay : undefined
     expect(typeof resolveScope).toBe('function')
-    expect(typeof canReplay).toBe('function')
 
     const store = makeStore()
     const tenantLog = {
@@ -572,10 +570,5 @@ describe('saveMcpToolPolicyCommand', () => {
       organizationId: 'org-1',
       tenantWide: false,
     })
-
-    // Tenant-wide redo requires All Organizations selected (matches authorizeMcpToolPolicyReplay)
-    expect(await canReplay!({ operation: 'redo', ctx: tenantCtx, logEntry: tenantLog, em: store.em })).toBe(true)
-    expect(await canReplay!({ operation: 'redo', ctx: orgCtx, logEntry: tenantLog, em: store.em })).toBe(false)
-    expect(await canReplay!({ operation: 'undo', ctx: orgCtx, logEntry: orgLog, em: store.em })).toBe(true)
   })
 })

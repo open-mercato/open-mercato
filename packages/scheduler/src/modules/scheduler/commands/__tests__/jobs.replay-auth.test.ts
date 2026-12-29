@@ -522,15 +522,15 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
       const logEntry = makeLogEntry(kind, job)
 
       for (const operation of operations) {
-        const preview = await evaluateCommandReplayAuthorization({
+        const evaluated = await evaluateCommandReplayAuthorization({
           handler,
           operation,
           logEntry,
           ctx,
           em,
           rbacService: ctx.container.resolve<ReplayRbacService>('rbacService'),
-          mode: 'preview',
         })
+        expect(evaluated.allowed).toBe(true)
         const enforced = await handler.authorizeReplay!({
           operation,
           input: (logEntry.commandPayload as { __redoInput: unknown }).__redoInput,
@@ -541,28 +541,10 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
           return false
         })
         expect(enforced).toBe(allowed)
-        expect(preview.allowed).toBe(enforced)
       }
       expect(em.flush).not.toHaveBeenCalled()
       expect(em.persist).not.toHaveBeenCalled()
       expect(em.remove).not.toHaveBeenCalled()
     })
-  })
-
-  it('previews a redo with the recorded redo input and fails closed on unexpected errors', async () => {
-    const { update } = loadCommands()
-    const orgJob = { scopeType: 'organization', tenantId: TENANT_A, organizationId: ORG_A }
-    const em = makeEm(makeSnapshot(orgJob))
-    const ctx = makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, em)
-    const logEntry = makeLogEntry('update', orgJob)
-    ;(logEntry.commandPayload as Record<string, unknown>).__redoInput = {
-      id: JOB_ID, targetType: 'queue', targetQueue: 'gated-queue',
-    }
-    const policy = update.replayAuthorization as { canReplay: (params: unknown) => Promise<boolean> }
-    await expect(policy.canReplay({ operation: 'redo', ctx, logEntry, em })).resolves.toBe(false)
-    await expect(policy.canReplay({ operation: 'undo', ctx, logEntry, em })).resolves.toBe(true)
-
-    ;(em.findOne as jest.Mock).mockRejectedValueOnce(new Error('database unavailable'))
-    await expect(policy.canReplay({ operation: 'undo', ctx, logEntry, em })).rejects.toThrow('database unavailable')
   })
 })

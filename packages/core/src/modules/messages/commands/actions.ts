@@ -4,7 +4,6 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandReplayOperation,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
@@ -313,25 +312,11 @@ const authorizeRecordTerminalActionReplay = async (
   if (!allowed) throw await messageReplayForbidden()
 }
 
-const canReplayRecordTerminalAction: CommandReplayCanReplayCheck = async ({
-  operation,
-  ctx,
-  logEntry,
-  em,
-}) => {
-  try {
-    return await evaluateRecordTerminalActionReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
 
 const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.actions.record_terminal',
   replayAuthorization: {
     features: ['messages.actions'],
-    canReplay: canReplayRecordTerminalAction,
   },
   authorizeReplay: authorizeRecordTerminalActionReplay,
   async prepare(rawInput, ctx) {

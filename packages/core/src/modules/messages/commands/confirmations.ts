@@ -3,7 +3,6 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandReplayOperation,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
@@ -166,25 +165,11 @@ const authorizeConfirmMessageReplay = async (
   if (!allowed) throw await messageReplayForbidden()
 }
 
-const canReplayConfirmMessage: CommandReplayCanReplayCheck = async ({
-  operation,
-  ctx,
-  logEntry,
-  em,
-}) => {
-  try {
-    return await evaluateConfirmMessageReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
 
 const confirmMessageCommand: CommandHandler<unknown, ConfirmMessageResult> = {
   id: 'messages.confirmations.confirm',
   replayAuthorization: {
     features: ['messages.actions'],
-    canReplay: canReplayConfirmMessage,
   },
   authorizeReplay: authorizeConfirmMessageReplay,
   async prepare(rawInput, ctx) {

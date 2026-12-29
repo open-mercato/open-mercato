@@ -4,7 +4,6 @@ import { z } from 'zod'
 import {
   registerCommand,
   type CommandHandler,
-  type CommandReplayCanReplayCheck,
   type CommandReplayOperation,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
@@ -661,7 +660,6 @@ async function evaluateSenderMessageReplayAccess(
 
 function makeSenderMessageReplayHooks(kind: SenderMessageReplayKind): {
   authorizeReplay: NonNullable<CommandHandler['authorizeReplay']>
-  canReplay: CommandReplayCanReplayCheck
 } {
   return {
     authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
@@ -672,14 +670,6 @@ function makeSenderMessageReplayHooks(kind: SenderMessageReplayKind): {
         logEntry,
       })
       if (!allowed) throw await messageReplayForbidden()
-    },
-    canReplay: async ({ operation, ctx, logEntry, em }) => {
-      try {
-        return await evaluateSenderMessageReplayAccess(kind, { operation, ctx, logEntry, em })
-      } catch (err) {
-        if (isCrudHttpError(err)) return false
-        throw err
-      }
     },
   }
 }
@@ -1021,14 +1011,6 @@ const authorizeUpdateDraftReplay: NonNullable<CommandHandler['authorizeReplay']>
   if (!allowed) throw await messageReplayForbidden()
 }
 
-const canReplayUpdateDraft: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
-  try {
-    return await evaluateUpdateDraftReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
 
 const authorizeDeleteForActorReplay: NonNullable<CommandHandler['authorizeReplay']> = async ({
   operation,
@@ -1040,14 +1022,6 @@ const authorizeDeleteForActorReplay: NonNullable<CommandHandler['authorizeReplay
   if (!allowed) throw await messageReplayForbidden()
 }
 
-const canReplayDeleteForActor: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
-  try {
-    return await evaluateDeleteForActorReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
 
 /**
  * `parentMessageId` is trusted: the thread is derived from it without a read
@@ -1060,7 +1034,6 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
   id: 'messages.messages.compose',
   replayAuthorization: {
     features: ['messages.compose'],
-    canReplay: composeReplayHooks.canReplay,
   },
   authorizeReplay: composeReplayHooks.authorizeReplay,
   async execute(rawInput, ctx) {
@@ -1501,7 +1474,6 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
   id: 'messages.messages.update_draft',
   replayAuthorization: {
     features: ['messages.compose'],
-    canReplay: canReplayUpdateDraft,
   },
   authorizeReplay: authorizeUpdateDraftReplay,
   async prepare(rawInput, ctx) {
@@ -1955,7 +1927,6 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
   id: 'messages.messages.reply',
   replayAuthorization: {
     features: ['messages.compose'],
-    canReplay: replyReplayHooks.canReplay,
   },
   authorizeReplay: replyReplayHooks.authorizeReplay,
   async execute(rawInput, ctx) {
@@ -2233,7 +2204,6 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
   id: 'messages.messages.forward',
   replayAuthorization: {
     features: ['messages.compose'],
-    canReplay: forwardReplayHooks.canReplay,
   },
   authorizeReplay: forwardReplayHooks.authorizeReplay,
   async execute(rawInput, ctx) {
@@ -2488,7 +2458,6 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
   id: 'messages.messages.delete_for_actor',
   replayAuthorization: {
     features: ['messages.view'],
-    canReplay: canReplayDeleteForActor,
   },
   authorizeReplay: authorizeDeleteForActorReplay,
   async execute(rawInput, ctx) {
@@ -2655,7 +2624,6 @@ const resendFailedCommand: CommandHandler<unknown, { id: string; threadId: strin
   id: 'messages.messages.resend_failed',
   replayAuthorization: {
     features: ['messages.compose', 'messages.email'],
-    canReplay: resendFailedReplayHooks.canReplay,
   },
   authorizeReplay: resendFailedReplayHooks.authorizeReplay,
   async execute(rawInput, ctx) {

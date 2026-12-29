@@ -5,7 +5,6 @@ import { actionLogBelongsToAuth, registerCommand } from '@open-mercato/shared/li
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayCanReplayCheck,
   CommandUndoLogEntry,
   ReplayRbacService,
 } from '@open-mercato/shared/lib/commands'
@@ -226,6 +225,7 @@ function normalizeForDeepComparison(value: unknown): unknown {
 }
 
 function isVisibilityOnlyInteractionDiff(before: InteractionSnapshot, after: InteractionSnapshot): boolean {
+  if (!before?.interaction || !after?.interaction) return false
   const { visibility: beforeVisibility, ...beforeRest } = before.interaction
   const { visibility: afterVisibility, ...afterRest } = after.interaction
   if ((beforeVisibility ?? null) === (afterVisibility ?? null)) return false
@@ -350,6 +350,8 @@ async function evaluateInteractionReplayAccess(
     ctx.auth.isApiKey !== true &&
     beforeSnapshot !== null &&
     afterSnapshot !== null &&
+    beforeState !== null &&
+    afterState !== null &&
     states.every((state) => state.interactionType === 'email' && state.authorUserId === actorSub) &&
     isVisibilityOnlyInteractionDiff(beforeSnapshot, afterSnapshot) &&
     (await hasLiveInteractionReplayFeatures(ctx, em, ['customers.email.compose'], scope))
@@ -381,16 +383,6 @@ async function evaluateInteractionReplayAccess(
   return false
 }
 
-export async function canReplayInteraction(
-  params: Parameters<CommandReplayCanReplayCheck>[0],
-  kind: InteractionReplayPolicyKind,
-): Promise<boolean> {
-  return evaluateInteractionReplayAccess(kind, {
-    ctx: params.ctx,
-    logEntry: params.logEntry,
-    em: resolveReplayEm(params.ctx, params.em),
-  })
-}
 
 export async function authorizeInteractionReplay(
   params: CommandReplayAuthorizationArgs<unknown>,
@@ -992,7 +984,6 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
   id: 'customers.interactions.create',
   replayAuthorization: {
     features: [['customers.interactions.manage'], ['customers.activities.manage'], ['inbox_ops.replies.send']],
-    canReplay: (params) => canReplayInteraction(params, 'create'),
   },
   authorizeReplay: (params) => authorizeInteractionReplay(params, 'create'),
   async execute(rawInput, ctx) {
@@ -1305,7 +1296,6 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
   id: 'customers.interactions.update',
   replayAuthorization: {
     features: [['customers.interactions.manage'], ['customers.activities.manage'], ['customers.email.compose']],
-    canReplay: (params) => canReplayInteraction(params, 'update'),
   },
   authorizeReplay: (params) => authorizeInteractionReplay(params, 'update'),
   prepare: prepareUpdateInteractionSnapshot,
@@ -1967,7 +1957,6 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
     id: 'customers.interactions.delete',
     replayAuthorization: {
       features: [['customers.interactions.manage'], ['customers.activities.manage']],
-      canReplay: (params) => canReplayInteraction(params, 'delete'),
     },
     authorizeReplay: (params) => authorizeInteractionReplay(params, 'delete'),
     prepareSnapshotInsideTransaction: true,

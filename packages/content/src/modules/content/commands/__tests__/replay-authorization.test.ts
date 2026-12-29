@@ -409,23 +409,12 @@ describe('content command replay authorization (issue #13903)', () => {
       expect(resolved.tenantId).toBeNull()
       expect(resolved.isTenantWide).toBe(true)
 
-      const previewRes = await evaluateCommandReplayAuthorization({
-        handler,
-        operation: 'undo',
-        logEntry,
-        ctx: tenantAdminCtx,
-        em,
-        mode: 'preview',
-      })
-      expect(previewRes.allowed).toBe(false)
-
       const enforceRes = await evaluateCommandReplayAuthorization({
         handler,
         operation: 'undo',
         logEntry,
         ctx: tenantAdminCtx,
         em,
-        mode: 'enforce',
       })
       expect(enforceRes.allowed).toBe(false)
     })

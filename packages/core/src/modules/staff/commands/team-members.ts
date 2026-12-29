@@ -1,6 +1,5 @@
 import type {
   CommandHandler,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandRuntimeContext,
   CommandUndoLogEntry,
@@ -305,14 +304,11 @@ async function evaluateTeamMemberCreateReplayAccess(params: {
   return true
 }
 
-const canReplayTeamMemberCreate: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateTeamMemberCreateReplayAccess({ operation, ctx, logEntry, em })
 
 const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memberId: string }> = {
   id: 'staff.team-members.create',
   replayAuthorization: {
     features: [['staff.manage_team'], ['staff.leave_requests.send']],
-    canReplay: canReplayTeamMemberCreate,
   },
   authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
     const allowed = await evaluateTeamMemberCreateReplayAccess({ operation, input, ctx, logEntry })

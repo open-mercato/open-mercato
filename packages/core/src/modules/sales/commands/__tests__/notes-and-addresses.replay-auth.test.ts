@@ -144,7 +144,7 @@ describe('sales.notes.* replay authorization and scoped undo lookups', () => {
   ]
 
   it.each(noteKinds)(
-    'enforces %s target feature (%s) and denies wrong feature (%s) on undo & redo + canReplay',
+    'enforces %s target feature (%s) and denies wrong feature (%s) on undo & redo',
     async (contextType, requiredFeature, wrongFeature) => {
       const snapshot = {
         id: NOTE_ID,
@@ -181,33 +181,21 @@ describe('sales.notes.* replay authorization and scoped undo lookups', () => {
         await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: wrongCtx, logEntry })).rejects.toMatchObject({ status: 403 })
         await expect(handler.authorizeReplay!({ operation: 'redo', input: {}, ctx: wrongCtx, logEntry })).rejects.toMatchObject({ status: 403 })
 
-        const deniedPreview = await evaluateCommandReplayAuthorization({
-          handler,
-          operation: 'undo',
-          logEntry,
-          ctx: wrongCtx,
-          em,
-          rbacService: wrongRbac,
-          mode: 'preview',
-        })
-        expect(deniedPreview).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
-
         const { rbac: rightRbac, userHasAllFeaturesWithEntityManager } = makeRbac([requiredFeature])
         const rightCtx = makeCtx(em, rightRbac)
 
         await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: rightCtx, logEntry })).resolves.toBeUndefined()
         await expect(handler.authorizeReplay!({ operation: 'redo', input: {}, ctx: rightCtx, logEntry })).resolves.toBeUndefined()
 
-        const allowedPreview = await evaluateCommandReplayAuthorization({
+        const evaluated = await evaluateCommandReplayAuthorization({
           handler,
           operation: 'redo',
           logEntry,
           ctx: rightCtx,
           em,
           rbacService: rightRbac,
-          mode: 'preview',
         })
-        expect(allowedPreview.allowed).toBe(true)
+        expect(evaluated.allowed).toBe(true)
         expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
           em,
           USER_ID,
@@ -234,16 +222,6 @@ describe('sales.notes.* replay authorization and scoped undo lookups', () => {
     }
 
     await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry })).rejects.toMatchObject({ status: 403 })
-    const preview = await evaluateCommandReplayAuthorization({
-      handler,
-      operation: 'undo',
-      logEntry,
-      ctx,
-      em,
-      rbacService: rbac,
-      mode: 'preview',
-    })
-    expect(preview).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
   })
 
   it('scopes sales.notes.create.undo and update.undo lookups by tenantId and organizationId', async () => {
@@ -320,7 +298,7 @@ describe('sales.document-addresses.* replay authorization', () => {
   ]
 
   it.each(addressKinds)(
-    'enforces %s documentKind feature (%s) and denies %s on undo & redo + canReplay',
+    'enforces %s documentKind feature (%s) and denies %s on undo & redo',
     async (documentKind, requiredFeature, wrongFeature) => {
       const snapshot = {
         id: ADDRESS_ID,
@@ -371,33 +349,21 @@ describe('sales.document-addresses.* replay authorization', () => {
         await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: wrongCtx, logEntry })).rejects.toMatchObject({ status: 403 })
         await expect(handler.authorizeReplay!({ operation: 'redo', input: {}, ctx: wrongCtx, logEntry })).rejects.toMatchObject({ status: 403 })
 
-        const deniedPreview = await evaluateCommandReplayAuthorization({
-          handler,
-          operation: 'redo',
-          logEntry,
-          ctx: wrongCtx,
-          em,
-          rbacService: wrongRbac,
-          mode: 'preview',
-        })
-        expect(deniedPreview).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
-
         const { rbac: rightRbac } = makeRbac([requiredFeature])
         const rightCtx = makeCtx(em, rightRbac)
 
         await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: rightCtx, logEntry })).resolves.toBeUndefined()
         await expect(handler.authorizeReplay!({ operation: 'redo', input: {}, ctx: rightCtx, logEntry })).resolves.toBeUndefined()
 
-        const allowedPreview = await evaluateCommandReplayAuthorization({
+        const evaluated = await evaluateCommandReplayAuthorization({
           handler,
           operation: 'undo',
           logEntry,
           ctx: rightCtx,
           em,
           rbacService: rightRbac,
-          mode: 'preview',
         })
-        expect(allowedPreview.allowed).toBe(true)
+        expect(evaluated.allowed).toBe(true)
       }
     },
   )
@@ -444,15 +410,5 @@ describe('sales.document-addresses.* replay authorization', () => {
     }
 
     await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry })).rejects.toMatchObject({ status: 403 })
-    const preview = await evaluateCommandReplayAuthorization({
-      handler,
-      operation: 'undo',
-      logEntry,
-      ctx,
-      em,
-      rbacService: rbac,
-      mode: 'preview',
-    })
-    expect(preview).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
   })
 })

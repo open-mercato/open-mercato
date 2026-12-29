@@ -495,7 +495,7 @@ describe('replay-authorization evaluator', () => {
     })
   })
 
-  test('validates { custom: true } requires authorizeReplay in enforce mode and canReplay in preview mode', async () => {
+  test('validates { custom: true } requires authorizeReplay hook', async () => {
     const missingHook: Pick<CommandHandler, 'id' | 'replayAuthorization'> = {
       id: 'test.custom.bad',
       replayAuthorization: { custom: true },
@@ -508,81 +508,18 @@ describe('replay-authorization evaluator', () => {
       em: fakeEm,
     }))).toEqual({ allowed: false, reason: 'missing_custom_hook' })
 
-    const withHookNoCanReplay: Pick<CommandHandler, 'id' | 'replayAuthorization' | 'authorizeReplay'> = {
+    const withHook: Pick<CommandHandler, 'id' | 'replayAuthorization' | 'authorizeReplay'> = {
       id: 'test.custom.ok',
       replayAuthorization: { custom: true },
       authorizeReplay: jest.fn(),
     }
     expect((await evaluateCommandReplayAuthorization({
-      handler: withHookNoCanReplay,
+      handler: withHook,
       operation: 'undo',
       logEntry: makeLog(),
       ctx: makeContext(),
       em: fakeEm,
-      mode: 'enforce',
-    })).allowed).toBe(true)
-    expect((await evaluateCommandReplayAuthorization({
-      handler: withHookNoCanReplay,
-      operation: 'undo',
-      logEntry: makeLog(),
-      ctx: makeContext(),
-      em: fakeEm,
-      mode: 'preview',
-    })).allowed).toBe(false)
-
-    const withCanReplay: Pick<CommandHandler, 'id' | 'replayAuthorization' | 'authorizeReplay'> = {
-      id: 'test.custom.preview',
-      replayAuthorization: {
-        custom: true,
-        canReplay: jest.fn().mockResolvedValue(true),
-      },
-      authorizeReplay: jest.fn(),
-    }
-    expect((await evaluateCommandReplayAuthorization({
-      handler: withCanReplay,
-      operation: 'redo',
-      logEntry: makeLog(),
-      ctx: makeContext(),
-      em: fakeEm,
-      mode: 'preview',
-    })).allowed).toBe(true)
-  })
-
-  test('runs canReplay in preview mode on declarative policies and skips it in enforce mode', async () => {
-    const canReplay = jest.fn().mockResolvedValue(false)
-    const rbac: ReplayRbacService = {
-      userHasAllFeaturesWithEntityManager: jest.fn().mockResolvedValue(true),
-    }
-    const handler: Pick<CommandHandler, 'id' | 'replayAuthorization'> = {
-      id: 'messages.messages.compose',
-      replayAuthorization: {
-        features: ['messages.compose'],
-        canReplay,
-      },
-    }
-
-    const enforceRes = await evaluateCommandReplayAuthorization({
-      handler,
-      operation: 'undo',
-      logEntry: makeLog(),
-      ctx: makeContext({}, rbac),
-      em: fakeEm,
-      mode: 'enforce',
-    })
-    expect(enforceRes.allowed).toBe(true)
-    expect(canReplay).not.toHaveBeenCalled()
-
-    const previewRes = await evaluateCommandReplayAuthorization({
-      handler,
-      operation: 'undo',
-      logEntry: makeLog(),
-      ctx: makeContext({}, rbac),
-      em: fakeEm,
-      mode: 'preview',
-    })
-    expect(previewRes.allowed).toBe(false)
-    expect(previewRes.reason).toBe('can_replay_denied')
-    expect(canReplay).toHaveBeenCalledTimes(1)
+    }))).toEqual({ allowed: true, reason: 'custom' })
   })
 
   test('enforceCommandReplayAuthorization throws CrudHttpError(403) on denial', async () => {
@@ -781,5 +718,66 @@ describe('replay-authorization evaluator', () => {
       em: fakeEm,
     })
     expect(res.allowed).toBe(false)
+  })
+
+  test('supports module.* and * wildcard grants and respects removed-feature overrides in ACL fallback paths', async () => {
+    const handler: CommandHandler = {
+      id: 'directory.organizations.delete',
+      execute: async () => ({}),
+      replayAuthorization: {
+        features: ['directory.organizations.manage'],
+        resolveScope: () => ({
+          tenantId: TENANT_ID,
+          organizationId: ORG_B_ID,
+          includeDeletedOrganization: true,
+        }),
+      },
+    }
+
+    const moduleWildcardRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn(async () => ({
+        isSuperAdmin: false,
+        features: ['directory.*'],
+        organizations: [ORG_B_ID],
+      })),
+    }
+    const globalWildcardRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn(async () => ({
+        isSuperAdmin: false,
+        features: ['*'],
+        organizations: [ORG_B_ID],
+      })),
+    }
+    const removedFeatureOverrideRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn(async () => ({
+        isSuperAdmin: false,
+        features: ['directory.organizations.view'],
+        organizations: [ORG_B_ID],
+      })),
+    }
+
+    expect((await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: ORG_B_ID }),
+      ctx: makeContext({}, moduleWildcardRbac),
+      em: fakeEm,
+    })).allowed).toBe(true)
+
+    expect((await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: ORG_B_ID }),
+      ctx: makeContext({}, globalWildcardRbac),
+      em: fakeEm,
+    })).allowed).toBe(true)
+
+    expect((await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: ORG_B_ID }),
+      ctx: makeContext({}, removedFeatureOverrideRbac),
+      em: fakeEm,
+    })).allowed).toBe(false)
   })
 })

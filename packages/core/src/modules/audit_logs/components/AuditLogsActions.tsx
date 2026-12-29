@@ -33,11 +33,14 @@ function AuditLogRowActions({ children }: { items: RowActionItem[]; children: Re
  * offline or aborted request would put a raw "Failed to fetch" into the operator's
  * banner; those keep the generic fallback instead.
  */
-function resolveServerReason(err: unknown): string | undefined {
+function resolveReplayErrorReason(err: unknown, forbiddenFallback: string): string | undefined {
   if (!(err instanceof Error)) return undefined
   const status = (err as Error & { status?: unknown }).status
   if (typeof status !== 'number') return undefined
-  const message = err.message?.trim()
+  const message = err.message?.trim() ?? ''
+  if (status === 403 && (!message || message.toLowerCase() === 'forbidden' || message.startsWith('[internal]'))) {
+    return forbiddenFallback
+  }
   return message ? message : undefined
 }
 
@@ -62,8 +65,6 @@ export type ActionLogItem = {
   snapshotAfter?: unknown | null
   changes?: Record<string, unknown> | null
   context?: Record<string, unknown> | null
-  canUndo?: boolean
-  canRedo?: boolean
 }
 
 export function AuditLogsActions({
@@ -140,8 +141,7 @@ export function AuditLogsActions({
   }, [latestPerResource])
 
   const canUndoItem = React.useCallback((item: ActionLogItem) => Boolean(
-    item.canUndo !== false
-    && item.undoToken && !item.strippedAt && item.executionState === 'done'
+    item.undoToken && !item.strippedAt && item.executionState === 'done'
     && (!item.tenantId || operationStorageKey)
     && !refusedUndoTokens.includes(item.undoToken) && isLatestUndoableForItem(item)
     && canUndoEntry(permissions, item.actorUserId),
@@ -171,7 +171,12 @@ export function AuditLogsActions({
         markUndoRefused(token, operationOwner)
       }
       logger.error('Undo action failed', { err })
-      onUndoError?.(resolveServerReason(err))
+      onUndoError?.(
+        resolveReplayErrorReason(
+          err,
+          t('audit_logs.error.undo_forbidden', "You don't have permission to undo this change."),
+        ),
+      )
     } finally {
       setUndoingToken(null)
     }
@@ -192,7 +197,12 @@ export function AuditLogsActions({
       flash(t('audit_logs.actions.redo_success', describeAction(item)), 'success')
     } catch (err) {
       logger.error('Redo action failed', { err })
-      onRedoError?.(resolveServerReason(err))
+      onRedoError?.(
+        resolveReplayErrorReason(
+          err,
+          t('audit_logs.error.redo_forbidden', "You don't have permission to redo this change."),
+        ),
+      )
     } finally {
       setRedoingId(null)
     }
@@ -266,7 +276,7 @@ export function AuditLogsActions({
         </span>
       )
     }
-    const itemCanRedo = canRedoEntry(permissions, item.actorUserId) && item.canRedo !== false
+    const itemCanRedo = canRedoEntry(permissions, item.actorUserId)
     const canUndo = canUndoItem(item)
     const showRedo = itemCanRedo && item.executionState === 'undone'
     const canRedo = showRedo && isRedoCandidate(item)

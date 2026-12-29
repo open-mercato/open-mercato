@@ -16,7 +16,6 @@ import {
   authorizeDeviceReplay,
   applyPushRegistration,
   applySnapshot,
-  canReplayDevice,
   deviceEvents,
   deviceIndexer,
   isDeviceUniqueViolation,
@@ -32,7 +31,6 @@ const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: st
   replayAuthorization: {
     features: [['devices.manage'], ['devices.admin']],
     resolveScope: (params) => resolveDeviceReplayScope('register', params),
-    canReplay: (params) => canReplayDevice('register', params),
   },
   authorizeReplay: (params) => authorizeDeviceReplay('register', params),
   async prepare(rawInput, ctx) {

@@ -5,7 +5,6 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
   type ReplayRbacService,
@@ -413,13 +412,6 @@ async function evaluateDocumentAddressReplayAccess(params: {
   return hasLiveDocumentAddressFeatures(ctx, em, requiredFeatures, { tenantId, organizationId })
 }
 
-const canReplayDocumentAddress: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateDocumentAddressReplayAccess({
-    operation,
-    ctx,
-    logEntry,
-    em: resolveReplayEm(ctx, em),
-  })
 
 async function authorizeDocumentAddressReplay({
   operation,
@@ -444,7 +436,6 @@ const createDocumentAddress = {
   id: 'sales.document-addresses.create',
   replayAuthorization: {
     features: DOCUMENT_ADDRESS_REPLAY_BASE_FEATURES,
-    canReplay: canReplayDocumentAddress,
   },
   authorizeReplay: authorizeDocumentAddressReplay,
   async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
@@ -530,7 +521,6 @@ const updateDocumentAddress = {
   id: 'sales.document-addresses.update',
   replayAuthorization: {
     features: DOCUMENT_ADDRESS_REPLAY_BASE_FEATURES,
-    canReplay: canReplayDocumentAddress,
   },
   authorizeReplay: authorizeDocumentAddressReplay,
   async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
@@ -639,7 +629,6 @@ const deleteDocumentAddress: CommandHandler<
   id: 'sales.document-addresses.delete',
   replayAuthorization: {
     features: DOCUMENT_ADDRESS_REPLAY_BASE_FEATURES,
-    canReplay: canReplayDocumentAddress,
   },
   authorizeReplay: authorizeDocumentAddressReplay,
   async execute(rawInput, ctx) {

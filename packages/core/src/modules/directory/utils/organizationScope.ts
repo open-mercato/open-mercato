@@ -1096,7 +1096,14 @@ export async function isDeletedOrganizationTargetInScope(
 ): Promise<boolean> {
   const tenantId = normalizeOrganizationId(input.tenantId)
   const targetOrganizationId = normalizeOrganizationId(input.targetOrganizationId)
-  if (!tenantId || !targetOrganizationId) return false
+  if (
+    !tenantId
+    || !targetOrganizationId
+    || !organizationIdSchema.safeParse(tenantId).success
+    || !organizationIdSchema.safeParse(targetOrganizationId).success
+  ) {
+    return false
+  }
   const target = await em.findOne(
     Organization,
     {
@@ -1108,6 +1115,7 @@ export async function isDeletedOrganizationTargetInScope(
   const recordedParentOrganizationId = normalizeOrganizationId(input.recordedParentOrganizationId)
   if (
     recordedParentOrganizationId
+    && organizationIdSchema.safeParse(recordedParentOrganizationId).success
     && input.isParentAllowed?.(recordedParentOrganizationId) === true
     && (await isOrganizationTargetAuthorizedByFeatureAccess(em, {
       tenantId,
@@ -1132,7 +1140,14 @@ export async function isOrganizationTargetAuthorizedByFeatureAccess(
 ): Promise<boolean> {
   const tenantId = normalizeOrganizationId(input.tenantId)
   const targetOrganizationId = normalizeOrganizationId(input.targetOrganizationId)
-  if (!tenantId || !targetOrganizationId) return false
+  if (
+    !tenantId
+    || !targetOrganizationId
+    || !organizationIdSchema.safeParse(tenantId).success
+    || !organizationIdSchema.safeParse(targetOrganizationId).success
+  ) {
+    return false
+  }
   if (input.access.filterOrganizationIds([{ id: targetOrganizationId, ancestorIds: [] }]).includes(targetOrganizationId)) {
     return true
   }

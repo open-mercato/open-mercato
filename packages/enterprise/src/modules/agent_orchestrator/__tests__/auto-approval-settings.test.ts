@@ -502,24 +502,8 @@ describe('agent_orchestrator.autoApprovalPolicy.update', () => {
         logEntry,
       }),
     ).resolves.toBeUndefined()
-    await expect(
-      updateAutoApprovalPolicyCommand.replayAuthorization!.canReplay!({
-        operation: 'undo',
-        ctx: commandCtx(granted.container),
-        logEntry,
-        em: null,
-      }),
-    ).resolves.toBe(true)
 
     const partialOrg = makeContainer({ store, features: MANAGE, grantedOrganizationIds: [ORG] })
-    await expect(
-      updateAutoApprovalPolicyCommand.replayAuthorization!.canReplay!({
-        operation: 'undo',
-        ctx: commandCtx(partialOrg.container),
-        logEntry,
-        em: null,
-      }),
-    ).resolves.toBe(false)
     await expect(
       updateAutoApprovalPolicyCommand.authorizeReplay!({
         operation: 'undo',

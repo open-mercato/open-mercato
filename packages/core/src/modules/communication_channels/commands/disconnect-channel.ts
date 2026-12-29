@@ -3,7 +3,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandReplayScopeResolver,
   CommandRuntimeContext,
@@ -133,7 +132,7 @@ function resolveConsistentString(values: readonly (string | null | undefined)[])
     if (typeof value !== 'string') continue
     const trimmed = value.trim()
     if (!trimmed) continue
-    if (resolved !== null && resolved !== trimmed) return { ok: false }
+    if (resolved !== null && resolved.toLowerCase() !== trimmed.toLowerCase()) return { ok: false }
     resolved = trimmed
   }
   return { ok: true, value: resolved }
@@ -225,12 +224,12 @@ async function evaluateDisconnectChannelReplayAccess(params: {
     { tenantId: tenantIdRes.value, organizationId: null },
   )
   if (!channel) return false
-  if (channel.tenantId && channel.tenantId !== tenantIdRes.value) return false
+  if (channel.tenantId && channel.tenantId.toLowerCase() !== tenantIdRes.value.toLowerCase()) return false
 
   const actorTenantId = typeof ctx.auth?.tenantId === 'string' && ctx.auth.tenantId.trim().length > 0
     ? ctx.auth.tenantId.trim()
     : null
-  if (!actorTenantId || actorTenantId !== tenantIdRes.value) return false
+  if (!actorTenantId || actorTenantId.toLowerCase() !== tenantIdRes.value.toLowerCase()) return false
   try {
     ensureTenantScope(ctx, tenantIdRes.value)
   } catch {
@@ -244,12 +243,14 @@ async function evaluateDisconnectChannelReplayAccess(params: {
   if (normalizeUserId(channel.userId) !== actorUserId) return false
 
   const channelOrgId = channel.organizationId ?? null
-  if (redoInput && (redoInput.scope.organizationId ?? null) !== channelOrgId) return false
+  const redoOrgId = redoInput ? (redoInput.scope.organizationId ?? null) : null
+  if (redoInput && (redoOrgId === null) !== (channelOrgId === null)) return false
+  if (redoInput && redoOrgId !== null && channelOrgId !== null && redoOrgId.toLowerCase() !== channelOrgId.toLowerCase()) return false
   if (
     channelOrgId !== null
     && logEntry.organizationId !== undefined
     && logEntry.organizationId !== null
-    && logEntry.organizationId !== channelOrgId
+    && logEntry.organizationId.toLowerCase() !== channelOrgId.toLowerCase()
   ) {
     return false
   }
@@ -286,20 +287,6 @@ const authorizeDisconnectChannelReplay = async (
   if (!allowed) throw await createDisconnectReplayForbiddenError()
 }
 
-const canReplayDisconnectChannel: CommandReplayCanReplayCheck = async ({
-  operation,
-  ctx,
-  logEntry,
-  em,
-}) => {
-  try {
-    return await evaluateDisconnectChannelReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
-
 const disconnectChannelCommand: CommandHandler<
   DisconnectChannelInput,
   DisconnectChannelResult
@@ -311,7 +298,6 @@ const disconnectChannelCommand: CommandHandler<
   replayAuthorization: {
     features: ['communication_channels.connect_user_channel'],
     resolveScope: resolveDisconnectChannelReplayScope,
-    canReplay: canReplayDisconnectChannel,
   },
   authorizeReplay: authorizeDisconnectChannelReplay,
   async execute(rawInput, ctx) {

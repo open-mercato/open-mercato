@@ -341,6 +341,28 @@ describe('LastOperationBanner', () => {
     }
   })
 
+  it('shows a clear translated permission message when undo is rejected with 403 Forbidden', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: false,
+      status: 403,
+      result: { error: 'Forbidden' },
+      response: createMockResponse(403),
+    })
+
+    renderWithProviders(<LastOperationBanner />, {
+      dict: {
+        ...dict,
+        'audit_logs.error.undo_forbidden': "You don't have permission to undo this change.",
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /undo/i }))
+
+    await waitFor(() => {
+      expect(flash).toHaveBeenCalledWith("You don't have permission to undo this change.", 'error')
+    })
+    expect(markUndoSuccess).not.toHaveBeenCalled()
+  })
+
   it('surfaces undo errors from the API', async () => {
     ;(apiCall as jest.Mock).mockResolvedValue({
       ok: false,

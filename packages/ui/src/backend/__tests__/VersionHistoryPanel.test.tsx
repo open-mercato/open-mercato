@@ -186,45 +186,22 @@ describe('VersionHistoryPanel', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('Redo refused by the server.')
     })
 
-    it('hides the Undo button when entry.canUndo is false without shifting Undo to an older entry', () => {
-      const latestUnauthorized = buildEntry({
-        id: 'log-latest',
-        undoToken: 'undo-latest',
-        canUndo: false,
-      })
-      const olderEntry = buildEntry({
-        id: 'log-older',
-        undoToken: 'undo-older',
-        canUndo: true,
-      })
+    it('shows the translated permission message when undo returns 403 Forbidden', async () => {
+      apiCallOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
 
-      renderWithProviders(
-        <VersionHistoryPanel
-          open
-          onOpenChange={() => undefined}
-          entries={[latestUnauthorized, olderEntry]}
-          isLoading={false}
-          error={null}
-          hasMore={false}
-          onLoadMore={() => undefined}
-          t={t}
-          canUndoRedo
-          autoCheckAcl={false}
-        />,
-      )
+      renderPanel(buildEntry({}))
+      fireEvent.click(screen.getByRole('button', { name: 'audit_logs.actions.undo' }))
 
-      expect(screen.queryByRole('button', { name: 'audit_logs.actions.undo' })).not.toBeInTheDocument()
+      expect(await screen.findByRole('alert')).toHaveTextContent("You don't have permission to undo this change.")
     })
 
-    it('hides the Redo button when entry.canRedo is false', () => {
-      renderPanel(buildEntry({
-        id: 'log-undone-unauthorized',
-        executionState: 'undone',
-        undoToken: null,
-        canRedo: false,
-      }))
+    it('shows the translated permission message when redo returns 403 Forbidden', async () => {
+      apiCallOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
 
-      expect(screen.queryByRole('button', { name: 'audit_logs.actions.redo' })).not.toBeInTheDocument()
+      renderPanel(buildEntry({ executionState: 'undone', undoToken: null }))
+      fireEvent.click(screen.getByRole('button', { name: 'audit_logs.actions.redo' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent("You don't have permission to redo this change.")
     })
   })
 })

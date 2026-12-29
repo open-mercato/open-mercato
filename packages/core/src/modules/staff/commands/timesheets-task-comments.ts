@@ -32,7 +32,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
   CommandHandler,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandRuntimeContext,
   CommandUndoLogEntry,
@@ -412,12 +411,9 @@ async function evaluateTaskCommentReplayAccess(params: {
   return { allowed: true }
 }
 
-const canReplayTaskComment: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  (await evaluateTaskCommentReplayAccess({ operation, ctx, logEntry, em })).allowed
 
 const taskCommentReplayAuthorization = {
   features: ['staff.timesheets.tasks.manage'] as const,
-  canReplay: canReplayTaskComment,
 }
 
 const authorizeTaskCommentReplay = async (params: {

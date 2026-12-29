@@ -214,6 +214,9 @@ describe('directory.tenants replay authorization', () => {
     await expect(
       createHandler.authorizeReplay!({ operation: 'redo', input: {}, ctx: system.ctx, logEntry: createLog }),
     ).resolves.toBeUndefined()
+    await expect(
+      deleteHandler.undo!({ input: {}, ctx: system.ctx, logEntry: deleteLog }),
+    ).resolves.toBeUndefined()
   })
 
   it('enforces 403 via real CommandBus for non-superadmin on directory.tenants.create redo and directory.tenants.delete undo/redo', async () => {

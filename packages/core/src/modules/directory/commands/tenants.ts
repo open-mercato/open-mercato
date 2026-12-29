@@ -345,7 +345,7 @@ const deleteTenantCommand: CommandHandler<{ body: any; query: Record<string, str
     return tenant
   },
   async undo({ logEntry, ctx }) {
-    await requireSuperAdmin(ctx)
+    await authorizeTenantReplay({ operation: 'undo', input: {}, ctx, logEntry })
     const payload = extractUndoPayload<TenantUndoPayload>(logEntry)
     const before = payload?.before ?? null
     const id = String(before?.id ?? logEntry?.resourceId ?? '').trim()

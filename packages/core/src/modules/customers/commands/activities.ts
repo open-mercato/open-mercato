@@ -12,7 +12,7 @@ import {
 import { extractUndoPayload, resolveParentResourceKind } from './shared'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
-import { authorizeInteractionReplay, canReplayInteraction } from './interactions'
+import { authorizeInteractionReplay } from './interactions'
 
 type InteractionSnapshot = {
   interaction: {
@@ -119,7 +119,6 @@ const createActivityCommand: CommandHandler<ActivityCreateInput, { activityId: s
   id: 'customers.activities.create',
   replayAuthorization: {
     features: [['customers.interactions.manage'], ['customers.activities.manage']],
-    canReplay: (params) => canReplayInteraction(params, 'activity_bridge'),
   },
   authorizeReplay: (params) => authorizeInteractionReplay(params, 'activity_bridge'),
   async execute(rawInput, ctx) {
@@ -229,7 +228,6 @@ const updateActivityCommand: CommandHandler<ActivityUpdateInput, { activityId: s
   id: 'customers.activities.update',
   replayAuthorization: {
     features: [['customers.interactions.manage'], ['customers.activities.manage']],
-    canReplay: (params) => canReplayInteraction(params, 'activity_bridge'),
   },
   authorizeReplay: (params) => authorizeInteractionReplay(params, 'activity_bridge'),
   async prepare(rawInput, ctx) {
@@ -304,7 +302,6 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
     id: 'customers.activities.delete',
     replayAuthorization: {
       features: [['customers.interactions.manage'], ['customers.activities.manage']],
-      canReplay: (params) => canReplayInteraction(params, 'activity_bridge'),
     },
     authorizeReplay: (params) => authorizeInteractionReplay(params, 'activity_bridge'),
     async prepare(input, ctx) {

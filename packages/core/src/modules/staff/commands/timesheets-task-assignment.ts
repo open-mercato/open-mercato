@@ -2,7 +2,6 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
   CommandHandler,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandRuntimeContext,
   CommandUndoLogEntry,
@@ -269,17 +268,12 @@ async function evaluateTaskAssignmentReplayAccess(params: {
   return true
 }
 
-const canReplayClaimTask: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateTaskAssignmentReplayAccess({ action: 'claim', operation, ctx, logEntry, em })
 
-const canReplayReleaseTask: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateTaskAssignmentReplayAccess({ action: 'release', operation, ctx, logEntry, em })
 
 const claimTaskCommand: CommandHandler<StaffTimeTaskAssignmentInput, StaffTimeTaskAssignmentResult> = {
   id: staffTimeTaskAssignmentCommandIds.claim,
   replayAuthorization: {
     features: ['staff.timesheets.tasks.view'],
-    canReplay: canReplayClaimTask,
   },
   authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
     const allowed = await evaluateTaskAssignmentReplayAccess({ action: 'claim', operation, input, ctx, logEntry })
@@ -364,7 +358,6 @@ const releaseTaskCommand: CommandHandler<StaffTimeTaskAssignmentInput, StaffTime
   id: staffTimeTaskAssignmentCommandIds.release,
   replayAuthorization: {
     features: ['staff.timesheets.tasks.view'],
-    canReplay: canReplayReleaseTask,
   },
   authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
     const allowed = await evaluateTaskAssignmentReplayAccess({ action: 'release', operation, input, ctx, logEntry })

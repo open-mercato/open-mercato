@@ -170,13 +170,11 @@ describe('communication_channels replay authorization (#13937)', () => {
         }),
       })
 
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: ownerCtx, em, mode: 'preview' })).allowed).toBe(true)
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'redo', logEntry, ctx: ownerCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: ownerCtx, em })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'redo', logEntry, ctx: ownerCtx, em })).allowed).toBe(true)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: ownerCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: ownerCtx, logEntry })).resolves.toBeUndefined()
 
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: otherAdminCtx, em, mode: 'preview' })).allowed).toBe(false)
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'redo', logEntry, ctx: otherAdminCtx, em, mode: 'preview' })).allowed).toBe(false)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: otherAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: otherAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
     })
@@ -224,7 +222,6 @@ describe('communication_channels replay authorization (#13937)', () => {
         logEntry,
         ctx: restrictedOwnerCtx,
         em: calendarEm,
-        mode: 'preview',
       })
       expect(calUndoEval.allowed).toBe(true)
       expect(calUndoEval.resolvedScope?.personalNullOrgSelfReplay).toBe(true)
@@ -243,7 +240,6 @@ describe('communication_channels replay authorization (#13937)', () => {
             unrestricted: false,
           }),
         })
-        expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: missingCalendarConnectCtx, em: calendarEm, mode: 'preview' })).allowed).toBe(false)
         await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: missingCalendarConnectCtx, logEntry })).rejects.toMatchObject({ status: 403 })
         await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: missingCalendarConnectCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       }
@@ -259,7 +255,6 @@ describe('communication_channels replay authorization (#13937)', () => {
           unrestricted: false,
         }),
       })
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: otherCtx, em: calendarEm, mode: 'preview' })).allowed).toBe(false)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: otherCtx, logEntry })).rejects.toMatchObject({ status: 403 })
 
       // Non-calendar (email) org-less personal channel denied for org-restricted owner
@@ -288,7 +283,6 @@ describe('communication_channels replay authorization (#13937)', () => {
         logEntry,
         ctx: restrictedEmailOwnerCtx,
         em: emailEm,
-        mode: 'enforce',
       })
       expect(emailEval.allowed).toBe(false)
       expect(emailEval.resolvedScope?.personalNullOrgSelfReplay).toBe(false)
@@ -338,7 +332,6 @@ describe('communication_channels replay authorization (#13937)', () => {
         logEntry: recordedLogEntry,
         ctx: restrictedOwnerCtx,
         em: calendarEm,
-        mode: 'preview',
       })
       expect(undoPreview.allowed).toBe(true)
       expect(undoPreview.resolvedScope).toMatchObject({
@@ -352,7 +345,6 @@ describe('communication_channels replay authorization (#13937)', () => {
         logEntry: recordedLogEntry,
         ctx: restrictedOwnerCtx,
         em: calendarEm,
-        mode: 'preview',
       })
       expect(redoPreview.allowed).toBe(true)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: recordedLogEntry.commandPayload as never, ctx: restrictedOwnerCtx, logEntry: recordedLogEntry })).resolves.toBeUndefined()
@@ -384,7 +376,6 @@ describe('communication_channels replay authorization (#13937)', () => {
         logEntry: recordedLogEntry,
         ctx: restrictedEmailCtx,
         em: emailEm,
-        mode: 'enforce',
       })
       expect(emailEval.allowed).toBe(false)
       expect(emailEval.resolvedScope).toMatchObject({
@@ -451,15 +442,15 @@ describe('communication_channels replay authorization (#13937)', () => {
       })
 
       // Missing communication_channels.manage -> denied
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: adminOnlyCtx, em: tenantWideEm, mode: 'enforce' })).allowed).toBe(false)
+      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: adminOnlyCtx, em: tenantWideEm })).allowed).toBe(false)
       // Org-restricted admin denied on tenant-wide channel
-      const restrictedEval = await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: restrictedAdminCtx, em: tenantWideEm, mode: 'enforce' })
+      const restrictedEval = await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: restrictedAdminCtx, em: tenantWideEm })
       expect(restrictedEval.allowed).toBe(false)
       expect(restrictedEval.resolvedScope?.isTenantWide).toBe(true)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: restrictedAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
 
       // Unrestricted admin with both features allowed on undo & redo
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: unrestrictedAdminCtx, em: tenantWideEm, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: unrestrictedAdminCtx, em: tenantWideEm })).allowed).toBe(true)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: unrestrictedAdminCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: unrestrictedAdminCtx, logEntry })).resolves.toBeUndefined()
 
@@ -483,7 +474,6 @@ describe('communication_channels replay authorization (#13937)', () => {
           unrestricted: true,
         }),
       })
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: personalAdminCtx, em: personalEm, mode: 'preview' })).allowed).toBe(false)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: personalAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: personalAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
     })
@@ -552,16 +542,15 @@ describe('communication_channels replay authorization (#13937)', () => {
       })
 
       // Owner with assign -> allowed
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: ownerWithAssign, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: ownerWithAssign, em })).allowed).toBe(true)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: ownerWithAssign, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: ownerWithAssign, logEntry })).resolves.toBeUndefined()
 
       // Revoking communication_channels.assign blocks mailbox owner via central policy
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: ownerWithoutAssign, em, mode: 'enforce' })).allowed).toBe(false)
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'redo', logEntry, ctx: ownerWithoutAssign, em, mode: 'enforce' })).allowed).toBe(false)
+      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: ownerWithoutAssign, em })).allowed).toBe(false)
+      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'redo', logEntry, ctx: ownerWithoutAssign, em })).allowed).toBe(false)
 
       // Non-owner admin blocked on personal mailbox via checkChannelAccess (masked as 404)
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: otherWithAssign, em, mode: 'preview' })).allowed).toBe(false)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: otherWithAssign, logEntry })).rejects.toMatchObject({ status: 404 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: otherWithAssign, logEntry })).rejects.toMatchObject({ status: 404 })
     })
@@ -592,12 +581,177 @@ describe('communication_channels replay authorization (#13937)', () => {
         rbacService: createRbacService({ grantedFeatures: ['communication_channels.assign'] }),
       })
 
-      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: assignHolderCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler: handler as never, operation: 'undo', logEntry, ctx: assignHolderCtx, em })).allowed).toBe(true)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: assignHolderCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: assignHolderCtx, logEntry })).resolves.toBeUndefined()
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: wrongOrgCtx, logEntry })).rejects.toMatchObject({ status: 404 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: wrongTenantCtx, logEntry })).rejects.toMatchObject({ status: 404 })
+    })
+
+    it('covers revoked owner features on disconnect/delete, org-scoped admin_delete, tenant-wide reassign, and rejected/stale-superadmin scopes', async () => {
+      // (a) Revoking communication_channels.connect_user_channel denies owner on disconnect/delete
+      const personalEmailEm = createMockEm({
+        channel: { id: CHANNEL_ID, tenantId: TENANT_A, organizationId: ORG_A, userId: OWNER_ID, channelType: 'email' },
+      })
+      const personalLog: CommandUndoLogEntry = {
+        resourceId: CHANNEL_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { channelId: CHANNEL_ID, tenantId: TENANT_A },
+          __redoInput: { channelId: CHANNEL_ID, userId: OWNER_ID, scope: { tenantId: TENANT_A, organizationId: ORG_A } },
+        },
+      }
+      const revokedOwnerCtx = createCtx({
+        userId: OWNER_ID,
+        em: personalEmailEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.view'] }),
+      })
+      for (const cmd of [disconnectChannelCommand, deleteChannelCommand]) {
+        expect((await evaluateCommandReplayAuthorization({ handler: cmd as never, operation: 'undo', logEntry: personalLog, ctx: revokedOwnerCtx, em: personalEmailEm })).allowed).toBe(false)
+        expect((await evaluateCommandReplayAuthorization({ handler: cmd as never, operation: 'redo', logEntry: personalLog, ctx: revokedOwnerCtx, em: personalEmailEm })).allowed).toBe(false)
+      }
+
+      // Calendar delete denied when calendar_sync.connect is revoked
+      const personalCalendarEm = createMockEm({
+        channel: { id: CHANNEL_ID, tenantId: TENANT_A, organizationId: ORG_A, userId: OWNER_ID, channelType: 'calendar' },
+      })
+      const noCalendarFeatureCtx = createCtx({
+        userId: OWNER_ID,
+        em: personalCalendarEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.connect_user_channel'] }),
+      })
+      await expect(deleteChannelCommand.authorizeReplay!({ operation: 'undo', input: personalLog.commandPayload as never, ctx: noCalendarFeatureCtx, logEntry: personalLog })).rejects.toMatchObject({ status: 403 })
+
+      // (b) Org-scoped shared channel admin_delete with selectedId !== home orgId, wrong org, and cross-tenant
+      const sharedOrgEm = createMockEm({
+        channel: { id: CHANNEL_ID, tenantId: TENANT_A, organizationId: ORG_B, userId: null, channelType: 'email' },
+      })
+      const adminOrgLog: CommandUndoLogEntry = {
+        resourceId: CHANNEL_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_B,
+        actorUserId: OTHER_ADMIN_ID,
+        commandPayload: {
+          undo: { channelId: CHANNEL_ID, tenantId: TENANT_A },
+          __redoInput: { channelId: CHANNEL_ID, scope: { tenantId: TENANT_A, organizationId: ORG_B } },
+        },
+      }
+      const multiOrgAdminCtx = createCtx({
+        userId: OTHER_ADMIN_ID,
+        orgId: ORG_A,
+        allowedIds: [ORG_A, ORG_B],
+        em: sharedOrgEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.admin'] }),
+      })
+      multiOrgAdminCtx.selectedOrganizationId = ORG_B
+      multiOrgAdminCtx.organizationScope = { tenantId: TENANT_A, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_A, ORG_B] }
+      await expect(adminDeleteChannelCommand.authorizeReplay!({ operation: 'undo', input: adminOrgLog.commandPayload as never, ctx: multiOrgAdminCtx, logEntry: adminOrgLog })).resolves.toBeUndefined()
+
+      const wrongOrgAdminCtx = createCtx({
+        userId: OTHER_ADMIN_ID,
+        orgId: ORG_A,
+        allowedIds: [ORG_A],
+        em: sharedOrgEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.admin'] }),
+      })
+      await expect(adminDeleteChannelCommand.authorizeReplay!({ operation: 'undo', input: adminOrgLog.commandPayload as never, ctx: wrongOrgAdminCtx, logEntry: adminOrgLog })).rejects.toMatchObject({ status: 403 })
+
+      const wrongTenantAdminCtx = createCtx({
+        userId: OTHER_ADMIN_ID,
+        tenantId: TENANT_B,
+        orgId: ORG_B,
+        allowedIds: [ORG_B],
+        em: sharedOrgEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.admin'] }),
+      })
+      await expect(adminDeleteChannelCommand.authorizeReplay!({ operation: 'undo', input: adminOrgLog.commandPayload as never, ctx: wrongTenantAdminCtx, logEntry: adminOrgLog })).rejects.toMatchObject({ status: 403 })
+
+      // (c) Tenant-wide (organizationId: null) reassign denied for org-restricted assign holder and allowed for unrestricted assign holder
+      const tenantWideReassignEm = createMockEm({
+        mapping: { id: MAPPING_ID, channelId: CHANNEL_ID, messageThreadId: THREAD_ID, tenantId: TENANT_A, organizationId: null },
+        channel: { id: CHANNEL_ID, tenantId: TENANT_A, organizationId: null, userId: null, channelType: 'email' },
+      })
+      const tenantWideReassignLog: CommandUndoLogEntry = {
+        resourceId: CONVERSATION_ID,
+        tenantId: TENANT_A,
+        organizationId: null,
+        actorUserId: OTHER_ADMIN_ID,
+        commandPayload: {
+          undo: {
+            threadMappingId: MAPPING_ID,
+            conversationId: CONVERSATION_ID,
+            tenantId: TENANT_A,
+            previousAssignedUserId: null,
+            newAssignedUserId: OWNER_ID,
+            mailbox: {
+              channelId: CHANNEL_ID,
+              messageThreadId: THREAD_ID,
+              organizationId: null,
+              assignments: [{
+                threadMappingId: MAPPING_ID,
+                conversationId: CONVERSATION_ID,
+                previousMappingAssignedUserId: null,
+                previousConversationAssignedUserId: null,
+              }],
+            },
+          },
+          __redoInput: { threadId: THREAD_ID, assignedUserId: OWNER_ID, scope: { tenantId: TENANT_A, organizationId: null } },
+        },
+      }
+      const restrictedAssignCtx = createCtx({
+        userId: OTHER_ADMIN_ID,
+        orgId: ORG_A,
+        allowedIds: [ORG_A],
+        em: tenantWideReassignEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.assign'], unrestricted: false }),
+      })
+      expect((await evaluateCommandReplayAuthorization({ handler: reassignConversationCommand as never, operation: 'undo', logEntry: tenantWideReassignLog, ctx: restrictedAssignCtx, em: tenantWideReassignEm })).allowed).toBe(false)
+      await expect(reassignConversationCommand.authorizeReplay!({ operation: 'undo', input: tenantWideReassignLog.commandPayload as never, ctx: restrictedAssignCtx, logEntry: tenantWideReassignLog })).rejects.toMatchObject({ status: 404 })
+
+      const unrestrictedAssignCtx = createCtx({
+        userId: OTHER_ADMIN_ID,
+        orgId: null,
+        allowedIds: null,
+        em: tenantWideReassignEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.assign'], unrestricted: true }),
+      })
+      expect((await evaluateCommandReplayAuthorization({ handler: reassignConversationCommand as never, operation: 'undo', logEntry: tenantWideReassignLog, ctx: unrestrictedAssignCtx, em: tenantWideReassignEm })).allowed).toBe(true)
+      await expect(reassignConversationCommand.authorizeReplay!({ operation: 'undo', input: tenantWideReassignLog.commandPayload as never, ctx: unrestrictedAssignCtx, logEntry: tenantWideReassignLog })).resolves.toBeUndefined()
+
+      // (d) selectionRejected, stale isSuperAdmin with restricted allowedIds, and tenant-less superadmin denials
+      const rejectedCtx = createCtx({
+        userId: OTHER_ADMIN_ID,
+        orgId: null,
+        allowedIds: null,
+        em: tenantWideReassignEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.assign'], unrestricted: true }),
+      })
+      rejectedCtx.organizationScope = { tenantId: TENANT_A, selectedId: null, filterIds: null, allowedIds: null, selectionRejected: true }
+      await expect(reassignConversationCommand.authorizeReplay!({ operation: 'undo', input: tenantWideReassignLog.commandPayload as never, ctx: rejectedCtx, logEntry: tenantWideReassignLog })).rejects.toMatchObject({ status: 404 })
+
+      const staleSuperAdminCtx = createCtx({
+        userId: OTHER_ADMIN_ID,
+        orgId: ORG_A,
+        allowedIds: [ORG_A],
+        em: tenantWideReassignEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.assign'], unrestricted: false }),
+      })
+      staleSuperAdminCtx.auth = { ...staleSuperAdminCtx.auth!, isSuperAdmin: true }
+      await expect(reassignConversationCommand.authorizeReplay!({ operation: 'undo', input: tenantWideReassignLog.commandPayload as never, ctx: staleSuperAdminCtx, logEntry: tenantWideReassignLog })).rejects.toMatchObject({ status: 404 })
+
+      const tenantLessSuperAdminCtx = createCtx({
+        userId: OTHER_ADMIN_ID,
+        tenantId: null,
+        orgId: null,
+        allowedIds: null,
+        em: tenantWideReassignEm,
+        rbacService: createRbacService({ grantedFeatures: ['communication_channels.assign'], unrestricted: true }),
+      })
+      tenantLessSuperAdminCtx.auth = { ...tenantLessSuperAdminCtx.auth!, isSuperAdmin: true }
+      await expect(reassignConversationCommand.authorizeReplay!({ operation: 'undo', input: tenantWideReassignLog.commandPayload as never, ctx: tenantLessSuperAdminCtx, logEntry: tenantWideReassignLog })).rejects.toMatchObject({ status: 404 })
     })
   })
 })

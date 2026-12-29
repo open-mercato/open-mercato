@@ -143,7 +143,7 @@ describe('customers.labels.* replay authorization & scoped undo', () => {
     ;(findOneWithDecryption as jest.Mock).mockClear()
   })
 
-  it('enforces label ownership and tenant/org scope on customers.labels.create undo & redo + canReplay', async () => {
+  it('enforces label ownership and tenant/org scope on customers.labels.create undo & redo', async () => {
     const handler = getHandler('customers.labels.create')
     const labelSnapshot = {
       id: LABEL_ID,
@@ -181,25 +181,13 @@ describe('customers.labels.* replay authorization & scoped undo', () => {
         ctx: ownerCtx,
         em,
         rbacService: rbac,
-        mode: 'preview',
       })).allowed,
     ).toBe(true)
 
-    // Non-owner denied on undo & redo + canReplay
+    // Non-owner denied on undo & redo
     const nonOwnerCtx = makeCtx(em, rbac, { userId: OTHER_USER_ID })
     await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: nonOwnerCtx, logEntry })).rejects.toMatchObject({ status: 403 })
     await expect(handler.authorizeReplay!({ operation: 'redo', input: {}, ctx: nonOwnerCtx, logEntry })).rejects.toMatchObject({ status: 403 })
-    expect(
-      await evaluateCommandReplayAuthorization({
-        handler,
-        operation: 'redo',
-        logEntry,
-        ctx: nonOwnerCtx,
-        em,
-        rbacService: rbac,
-        mode: 'preview',
-      }),
-    ).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
 
     // Organization scope mismatch denied
     const wrongOrgCtx = makeCtx(em, rbac, { userId: OWNER_ID, organizationId: OTHER_ORG_ID })
@@ -221,7 +209,7 @@ describe('customers.labels.* replay authorization & scoped undo', () => {
     ['company' as const, 'customers.companies.manage', 'customers.people.manage'],
     ['person' as const, 'customers.people.manage', 'customers.companies.manage'],
   ])(
-    'enforces live CustomerEntity.kind (%s -> %s, denying %s) and label ownership on assign/unassign undo & redo + canReplay',
+    'enforces live CustomerEntity.kind (%s -> %s, denying %s) and label ownership on assign/unassign undo & redo',
     async (entityKind, requiredFeature, wrongFeature) => {
       const labelRow = { id: LABEL_ID, tenantId: TENANT_ID, organizationId: ORG_ID, userId: OWNER_ID }
       const entityRow = { id: ENTITY_ID, tenantId: TENANT_ID, organizationId: ORG_ID, kind: entityKind, deletedAt: null }
@@ -253,24 +241,13 @@ describe('customers.labels.* replay authorization & scoped undo', () => {
           },
         }
 
-        // Wrong entity-kind feature denied on undo & redo + canReplay
+        // Wrong entity-kind feature denied on undo & redo
         const wrongRbac = makeRbac([wrongFeature])
         const wrongCtx = makeCtx(em, wrongRbac)
         await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: wrongCtx, logEntry })).rejects.toMatchObject({ status: 403 })
         await expect(handler.authorizeReplay!({ operation: 'redo', input: {}, ctx: wrongCtx, logEntry })).rejects.toMatchObject({ status: 403 })
-        expect(
-          await evaluateCommandReplayAuthorization({
-            handler,
-            operation: 'undo',
-            logEntry,
-            ctx: wrongCtx,
-            em,
-            rbacService: wrongRbac,
-            mode: 'preview',
-          }),
-        ).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
 
-        // Right feature + owner allowed on undo & redo + canReplay
+        // Right feature + owner allowed on undo & redo
         const rightRbac = makeRbac([requiredFeature])
         const rightCtx = makeCtx(em, rightRbac)
         await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: rightCtx, logEntry })).resolves.toBeUndefined()
@@ -283,7 +260,6 @@ describe('customers.labels.* replay authorization & scoped undo', () => {
             ctx: rightCtx,
             em,
             rbacService: rightRbac,
-            mode: 'preview',
           })).allowed,
         ).toBe(true)
 
@@ -322,17 +298,6 @@ describe('customers.labels.* replay authorization & scoped undo', () => {
     }
 
     await expect(assignHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry })).rejects.toMatchObject({ status: 403 })
-    expect(
-      await evaluateCommandReplayAuthorization({
-        handler: assignHandler,
-        operation: 'undo',
-        logEntry,
-        ctx,
-        em,
-        rbacService: rbac,
-        mode: 'preview',
-      }),
-    ).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
 
     // Scoped assign.undo lookup
     ;(findOneWithDecryption as jest.Mock).mockClear()

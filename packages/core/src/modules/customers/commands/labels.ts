@@ -2,7 +2,6 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayCanReplayCheck,
   CommandRuntimeContext,
   CommandUndoLogEntry,
   ReplayRbacService,
@@ -210,6 +209,15 @@ async function hasLiveLabelReplayFeatures(
   return false
 }
 
+function resolveReplayLabelActorUserId(ctx: { auth: { sub?: string | null; userId?: string | null; isApiKey?: boolean } | null }): string | null {
+  const auth = ctx.auth
+  if (!auth) return null
+  const apiUserId = readNonEmptyString(auth.userId)
+  if (apiUserId) return apiUserId
+  if (auth.isApiKey) return null
+  return readNonEmptyString(auth.sub)
+}
+
 async function evaluateLabelCreateReplayAccess(params: {
   operation: 'undo' | 'redo'
   ctx: CommandRuntimeContext
@@ -219,7 +227,7 @@ async function evaluateLabelCreateReplayAccess(params: {
 }): Promise<boolean> {
   const { operation, ctx, logEntry, em, input } = params
   if (ctx.systemActor === true && !ctx.auth) return true
-  const actorUserId = resolveActorUserId(ctx)
+  const actorUserId = resolveReplayLabelActorUserId(ctx)
   if (!actorUserId) return false
 
   const payload = extractUndoPayload<LabelUndoPayload>(logEntry)
@@ -241,6 +249,9 @@ async function evaluateLabelCreateReplayAccess(params: {
     ensureTenantScope(ctx, tenantId)
     ensureOrganizationScope(ctx, organizationId)
   } catch {
+    return false
+  }
+  if (!(await hasLiveLabelReplayFeatures(ctx, em, ['customers.people.manage'], { tenantId, organizationId }))) {
     return false
   }
 
@@ -276,13 +287,6 @@ async function evaluateLabelCreateReplayAccess(params: {
   return ownerUserIds.every((owner) => owner === actorUserId)
 }
 
-const canReplayLabelCreate: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateLabelCreateReplayAccess({
-    operation,
-    ctx,
-    logEntry,
-    em: resolveReplayEm(ctx, em),
-  })
 
 async function authorizeLabelCreateReplay({
   operation,
@@ -312,7 +316,7 @@ async function evaluateLabelAssignmentReplayAccess(params: {
 }): Promise<boolean> {
   const { operation, ctx, logEntry, em, input } = params
   if (ctx.systemActor === true && !ctx.auth) return true
-  const actorUserId = resolveActorUserId(ctx)
+  const actorUserId = resolveReplayLabelActorUserId(ctx)
   if (!actorUserId || !readNonEmptyString(ctx.auth?.sub)) return false
 
   const payload = extractUndoPayload<LabelAssignmentUndoPayload>(logEntry)
@@ -396,13 +400,6 @@ async function evaluateLabelAssignmentReplayAccess(params: {
   return hasLiveLabelReplayFeatures(ctx, em, Array.from(requiredFeatures), { tenantId, organizationId })
 }
 
-const canReplayLabelAssignment: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateLabelAssignmentReplayAccess({
-    operation,
-    ctx,
-    logEntry,
-    em: resolveReplayEm(ctx, em),
-  })
 
 async function authorizeLabelAssignmentReplay({
   operation,
@@ -427,7 +424,6 @@ const createLabelCommand: CommandHandler<LabelCreateCommandInput, { labelId: str
   id: 'customers.labels.create',
   replayAuthorization: {
     features: ['customers.people.manage'],
-    canReplay: canReplayLabelCreate,
   },
   authorizeReplay: authorizeLabelCreateReplay,
   async execute(rawInput, ctx) {
@@ -567,7 +563,6 @@ const assignLabelCommand: CommandHandler<LabelAssignCommandInput, { assignmentId
   id: 'customers.labels.assign',
   replayAuthorization: {
     features: LABEL_ASSIGNMENT_REPLAY_BASE_FEATURES,
-    canReplay: canReplayLabelAssignment,
   },
   authorizeReplay: authorizeLabelAssignmentReplay,
   async execute(rawInput, ctx) {
@@ -814,7 +809,6 @@ const unassignLabelCommand: CommandHandler<LabelUnassignCommandInput, { assignme
   id: 'customers.labels.unassign',
   replayAuthorization: {
     features: LABEL_ASSIGNMENT_REPLAY_BASE_FEATURES,
-    canReplay: canReplayLabelAssignment,
   },
   authorizeReplay: authorizeLabelAssignmentReplay,
   async prepare(rawInput, ctx) {

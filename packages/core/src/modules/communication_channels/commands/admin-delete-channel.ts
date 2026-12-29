@@ -3,7 +3,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandReplayScopeResolver,
   CommandRuntimeContext,
@@ -112,7 +111,7 @@ function resolveConsistentString(values: readonly (string | null | undefined)[])
     if (typeof value !== 'string') continue
     const trimmed = value.trim()
     if (!trimmed) continue
-    if (resolved !== null && resolved !== trimmed) return { ok: false }
+    if (resolved !== null && resolved.toLowerCase() !== trimmed.toLowerCase()) return { ok: false }
     resolved = trimmed
   }
   return { ok: true, value: resolved }
@@ -190,7 +189,7 @@ async function evaluateAdminDeleteChannelReplayAccess(params: {
     { tenantId: tenantIdRes.value, organizationId: null },
   )
   if (!channel) return false
-  if (channel.tenantId && channel.tenantId !== tenantIdRes.value) return false
+  if (channel.tenantId && channel.tenantId.toLowerCase() !== tenantIdRes.value.toLowerCase()) return false
 
   // Admin delete applies strictly to tenant-wide / shared channels (userId == null).
   if (channel.userId != null) return false
@@ -198,7 +197,7 @@ async function evaluateAdminDeleteChannelReplayAccess(params: {
   const actorTenantId = typeof ctx.auth?.tenantId === 'string' && ctx.auth.tenantId.trim().length > 0
     ? ctx.auth.tenantId.trim()
     : null
-  if (!actorTenantId || actorTenantId !== tenantIdRes.value) return false
+  if (!actorTenantId || actorTenantId.toLowerCase() !== tenantIdRes.value.toLowerCase()) return false
   try {
     ensureTenantScope(ctx, tenantIdRes.value)
   } catch {
@@ -210,7 +209,11 @@ async function evaluateAdminDeleteChannelReplayAccess(params: {
 
   const channelOrgId = channel.organizationId ?? null
   if (channelOrgId !== null) {
-    if (redoInput && redoInput.scope.organizationId !== null && redoInput.scope.organizationId !== channelOrgId) {
+    if (
+      redoInput
+      && redoInput.scope.organizationId !== null
+      && redoInput.scope.organizationId.toLowerCase() !== channelOrgId.toLowerCase()
+    ) {
       return false
     }
     try {
@@ -239,20 +242,6 @@ const authorizeAdminDeleteChannelReplay = async (
   if (!allowed) throw forbidden()
 }
 
-const canReplayAdminDeleteChannel: CommandReplayCanReplayCheck = async ({
-  operation,
-  ctx,
-  logEntry,
-  em,
-}) => {
-  try {
-    return await evaluateAdminDeleteChannelReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
-
 const adminDeleteChannelCommand: CommandHandler<
   AdminDeleteChannelInput,
   AdminDeleteChannelResult
@@ -264,7 +253,6 @@ const adminDeleteChannelCommand: CommandHandler<
   replayAuthorization: {
     features: ['communication_channels.admin', 'communication_channels.manage'],
     resolveScope: resolveAdminDeleteChannelReplayScope,
-    canReplay: canReplayAdminDeleteChannel,
   },
   authorizeReplay: authorizeAdminDeleteChannelReplay,
   async execute(rawInput, ctx) {

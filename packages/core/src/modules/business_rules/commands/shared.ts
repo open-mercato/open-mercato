@@ -4,7 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { conflict, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
@@ -101,15 +101,6 @@ export function writeHandlers(
     isUndoable: true,
     replayAuthorization: {
       features: [manageFeature],
-      canReplay: async ({ ctx, logEntry, em }) => {
-        try {
-          await assertReplayAccess(ctx, logEntry, manageFeature, em as EntityManager | undefined)
-          return true
-        } catch (err) {
-          if (isCrudHttpError(err)) return false
-          throw err
-        }
-      },
     },
     async execute(input, ctx) {
       if (!isRecord(input)) throw forbidden()

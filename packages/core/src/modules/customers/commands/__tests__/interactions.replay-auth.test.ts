@@ -186,16 +186,15 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
       const logEntry = makeLogEntry(commandId, { before: { interaction: taskState }, after: { interaction: taskState } })
       await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: {}, ctx, logEntry })).resolves.toBeUndefined()
-      const preview = await evaluateCommandReplayAuthorization({
+      const evaluated = await evaluateCommandReplayAuthorization({
         handler,
         operation: 'undo',
         logEntry,
         ctx,
         em,
         rbacService: rbac,
-        mode: 'preview',
       })
-      expect(preview.allowed).toBe(true)
+      expect(evaluated.allowed).toBe(true)
     }
 
     expect(getHandler('customers.interactions.complete').replayAuthorization).toEqual({
@@ -228,16 +227,15 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
       })
       await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: adapterCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: {}, ctx: adapterCtx, logEntry })).resolves.toBeUndefined()
-      const preview = await evaluateCommandReplayAuthorization({
+      const evaluated = await evaluateCommandReplayAuthorization({
         handler,
         operation: 'undo',
         logEntry,
         ctx: adapterCtx,
         em: adapterEm,
         rbacService: rbac,
-        mode: 'preview',
       })
-      expect(preview.allowed).toBe(true)
+      expect(evaluated.allowed).toBe(true)
     }
 
     // Canonical interaction denied
@@ -255,16 +253,6 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
         after: { interaction: canonicalCall },
       })
       await expect(handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: canonicalCtx, logEntry })).rejects.toMatchObject({ status: 403 })
-      const preview = await evaluateCommandReplayAuthorization({
-        handler,
-        operation: 'undo',
-        logEntry,
-        ctx: canonicalCtx,
-        em: canonicalEm,
-        rbacService: rbac,
-        mode: 'preview',
-      })
-      expect(preview).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
     }
 
     // Task interaction denied even with adapter:activity source
@@ -299,7 +287,6 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
         ctx: callCtx,
         em: callEm,
         rbacService: activitiesRbac,
-        mode: 'preview',
       })).allowed,
     ).toBe(true)
 
@@ -307,17 +294,6 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
     const repliesOnlyRbac = makeRbac(['inbox_ops.replies.send'])
     const repliesCallCtx = makeCtx(callEm, repliesOnlyRbac)
     await expect(createHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx: repliesCallCtx, logEntry: callLog })).rejects.toMatchObject({ status: 403 })
-    expect(
-      await evaluateCommandReplayAuthorization({
-        handler: createHandler,
-        operation: 'undo',
-        logEntry: callLog,
-        ctx: repliesCallCtx,
-        em: callEm,
-        rbacService: repliesOnlyRbac,
-        mode: 'preview',
-      }),
-    ).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
 
     // 3. Own inbox_ops email draft_reply allowed with inbox_ops.replies.send
     const inboxEmail = makeInteractionState({ source: 'inbox_ops', interactionType: 'email', authorUserId: AUTHOR_ID })
@@ -335,7 +311,6 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
         ctx: repliesEmailCtx,
         em: emailEm,
         rbacService: repliesOnlyRbac,
-        mode: 'preview',
       })).allowed,
     ).toBe(true)
 
@@ -385,7 +360,6 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
         ctx,
         em,
         rbacService: rbac,
-        mode: 'preview',
       })).allowed,
     ).toBe(true)
 
@@ -447,7 +421,6 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
           ctx: okCtx,
           em: okEm,
           rbacService: activitiesRbac,
-          mode: 'preview',
         })).allowed,
       ).toBe(true)
 
@@ -476,7 +449,6 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
         ctx: makeCtx(em, activitiesRbac),
         em,
         rbacService: activitiesRbac,
-        mode: 'enforce',
       })
       expect(denied).toMatchObject({ allowed: false, reason: 'missing_features' })
 
@@ -487,7 +459,6 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
         ctx: makeCtx(em, interactionsRbac),
         em,
         rbacService: interactionsRbac,
-        mode: 'enforce',
       })
       expect(allowed.allowed).toBe(true)
     }

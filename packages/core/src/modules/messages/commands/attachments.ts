@@ -5,7 +5,6 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandReplayOperation,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
@@ -164,18 +163,9 @@ const authorizeDraftAttachmentReplay = async (args: CommandReplayAuthorizationAr
   if (!allowed) throw await messageReplayForbidden()
 }
 
-const canReplayDraftAttachments: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
-  try {
-    return await evaluateDraftAttachmentReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
 
 const draftAttachmentReplayAuthorization = {
   features: ['messages.attach_files'] as const,
-  canReplay: canReplayDraftAttachments,
 } as const
 
 const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {

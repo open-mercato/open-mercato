@@ -228,8 +228,8 @@ async function resolveCombinedAuditFeatureAccess(args: {
 }
 
 /**
- * Unified audit-layer replay scope check shared across route preflight (`undo`/`redo`),
- * transaction-bound `authorizeAuditReplayWithEntityManager`, and `GET /actions` (`canUndo`/`canRedo`).
+ * Unified audit-layer replay scope check shared across route preflight (`undo`/`redo`)
+ * and transaction-bound `authorizeAuditReplayWithEntityManager`.
  */
 export async function isAuditReplayScopeAuthorized(
   input: AuditReplayScopeCheckInput,

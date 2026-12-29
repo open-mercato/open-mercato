@@ -5,11 +5,11 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandReplayOperation,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
@@ -196,6 +196,7 @@ async function evaluateConnectionReplayAccess(params: {
   const conn = await em.findOne(CalendarConnection, {
     id: connectionIdRes.value,
     tenantId: tenantIdRes.value,
+    organizationId: orgIdRes.value,
     deletedAt: null,
   })
   if (!conn) return false
@@ -217,6 +218,12 @@ async function evaluateConnectionReplayAccess(params: {
       return false
     }
   } else {
+    if (
+      ctx.organizationScope
+      && (ctx.organizationScope.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope))
+    ) {
+      return false
+    }
     const allowedUnrestricted = ctx.auth?.isSuperAdmin === true
       || (ctx.organizationScope
         ? ctx.organizationScope.allowedIds === null
@@ -250,20 +257,6 @@ const authorizeConnectionReplay = async (
   if (!allowed) throw await createConnectionReplayForbiddenError()
 }
 
-const canReplayConnectionUpdate: CommandReplayCanReplayCheck = async ({
-  operation,
-  ctx,
-  logEntry,
-  em,
-}) => {
-  try {
-    return await evaluateConnectionReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
-
 const updateConnectionCommand: CommandHandler<
   CalendarConnectionUpdateInput,
   { id: string; updatedAt: string }
@@ -271,7 +264,6 @@ const updateConnectionCommand: CommandHandler<
   id: 'calendar_sync.connection.update',
   replayAuthorization: {
     features: ['calendar_sync.connect'],
-    canReplay: canReplayConnectionUpdate,
   },
   authorizeReplay: authorizeConnectionReplay,
   async prepare(rawInput, ctx) {

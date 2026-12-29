@@ -27,7 +27,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandRuntimeContext,
   CommandUndoLogEntry,
@@ -545,8 +544,6 @@ async function evaluateReportReplayAccess(params: {
   return Array.from(projectIds).every((projectId) => projectAccess.projectIds.includes(projectId))
 }
 
-const canReplayReport: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateReportReplayAccess({ operation, ctx, logEntry, em })
 
 const authorizeReportReplay = async (args: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
   const allowed = await evaluateReportReplayAccess({
@@ -562,7 +559,6 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
   id: staffTimeReportCommandIds.create,
   replayAuthorization: {
     features: ['staff.timesheets.reports.manage'],
-    canReplay: canReplayReport,
   },
   authorizeReplay: authorizeReportReplay,
   async execute(rawInput, ctx) {
@@ -718,7 +714,6 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
   id: staffTimeReportCommandIds.update,
   replayAuthorization: {
     features: ['staff.timesheets.reports.manage'],
-    canReplay: canReplayReport,
   },
   authorizeReplay: authorizeReportReplay,
   async prepare(rawInput, ctx) {
@@ -895,7 +890,6 @@ const deleteReportCommand: CommandHandler<{ id?: string }, { reportId: string }>
   id: staffTimeReportCommandIds.delete,
   replayAuthorization: {
     features: ['staff.timesheets.reports.manage'],
-    canReplay: canReplayReport,
   },
   authorizeReplay: authorizeReportReplay,
   async prepare(input, ctx) {

@@ -5,8 +5,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
+  CommandReplayScopeResolver,
   CommandRuntimeContext,
   CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
@@ -667,17 +667,53 @@ const authorizeReassignConversationReplay = async (
   }
 }
 
-const canReplayReassignConversation: CommandReplayCanReplayCheck = async ({
+const resolveReassignConversationReplayScope: CommandReplayScopeResolver = async ({
   operation,
   ctx,
   logEntry,
-  em,
+  em: explicitEm,
 }) => {
-  try {
-    return await evaluateReassignConversationReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const redoInput = readRedoInput(operation, undefined, logEntry)
+  const tenantId = redoInput?.scope.tenantId
+    ?? snapshot?.tenantId
+    ?? (typeof logEntry.tenantId === 'string' ? logEntry.tenantId : null)
+    ?? ctx.auth?.tenantId
+    ?? null
+  const em = resolveReplayEm(ctx, explicitEm)
+  const snapshotOrgId = snapshot?.mailbox ? (snapshot.mailbox.organizationId ?? null) : undefined
+  const redoOrgId = redoInput ? (redoInput.scope.organizationId ?? null) : undefined
+  const initialOrgId = snapshotOrgId !== undefined
+    ? snapshotOrgId
+    : redoOrgId !== undefined
+      ? redoOrgId
+      : (logEntry.organizationId ?? null)
+  let mapping: ChannelThreadMapping | null = null
+  if (em && tenantId) {
+    if (snapshot?.threadMappingId) {
+      mapping = await findOneWithDecryption(
+        em,
+        ChannelThreadMapping,
+        { id: snapshot.threadMappingId, tenantId },
+        undefined,
+        { tenantId, organizationId: initialOrgId },
+      )
+    } else if (redoInput?.threadId) {
+      mapping = await findOneWithDecryption(
+        em,
+        ChannelThreadMapping,
+        { messageThreadId: redoInput.threadId, tenantId, organizationId: initialOrgId },
+        { orderBy: { createdAt: 'asc', id: 'asc' } },
+        { tenantId, organizationId: initialOrgId },
+      )
+    }
+  }
+  const resolvedTenantId = mapping?.tenantId ?? tenantId
+  const resolvedOrganizationId = mapping ? (mapping.organizationId ?? null) : initialOrgId
+  return {
+    tenantId: resolvedTenantId,
+    organizationId: resolvedOrganizationId,
+    ...(resolvedOrganizationId === null ? { tenantWide: true } : {}),
   }
 }
 
@@ -691,7 +727,7 @@ const reassignConversationCommand: CommandHandler<
   isUndoable: true,
   replayAuthorization: {
     features: ['communication_channels.assign'],
-    canReplay: canReplayReassignConversation,
+    resolveScope: resolveReassignConversationReplayScope,
   },
   authorizeReplay: authorizeReassignConversationReplay,
   execute: (input, ctx) => executeReassignment(input, ctx),

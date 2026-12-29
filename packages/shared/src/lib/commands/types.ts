@@ -280,7 +280,7 @@ export interface CommandReplayScope {
   /**
    * Signal soft-deleted-capable organization-target handling (`directory.organizations.*`):
    * passed through to `loadAclWithEntityManager` in `CommandBus`, and triggers the unified
-   * deleted/out-of-selection org rule across audit preflight, transaction guard, and `canUndo`/`canRedo`.
+   * deleted/out-of-selection org rule across audit preflight and transaction guard.
    */
   readonly includeDeletedOrganization?: boolean
   /**
@@ -311,25 +311,11 @@ export type CommandReplayScopeResolver = (params: {
   em: unknown
 }) => CommandReplayScope | Promise<CommandReplayScope>
 
-/**
- * Optional side-effect-free, non-transactional preview check for `GET /api/audit_logs/audit-logs/actions`
- * (`canUndo`/`canRedo`). Must NOT require `ctx.transactionalEm`, acquire row locks, mutate state,
- * or throw `409` on stale snapshots.
- */
-export type CommandReplayCanReplayCheck = (params: {
-  operation: CommandReplayOperation
-  ctx: CommandRuntimeContext
-  logEntry: CommandUndoLogEntry
-  em: unknown
-}) => boolean | Promise<boolean>
-
 interface CommandReplayAuthorizationBase {
   /** Require unrestricted tenant-wide access, regardless of `logEntry.organizationId`. */
   readonly tenantWide?: boolean
   /** Optional custom target-scope resolver (sync or async; may inspect live row via `em` and snapshots). */
   readonly resolveScope?: CommandReplayScopeResolver
-  /** Optional side-effect-free UI preview check for owner/record-gated commands (`canUndo`/`canRedo`). */
-  readonly canReplay?: CommandReplayCanReplayCheck
 }
 
 export type CommandReplayAuthorization =
@@ -376,8 +362,6 @@ export type CommandReplayAuthorization =
        * (`auth.users.update`, `planner.availability.*`).
        */
       readonly custom: true
-      /** Side-effect-free UI preview check for `canUndo`/`canRedo` (fail-closed `false` if omitted). */
-      readonly canReplay?: CommandReplayCanReplayCheck
     }
 
 export type CommandReplayAuthorizationArgs<TInput> = {

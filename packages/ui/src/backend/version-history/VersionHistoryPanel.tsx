@@ -17,11 +17,14 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('ui')
 
-function resolveServerReason(err: unknown): string | undefined {
+function resolveReplayErrorReason(err: unknown, forbiddenFallback: string): string | undefined {
   if (!(err instanceof Error)) return undefined
   const status = (err as Error & { status?: unknown }).status
   if (typeof status !== 'number') return undefined
-  const message = err.message?.trim()
+  const message = err.message?.trim() ?? ''
+  if (status === 403 && (!message || message.toLowerCase() === 'forbidden' || message.startsWith('[internal]'))) {
+    return forbiddenFallback
+  }
   return message ? message : undefined
 }
 
@@ -125,7 +128,12 @@ export function VersionHistoryPanel({
       }
     } catch (err) {
       logger.error('Undo failed', { err })
-      setActionError(resolveServerReason(err) ?? t('audit_logs.error.undo'))
+      setActionError(
+        resolveReplayErrorReason(
+          err,
+          t('audit_logs.error.undo_forbidden', "You don't have permission to undo this change."),
+        ) ?? t('audit_logs.error.undo'),
+      )
     } finally {
       setUndoingToken(null)
     }
@@ -147,7 +155,12 @@ export function VersionHistoryPanel({
       }
     } catch (err) {
       logger.error('Redo failed', { err })
-      setActionError(resolveServerReason(err) ?? t('audit_logs.error.redo'))
+      setActionError(
+        resolveReplayErrorReason(
+          err,
+          t('audit_logs.error.redo_forbidden', "You don't have permission to redo this change."),
+        ) ?? t('audit_logs.error.redo'),
+      )
     } finally {
       setRedoingId(null)
     }
@@ -251,14 +264,12 @@ export function VersionHistoryPanel({
                       const statusLabel = getVersionHistoryStatusLabel(entry.executionState, t)
                       const actionLabel = getVersionHistoryActionLabel(entry, t)
                       const isRelatedEntry = entry.parentResourceKind != null
-                      const entryCanUndo = (canUndoRedo !== undefined
+                      const entryCanUndo = canUndoRedo !== undefined
                         ? canUndoRedo
-                        : (shouldAutoCheck ? canUndoEntry(permissions, entry.actorUserId) : true))
-                        && entry.canUndo !== false
-                      const entryCanRedo = (canUndoRedo !== undefined
+                        : (shouldAutoCheck ? canUndoEntry(permissions, entry.actorUserId) : true)
+                      const entryCanRedo = canUndoRedo !== undefined
                         ? canUndoRedo
-                        : (shouldAutoCheck ? canRedoEntry(permissions, entry.actorUserId) : true))
-                        && entry.canRedo !== false
+                        : (shouldAutoCheck ? canRedoEntry(permissions, entry.actorUserId) : true)
                       const canUndo = entryCanUndo
                         && Boolean(entry.undoToken)
                         && entry.executionState === 'done'

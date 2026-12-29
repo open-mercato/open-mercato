@@ -267,9 +267,8 @@ registerCommand(createTodoCommand);
 | `requireSuperAdmin: true` | Requires live tenant-wide `isSuperAdmin === true` from RBAC; may be used alone or combined with feature requirements. |
 | `tenantWide: true` | Requires unrestricted tenant-wide access. Set it on every command that writes records belonging to the whole tenant, regardless of the organization stored on the log entry. |
 | `resolveScope` | Optional sync/async resolver `({ operation, ctx, logEntry, em }) => CommandReplayScope` to derive the target `tenantId`, `organizationId`, and scope flags (`tenantWide`, `includeDeletedOrganization`, `recordedParentOrganizationId`, `personalNullOrgSelfReplay`) from snapshots or the live record. |
-| `canReplay` | Optional side-effect-free, non-transactional preview check `({ operation, ctx, logEntry, em }) => boolean \| Promise<boolean>` used by `GET /api/audit_logs/audit-logs/actions` (`canUndo`/`canRedo`) to hide unauthorized Undo/Redo controls in the UI without acquiring row locks or invoking `authorizeReplay`. |
 | `{ deny: true }` | Unconditionally denies `undo`/`redo` for all authenticated actors (users, API keys, and superadmins). Only `ctx.systemActor === true && !ctx.auth` can replay. |
-| `{ custom: true, canReplay? }` | Delegates full replay authorization to `handler.authorizeReplay()` (fails closed with `403` at runtime if `authorizeReplay` is absent). Reserved for commands with no static base feature; `canUndo`/`canRedo` evaluates to `false` unless `canReplay` is provided. |
+| `{ custom: true }` | Delegates full replay authorization to `handler.authorizeReplay()` (fails closed with `403` at runtime if `authorizeReplay` is absent). Reserved for commands with no static base feature. |
 
 Declarative `replayAuthorization` composes with `handler.authorizeReplay`: `CommandBus` evaluates the declarative policy first and then runs `authorizeReplay` when defined.
 

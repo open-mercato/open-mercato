@@ -96,7 +96,6 @@ export type ReplayAuthorizationDenialReason =
   | 'invalid_feature_requirement'
   | 'superadmin_required'
   | 'missing_features'
-  | 'can_replay_denied'
 
 export interface CommandReplayEvaluationResult {
   readonly allowed: boolean
@@ -111,14 +110,6 @@ export interface EvaluateCommandReplayAuthorizationArgs {
   readonly ctx: CommandRuntimeContext
   readonly em?: unknown
   readonly rbacService?: ReplayRbacService | null
-  /**
-   * `'enforce'` is used by `CommandBus` (runs declarative policy; custom/handler-level
-   * `authorizeReplay` runs immediately afterward in `CommandBus`).
-   * `'preview'` is used by `GET /api/audit_logs/audit-logs/actions` (`canUndo`/`canRedo`)
-   * and additionally invokes optional side-effect-free `policy.canReplay` (and requires
-   * `policy.canReplay` for `{ custom: true }` policies).
-   */
-  readonly mode?: 'enforce' | 'preview'
   /** Optional pre-resolved scope to avoid duplicate `resolveScope` calls across layers. */
   readonly preResolvedScope?: ResolvedReplayScope | null
 }
@@ -367,7 +358,7 @@ async function checkLiveTenantWideFeatures(
 export async function evaluateCommandReplayAuthorization(
   args: EvaluateCommandReplayAuthorizationArgs,
 ): Promise<CommandReplayEvaluationResult> {
-  const { handler, operation, logEntry, ctx, em, mode = 'enforce' } = args
+  const { handler, operation, logEntry, ctx, em } = args
 
   // 1. Actor, api_key:, & systemActor rules (evaluated BEFORE policy lookup)
   if (ctx.systemActor === true && !ctx.auth) {
@@ -382,12 +373,10 @@ export async function evaluateCommandReplayAuthorization(
   // 2. Policy lookup — fail closed when missing
   const policy = handler.replayAuthorization
   if (!policy) {
-    if (mode === 'enforce') {
-      logger.warn('Command replay denied: missing replayAuthorization policy', {
-        commandId: handler.id,
-        operation,
-      })
-    }
+    logger.warn('Command replay denied: missing replayAuthorization policy', {
+      commandId: handler.id,
+      operation,
+    })
     return { allowed: false, reason: 'missing_policy' }
   }
 
@@ -396,25 +385,14 @@ export async function evaluateCommandReplayAuthorization(
     return { allowed: false, reason: 'denied_policy' }
   }
 
-  // 4. Custom policy (delegates to handler.authorizeReplay; preview uses policy.canReplay)
+  // 4. Custom policy (delegates to handler.authorizeReplay)
   if (hasCustomReplayPolicy(policy)) {
     if (typeof handler.authorizeReplay !== 'function') {
-      if (mode === 'enforce') {
-        logger.warn('Command replay denied: custom replayAuthorization missing authorizeReplay hook', {
-          commandId: handler.id,
-          operation,
-        })
-      }
+      logger.warn('Command replay denied: custom replayAuthorization missing authorizeReplay hook', {
+        commandId: handler.id,
+        operation,
+      })
       return { allowed: false, reason: 'missing_custom_hook' }
-    }
-    if (mode === 'preview') {
-      if (typeof policy.canReplay !== 'function') {
-        return { allowed: false, reason: 'can_replay_denied' }
-      }
-      const allowed = await policy.canReplay({ operation, ctx, logEntry, em })
-      return allowed
-        ? { allowed: true, reason: 'custom' }
-        : { allowed: false, reason: 'can_replay_denied' }
     }
     return { allowed: true, reason: 'custom' }
   }
@@ -560,24 +538,13 @@ export async function evaluateCommandReplayAuthorization(
     }
   }
 
-  // 9. Optional side-effect-free UI preview hook
-  if (mode === 'preview' && typeof policy.canReplay === 'function') {
-    const allowed = await policy.canReplay({ operation, ctx, logEntry, em })
-    if (!allowed) {
-      return { allowed: false, reason: 'can_replay_denied', resolvedScope }
-    }
-  }
-
   return { allowed: true, reason: 'authorized', resolvedScope }
 }
 
 export async function enforceCommandReplayAuthorization(
-  args: Omit<EvaluateCommandReplayAuthorizationArgs, 'mode'>,
+  args: EvaluateCommandReplayAuthorizationArgs,
 ): Promise<void> {
-  const result = await evaluateCommandReplayAuthorization({
-    ...args,
-    mode: 'enforce',
-  })
+  const result = await evaluateCommandReplayAuthorization(args)
   if (!result.allowed) {
     throw forbidden('Forbidden')
   }

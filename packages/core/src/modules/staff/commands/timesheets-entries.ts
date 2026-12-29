@@ -2,7 +2,6 @@ import { z } from 'zod'
 import type {
   CommandBus,
   CommandHandler,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandRuntimeContext,
   CommandUndoLogEntry,
@@ -1385,12 +1384,9 @@ async function throwTimeEntryReplayDenial(denial?: TimeEntryWriteDenial): Promis
   return throwStaffReplayForbidden()
 }
 
-const canReplayStandardTimeEntry: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  (await evaluateStandardTimeEntryReplayAccess({ operation, ctx, logEntry, em })).allowed
 
 const standardTimeEntryReplayAuthorization = {
   features: [['staff.timesheets.manage_own'], ['staff.timesheets.manage_all']] as const,
-  canReplay: canReplayStandardTimeEntry,
 }
 
 const authorizeStandardTimeEntryReplay = async (params: {
@@ -1403,11 +1399,7 @@ const authorizeStandardTimeEntryReplay = async (params: {
   if (!result.allowed) await throwTimeEntryReplayDenial(result.denial)
 }
 
-const canReplayStopTimer: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  (await evaluateStrictOwnerTimerReplayAccess({ checkProjectAccess: false, operation, ctx, logEntry, em })).allowed
 
-const canReplayStartTimerExisting: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  (await evaluateStrictOwnerTimerReplayAccess({ checkProjectAccess: true, operation, ctx, logEntry, em })).allowed
 
 const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.create',
@@ -1863,7 +1855,6 @@ const stopTimerCommand: CommandHandler<StaffTimeEntryStopTimerInput, StopTimerRe
   id: 'staff.timesheets.time_entries.stop_timer',
   replayAuthorization: {
     features: ['staff.timesheets.manage_own'],
-    canReplay: canReplayStopTimer,
   },
   authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
     const result = await evaluateStrictOwnerTimerReplayAccess({
@@ -2179,7 +2170,6 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
   id: 'staff.timesheets.time_entries.start_timer_existing',
   replayAuthorization: {
     features: ['staff.timesheets.manage_own'],
-    canReplay: canReplayStartTimerExisting,
   },
   authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
     const result = await evaluateStrictOwnerTimerReplayAccess({

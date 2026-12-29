@@ -17,7 +17,10 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { evaluateCommandReplayAuthorization, resolveEffectiveReplayScope } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { isDeletedOrganizationTargetInScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  isDeletedOrganizationTargetInScope,
+  isOrganizationTargetAuthorizedByFeatureAccess,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { lockOrganizationHierarchyForTenant } from '@open-mercato/core/modules/directory/lib/hierarchy'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
@@ -241,6 +244,34 @@ describe('isDeletedOrganizationTargetInScope', () => {
       isParentAllowed: () => false,
     })).resolves.toBe(false)
   })
+
+  it('rejects non-UUID inputs without querying the database and resolves ancestor grants in isOrganizationTargetAuthorizedByFeatureAccess', async () => {
+    const childUnderParent = makeOrg(CHILD_ORG, { ancestorIds: [PARENT_ORG], deletedAt: null })
+    const em = makeEm([childUnderParent])
+
+    await expect(isDeletedOrganizationTargetInScope(em as never, {
+      tenantId: TENANT_A,
+      targetOrganizationId: '__all__',
+      recordedParentOrganizationId: null,
+      access: { filterOrganizationIds: (c) => c.map((x) => x.id) },
+    })).resolves.toBe(false)
+    await expect(isOrganizationTargetAuthorizedByFeatureAccess(em as never, {
+      tenantId: 'not-a-uuid',
+      targetOrganizationId: CHILD_ORG,
+      access: { filterOrganizationIds: (c) => c.map((x) => x.id) },
+    })).resolves.toBe(false)
+    expect(em.findOne).not.toHaveBeenCalled()
+
+    await expect(isOrganizationTargetAuthorizedByFeatureAccess(em as never, {
+      tenantId: TENANT_A,
+      targetOrganizationId: CHILD_ORG,
+      access: {
+        filterOrganizationIds: (candidates) =>
+          candidates.filter((c) => c.ancestorIds?.includes(PARENT_ORG)).map((c) => c.id),
+      },
+    })).resolves.toBe(true)
+    expect(em.findOne).toHaveBeenCalledWith(Organization, { id: CHILD_ORG, tenant: TENANT_A })
+  })
 })
 
 describe('directory.organizations replay authorization', () => {
@@ -252,14 +283,13 @@ describe('directory.organizations replay authorization', () => {
     jest.clearAllMocks()
   })
 
-  it('declares replayAuthorization with directory.organizations.manage, resolveScope, and canReplay on all 3 commands', () => {
+  it('declares replayAuthorization with directory.organizations.manage and resolveScope on all 3 commands', () => {
     for (const handler of [createHandler, updateHandler, deleteHandler]) {
       expect(handler.replayAuthorization).toBeDefined()
       expect(handler.replayAuthorization).toMatchObject({
         features: ['directory.organizations.manage'],
       })
       expect(typeof (handler.replayAuthorization as { resolveScope?: unknown }).resolveScope).toBe('function')
-      expect(typeof (handler.replayAuthorization as { canReplay?: unknown }).canReplay).toBe('function')
       expect(typeof handler.authorizeReplay).toBe('function')
     }
   })
@@ -340,7 +370,7 @@ describe('directory.organizations replay authorization', () => {
     })
   })
 
-  it('covers all 4 required undo-delete and redo-create authorization cases consistently across evaluator, authorizeReplay, and canReplay', async () => {
+  it('covers all 4 required undo-delete and redo-create authorization cases consistently across evaluator and authorizeReplay', async () => {
     const parent = makeOrg(PARENT_ORG)
     const other = makeOrg(OTHER_ORG)
     const deletedChild = makeOrg(CHILD_ORG, {
@@ -433,16 +463,15 @@ describe('directory.organizations replay authorization', () => {
         [createHandler, 'redo', createLog] as const,
       ]) {
         const { ctx, em, rbacService } = makeContext(scenario.ctxArgs)
-        const preview = await evaluateCommandReplayAuthorization({
+        const evaluated = await evaluateCommandReplayAuthorization({
           handler,
           operation,
           logEntry,
           ctx,
           em,
           rbacService,
-          mode: 'preview',
         })
-        expect(preview.allowed).toBe(scenario.expected)
+        expect(evaluated.allowed).toBe(scenario.expected)
         expect(lockOrganizationHierarchyForTenant).not.toHaveBeenCalled()
 
         if (scenario.expected) {
@@ -486,16 +515,15 @@ describe('directory.organizations replay authorization', () => {
       },
     }
 
-    const preview = await evaluateCommandReplayAuthorization({
+    const evaluated = await evaluateCommandReplayAuthorization({
       handler: deleteHandler,
       operation: 'undo',
       logEntry,
       ctx,
       em,
       rbacService,
-      mode: 'preview',
     })
-    expect(preview.allowed).toBe(true)
+    expect(evaluated.allowed).toBe(true)
     await expect(deleteHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry })).resolves.toBeUndefined()
   })
 
@@ -530,7 +558,7 @@ describe('directory.organizations replay authorization', () => {
     ).rejects.toMatchObject({ status: 403 })
   })
 
-  it('keeps tenantWide: true on root-org create resolveScope even when liveRow was later reparented, and does not fork em in canReplay', async () => {
+  it('keeps tenantWide: true on root-org create resolveScope even when liveRow was later reparented', async () => {
     const reparentedRoot = makeOrg(ROOT_ORG, { parentId: PARENT_ORG })
     const { ctx, em } = makeContext({
       orgs: [reparentedRoot],
@@ -567,22 +595,21 @@ describe('directory.organizations replay authorization', () => {
 
     const forkSpy = em.fork as jest.Mock
     forkSpy.mockClear()
-    const preview = await evaluateCommandReplayAuthorization({
+    const evaluated = await evaluateCommandReplayAuthorization({
       handler: createHandler,
       operation: 'undo',
       logEntry: createRootLog,
       ctx,
       em,
-      mode: 'preview',
     })
-    expect(preview.allowed).toBe(true)
+    expect(evaluated.allowed).toBe(true)
     expect(forkSpy).not.toHaveBeenCalled()
   })
 
   it('handles create redo snapshotAfter fallback without childParents and checks parent scope on delete redo', async () => {
     const child = makeOrg(CHILD_ORG, { parentId: PARENT_ORG })
     const parent = makeOrg(PARENT_ORG)
-    const { ctx: childOnlyCtx, em: childOnlyEm } = makeContext({
+    const { ctx: childOnlyCtx } = makeContext({
       orgs: [child, parent],
       allowedIds: [CHILD_ORG],
       aclOrganizations: [CHILD_ORG],
@@ -605,15 +632,9 @@ describe('directory.organizations replay authorization', () => {
         },
       },
     }
-    const delPreview = await evaluateCommandReplayAuthorization({
-      handler: deleteHandler,
-      operation: 'redo',
-      logEntry: deleteLog,
-      ctx: childOnlyCtx,
-      em: childOnlyEm,
-      mode: 'preview',
-    })
-    expect(delPreview.allowed).toBe(false)
+    await expect(
+      deleteHandler.authorizeReplay!({ operation: 'redo', input: {}, ctx: childOnlyCtx, logEntry: deleteLog }),
+    ).rejects.toMatchObject({ status: 403 })
 
     const { ctx: fullCtx } = makeContext({
       orgs: [child, parent],

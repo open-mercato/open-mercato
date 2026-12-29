@@ -14,7 +14,6 @@ import {
   authorizeDeviceReplay,
   applyPushRegistration,
   applySnapshot,
-  canReplayDevice,
   deviceEvents,
   deviceIndexer,
   resolveDeviceReplayScope,
@@ -28,7 +27,6 @@ const updateDeviceCommand: CommandHandler<UpdateDeviceCommandInput, { id: string
   replayAuthorization: {
     features: [['devices.manage'], ['devices.admin']],
     resolveScope: (params) => resolveDeviceReplayScope('update', params),
-    canReplay: (params) => canReplayDevice('update', params),
   },
   authorizeReplay: (params) => authorizeDeviceReplay('update', params),
   async prepare(rawInput, ctx) {

@@ -3,7 +3,6 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandRuntimeContext,
   CommandUndoLogEntry,
@@ -11,7 +10,7 @@ import type {
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { type Generated, type Kysely, sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isDeepStrictEqual } from 'node:util'
@@ -231,16 +230,6 @@ async function authorizeTranslationReplay(params: {
   })
 }
 
-const canReplayTranslation: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
-  try {
-    await authorizeTranslationReplay({ operation, ctx, logEntry, em })
-    return true
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
-
 const authorizeTranslationCommandReplay = async (
   args: CommandReplayAuthorizationArgs<SaveInput | DeleteInput>,
 ): Promise<void> => {
@@ -389,7 +378,6 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
   id: 'translations.translation.save',
   replayAuthorization: {
     features: ['translations.manage'],
-    canReplay: canReplayTranslation,
   },
   authorizeReplay: authorizeTranslationCommandReplay,
 
@@ -520,7 +508,6 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; 
   id: 'translations.translation.delete',
   replayAuthorization: {
     features: ['translations.manage'],
-    canReplay: canReplayTranslation,
   },
   authorizeReplay: authorizeTranslationCommandReplay,
 

@@ -169,44 +169,6 @@ export const updateOtelExportSettingsCommand: CommandHandler<
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.agents.manage'],
-    tenantWide: true,
-    canReplay: async ({ operation, ctx, logEntry }) => {
-      const payload = extractUndoPayload<OtelExportSettingsUndoPayload>(logEntry)
-      const tenantId = payload?.tenantId ?? logEntry.tenantId ?? null
-      if (!tenantId) return false
-      const actorTenantId = ctx.auth?.tenantId ?? null
-      if (actorTenantId !== null && actorTenantId !== tenantId) return false
-      const hasWriteAccess = await hasOtelExportTenantWideFeatures(
-        ctx.container,
-        ctx.auth,
-        tenantId,
-        OTEL_EXPORT_WRITE_FEATURES,
-      )
-      if (!hasWriteAccess) return false
-      const targetState = operation === 'undo'
-        ? (payload?.before ?? logEntry.snapshotBefore ?? null)
-        : (payload?.after ?? logEntry.snapshotAfter ?? null)
-      if (requestsContentExport(targetState)) {
-        const hasContentAccess = await hasOtelExportTenantWideFeatures(
-          ctx.container,
-          ctx.auth,
-          tenantId,
-          OTEL_EXPORT_CONTENT_WRITE_FEATURES,
-        )
-        if (!hasContentAccess) return false
-        if (operation === 'redo') {
-          const parsed = readStoredSettings(targetState)
-          if (parsed && resolveOtelExportContentError(parsed, resolveOtelExportDeployment())) {
-            return false
-          }
-        }
-      }
-      const parsedTarget = readStoredSettings(targetState)
-      if (parsedTarget && resolveOtelExportDestinationSettingError(parsedTarget, resolveOtelExportDeployment())) {
-        return false
-      }
-      return true
-    },
   },
   async prepare(rawInput, ctx) {
     const input = updateOtelExportSettingsSchema.parse(rawInput)

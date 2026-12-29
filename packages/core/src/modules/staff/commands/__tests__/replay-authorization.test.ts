@@ -190,20 +190,6 @@ async function expectAuthorized(params: {
   em: ReturnType<typeof createFakeEm>
 }) {
   const handler = getHandler(params.commandId)
-  const preview = await evaluateCommandReplayAuthorization({
-    handler,
-    operation: params.operation,
-    logEntry: params.logEntry,
-    ctx: params.ctx,
-    em: params.em.em,
-    rbacService: params.rbac,
-    mode: 'preview',
-  })
-  expect(preview.allowed).toBe(true)
-  expect(params.em.flush).not.toHaveBeenCalled()
-  expect(params.em.persist).not.toHaveBeenCalled()
-  expect(params.em.transactional).not.toHaveBeenCalled()
-
   const enforce = await evaluateCommandReplayAuthorization({
     handler,
     operation: params.operation,
@@ -211,9 +197,11 @@ async function expectAuthorized(params: {
     ctx: params.ctx,
     em: params.em.em,
     rbacService: params.rbac,
-    mode: 'enforce',
   })
   expect(enforce.allowed).toBe(true)
+  expect(params.em.flush).not.toHaveBeenCalled()
+  expect(params.em.persist).not.toHaveBeenCalled()
+  expect(params.em.transactional).not.toHaveBeenCalled()
   if (handler.authorizeReplay) {
     await expect(
       handler.authorizeReplay({
@@ -236,20 +224,6 @@ async function expectDenied(params: {
   em: ReturnType<typeof createFakeEm>
 }) {
   const handler = getHandler(params.commandId)
-  const preview = await evaluateCommandReplayAuthorization({
-    handler,
-    operation: params.operation,
-    logEntry: params.logEntry,
-    ctx: params.ctx,
-    em: params.em.em,
-    rbacService: params.rbac,
-    mode: 'preview',
-  })
-  expect(preview.allowed).toBe(false)
-  expect(params.em.flush).not.toHaveBeenCalled()
-  expect(params.em.persist).not.toHaveBeenCalled()
-  expect(params.em.transactional).not.toHaveBeenCalled()
-
   const enforce = await evaluateCommandReplayAuthorization({
     handler,
     operation: params.operation,
@@ -257,8 +231,10 @@ async function expectDenied(params: {
     ctx: params.ctx,
     em: params.em.em,
     rbacService: params.rbac,
-    mode: 'enforce',
   })
+  expect(params.em.flush).not.toHaveBeenCalled()
+  expect(params.em.persist).not.toHaveBeenCalled()
+  expect(params.em.transactional).not.toHaveBeenCalled()
   if (enforce.allowed) {
     expect(handler.authorizeReplay).toBeDefined()
     await expect(
@@ -306,7 +282,6 @@ describe('staff commands replay authorization', () => {
           ctx: superCtx.ctx,
           em: superCtx.em.em,
           rbacService: superCtx.rbac,
-          mode: 'enforce',
         })
         expect(superResult).toEqual({ allowed: false, reason: 'denied_policy' })
 
@@ -318,7 +293,6 @@ describe('staff commands replay authorization', () => {
           ctx: sysCtx.ctx,
           em: sysCtx.em.em,
           rbacService: sysCtx.rbac,
-          mode: 'enforce',
         })
         expect(sysResult).toEqual({ allowed: true, reason: 'system_actor' })
       }
@@ -1291,6 +1265,98 @@ describe('staff commands replay authorization', () => {
       })
       await expectAuthorized({ commandId: 'staff.timesheets.tasks.release', operation: 'undo', logEntry: releaseLog, ...nonAssigneeManager })
       await expectDenied({ commandId: 'staff.timesheets.tasks.release', operation: 'redo', logEntry: releaseLog, ...nonAssigneeManager })
+    })
+
+    it('denies API keys on staff.team-members.create and staff.leave-requests.{create,update,delete} and contrasts start_timer_existing vs stop_timer after project removal', async () => {
+      const leaveId = '99999999-9999-4999-8999-999999999998'
+      const apiKeyFixture: StoreFixture = {
+        teamMembers: [
+          { id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+        ],
+        leaveRequests: [
+          { id: leaveId, memberId: MEMBER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+        ],
+        timeEntries: [
+          {
+            id: ENTRY_ID,
+            staffMemberId: MEMBER_OWNER,
+            timeProjectId: PROJECT_A,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            deletedAt: null,
+          },
+        ],
+      }
+      const apiKeyEnv = buildCtx({
+        userId: `api_key:${USER_OWNER}`,
+        isApiKey: true,
+        featuresByUser: {
+          [`api_key:${USER_OWNER}`]: ['staff.team_members.manage', 'staff.leave_requests.manage', 'staff.leave_requests.send'],
+        },
+        fixture: apiKeyFixture,
+      })
+
+      const teamMemberLog: CommandUndoLogEntry = {
+        commandId: 'staff.team-members.create',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceId: MEMBER_OWNER,
+        commandPayload: {
+          undo: { after: { id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID } },
+          __redoInput: { displayName: 'Owner', userId: USER_OWNER },
+        },
+      }
+      await expectDenied({ commandId: 'staff.team-members.create', operation: 'undo', logEntry: teamMemberLog, ...apiKeyEnv })
+
+      const leaveLogBase = {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceId: leaveId,
+        commandPayload: {
+          undo: {
+            before: { id: leaveId, memberId: MEMBER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID },
+            after: { id: leaveId, memberId: MEMBER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID },
+          },
+          __redoInput: { id: leaveId, memberId: MEMBER_OWNER },
+        },
+      }
+      for (const commandId of [
+        'staff.leave-requests.create',
+        'staff.leave-requests.update',
+        'staff.leave-requests.delete',
+      ] as const) {
+        await expectDenied({ commandId, operation: 'undo', logEntry: { ...leaveLogBase, commandId }, ...apiKeyEnv })
+      }
+
+      // Project removal denies start_timer_existing (checkProjectAccess: true) while allowing stop_timer (checkProjectAccess: false)
+      const removedFromProjectEnv = buildCtx({
+        userId: USER_OWNER,
+        featuresByUser: { [USER_OWNER]: ['staff.timesheets.manage_own'] },
+        fixture: { ...apiKeyFixture, projectMembers: [] },
+      })
+      const timerEntrySnapshot = {
+        entryId: ENTRY_ID,
+        staffMemberId: MEMBER_OWNER,
+        timeProjectId: PROJECT_A,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      }
+      const startTimerLog: CommandUndoLogEntry = {
+        commandId: 'staff.timesheets.time_entries.start_timer_existing',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceId: ENTRY_ID,
+        commandPayload: {
+          undo: { before: timerEntrySnapshot, after: timerEntrySnapshot },
+          __redoInput: { id: ENTRY_ID },
+        },
+      }
+      const stopTimerLog: CommandUndoLogEntry = {
+        ...startTimerLog,
+        commandId: 'staff.timesheets.time_entries.stop_timer',
+      }
+      await expectDenied({ commandId: 'staff.timesheets.time_entries.start_timer_existing', operation: 'undo', logEntry: startTimerLog, ...removedFromProjectEnv })
+      await expectAuthorized({ commandId: 'staff.timesheets.time_entries.stop_timer', operation: 'undo', logEntry: stopTimerLog, ...removedFromProjectEnv })
     })
   })
 })

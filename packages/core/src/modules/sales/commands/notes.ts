@@ -2,7 +2,6 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
   type ReplayRbacService,
@@ -312,13 +311,6 @@ async function evaluateNoteReplayAccess(params: {
   return hasLiveNoteFeatures(ctx, em, requiredFeatures, { tenantId, organizationId })
 }
 
-const canReplayNote: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateNoteReplayAccess({
-    operation,
-    ctx,
-    logEntry,
-    em: resolveReplayEm(ctx, em),
-  })
 
 async function authorizeNoteReplay({
   operation,
@@ -350,7 +342,6 @@ const createNoteCommand: CommandHandler<NoteCreateInput, { noteId: string; autho
   id: 'sales.notes.create',
   replayAuthorization: {
     features: NOTE_REPLAY_BASE_FEATURES,
-    canReplay: canReplayNote,
   },
   authorizeReplay: authorizeNoteReplay,
   async execute(rawInput, ctx) {
@@ -488,7 +479,6 @@ const updateNoteCommand: CommandHandler<NoteUpdateInput, { noteId: string }> = {
   id: 'sales.notes.update',
   replayAuthorization: {
     features: NOTE_REPLAY_BASE_FEATURES,
-    canReplay: canReplayNote,
   },
   authorizeReplay: authorizeNoteReplay,
   async prepare(rawInput, ctx) {
@@ -641,7 +631,6 @@ const deleteNoteCommand: CommandHandler<{ body?: Record<string, unknown>; query?
     id: 'sales.notes.delete',
     replayAuthorization: {
       features: NOTE_REPLAY_BASE_FEATURES,
-      canReplay: canReplayNote,
     },
     authorizeReplay: authorizeNoteReplay,
     async prepare(input, ctx) {

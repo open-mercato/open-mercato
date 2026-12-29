@@ -16,8 +16,6 @@ export type VersionHistoryEntry = {
   snapshotAfter?: unknown | null
   changes?: Record<string, unknown> | null
   context?: Record<string, unknown> | null
-  canUndo?: boolean
-  canRedo?: boolean
 }
 
 export type VersionHistoryConfig = {

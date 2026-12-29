@@ -84,6 +84,12 @@ async function loadAvailabilityRuleSetSnapshot(
 const createAvailabilityRuleSetRedo = makeCreateRedo<PlannerAvailabilityRuleSet, AvailabilityRuleSetSnapshot, PlannerAvailabilityRuleSetCreateInput, { ruleSetId: string }>({
   entityClass: PlannerAvailabilityRuleSet,
   getSnapshotId: (snapshot) => snapshot.id,
+  findRow: ({ em, id, snapshot }) =>
+    em.findOne(PlannerAvailabilityRuleSet, {
+      id,
+      tenantId: snapshot.tenantId,
+      organizationId: snapshot.organizationId,
+    }),
   seedFromSnapshot: (snapshot) => ({
     id: snapshot.id,
     tenantId: snapshot.tenantId,

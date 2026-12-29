@@ -6,7 +6,6 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandReplayOperation,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
@@ -124,11 +123,15 @@ async function evaluatePromoteReplayAccess(params: {
   }
 
   if (storedInput?.externalEventId) {
-    const externalEvent = await em.findOne(CalendarExternalEvent, {
-      id: storedInput.externalEventId,
-      tenantId,
-      organizationId,
-    })
+    const externalEvent = await em.findOne(
+      CalendarExternalEvent,
+      {
+        id: storedInput.externalEventId,
+        tenantId,
+        organizationId,
+      },
+      { fields: ['id', 'connectionId', 'ownerUserId', 'isPrivate'] },
+    )
     if (externalEvent) {
       const conn = await em.findOne(CalendarConnection, {
         id: externalEvent.connectionId,
@@ -202,25 +205,10 @@ const authorizePromoteReplay = async (
   if (!allowed) throw forbidden()
 }
 
-const canReplayPromoteExternalEvent: CommandReplayCanReplayCheck = async ({
-  operation,
-  ctx,
-  logEntry,
-  em,
-}) => {
-  try {
-    return await evaluatePromoteReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
-
 const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
   id: 'calendar_sync.external_event.promote',
   replayAuthorization: {
     features: ['calendar_sync.view', 'customers.interactions.manage'],
-    canReplay: canReplayPromoteExternalEvent,
   },
   authorizeReplay: authorizePromoteReplay,
   async execute(rawInput, ctx) {

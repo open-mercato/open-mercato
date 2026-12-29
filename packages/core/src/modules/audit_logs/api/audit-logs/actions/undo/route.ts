@@ -63,6 +63,30 @@ async function translateUndoError(key: string, fallback: string): Promise<string
   }
 }
 
+function isGenericOrInternalForbiddenMessage(message: unknown): boolean {
+  if (typeof message !== 'string') return true
+  const trimmed = message.trim()
+  return trimmed.length === 0 || trimmed.toLowerCase() === 'forbidden' || trimmed.startsWith('[internal]')
+}
+
+async function formatUndoCrudErrorBody(
+  status: number,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const { translate } = await resolveTranslations()
+  const translated = translateCrudErrorBody(body, translate)
+  if (status === 403 && isGenericOrInternalForbiddenMessage(translated.error)) {
+    return {
+      ...translated,
+      error: translate(
+        'audit_logs.error.undo_forbidden',
+        "You don't have permission to undo this change.",
+      ),
+    }
+  }
+  return translated
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -177,8 +201,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Undo preflight rejected', { err, logId: target.id })
-      const { translate } = await resolveTranslations()
-      return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+      return NextResponse.json(await formatUndoCrudErrorBody(err.status, err.body), { status: err.status })
     }
     logger.warn('Undo preflight scope resolution failed', {
       err,
@@ -260,8 +283,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Undo rejected', { err, logId: target.id })
-      const { translate } = await resolveTranslations()
-      return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+      return NextResponse.json(await formatUndoCrudErrorBody(err.status, err.body), { status: err.status })
     }
     // A beforeUndo interceptor that blocked with an explicit status is a deliberate business
     // rejection, not an undo failure — surface its status and message (issue #5045).

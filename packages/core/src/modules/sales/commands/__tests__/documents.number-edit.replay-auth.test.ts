@@ -268,16 +268,6 @@ describe('sales documents replayAuthorization and sales.documents.number.edit gu
         handler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry }),
       ).rejects.toMatchObject({ status: 403 })
 
-      const preview = await evaluateCommandReplayAuthorization({
-        handler,
-        operation: 'undo',
-        logEntry,
-        ctx,
-        em,
-        rbacService: rbac,
-        mode: 'preview',
-      })
-      expect(preview).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
       expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
         em,
         USER_ID,
@@ -300,17 +290,6 @@ describe('sales documents replayAuthorization and sales.documents.number.edit gu
       await expect(
         handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx, logEntry }),
       ).rejects.toMatchObject({ status: 403 })
-
-      const preview = await evaluateCommandReplayAuthorization({
-        handler,
-        operation: 'redo',
-        logEntry,
-        ctx,
-        em,
-        rbacService: rbac,
-        mode: 'preview',
-      })
-      expect(preview).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
     })
 
     it('allows undo and redo when numbers are unchanged without sales.documents.number.edit', async () => {
@@ -330,26 +309,24 @@ describe('sales documents replayAuthorization and sales.documents.number.edit gu
         handler.authorizeReplay!({ operation: 'redo', input: { id: DOC_ID }, ctx, logEntry }),
       ).resolves.toBeUndefined()
 
-      const undoPreview = await evaluateCommandReplayAuthorization({
+      const undoEval = await evaluateCommandReplayAuthorization({
         handler,
         operation: 'undo',
         logEntry,
         ctx,
         em,
         rbacService: rbac,
-        mode: 'preview',
       })
-      const redoPreview = await evaluateCommandReplayAuthorization({
+      const redoEval = await evaluateCommandReplayAuthorization({
         handler,
         operation: 'redo',
         logEntry,
         ctx,
         em,
         rbacService: rbac,
-        mode: 'preview',
       })
-      expect(undoPreview.allowed).toBe(true)
-      expect(redoPreview.allowed).toBe(true)
+      expect(undoEval.allowed).toBe(true)
+      expect(redoEval.allowed).toBe(true)
       expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalledWith(
         em,
         USER_ID,
@@ -375,16 +352,15 @@ describe('sales documents replayAuthorization and sales.documents.number.edit gu
         handler.authorizeReplay!({ operation: 'redo', input: { id: DOC_ID, [spec.numberField]: spec.updatedNumber }, ctx, logEntry }),
       ).resolves.toBeUndefined()
 
-      const preview = await evaluateCommandReplayAuthorization({
+      const evaluated = await evaluateCommandReplayAuthorization({
         handler,
         operation: 'undo',
         logEntry,
         ctx,
         em,
         rbacService: rbac,
-        mode: 'preview',
       })
-      expect(preview.allowed).toBe(true)
+      expect(evaluated.allowed).toBe(true)
     })
 
     it('fails closed when live document row cannot be resolved on update replay without sales.documents.number.edit', async () => {
@@ -440,32 +416,20 @@ describe('sales documents replayAuthorization and sales.documents.number.edit gu
         }),
       ).rejects.toMatchObject({ status: 403 })
 
-      const redoPreviewDenied = await evaluateCommandReplayAuthorization({
-        handler,
-        operation: 'redo',
-        logEntry: customLogEntry,
-        ctx,
-        em,
-        rbacService: rbac,
-        mode: 'preview',
-      })
-      expect(redoPreviewDenied).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
-
       // Undo does NOT require number.edit even for custom-numbered create
       await expect(
         handler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry: customLogEntry }),
       ).resolves.toBeUndefined()
 
-      const undoPreviewAllowed = await evaluateCommandReplayAuthorization({
+      const undoEvalAllowed = await evaluateCommandReplayAuthorization({
         handler,
         operation: 'undo',
         logEntry: customLogEntry,
         ctx,
         em,
         rbacService: rbac,
-        mode: 'preview',
       })
-      expect(undoPreviewAllowed.allowed).toBe(true)
+      expect(undoEvalAllowed.allowed).toBe(true)
 
       // Auto-numbered create redo allowed without number.edit
       const autoLogEntry: CommandUndoLogEntry = {
@@ -534,17 +498,6 @@ describe('sales documents replayAuthorization and sales.documents.number.edit gu
       handler.authorizeReplay!({ operation: 'redo', input: { quoteId: DOC_ID, orderNumber: 'ORD-CUSTOM-CONV' }, ctx, logEntry }),
     ).rejects.toMatchObject({ status: 403 })
 
-    const redoPreviewDenied = await evaluateCommandReplayAuthorization({
-      handler,
-      operation: 'redo',
-      logEntry,
-      ctx,
-      em,
-      rbacService: rbac,
-      mode: 'preview',
-    })
-    expect(redoPreviewDenied).toMatchObject({ allowed: false, reason: 'can_replay_denied' })
-
     // Redo allowed when number.edit is granted
     const { rbac: privilegedRbac } = makeRbac([
       'sales.quotes.manage',
@@ -552,16 +505,9 @@ describe('sales documents replayAuthorization and sales.documents.number.edit gu
       'sales.documents.number.edit',
     ])
     const privilegedCtx = makeCtx(em, privilegedRbac)
-    const redoPreviewAllowed = await evaluateCommandReplayAuthorization({
-      handler,
-      operation: 'redo',
-      logEntry,
-      ctx: privilegedCtx,
-      em,
-      rbacService: privilegedRbac,
-      mode: 'preview',
-    })
-    expect(redoPreviewAllowed.allowed).toBe(true)
+    await expect(
+      handler.authorizeReplay!({ operation: 'redo', input: { quoteId: DOC_ID, orderNumber: 'ORD-CUSTOM-CONV' }, ctx: privilegedCtx, logEntry }),
+    ).resolves.toBeUndefined()
 
     // Redo allowed without number.edit when no custom orderNumber was supplied
     const autoConvertLog: CommandUndoLogEntry = {
@@ -574,15 +520,8 @@ describe('sales documents replayAuthorization and sales.documents.number.edit gu
         },
       },
     }
-    const autoPreview = await evaluateCommandReplayAuthorization({
-      handler,
-      operation: 'redo',
-      logEntry: autoConvertLog,
-      ctx,
-      em,
-      rbacService: rbac,
-      mode: 'preview',
-    })
-    expect(autoPreview.allowed).toBe(true)
+    await expect(
+      handler.authorizeReplay!({ operation: 'redo', input: { quoteId: DOC_ID }, ctx, logEntry: autoConvertLog }),
+    ).resolves.toBeUndefined()
   })
 })

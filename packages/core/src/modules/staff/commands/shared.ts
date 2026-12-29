@@ -2,6 +2,8 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { ReplayRbacService } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
@@ -286,7 +288,22 @@ export async function hasStaffReplayFeature(
       return (await rbac.userHasAllFeatures(userId, [feature], scope)) === true
     }
     return false
-  } catch {
+  } catch (err) {
+    try {
+      createLogger('staff').warn('Failed to evaluate staff replay feature check', {
+        feature,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'staff',
+        code: 'staff.replay_feature_check_failed',
+        attributes: { feature },
+      })
+    } catch {
+      // Never allow logging/telemetry failures to weaken the fail-closed denial
+    }
     return false
   }
 }

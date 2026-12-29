@@ -4,14 +4,13 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
-  type CommandReplayCanReplayCheck,
   type CommandReplayOperation,
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
+import { ensureChannelInboxRecipient, isChannelInboxRecipientEligible } from '../lib/channelInboxRecipient'
 import { Message, MessageChannelInboxState, MessageRecipient } from '../data/entities'
 import { emitMessagesEvent, type MessagesEventId } from '../events'
 import {
@@ -241,7 +240,16 @@ async function evaluateRecipientReplayAccess(params: {
       messageId,
       deletedAt: null,
     })
-    if (state) liveRecipientUserId = state.recipientUserId
+    if (state) {
+      const eligible = await isChannelInboxRecipientEligible(
+        ctx.container,
+        em,
+        { tenantId: tenantRes.value, organizationId: orgRes.value, userId: actorUserId },
+        messageId,
+      )
+      if (!eligible) return false
+      liveRecipientUserId = state.recipientUserId
+    }
   } else {
     const recipient = await em.findOne(MessageRecipient, {
       ...(snapshot?.id ? { id: snapshot.id } : { recipientUserId: actorUserId }),
@@ -274,18 +282,9 @@ const authorizeRecipientReplay = async (args: CommandReplayAuthorizationArgs<unk
   if (!allowed) throw await messageReplayForbidden()
 }
 
-const canReplayRecipientMutation: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) => {
-  try {
-    return await evaluateRecipientReplayAccess({ operation, ctx, logEntry, em })
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
 
 const recipientReplayAuthorization = {
   features: ['messages.view'] as const,
-  canReplay: canReplayRecipientMutation,
 } as const
 
 const markReadCommand: CommandHandler<unknown, { ok: true }> = {

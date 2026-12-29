@@ -167,10 +167,9 @@ describe('planner availability replay authorization', () => {
     jest.clearAllMocks()
   })
 
-  it('declares custom + canReplay on all 5 availability commands and planner.manage_availability on all 3 rule-set commands', () => {
+  it('declares custom on all 5 availability commands and planner.manage_availability on all 3 rule-set commands', () => {
     for (const handler of [createRule, updateRule, deleteRule, replaceDateSpecific, replaceWeekly]) {
-      expect(handler.replayAuthorization).toMatchObject({ custom: true })
-      expect(typeof (handler.replayAuthorization as { canReplay?: unknown }).canReplay).toBe('function')
+      expect(handler.replayAuthorization).toEqual({ custom: true })
       expect(typeof handler.authorizeReplay).toBe('function')
     }
     for (const handler of [createRuleSet, updateRuleSet, deleteRuleSet]) {
@@ -184,7 +183,7 @@ describe('planner availability replay authorization', () => {
     ['create', createRule],
     ['update', updateRule],
     ['delete', deleteRule],
-  ] as const)('planner.availability.%s enforces write access and tenant/org scope on both undo and redo + canReplay', async (_label, handler) => {
+  ] as const)('planner.availability.%s enforces write access and tenant/org scope on both undo and redo', async (_label, handler) => {
     const ownSnap = makeRuleSnapshot({ subjectId: SELF_MEMBER_ID })
     const otherSnap = makeRuleSnapshot({ subjectId: OTHER_MEMBER_ID })
     const foreignOrgSnap = makeRuleSnapshot({ subjectId: SELF_MEMBER_ID, organizationId: ORG_B })
@@ -199,14 +198,6 @@ describe('planner availability replay authorization', () => {
       }
       const ownHarness = makeHarness({ liveRule: ownSnap })
       await expect(handler.authorizeReplay!({ operation, input: {}, ctx: ownHarness.ctx, logEntry: ownLog })).resolves.toBeUndefined()
-      await expect(evaluateCommandReplayAuthorization({
-        handler,
-        operation,
-        logEntry: ownLog,
-        ctx: ownHarness.ctx,
-        em: ownHarness.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: true })
 
       const otherLog: CommandUndoLogEntry = {
         id: 'log-other',
@@ -217,14 +208,6 @@ describe('planner availability replay authorization', () => {
       }
       const otherHarness = makeHarness({ liveRule: otherSnap })
       await expect(handler.authorizeReplay!({ operation, input: {}, ctx: otherHarness.ctx, logEntry: otherLog })).rejects.toMatchObject({ status: 403 })
-      await expect(evaluateCommandReplayAuthorization({
-        handler,
-        operation,
-        logEntry: otherLog,
-        ctx: otherHarness.ctx,
-        em: otherHarness.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: false })
 
       const foreignOrgLog: CommandUndoLogEntry = {
         id: 'log-foreign-org',
@@ -235,18 +218,10 @@ describe('planner availability replay authorization', () => {
       }
       const foreignHarness = makeHarness({ liveRule: foreignOrgSnap })
       await expect(handler.authorizeReplay!({ operation, input: {}, ctx: foreignHarness.ctx, logEntry: foreignOrgLog })).rejects.toMatchObject({ status: 403 })
-      await expect(evaluateCommandReplayAuthorization({
-        handler,
-        operation,
-        logEntry: foreignOrgLog,
-        ctx: foreignHarness.ctx,
-        em: foreignHarness.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: false })
     }
   })
 
-  it('planner.availability.update forbids non-canManageAll subjectType/subjectId changes on both undo and redo + canReplay', async () => {
+  it('planner.availability.update forbids non-canManageAll subjectType/subjectId changes on both undo and redo', async () => {
     const before = makeRuleSnapshot({ subjectType: 'member', subjectId: SELF_MEMBER_ID })
     const after = makeRuleSnapshot({ subjectType: 'member', subjectId: OTHER_MEMBER_ID })
     const logEntry: CommandUndoLogEntry = {
@@ -268,14 +243,6 @@ describe('planner availability replay authorization', () => {
         ctx: selfOnly.ctx,
         logEntry,
       })).rejects.toMatchObject({ status: 403 })
-      await expect(evaluateCommandReplayAuthorization({
-        handler: updateRule,
-        operation,
-        logEntry,
-        ctx: selfOnly.ctx,
-        em: selfOnly.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: false })
 
       const manager = makeHarness({
         liveRule: before,
@@ -294,18 +261,10 @@ describe('planner availability replay authorization', () => {
         ctx: manager.ctx,
         logEntry,
       })).resolves.toBeUndefined()
-      await expect(evaluateCommandReplayAuthorization({
-        handler: updateRule,
-        operation,
-        logEntry,
-        ctx: manager.ctx,
-        em: manager.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: true })
     }
   })
 
-  it('planner.availability.date-specific.replace enforces assertNoProtectedDates when !canManageAll && !canManageUnavailability on undo and redo + canReplay', async () => {
+  it('planner.availability.date-specific.replace enforces assertNoProtectedDates when !canManageAll && !canManageUnavailability on undo and redo', async () => {
     const beforeSnap = makeRuleSnapshot({ kind: 'availability', rrule: DATE_SPECIFIC_RRULE })
     const afterSnap = makeRuleSnapshot({ id: '99999999-1111-4111-8111-111111111111', kind: 'availability', rrule: DATE_SPECIFIC_RRULE })
     const protectedUnavailabilityRule = makeRuleSnapshot({
@@ -341,14 +300,6 @@ describe('planner availability replay authorization', () => {
         ctx: blockedHarness.ctx,
         logEntry,
       })).rejects.toMatchObject({ status: 403 })
-      await expect(evaluateCommandReplayAuthorization({
-        handler: replaceDateSpecific,
-        operation,
-        logEntry,
-        ctx: blockedHarness.ctx,
-        em: blockedHarness.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: false })
 
       // Allowed when caller has canManageUnavailability
       const unavailHarness = makeHarness({
@@ -368,14 +319,6 @@ describe('planner availability replay authorization', () => {
         ctx: unavailHarness.ctx,
         logEntry,
       })).resolves.toBeUndefined()
-      await expect(evaluateCommandReplayAuthorization({
-        handler: replaceDateSpecific,
-        operation,
-        logEntry,
-        ctx: unavailHarness.ctx,
-        em: unavailHarness.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: true })
 
       // Allowed when no protected unavailability rules exist on that date
       const clearHarness = makeHarness({ liveRules: [] })
@@ -388,7 +331,7 @@ describe('planner availability replay authorization', () => {
     }
   })
 
-  it('planner.availability.weekly.replace enforces write access and scope on undo and redo + canReplay', async () => {
+  it('planner.availability.weekly.replace enforces write access and scope on undo and redo', async () => {
     const ownWeekly = makeRuleSnapshot({ rrule: WEEKLY_RRULE, subjectType: 'member', subjectId: SELF_MEMBER_ID })
     const rulesetWeekly = makeRuleSnapshot({ rrule: WEEKLY_RRULE, subjectType: 'ruleset', subjectId: RULE_SET_ID })
 
@@ -401,14 +344,6 @@ describe('planner availability replay authorization', () => {
       }
       const ownHarness = makeHarness()
       await expect(replaceWeekly.authorizeReplay!({ operation, input: {}, ctx: ownHarness.ctx, logEntry: ownLog })).resolves.toBeUndefined()
-      await expect(evaluateCommandReplayAuthorization({
-        handler: replaceWeekly,
-        operation,
-        logEntry: ownLog,
-        ctx: ownHarness.ctx,
-        em: ownHarness.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: true })
 
       const rulesetLog: CommandUndoLogEntry = {
         id: 'log-weekly-ruleset',
@@ -418,14 +353,6 @@ describe('planner availability replay authorization', () => {
       }
       const restrictedHarness = makeHarness()
       await expect(replaceWeekly.authorizeReplay!({ operation, input: {}, ctx: restrictedHarness.ctx, logEntry: rulesetLog })).rejects.toMatchObject({ status: 403 })
-      await expect(evaluateCommandReplayAuthorization({
-        handler: replaceWeekly,
-        operation,
-        logEntry: rulesetLog,
-        ctx: restrictedHarness.ctx,
-        em: restrictedHarness.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: false })
     }
   })
 
@@ -514,14 +441,6 @@ describe('planner availability replay authorization', () => {
         ctx: selfHarness.ctx,
         logEntry,
       })).rejects.toMatchObject({ status: 403 })
-      await expect(evaluateCommandReplayAuthorization({
-        handler,
-        operation: 'undo',
-        logEntry,
-        ctx: selfHarness.ctx,
-        em: selfHarness.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: false })
     }
   })
 
@@ -560,14 +479,69 @@ describe('planner availability replay authorization', () => {
         ctx: selfHarness.ctx,
         logEntry,
       })).rejects.toMatchObject({ status: 403 })
-      await expect(evaluateCommandReplayAuthorization({
-        handler,
-        operation: 'undo',
-        logEntry,
-        ctx: selfHarness.ctx,
-        em: selfHarness.em,
-        mode: 'preview',
-      })).resolves.toMatchObject({ allowed: false })
     }
+  })
+
+  it('denies kind=unavailability without canManageUnavailability on availability.{create,update,delete} and weekly.replace, and fails closed when availabilityAccessResolver is unregistered', async () => {
+    const createRule = commandRegistry.get('planner.availability.create')!
+    const updateRule = commandRegistry.get('planner.availability.update')!
+    const deleteRule = commandRegistry.get('planner.availability.delete')!
+    const weeklyHandler = commandRegistry.get('planner.availability.weekly.replace')!
+    const unavailSnap = {
+      id: RULE_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      subjectType: 'member',
+      subjectId: SELF_MEMBER_ID,
+      kind: 'unavailability',
+      timezone: 'UTC',
+      rrule: 'DTSTART:20261228T090000Z\nDURATION:PT8H',
+    }
+    const singleLog: CommandUndoLogEntry = {
+      id: 'log-unavail-single',
+      resourceId: RULE_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: { undo: { before: unavailSnap, after: unavailSnap } },
+    }
+    const weeklyLog: CommandUndoLogEntry = {
+      id: 'log-unavail-weekly',
+      resourceId: SELF_MEMBER_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: { undo: { before: [unavailSnap], after: [unavailSnap] } },
+    }
+
+    const noUnavailHarness = makeHarness({ manageAvailability: true, manageUnavailability: false, liveRule: unavailSnap })
+    for (const handler of [createRule, updateRule, deleteRule]) {
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: noUnavailHarness.ctx,
+        logEntry: singleLog,
+      })).rejects.toMatchObject({ status: 403 })
+    }
+    await expect(weeklyHandler.authorizeReplay!({
+      operation: 'undo',
+      input: {},
+      ctx: noUnavailHarness.ctx,
+      logEntry: weeklyLog,
+    })).rejects.toMatchObject({ status: 403 })
+
+    const noResolverHarness = makeHarness({ access: null })
+    for (const handler of [createRule, updateRule, deleteRule]) {
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: noResolverHarness.ctx,
+        logEntry: singleLog,
+      })).rejects.toMatchObject({ status: 403 })
+    }
+    await expect(weeklyHandler.authorizeReplay!({
+      operation: 'undo',
+      input: {},
+      ctx: noResolverHarness.ctx,
+      logEntry: weeklyLog,
+    })).rejects.toMatchObject({ status: 403 })
   })
 })

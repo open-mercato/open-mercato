@@ -37,15 +37,13 @@ type ActionListResponse = {
     resourceId?: string | null
     undoToken?: string | null
     executionState?: string
-    canUndo?: boolean
-    canRedo?: boolean
   }>
 }
 
 test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization hardening (#10694)', () => {
   test.beforeAll(skipIfUndoTestsDisabled)
 
-  test('blocks undo and redo with 403 after user write feature is revoked and sets canUndo/canRedo false', async ({ request }) => {
+  test('blocks undo and redo with 403 and translated errors after user write feature is revoked', async ({ request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const adminScope = getTokenScope(await getAuthToken(request, 'admin'))
     const tenantId = expectId(adminScope.tenantId, 'tenantId')
@@ -97,7 +95,7 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
         organizations: [orgId],
       })
 
-      // 3. Actions list reports canUndo: false for the revoked command
+      // 3. Actions list returns the entry without pre-click canUndo/canRedo eligibility flags
       const actionsBeforeUndo = await apiRequestWithSelectedOrg(
         request,
         'GET',
@@ -107,11 +105,15 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
       expect(actionsBeforeUndo.status()).toBe(200)
       const listBeforeUndo = await readJsonSafe<ActionListResponse>(actionsBeforeUndo)
       const createEntry = listBeforeUndo?.items?.find((item) => item.id === createOp.logId)
-      expect(createEntry?.canUndo).toBe(false)
+      expect(createEntry).toBeTruthy()
+      expect(createEntry).not.toHaveProperty('canUndo')
+      expect(createEntry).not.toHaveProperty('canRedo')
 
-      // 4. Undo returns 403 and leaves the company intact
+      // 4. Undo returns 403 with a clear message and leaves the company intact
       const deniedUndo = await undoByToken(request, userToken, createOp.undoToken)
       expect(deniedUndo.status()).toBe(403)
+      const deniedUndoBody = await readJsonSafe<{ error?: string }>(deniedUndo)
+      expect(deniedUndoBody?.error).toBe("You don't have permission to undo this change.")
       const checkCompany = await apiRequestWithSelectedOrg(
         request,
         'GET',
@@ -122,7 +124,7 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
       const checkBody = await readJsonSafe<{ items?: Array<{ id: string }> }>(checkCompany)
       expect(checkBody?.items?.some((item) => item.id === companyId)).toBe(true)
 
-      // 5. Re-grant feature -> undo succeeds -> revoke again -> redo returns 403 and canRedo: false
+      // 5. Re-grant feature -> undo succeeds -> revoke again -> redo returns 403 with a clear message
       await setRoleAclFeatures(request, superadminToken, {
         roleId,
         features: [
@@ -142,19 +144,10 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
         organizations: [orgId],
       })
 
-      const actionsBeforeRedo = await apiRequestWithSelectedOrg(
-        request,
-        'GET',
-        `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(companyId)}&limit=10`,
-        { token: userToken, selectedOrgId: orgId },
-      )
-      expect(actionsBeforeRedo.status()).toBe(200)
-      const listBeforeRedo = await readJsonSafe<ActionListResponse>(actionsBeforeRedo)
-      const undoneEntry = listBeforeRedo?.items?.find((item) => item.id === undoneLogId)
-      expect(undoneEntry?.canRedo).toBe(false)
-
       const deniedRedo = await redoByLogId(request, userToken, undoneLogId)
       expect(deniedRedo.status()).toBe(403)
+      const deniedRedoBody = await readJsonSafe<{ error?: string }>(deniedRedo)
+      expect(deniedRedoBody?.error).toBe("You don't have permission to redo this change.")
       companyId = null
     } finally {
       if (companyId && orgId) {
@@ -545,7 +538,9 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
       })
       expect(deniedUndo.status()).toBe(403)
 
-      // Open /backend/audit-logs as the downgraded user and verify Undo button is hidden
+      // Open /backend/audit-logs as the downgraded user: Undo button stays visible
+      // (gated by audit_logs.undo_self), clicking it returns 403 with a clear translated
+      // refusal message, and the company record remains intact.
       await acknowledgeGlobalNotices(page)
       await setAuthSessionCookies(page, userToken)
       await page.goto('/backend/audit-logs')
@@ -553,7 +548,26 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
       await expect(table).toBeVisible({ timeout: 20000 })
       const createdRow = table.getByRole('row').filter({ hasText: companyId })
       await expect(createdRow).toBeVisible({ timeout: 20000 })
-      await expect(page.getByRole('button', { name: /undo/i })).toHaveCount(0)
+      const undoButton = createdRow.getByRole('button', { name: /undo/i })
+      await expect(undoButton).toBeVisible({ timeout: 10000 })
+
+      const undoResponsePromise = page.waitForResponse(
+        (res) => res.url().includes('/api/audit_logs/audit-logs/actions/undo') && res.request().method() === 'POST',
+      )
+      await undoButton.click()
+      const undoResponse = await undoResponsePromise
+      expect(undoResponse.status()).toBe(403)
+      await expect(page.getByText("You don't have permission to undo this change.")).toBeVisible({ timeout: 10000 })
+
+      const stillThere = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/customers/companies?ids=${encodeURIComponent(companyId)}`,
+        { token: superadminToken, selectedOrgId: orgId },
+      )
+      expect(stillThere.status()).toBe(200)
+      const stillThereBody = await readJsonSafe<{ items?: Array<{ id: string }> }>(stillThere)
+      expect(stillThereBody?.items?.some((item) => item.id === companyId)).toBe(true)
     } finally {
       if (companyId && orgId) {
         await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${encodeURIComponent(companyId)}`, {
@@ -622,19 +636,6 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
         const body = await readJsonSafe<{ items?: Array<{ name?: string | null }> }>(res)
         return (body?.items ?? []).map((item) => item.name ?? '').filter((name) => bulkLineNames.includes(name)).sort()
       }
-      const readEligibility = async (logId: string) => {
-        const res = await apiRequestWithSelectedOrg(
-          request,
-          'GET',
-          `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(createdOrderId)}&limit=20`,
-          { token: userToken, selectedOrgId: createdOrgId },
-        )
-        expect(res.status()).toBe(200)
-        const entry = (await readJsonSafe<ActionListResponse>(res))?.items?.find((item) => item.id === logId)
-        expect(entry, 'the bulk action is listed').toBeTruthy()
-        return entry
-      }
-
       const bulkRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/order-lines/batch', {
         token: userToken,
         selectedOrgId: createdOrgId,
@@ -644,20 +645,16 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
       const bulkOp = expectOperation(bulkRes, 'sales.orders.lines.upsert_many')
       expect(bulkOp.commandId).toBe('sales.orders.lines.upsert_many')
       expect(await readBulkLineNames()).toEqual(bulkLineNames)
-      expect((await readEligibility(bulkOp.logId))?.canUndo).toBe(true)
 
       await setFeatures(viewFeatures)
-      expect((await readEligibility(bulkOp.logId))?.canUndo).toBe(false)
       expect((await undoByToken(request, userToken, bulkOp.undoToken)).status()).toBe(403)
       expect(await readBulkLineNames()).toEqual(bulkLineNames)
 
       await setFeatures([...viewFeatures, 'sales.orders.manage'])
       const undoneLogId = await undoOk(request, userToken, bulkOp.undoToken, 'authorized bulk undo after re-grant')
       expect(await readBulkLineNames()).toEqual([])
-      expect((await readEligibility(undoneLogId))?.canRedo).toBe(true)
 
       await setFeatures(viewFeatures)
-      expect((await readEligibility(undoneLogId))?.canRedo).toBe(false)
       expect((await redoByLogId(request, userToken, undoneLogId)).status()).toBe(403)
       expect(await readBulkLineNames()).toEqual([])
     } finally {
@@ -818,16 +815,6 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
         organizations: [targetOrgId],
       })
 
-      const listDeniedRes = await apiRequestWithSelectedOrg(
-        request,
-        'GET',
-        `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(companyId)}&limit=10`,
-        { token: userToken, selectedOrgId: targetOrgId },
-      )
-      expect(listDeniedRes.status()).toBe(200)
-      const listDenied = await readJsonSafe<ActionListResponse>(listDeniedRes)
-      expect(listDenied?.items?.find((item) => item.id === createOp.logId)?.canUndo).toBe(false)
-
       const deniedUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
         token: userToken,
         selectedOrgId: targetOrgId,
@@ -847,16 +834,6 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
         features: [...auditFeatures, 'customers.companies.manage'],
         organizations: [targetOrgId],
       })
-
-      const listAllowedRes = await apiRequestWithSelectedOrg(
-        request,
-        'GET',
-        `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(companyId)}&limit=10`,
-        { token: userToken, selectedOrgId: targetOrgId },
-      )
-      expect(listAllowedRes.status()).toBe(200)
-      const listAllowed = await readJsonSafe<ActionListResponse>(listAllowedRes)
-      expect(listAllowed?.items?.find((item) => item.id === createOp.logId)?.canUndo).toBe(true)
 
       const allowedUndo = await apiRequestWithSelectedOrg(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
         token: userToken,

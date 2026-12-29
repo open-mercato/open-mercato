@@ -31,7 +31,6 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
   CommandHandler,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandRuntimeContext,
   CommandUndoLogEntry,
@@ -576,12 +575,9 @@ async function evaluateTaskReplayAccess(params: {
   return true
 }
 
-const canReplayTask: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateTaskReplayAccess({ operation, ctx, logEntry, em })
 
 const taskReplayAuthorization = {
   features: ['staff.timesheets.tasks.manage'] as const,
-  canReplay: canReplayTask,
 }
 
 const authorizeTaskReplay = async (params: {

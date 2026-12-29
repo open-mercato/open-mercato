@@ -193,7 +193,10 @@ function extractStoredDateSpecificRedoInput(
   logEntry: CommandUndoLogEntry,
 ): Record<string, unknown> | null {
   const direct = asPlainRecord(input)
-  if (direct && !('undo' in direct)) return direct
+  if (direct) {
+    if ('__redoInput' in direct) return asPlainRecord(direct.__redoInput)
+    return direct
+  }
   const payload = asPlainRecord(logEntry.commandPayload)
   if (payload && '__redoInput' in payload) {
     return asPlainRecord(payload.__redoInput)
@@ -428,32 +431,11 @@ async function authorizeDateSpecificAvailabilityReplay(params: {
   }
 }
 
-async function canReplayDateSpecificAvailability(params: {
-  operation: CommandReplayOperation
-  ctx: CommandRuntimeContext
-  logEntry: CommandUndoLogEntry
-  em: unknown
-}): Promise<boolean> {
-  try {
-    await authorizeDateSpecificAvailabilityReplay({
-      operation: params.operation,
-      input: undefined,
-      ctx: params.ctx,
-      logEntry: params.logEntry,
-      em: params.em,
-    })
-    return true
-  } catch (err) {
-    if (isCrudHttpError(err)) return false
-    throw err
-  }
-}
 
 const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailabilityDateSpecificReplaceInput, { ok: true }> = {
   id: 'planner.availability.date-specific.replace',
   replayAuthorization: {
     custom: true,
-    canReplay: canReplayDateSpecificAvailability,
   },
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityDateSpecificReplaceInput>) =>
     authorizeDateSpecificAvailabilityReplay(params),

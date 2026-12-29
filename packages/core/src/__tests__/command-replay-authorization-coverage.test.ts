@@ -30,14 +30,13 @@ type FeatureGroups = readonly (readonly string[])[]
 
 type ParsedPolicy =
   | { kind: 'deny' }
-  | { kind: 'custom'; hasCanReplay: boolean }
+  | { kind: 'custom' }
   | { kind: 'unresolved'; reason: string }
   | {
       kind: 'declarative'
       requireSuperAdmin: boolean
       tenantWide: boolean
       hasResolveScope: boolean
-      hasCanReplay: boolean
       features?: FeatureGroups
       selfUndoFeatures?: FeatureGroups
       undoFeatures?: FeatureGroups
@@ -1233,14 +1232,13 @@ function evalReplayAuth(node: ts.Node | undefined, ctx: FileContext, depth = 0):
   }
   if (initOf('deny')?.kind === ts.SyntaxKind.TrueKeyword) return { kind: 'deny' }
   if (initOf('custom')?.kind === ts.SyntaxKind.TrueKeyword) {
-    return { kind: 'custom', hasCanReplay: props.has('canReplay') }
+    return { kind: 'custom' }
   }
   const result: Extract<ParsedPolicy, { kind: 'declarative' }> = {
     kind: 'declarative',
     requireSuperAdmin: initOf('requireSuperAdmin')?.kind === ts.SyntaxKind.TrueKeyword,
     tenantWide: initOf('tenantWide')?.kind === ts.SyntaxKind.TrueKeyword,
     hasResolveScope: props.has('resolveScope'),
-    hasCanReplay: props.has('canReplay'),
     errors: [],
   }
   for (const key of ['features', 'selfUndoFeatures', 'undoFeatures', 'redoFeatures'] as const) {
@@ -1294,16 +1292,39 @@ function collectFileContext(
     }
   }
 
+  // Populate top-level module declarations first so nested function variables
+  // (e.g. a local `const metadata = ...` inside a route handler) never overwrite
+  // top-level `export const metadata = ...`.
+  for (const stmt of sf.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer) {
+          const init = unwrap(decl.initializer)
+          if (init) {
+            consts.set(decl.name.text, init)
+            if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+              funcs.set(decl.name.text, init)
+            }
+          }
+        }
+      }
+    } else if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
+      funcs.set(stmt.name.text, stmt)
+    }
+  }
+
   function walk(node: ts.Node): void {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const init = unwrap(node.initializer)
       if (init) {
-        consts.set(node.name.text, init)
-        if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        if (!consts.has(node.name.text)) {
+          consts.set(node.name.text, init)
+        }
+        if ((ts.isArrowFunction(init) || ts.isFunctionExpression(init)) && !funcs.has(node.name.text)) {
           funcs.set(node.name.text, init)
         }
       }
-    } else if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+    } else if (ts.isFunctionDeclaration(node) && node.name && node.body && !funcs.has(node.name.text)) {
       funcs.set(node.name.text, node)
     }
     ts.forEachChild(node, walk)
@@ -1640,9 +1661,7 @@ function buildRepoIndex(): RepoIndex {
 
           let policy: ParsedPolicy | null = null
           const policyNode = getInit('replayAuthorization')
-          if (policyNode) {
-            policy = evalReplayAuth(policyNode, ctx)
-          } else if (wrapperKind === 'withRequiredFeatures') {
+          if (wrapperKind === 'withRequiredFeatures') {
             policy =
               wrapperFeatures && wrapperFeatures.ok
                 ? {
@@ -1650,11 +1669,14 @@ function buildRepoIndex(): RepoIndex {
                     requireSuperAdmin: false,
                     tenantWide: false,
                     hasResolveScope: true,
-                    hasCanReplay: false,
                     features: wrapperFeatures.groups,
-                    errors: [],
+                    errors: policyNode
+                      ? ['inner handler wrapped by withRequiredFeatures also defines dead replayAuthorization']
+                      : [],
                   }
                 : { kind: 'unresolved', reason: `withRequiredFeatures:${wrapperFeatures && !wrapperFeatures.ok ? wrapperFeatures.reason : 'unknown'}` }
+          } else if (policyNode) {
+            policy = evalReplayAuth(policyNode, ctx)
           } else if (writeHandlersEntity) {
             const feat =
               writeHandlersEntity === 'rule' ? 'business_rules.manage' : 'business_rules.manage_sets'
@@ -1663,7 +1685,6 @@ function buildRepoIndex(): RepoIndex {
               requireSuperAdmin: false,
               tenantWide: false,
               hasResolveScope: false,
-              hasCanReplay: false,
               features: [[feat]],
               errors: [],
             }
@@ -1723,7 +1744,6 @@ function buildRepoIndex(): RepoIndex {
                     requireSuperAdmin: false,
                     tenantWide: false,
                     hasResolveScope: false,
-                    hasCanReplay: false,
                     features: req.groups,
                     errors: [],
                   }
@@ -2264,6 +2284,9 @@ describe('command replayAuthorization CI guard', () => {
         if (linkIssues.length > 0) {
           if (CORE_PARITY_ALLOWLIST_SET.has(allowlistKey)) {
             usedAllowlistKeys.add(allowlistKey)
+            if (!rec.hasAuthorizeReplay) {
+              failures.push(`${allowlistKey} (${link.action}, ${rec.file}): CORE_MAKE_CRUD_PARITY_ALLOWLIST entry MUST declare authorizeReplay`)
+            }
           } else {
             failures.push(`${allowlistKey} (${link.action}, ${rec.file}): ${linkIssues.join('; ')}`)
           }
@@ -2321,6 +2344,12 @@ describe('command replayAuthorization CI guard', () => {
         }
 
         if (entry.kind === 'dynamic-route') {
+          if (methodMeta?.features && methodMeta.features.length > 0) {
+            errors.push(`${commandId} @ ${entry.path} [${method}]: tagged dynamic-route but declares static requireFeatures (${methodMeta.features.join(', ')}); upgrade to kind: 'route'`)
+          }
+          if (!records.every((rec) => rec.hasAuthorizeReplay)) {
+            errors.push(`${commandId} @ ${entry.path} [${method}]: dynamic-route entry MUST declare authorizeReplay`)
+          }
           continue
         }
 

@@ -517,17 +517,13 @@ async function resolveOrganizationReplayScope(
     ?? null
 
   const actorTenantId = normalizeTenantId(ctx.auth?.tenantId ?? null)
-  const crossTenantNonSuperAdmin = Boolean(
-    ctx.auth
-    && actorTenantId
-    && candidateTenantId
-    && candidateTenantId !== actorTenantId
-    && !(await resolveIsSuperAdmin(ctx)),
-  )
+  const canLookupLiveRow = !ctx.auth
+    || Boolean(actorTenantId && candidateTenantId && candidateTenantId === actorTenantId)
+    || (await resolveIsSuperAdmin(ctx))
 
   const resolvedEm = resolveOptionalCommandEm(ctx, em)
   let liveRow: Organization | null = null
-  if (resolvedEm && targetOrganizationId && !crossTenantNonSuperAdmin) {
+  if (resolvedEm && targetOrganizationId && canLookupLiveRow) {
     const filter: FilterQuery<Organization> = candidateTenantId
       ? { id: targetOrganizationId, tenant: candidateTenantId } as FilterQuery<Organization>
       : { id: targetOrganizationId } as FilterQuery<Organization>
@@ -716,42 +712,6 @@ async function authorizeOrganizationReplay(
       throw forbidden('Forbidden')
     }
     throw err
-  }
-}
-
-async function canReplayOrganization(
-  commandKind: OrganizationReplayCommandKind,
-  params: {
-    operation: CommandReplayOperation
-    ctx: CommandRuntimeContext
-    logEntry: CommandUndoLogEntry
-    em: unknown
-  },
-): Promise<boolean> {
-  try {
-    await verifyOrganizationReplayAccess(commandKind, {
-      operation: params.operation,
-      input: undefined,
-      ctx: params.ctx,
-      logEntry: params.logEntry,
-      em: params.em,
-      readOnly: true,
-    })
-    return true
-  } catch (err) {
-    if (!isCrudHttpError(err)) {
-      createLogger('directory').child({ component: 'organizations-replay-auth' }).warn('Unexpected error during organization replay preview check', {
-        commandKind,
-        operation: params.operation,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      getTelemetryRuntime()?.reportError(err, {
-        module: 'directory',
-        code: 'directory.organization_replay_preview_failed',
-        attributes: { commandKind, operation: params.operation },
-      })
-    }
-    return false
   }
 }
 
@@ -994,7 +954,6 @@ const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
   replayAuthorization: {
     features: [MANAGE_ORGANIZATIONS_FEATURE],
     resolveScope: (params) => resolveOrganizationReplayScope('create', params),
-    canReplay: (params) => canReplayOrganization('create', params),
   },
   authorizeReplay: (params) => authorizeOrganizationReplay('create', params),
   async execute(rawInput, ctx) {
@@ -1268,7 +1227,6 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
   replayAuthorization: {
     features: [MANAGE_ORGANIZATIONS_FEATURE],
     resolveScope: (params) => resolveOrganizationReplayScope('update', params),
-    canReplay: (params) => canReplayOrganization('update', params),
   },
   authorizeReplay: (params) => authorizeOrganizationReplay('update', params),
   async prepare(rawInput, ctx) {
@@ -1542,7 +1500,6 @@ const deleteOrganizationCommand: CommandHandler<{ body: any; query: Record<strin
   replayAuthorization: {
     features: [MANAGE_ORGANIZATIONS_FEATURE],
     resolveScope: (params) => resolveOrganizationReplayScope('delete', params),
-    canReplay: (params) => canReplayOrganization('delete', params),
   },
   authorizeReplay: (params) => authorizeOrganizationReplay('delete', params),
   async prepare(input, ctx) {

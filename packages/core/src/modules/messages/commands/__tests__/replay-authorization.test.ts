@@ -210,11 +210,10 @@ describe('messages replay authorization (#13937)', () => {
     ['messages.confirmations.confirm', ['messages.actions']],
   ]
 
-  it.each(expectedFeatures)('%s declares exact replayAuthorization features, authorizeReplay, and canReplay', (commandId, features) => {
+  it.each(expectedFeatures)('%s declares exact replayAuthorization features and authorizeReplay', (commandId, features) => {
     const handler = getHandler(commandId)
     expect(handler.replayAuthorization).toBeDefined()
     expect(handler.replayAuthorization).toMatchObject({ features })
-    expect(typeof (handler.replayAuthorization as { canReplay?: unknown }).canReplay).toBe('function')
     expect(typeof handler.authorizeReplay).toBe('function')
   })
 
@@ -245,20 +244,17 @@ describe('messages replay authorization (#13937)', () => {
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: ownerCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: ownerCtx, logEntry })).resolves.toBeUndefined()
-      expect(await (handler.replayAuthorization as { canReplay: NonNullable<unknown> }).canReplay).toBeDefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: ownerCtx, em, mode: 'preview' })).allowed).toBe(true)
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: ownerCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: ownerCtx, em })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: ownerCtx, em })).allowed).toBe(true)
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: otherCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: otherCtx, logEntry })).rejects.toMatchObject({ status: 403 })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: otherCtx, em, mode: 'preview' })).allowed).toBe(false)
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: otherCtx, em, mode: 'preview' })).allowed).toBe(false)
     })
 
     it.each([
       { label: 'sendViaEmail=true', patch: { sendViaEmail: true, visibility: 'internal' } },
       { label: 'visibility=public', patch: { sendViaEmail: false, visibility: 'public' } },
-    ])('requires messages.email when $label on undo, redo, and canReplay', async ({ patch }) => {
+    ])('requires messages.email when $label on undo, redo', async ({ patch }) => {
       const em = createMockEm({ messages: { [MESSAGE_ID]: makeMessageRow(patch) } })
       const redoInput = {
         tenantId: TENANT_A,
@@ -279,13 +275,11 @@ describe('messages replay authorization (#13937)', () => {
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: withoutEmail, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: withoutEmail, logEntry })).rejects.toMatchObject({ status: 403 })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: withoutEmail, em, mode: 'preview' })).allowed).toBe(false)
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: withoutEmail, em, mode: 'preview' })).allowed).toBe(false)
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: withEmail, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: withEmail, logEntry })).resolves.toBeUndefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: withEmail, em, mode: 'preview' })).allowed).toBe(true)
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: withEmail, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: withEmail, em })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: withEmail, em })).allowed).toBe(true)
     })
 
     it('denies org-restricted owner on organizationId=null message (no personalNullOrgSelfReplay)', async () => {
@@ -305,7 +299,7 @@ describe('messages replay authorization (#13937)', () => {
         rbacService: createRbacService({ grantedFeatures: ['messages.compose'], unrestricted: false }),
       })
 
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: restrictedOwnerCtx, em, mode: 'enforce' })).allowed).toBe(false)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: restrictedOwnerCtx, em })).allowed).toBe(false)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: restrictedOwnerCtx, logEntry })).rejects.toMatchObject({ status: 403 })
     })
   })
@@ -333,7 +327,7 @@ describe('messages replay authorization (#13937)', () => {
       const composeOnlyCtx = createCtx({ userId: SENDER_ID, em: emPublicInternal, rbacService: createRbacService({ grantedFeatures: ['messages.compose'] }) })
       await expect(handler.authorizeReplay!({ operation: 'undo', input: internalLog.commandPayload, ctx: composeOnlyCtx, logEntry: internalLog })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: internalRedoInput, ctx: composeOnlyCtx, logEntry: internalLog })).resolves.toBeUndefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry: internalLog, ctx: composeOnlyCtx, em: emPublicInternal, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry: internalLog, ctx: composeOnlyCtx, em: emPublicInternal })).allowed).toBe(true)
 
       // Cross-user blocked
       const otherCtx = createCtx({ userId: OTHER_USER_ID, em: emPublicInternal, rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email'] }) })
@@ -356,11 +350,10 @@ describe('messages replay authorization (#13937)', () => {
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: emailLog.commandPayload, ctx: noEmailCtx, logEntry: emailLog })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: emailRedoInput, ctx: noEmailCtx, logEntry: emailLog })).rejects.toMatchObject({ status: 403 })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry: emailLog, ctx: noEmailCtx, em: emEmail, mode: 'preview' })).allowed).toBe(false)
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: emailLog.commandPayload, ctx: withEmailCtx, logEntry: emailLog })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: emailRedoInput, ctx: withEmailCtx, logEntry: emailLog })).resolves.toBeUndefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry: emailLog, ctx: withEmailCtx, em: emEmail, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry: emailLog, ctx: withEmailCtx, em: emEmail })).allowed).toBe(true)
     })
   })
 
@@ -403,8 +396,8 @@ describe('messages replay authorization (#13937)', () => {
       const composeOnlyCtx = createCtx({ userId: SENDER_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.compose'] }) })
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: composeOnlyCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: composeOnlyCtx, logEntry })).resolves.toBeUndefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: composeOnlyCtx, em, mode: 'preview' })).allowed).toBe(true)
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: composeOnlyCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: composeOnlyCtx, em })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: composeOnlyCtx, em })).allowed).toBe(true)
 
       // Cross-user blocked
       const otherCtx = createCtx({ userId: OTHER_USER_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email'] }) })
@@ -446,11 +439,10 @@ describe('messages replay authorization (#13937)', () => {
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: noEmailCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: noEmailCtx, logEntry })).rejects.toMatchObject({ status: 403 })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: noEmailCtx, em, mode: 'preview' })).allowed).toBe(false)
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: withEmailCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: withEmailCtx, logEntry })).resolves.toBeUndefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: withEmailCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry, ctx: withEmailCtx, em })).allowed).toBe(true)
     })
   })
 
@@ -482,8 +474,8 @@ describe('messages replay authorization (#13937)', () => {
       const okCtx = createCtx({ userId: SENDER_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email'] }) })
       const otherCtx = createCtx({ userId: OTHER_USER_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email'] }) })
 
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: noEmailCtx, em, mode: 'enforce' })).allowed).toBe(false)
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: okCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: noEmailCtx, em })).allowed).toBe(false)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: okCtx, em })).allowed).toBe(true)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: okCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: okCtx, logEntry })).resolves.toBeUndefined()
 
@@ -525,8 +517,8 @@ describe('messages replay authorization (#13937)', () => {
       const senderCtx = createCtx({ userId: SENDER_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.view'] }) })
       const noViewCtx = createCtx({ userId: RECIPIENT_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.compose'] }) })
 
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry: recipientLog, ctx: noViewCtx, em, mode: 'enforce' })).allowed).toBe(false)
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry: recipientLog, ctx: recipientCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry: recipientLog, ctx: noViewCtx, em })).allowed).toBe(false)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry: recipientLog, ctx: recipientCtx, em })).allowed).toBe(true)
       await expect(handler.authorizeReplay!({ operation: 'undo', input: recipientLog.commandPayload, ctx: recipientCtx, logEntry: recipientLog })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: recipientDeleteRedo, ctx: recipientCtx, logEntry: recipientLog })).resolves.toBeUndefined()
 
@@ -603,11 +595,10 @@ describe('messages replay authorization (#13937)', () => {
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: recipientCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: recipientCtx, logEntry })).resolves.toBeUndefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em })).allowed).toBe(true)
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: otherCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: otherCtx, logEntry })).rejects.toMatchObject({ status: 403 })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: otherCtx, em, mode: 'preview' })).allowed).toBe(false)
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: wrongOrgCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: wrongTenantCtx, logEntry })).rejects.toMatchObject({ status: 403 })
@@ -643,12 +634,11 @@ describe('messages replay authorization (#13937)', () => {
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: ownerCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: ownerCtx, logEntry })).resolves.toBeUndefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: ownerCtx, em: draftEm, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: ownerCtx, em: draftEm })).allowed).toBe(true)
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: otherCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: otherCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: sentCtx, logEntry })).rejects.toMatchObject({ status: 403 })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: sentCtx, em: sentEm, mode: 'preview' })).allowed).toBe(false)
     })
   })
 
@@ -686,7 +676,7 @@ describe('messages replay authorization (#13937)', () => {
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: recipientCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: recipientCtx, logEntry })).resolves.toBeUndefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em })).allowed).toBe(true)
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: senderCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: senderCtx, logEntry })).rejects.toMatchObject({ status: 403 })
@@ -725,7 +715,7 @@ describe('messages replay authorization (#13937)', () => {
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: recipientCtx, logEntry })).resolves.toBeUndefined()
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: recipientCtx, logEntry })).resolves.toBeUndefined()
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em, mode: 'preview' })).allowed).toBe(true)
+      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em })).allowed).toBe(true)
 
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: senderCtx, logEntry })).rejects.toMatchObject({ status: 403 })
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: outsiderCtx, logEntry })).rejects.toMatchObject({ status: 403 })
@@ -739,10 +729,9 @@ describe('messages replay authorization (#13937)', () => {
         commandPayload: { __redoInput: redoInput },
       }
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: senderCtx, logEntry: logWithoutSnapshot })).rejects.toMatchObject({ status: 403 })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'redo', logEntry: logWithoutSnapshot, ctx: senderCtx, em, mode: 'preview' })).allowed).toBe(false)
     })
 
-    it('recipients.mark_read denies replay preview when live recipient row is deleted', async () => {
+    it('recipients.mark_read denies replay when live recipient row is deleted', async () => {
       const handler = getHandler('messages.recipients.mark_read')
       const em = createMockEm({
         messages: { [MESSAGE_ID]: makeMessageRow() },
@@ -761,7 +750,7 @@ describe('messages replay authorization (#13937)', () => {
         },
       }
       const recipientCtx = createCtx({ userId: RECIPIENT_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.view'] }) })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em, mode: 'preview' })).allowed).toBe(false)
+      await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: recipientCtx, logEntry })).rejects.toMatchObject({ status: 403 })
     })
 
     it('update_draft undo requires messages.email when reverting conversion of scheduled public/email draft to internal', async () => {
@@ -804,7 +793,6 @@ describe('messages replay authorization (#13937)', () => {
       await expect(
         handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: noEmailCtx, logEntry }),
       ).rejects.toMatchObject({ status: 403 })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: noEmailCtx, em, mode: 'preview' })).allowed).toBe(false)
     })
 
     it('delete_for_actor fails closed when channelScope inbox state row is missing', async () => {
@@ -829,7 +817,50 @@ describe('messages replay authorization (#13937)', () => {
       await expect(
         handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: recipientCtx, logEntry }),
       ).rejects.toMatchObject({ status: 403 })
-      expect((await evaluateCommandReplayAuthorization({ handler, operation: 'undo', logEntry, ctx: recipientCtx, em, mode: 'preview' })).allowed).toBe(false)
+    })
+
+    it('denies MessageChannelInboxState recipient replay when channel-inbox eligibility is revoked', async () => {
+      const handler = getHandler('messages.recipients.mark_read')
+      const stateRow = {
+        id: RECIPIENT_ROW_ID,
+        messageId: MESSAGE_ID,
+        recipientUserId: RECIPIENT_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        status: 'read',
+        deletedAt: null,
+      }
+      const em = createMockEm({
+        messages: { [MESSAGE_ID]: makeMessageRow() },
+        channelStates: [stateRow],
+      })
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: RECIPIENT_ID,
+        commandPayload: {
+          undo: {
+            before: {
+              id: RECIPIENT_ROW_ID,
+              messageId: MESSAGE_ID,
+              recipientUserId: RECIPIENT_ID,
+              channelState: true,
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              status: 'unread',
+              readAt: null,
+              archivedAt: null,
+              deletedAt: null,
+            },
+          },
+        },
+      }
+      // Without active channel-inbox eligibility (hub absent / revoked), authorizeReplay denies cleanly with 403
+      const revokedChannelCtx = createCtx({ userId: RECIPIENT_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.view'] }) })
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: revokedChannelCtx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
     })
   })
 })

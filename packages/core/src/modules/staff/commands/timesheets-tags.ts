@@ -29,7 +29,6 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
   CommandHandler,
-  CommandReplayCanReplayCheck,
   CommandReplayOperation,
   CommandRuntimeContext,
   CommandUndoLogEntry,
@@ -1240,20 +1239,14 @@ async function evaluateTagAssignmentReplayAccess(params: {
   return ownMemberIds.includes(entry.staffMemberId)
 }
 
-const canReplayTaskTagAssignment: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateTagAssignmentReplayAccess({ target: 'task', operation, ctx, logEntry, em })
 
-const canReplayEntryTagAssignment: CommandReplayCanReplayCheck = async ({ operation, ctx, logEntry, em }) =>
-  evaluateTagAssignmentReplayAccess({ target: 'time_entry', operation, ctx, logEntry, em })
 
 const taskTagAssignmentReplayAuthorization = {
   features: ['staff.timesheets.tasks.manage'] as const,
-  canReplay: canReplayTaskTagAssignment,
 }
 
 const entryTagAssignmentReplayAuthorization = {
   features: ['staff.timesheets.tasks.manage'] as const,
-  canReplay: canReplayEntryTagAssignment,
 }
 
 const authorizeTaskTagAssignmentReplay = async (params: {

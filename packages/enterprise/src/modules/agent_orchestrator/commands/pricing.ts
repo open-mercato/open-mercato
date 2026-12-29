@@ -148,27 +148,11 @@ async function findOverride(
   return legacy
 }
 
-async function canReplayPricingOverride({ ctx, logEntry }: { ctx: CommandRuntimeContext; logEntry: { tenantId?: string | null; organizationId?: string | null; commandPayload?: unknown } }): Promise<boolean> {
-  const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)
-  if (!payload?.id) return false
-  const tenantId = payload.tenantId ?? logEntry.tenantId ?? null
-  if (!tenantId) return false
-  if (ctx.auth?.tenantId && ctx.auth.tenantId !== tenantId) return false
-  if (!(await hasPricingOverrideWriteAccess(ctx.container, ctx.auth, tenantId))) return false
-  const targetOrganizationId = payload.organizationId !== undefined ? payload.organizationId : (logEntry.organizationId ?? null)
-  if (targetOrganizationId === null) {
-    return hasLegacyTenantSuperAdminAccess(ctx, tenantId)
-  }
-  return true
-}
-
 export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideInput, { id: string }> = {
   id: CREATE_PRICING_OVERRIDE_COMMAND_ID,
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.pricing.manage'],
-    tenantWide: true,
-    canReplay: ({ ctx, logEntry }) => canReplayPricingOverride({ ctx, logEntry }),
   },
   async execute(rawInput, ctx) {
     const input = createInputSchema.parse(rawInput)
@@ -232,8 +216,6 @@ export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideI
   isUndoable: true,
   replayAuthorization: {
     features: ['agent_orchestrator.pricing.manage'],
-    tenantWide: true,
-    canReplay: ({ ctx, logEntry }) => canReplayPricingOverride({ ctx, logEntry }),
   },
   async execute(rawInput, ctx) {
     const input = retireInputSchema.parse(rawInput)
