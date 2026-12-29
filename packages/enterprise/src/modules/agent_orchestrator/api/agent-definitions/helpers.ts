@@ -13,6 +13,7 @@ import {
   type OrganizationScope,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import {
   agentDefinitionLifecycleSchema,
   agentDefinitionResultKindSchema,
@@ -93,6 +94,10 @@ export function buildAgentDefinitionCommandContext(
 export async function agentDefinitionErrorResponse(err: unknown): Promise<NextResponse> {
   if (isCrudHttpError(err)) {
     return crudHttpErrorResponse(err)
+  }
+  const interceptorRejection = getCommandInterceptorHttpRejection(err)
+  if (interceptorRejection) {
+    return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
   }
   if (err instanceof z.ZodError) {
     return NextResponse.json(
