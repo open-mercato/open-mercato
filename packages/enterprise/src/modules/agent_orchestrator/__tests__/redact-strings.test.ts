@@ -29,7 +29,7 @@ describe('redactStrings', () => {
     expect(redactAttributeValues(bag)).toEqual(redactAttributes(bag))
   })
 
-  it('redacts the OpenCode session authorization line', () => {
+  it('redacts a session authorization header line', () => {
     const line = '[Session Authorization: sess_abc.123-xyz. Include "_sessionToken": "sess_abc.123-xyz" in EVERY tool call.]'
     const out = redactSecretStrings(line)
     expect(out).not.toContain('sess_abc')

@@ -97,6 +97,10 @@ function buildService(em: ReturnType<typeof createFakeEm>, resolver?: DnsTxtReso
         if (!txEm.isInTransaction()) throw Object.assign(new Error('[internal] authorization requires a transaction'), { status: 403 })
         return 'tenant-1'
       }),
+      assertFeature: jest.fn(async (txEm: { isInTransaction: () => boolean }) => {
+        if (!txEm.isInTransaction()) throw Object.assign(new Error('[internal] authorization requires a transaction'), { status: 403 })
+        return 'tenant-1'
+      }),
     } as never,
     resolver,
   )

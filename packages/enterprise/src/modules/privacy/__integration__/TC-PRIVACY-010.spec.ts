@@ -149,8 +149,8 @@ test('TC-PRIVACY-010: action-log retention enforces 90-day floor, prunes expired
     const tenantB = await createIsolatedTenantFixture(request, superToken, cleanup)
     const adminA = await createTenantRetentionAdmin(request, superToken, tenantA.tenantId, tenantA.orgId, cleanup)
 
-    // 1. 90-day floor enforced on settings API
-    for (const belowFloor of [89, 30, 0]) {
+    // 1. 90-day floor enforced on settings API for positive values; 0 disables retention for the tenant
+    for (const belowFloor of [89, 30, 1]) {
       const rejectRes = await apiRequest(request, 'PUT', '/api/privacy/settings', {
         token: adminA.token,
         headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION },
@@ -159,12 +159,14 @@ test('TC-PRIVACY-010: action-log retention enforces 90-day floor, prunes expired
       expect(rejectRes.status()).toBe(422)
     }
 
-    const saveRes = await apiRequest(request, 'PUT', '/api/privacy/settings', {
+    const optOffRes = await apiRequest(request, 'PUT', '/api/privacy/settings', {
       token: adminA.token,
       headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION },
-      data: { days: { [ACTION_LOG_SETTING_KEY]: 90 } },
+      data: { days: { [ACTION_LOG_SETTING_KEY]: 0 } },
     })
-    expect(saveRes.status()).toBe(200)
+    expect(optOffRes.status()).toBe(200)
+    const optOffBody = (await optOffRes.json()) as { updatedAt: string | null }
+    expect(optOffBody.updatedAt).toBeTruthy()
 
     // 2. Seed expired ordinary logs, recent ordinary logs, expired DSR evidence logs, and foreign tenant logs
     const oldOrdinaryIds: string[] = []
@@ -222,7 +224,30 @@ test('TC-PRIVACY-010: action-log retention enforces 90-day floor, prunes expired
       daysAgo: 150,
     })
 
-    // 3. Preview counts ONLY the 5 expired ordinary Tenant A rows and mutates nothing
+    // 3. Explicit 0 opt-off skips expired logs in preview, then setting 90 counts ONLY the 5 expired ordinary Tenant A rows
+    const optOffPreviewRes = await apiRequest(request, 'POST', '/api/privacy/retention/preview', {
+      token: adminA.token,
+      data: {},
+    })
+    expect(optOffPreviewRes.status()).toBe(200)
+    const optOffPreview = (await optOffPreviewRes.json()) as {
+      classes: Array<{ classId: string; days: number | null; deleted: number; anonymized: number; status: string }>
+    }
+    expect(optOffPreview.classes.find((c) => c.classId === 'audit_logs.action_logs')).toMatchObject({
+      classId: 'audit_logs.action_logs',
+      days: null,
+      status: 'unset',
+      deleted: 0,
+      anonymized: 0,
+    })
+
+    const saveRes = await apiRequest(request, 'PUT', '/api/privacy/settings', {
+      token: adminA.token,
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: optOffBody.updatedAt! },
+      data: { days: { [ACTION_LOG_SETTING_KEY]: 90 } },
+    })
+    expect(saveRes.status()).toBe(200)
+
     const previewRes = await apiRequest(request, 'POST', '/api/privacy/retention/preview', {
       token: adminA.token,
       data: {},

@@ -102,6 +102,7 @@ export function serializeUserTask(task: UserTask): SerializedUserTask {
     dueDate: toIso(task.dueDate),
     escalatedAt: toIso(task.escalatedAt),
     escalatedTo: task.escalatedTo ?? null,
+    remindersSent: task.remindersSent ?? null,
     completedBy: task.completedBy ?? null,
     completedAt: toIso(task.completedAt),
     comments: task.comments ?? null,
@@ -117,5 +118,47 @@ export function serializeUserTask(task: UserTask): SerializedUserTask {
     priority: readPriority(task),
     entityBindings: readEntityBindings(task),
     completion: readTaskCompletion(task.completion),
+  }
+}
+
+/** Preserve nullable task keys for existing clients. Keep the public values explicit
+ * so a new backoffice field cannot become visible on the portal by default. */
+export function serializePortalUserTask(task: UserTask): SerializedUserTask {
+  const row = serializeUserTask(task)
+  return {
+    id: row.id,
+    workflowInstanceId: row.workflowInstanceId,
+    stepInstanceId: row.stepInstanceId,
+    branchInstanceId: null,
+    taskName: row.taskName,
+    description: row.description,
+    status: row.status,
+    formSchema: row.formSchema,
+    formData: row.formData,
+    assignedTo: row.assignedTo,
+    assigneeKind: row.assigneeKind,
+    assignedToRoles: null,
+    entityTypes: null,
+    claimedBy: null,
+    claimedAt: null,
+    dueDate: row.dueDate,
+    escalatedAt: null,
+    escalatedTo: null,
+    remindersSent: null,
+    completedBy: null,
+    completedAt: row.completedAt,
+    comments: null,
+    reassignedBy: null,
+    reassignedAt: null,
+    reassignReason: null,
+    tenantId: row.tenantId,
+    organizationId: row.organizationId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    priority: row.priority,
+    kind: row.kind,
+    proposalId: null,
+    entityBindings: null,
+    completion: null,
   }
 }

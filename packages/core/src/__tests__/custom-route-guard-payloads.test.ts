@@ -32,7 +32,10 @@ const mockContainer = { resolve: (key: string) => {
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => ({ sub: 'user', tenantId: 'tenant', orgId: 'org' }) }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => mockContainer }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => mockFind(...args), findWithDecryption: async () => [] }))
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({ resolveOrganizationScopeForRequest: async () => ({ tenantId: 'tenant', selectedId: 'org', allowedIds: ['org'], filterIds: ['org'] }) }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: async () => ({ tenantId: 'tenant', selectedId: 'org', allowedIds: ['org'], filterIds: ['org'] }),
+  resolveAuthorizedOrganizationIdForRequest: async () => 'org',
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))

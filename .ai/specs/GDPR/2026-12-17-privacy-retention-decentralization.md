@@ -204,10 +204,11 @@ export type PrivacyOperationalRetentionScheduleDeclaration = {
 }
 ```
 
-Added optional fields on `PrivacyDataClass` (Phase 1):
+Added optional fields on `PrivacyDataClass` (Phase 1 + installation default follow-up):
 - `labelKey?: string`
 - `retentionMinDays?: number` (integer `1..36500`)
 - `retentionRecommendedDays?: number | null` (integer `>= (retentionMinDays ?? 1)`, `<= 36500`, or `null`)
+- `retentionInstallationDefault?: { envVar: string; defaultDays: number }` (only valid when `retentionSetting` is set; surfaces active installation-wide operational retention default `installationDefaultDays` in `GET /api/privacy/settings` and `/backend/privacy` UI so tenants can inherit (`null`), explicitly opt off (`0`), or set a custom period (`>= minDays`))
 - `retentionPolicy?: PrivacyClassRetentionPolicy`
 
 Added optional field on `PrivacyModuleDeclaration` (Phase 1):
@@ -216,7 +217,7 @@ Added optional field on `PrivacyModuleDeclaration` (Phase 1):
 **Validation invariants enforced in `validatePrivacyDeclaration` / `collectPrivacyDeclarations` (Phase 1):**
 - If `retentionSetting` is set: `capabilities` MUST be present and include `'retention'`; if `retentionPolicy` is also present, its `mode` MUST be `'configurable'`.
 - If `retentionPolicy?.mode === 'configurable'`: `retentionSetting` MUST be set.
-- If `retentionMinDays !== undefined` or `retentionRecommendedDays !== undefined`: `retentionSetting` MUST be set; `retentionMinDays` must be integer `1..36500`; if `retentionRecommendedDays` is numeric, it must be integer `>= (retentionMinDays ?? 1)` and `<= 36500`.
+- If `retentionMinDays !== undefined`, `retentionRecommendedDays !== undefined`, or `retentionInstallationDefault !== undefined`: `retentionSetting` MUST be set; `retentionMinDays` must be integer `1..36500`; if `retentionRecommendedDays` is numeric, it must be integer `>= (retentionMinDays ?? 1)` and `<= 36500`; `retentionInstallationDefault.envVar` must be non-empty and `defaultDays` an integer `>= 1`.
 - If `retentionPolicy?.mode === 'operational'`: at least one of non-empty `scheduleKeys` or non-empty `reason` MUST be provided.
 - Every `operationalRetention` entry MUST have `tables.length >= 1` and `key` prefixed with `${moduleId}:`; duplicate `key` values are rejected both within a module (`validatePrivacyDeclaration`) and across modules (`collectPrivacyDeclarations`).
 

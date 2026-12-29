@@ -404,8 +404,8 @@ function readTopbarGatedModuleIds(): string[] {
   )
   const featureIds = [...chrome.matchAll(/hasFeature\(grantedFeatures,\s*'([^']+)'\)/g)].map((m) => m[1])
   assert.ok(
-    featureIds.length >= 3,
-    'expected the template topbar to gate at least the AI assistant, global search and notification affordances',
+    featureIds.length >= 2,
+    'expected the template topbar to gate at least the global search and notification affordances',
   )
   // Every feature id in this codebase is `<moduleId>.<rest>`, so the owning module is
   // the segment before the first dot.

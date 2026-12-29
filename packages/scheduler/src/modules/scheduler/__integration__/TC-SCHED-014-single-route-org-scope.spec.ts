@@ -28,8 +28,10 @@ import {
  *    `OrgB`) both when switched to `OrgB` (`om_selected_org=<orgB>`) and under `All organizations`
  *    (`om_selected_org=__all__`).
  * 2. A restricted single-org user (`organizations: [OrgA]`) can access `SchedA` (authorized control),
- *    but receives `404` for `SchedB` on both executions and trigger even with forged `om_selected_org=<orgB>`
- *    or `om_selected_org=__all__` cookies.
+ *    receives `422` (`organization_selection_invalid`, no enqueue) when forging `om_selected_org=<orgB>`
+ *    on trigger while still getting `404` on executions, and receives `404` for `SchedB` on both
+ *    executions and trigger under a valid selected (`om_selected_org=<orgA>`) or `om_selected_org=__all__`
+ *    scope.
  */
 
 const SCHEDULER_FEATURES = ['scheduler.jobs.view', 'scheduler.jobs.manage', 'scheduler.jobs.trigger']
@@ -230,8 +232,38 @@ test.describe('TC-SCHED-014: single-route scheduler scope follows resolved Organ
         )
         await expectAuthorizedExecutionsResponse(execOwn, 'restricted OrgA user own executions')
 
-        // 4. Negative controls: restricted OrgA user gets 404 for OrgB even with forged cookies.
-        for (const cookie of [`om_selected_org=${encodeURIComponent(resolvedOrgBId)}`, 'om_selected_org=__all__']) {
+        // 4a. Negative control: forging a forbidden concrete org selection (`OrgB`) is rejected
+        // fail-closed on trigger with 422 (`organization_selection_invalid`, no enqueue) and
+        // returns 404 on executions.
+        const forgedOrgBCookie = `om_selected_org=${encodeURIComponent(resolvedOrgBId)}`
+        const deniedExecForged = await apiRequest(
+          isolated,
+          'GET',
+          `${SCHEDULER_JOBS_PATH}/${encodeURIComponent(resolvedSchedBId)}/executions?view=durable`,
+          {
+            token: restrictedToken,
+            headers: { cookie: forgedOrgBCookie },
+          },
+        )
+        expect(deniedExecForged.status(), `restricted OrgA user must get 404 on OrgB executions (${forgedOrgBCookie})`).toBe(404)
+
+        const deniedTriggerForged = await apiRequest(isolated, 'POST', SCHEDULER_TRIGGER_PATH, {
+          token: restrictedToken,
+          headers: { cookie: forgedOrgBCookie },
+          data: { id: resolvedSchedBId },
+        })
+        expect(
+          deniedTriggerForged.status(),
+          `restricted OrgA user must get 422 on OrgB trigger with forged concrete selection (${forgedOrgBCookie})`,
+        ).toBe(422)
+        const forgedTriggerBody = await readJsonSafe<{ code?: string; ok?: boolean; jobId?: string }>(deniedTriggerForged)
+        expect(forgedTriggerBody?.code).toBe('organization_selection_invalid')
+        expect(forgedTriggerBody?.ok).toBeUndefined()
+        expect(forgedTriggerBody?.jobId).toBeUndefined()
+
+        // 4b. Negative control: under a valid selected org (`OrgA`) or canonical All-organizations
+        // scope (`__all__`), a foreign `OrgB` schedule answers 404 on both executions and trigger.
+        for (const cookie of [`om_selected_org=${encodeURIComponent(orgAId)}`, 'om_selected_org=__all__']) {
           const deniedExec = await apiRequest(
             isolated,
             'GET',

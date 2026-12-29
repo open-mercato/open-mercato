@@ -115,9 +115,9 @@ describe('tool observation records', () => {
 
   it('attributes observations to tool spans by normalized name and order', () => {
     const spans = [
-      toolSpan('open-mercato_kb_search', 0),
-      toolSpan('open-mercato_customers_get', 1),
-      toolSpan('open-mercato_kb_search', 2),
+      toolSpan('kb_search', 0),
+      toolSpan('customers_get', 1),
+      toolSpan('kb_search', 2),
     ]
     const folded = foldToolObservationsIntoToolSpans(spans, [
       record('kb.search', 3, { 'kb.policy': 'second' }),
