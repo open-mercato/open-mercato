@@ -4,8 +4,9 @@ import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/ai
 import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { companyIdentifierPreviewSchema } from '../data/validators'
 import { findCustomerIdsByAddress } from '../lib/findPeopleByAddresses'
+import { readLeadAffiliations } from '@open-mercato/core/modules/customers/lib/leadAffiliationBatch'
 import { normalizePhoneLookupDigits } from '../lib/personPhoneLookup'
-import { canReadCustomerParents, projectCustomerNames, readProjectedString, resolveEm } from './_shared'
+import { filterRowsByCustomerParents, projectCustomerNames, readProjectedString, resolveEm } from './_shared'
 import { runCustomerApi } from './api-operation'
 import { translateCustomerToolMessage } from './translations'
 import type { CustomersAiToolDefinition, CustomersToolContext } from './types'
@@ -14,6 +15,7 @@ import intakeAddressTools from './intake-addresses-tags'
 import intakeRelationshipTools from './intake-relationships'
 
 const pageSize = 10
+const emailAccessBatchSize = 50
 const matchInput = z.strictObject({
   email: z.string().trim().email().max(320).toLowerCase().optional(),
   phone: z.string().trim().max(50).refine((value) => normalizePhoneLookupDigits(value).length >= 4).optional(),
@@ -38,8 +40,6 @@ type MatchPage = {
   total: number
   totalIsCapped?: boolean
 }
-type Affiliation = { id: string; companyId: string; displayName: string; isPrimary: boolean }
-
 function matchesProjectedEmail(row: MatchPage['items'][number], email: string) {
   const addresses = [row.primary_email, row.primaryEmail].filter((value) => value !== undefined)
   return addresses.length > 0 && addresses.every((value) => readProjectedString(value)?.trim().toLowerCase() === email)
@@ -54,14 +54,29 @@ async function matchEmail(ctx: CustomersToolContext, email: string, access: Reco
     throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.leadOrganizationRequired', 'Select an authorized organization before checking lead addresses'))
   }
   const org = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+  const em = resolveEm(ctx)
+  const matchLimit = pageSize + 1
   const candidates = async (kind: 'person' | 'company') => {
     const ids: string[] = []
-    for await (const id of findCustomerIdsByAddress(resolveEm(ctx), email, org, kind)) {
-      if (!(await canReadCustomerParents(access, { entityId: id }))) continue
-      ids.push(id)
-      if (ids.length > pageSize) break
+    const batch: string[] = []
+    const readBatch = async () => {
+      const readable = await filterRowsByCustomerParents(access, batch.splice(0), (entityId) => ({ entityId }))
+      ids.push(...readable)
     }
-    return ids
+    try {
+      for await (const id of findCustomerIdsByAddress(em, email, org, kind)) {
+        batch.push(id)
+        if (batch.length < emailAccessBatchSize) continue
+        await readBatch()
+        if (ids.length >= matchLimit) break
+      }
+    } catch (error) {
+      if (batch.length === 0) throw error
+      await readBatch()
+      if (ids.length < matchLimit) throw error
+    }
+    await readBatch()
+    return ids.slice(0, matchLimit)
   }
   return Promise.all([candidates('person'), candidates('company')])
 }
@@ -85,7 +100,9 @@ const matchLead: CustomersAiToolDefinition = {
       target.set(id, current)
     }
     const search = (path: '/customers/people' | '/customers/companies', query: { ids: string } | { search: string }) =>
-      runCustomerApi<MatchPage>(ctx, { method: 'GET', path, query: { ...query, page: 1, pageSize } }, matchLead)
+      runCustomerApi<MatchPage>(ctx, {
+        method: 'GET', path, query: { ...query, page: 1, pageSize: 'ids' in query ? pageSize + 1 : pageSize },
+      }, matchLead)
     const access = resolveAiToolRecordReadGuard(ctx, matchLead.requiredFeatures)
     const [personIds, companyIds] = email ? await matchEmail(ctx, email, access) : [[], []]
     const [emailPeople, emailCompanies, phoneResult, phonePeople, phoneCompanies] = await Promise.all([
@@ -115,8 +132,12 @@ const matchLead: CustomersAiToolDefinition = {
     ] as const) {
       if (!page) continue
       if (page.totalIsCapped || page.total > page.items.length) truncated = true
-      for (const row of page.items) {
-        if (unverified && !unverified.has(row.id)) continue
+      // List endpoints can sort independently. Project the whole bounded
+      // window, then restore exact-match order before cutting it to ten.
+      const ordered = unverified
+        ? [...unverified].flatMap((id) => page.items.find((row) => row.id === id) ?? [])
+        : page.items
+      for (const row of ordered) {
         const name = row.display_name ?? row.displayName ?? null
         if (email && matchesProjectedEmail(row, email)) {
           unverified?.delete(row.id)
@@ -131,11 +152,23 @@ const matchLead: CustomersAiToolDefinition = {
       add(people, id, names.get(id) ?? null, 'phone')
     }
     if (people.size > pageSize || companies.size > pageSize) truncated = true
-    const candidates = await Promise.all([...people.values()].slice(0, pageSize).map(async (person) => {
-      const { items } = await runCustomerApi<{ items: Affiliation[] }>(ctx, {
-        method: 'GET', path: `/customers/people/${z.string().uuid().parse(person.id)}/companies`,
-      }, matchLead)
-      const names = await projectCustomerNames(access, items.map(({ companyId, displayName }) => ({ id: companyId, displayName })))
+    const selected = [...people.values()].slice(0, pageSize)
+    const scope = ctx.tenantId && ctx.organizationId ? { tenantId: ctx.tenantId, organizationId: ctx.organizationId } : null
+    const affiliationsByPerson = await readLeadAffiliations(
+      selected.map(({ id }) => z.string().uuid().parse(id)),
+      scope,
+      (path) => runCustomerApi(ctx, { method: 'GET', path }, matchLead),
+    )
+    // A route extension may supply a different label for the same company
+    // on two people. Never copy a per-person override into another result.
+    const labels = affiliationsByPerson.map((items) => items.map(({ companyId, displayName }) => ({ id: companyId, displayName })))
+    const companyNames = new Map(labels.flat().map(({ id, displayName }) => [id, displayName]))
+    const sharedNames = labels.every((group) => group.every(({ id, displayName }) => companyNames.get(id) === displayName))
+      ? await projectCustomerNames(access, Array.from(companyNames, ([id, displayName]) => ({ id, displayName })))
+      : null
+    const candidates = await Promise.all(selected.map(async (person, index) => {
+      const items = affiliationsByPerson[index]
+      const names = sharedNames ?? await projectCustomerNames(access, labels[index])
       const affiliations = items.map(({ id, companyId, isPrimary }) => ({
         linkId: id, companyId, displayName: names.get(companyId) ?? null, isPrimary,
       }))

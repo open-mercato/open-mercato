@@ -26,7 +26,7 @@ import {
   validateSchedulerTargetPayload,
 } from '../lib/safeQueueTargets.js'
 import type { SchedulerTargetRbacService } from '../lib/safeQueueTargets.js'
-import { hasAllOrganizationsAccess } from '../lib/scheduleAccess.js'
+import { hasAllOrganizationsAccess, resolveScopedSchedulerOrganizationId } from '../lib/scheduleAccess.js'
 import {
   assertSchedulerSafeCommandAuthorized,
   SchedulerCommandAuthorizationError,
@@ -185,7 +185,7 @@ async function assertQueueTargetAuthorizedForActor(
     queue,
     actorUserId: resolveCommandActorUserId(ctx),
     tenantId: targetScope ? targetScope.tenantId ?? null : ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
-    organizationId: targetScope ? targetScope.organizationId ?? null : ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+    organizationId: targetScope ? targetScope.organizationId ?? null : resolveScopedSchedulerOrganizationId(ctx),
     isSuperAdmin: ctx.auth?.isSuperAdmin === true,
     rbacService,
   })
@@ -357,7 +357,7 @@ async function ensureCanManageTenantWideJob(
 
   const actor = {
     tenantId: ctx.auth.tenantId ?? null,
-    orgId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+    orgId: resolveScopedSchedulerOrganizationId(ctx),
     isSuperAdmin: false,
   }
   if (!hasAllOrganizationsAccess(actor, ctx.organizationScope, ctx.organizationIds)) {

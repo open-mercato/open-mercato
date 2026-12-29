@@ -25,6 +25,7 @@ import type {
   AiAgentPageContextInput,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import { hydrateCustomersAccountContext } from './ai-agents-context'
+import { z } from 'zod'
 import { emailThreadSummaryOutputSchema } from './data/validators'
 import {
   EMAIL_THREAD_SUMMARY_AGENT_ID,
@@ -545,6 +546,21 @@ function buildDealAnalyzerPrepareStep() {
   }
 }
 
+// The resolver receives entityType and recordId. Forward only a bounded
+// UUID filter, never browser-supplied prose or record data. The analysis tool
+// still resolves every deal under the caller's CRM and record permissions.
+const dealSelection = z.array(z.string().uuid()).min(1).max(100)
+
+async function resolveDealSelection({ entityType, recordId }: AiAgentPageContextInput): Promise<string | null> {
+  if (entityType !== 'customers.deal') return null
+  const parsed = dealSelection.safeParse(recordId.split(',', 101))
+  if (!parsed.success) {
+    return 'Invalid or oversized deal selection. Ask the operator to select at most 100 deals before analysis. Do not run an unfiltered analysis.'
+  }
+  const dealIds = [...new Set(parsed.data.map((id) => id.toLowerCase()))]
+  return `Current turn only. Pass this selection to customers.analyze_deals as dealIds: ${JSON.stringify(dealIds)}. Only use deals returned by the tool.`
+}
+
 const dealAnalyzer: AiAgentDefinition = {
   id: 'customers.deal_analyzer',
   moduleId: 'customers',
@@ -552,6 +568,7 @@ const dealAnalyzer: AiAgentDefinition = {
   description:
     'Multi-step CRM agent that analyzes deals, surfaces stalled opportunities, and proposes stage transitions for operator approval.',
   systemPrompt: compileDealAnalyzerPrompt(),
+  resolvePageContext: resolveDealSelection,
   allowedTools: [...DEAL_ANALYZER_ALLOWED_TOOLS],
   executionMode: 'chat',
   executionEngine: 'stream-text',

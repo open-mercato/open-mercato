@@ -472,6 +472,24 @@ describe('customers.deal_analyzer demo agents', () => {
     expect(dealAnalyzerToolLoop.executionEngine).toBe('tool-loop-agent')
   })
 
+  it.each([dealAnalyzer, dealAnalyzerToolLoop])('passes only bounded deal selections to the prompt for $id', async (entry) => {
+    const resolve = (recordId: string, entityType = 'customers.deal') => entry.resolvePageContext!({
+      entityType, recordId,
+      container: buildContainer() as unknown as Parameters<NonNullable<typeof entry.resolvePageContext>>[0]['container'],
+      tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1',
+    })
+    expect(await resolve(`${VALID_UUID_A},${VALID_UUID_B},${VALID_UUID_A}`)).toContain(JSON.stringify([VALID_UUID_A, VALID_UUID_B]))
+    expect(await resolve(VALID_UUID_A, 'customers.person')).toBeNull()
+    expect(await resolve(Array(100).fill(VALID_UUID_B).join(','))).toContain(VALID_UUID_B)
+    for (const invalid of [`${VALID_UUID_A},untrusted input`, Array(101).fill(VALID_UUID_B).join(',')]) {
+      const prompt = await resolve(invalid)
+      expect(prompt).toContain('Do not run an unfiltered analysis')
+      expect(prompt).not.toContain('untrusted input')
+      expect(prompt).not.toContain(VALID_UUID_A)
+      expect(prompt).not.toContain(VALID_UUID_B)
+    }
+  })
+
   it('inherits the runtime default provider and model from environment settings', () => {
     expect(dealAnalyzer.defaultModel).toBeUndefined()
     expect(dealAnalyzer.defaultProvider).toBeUndefined()

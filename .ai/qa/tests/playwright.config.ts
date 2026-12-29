@@ -92,6 +92,8 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/catalog/__integration__/TC-CAT-11670-pricing-view-permission.spec.ts': 180_000,
   'packages/core/src/modules/catalog/__integration__/TC-CAT-11670-pricing-read-paths.spec.ts': 120_000,
   'packages/core/src/modules/currencies/__integration__/TC-CUR-021-code-change-rate-guard.spec.ts': 60_000,
+  // Creates two scoped organizations and exercises selection, switching and reload in the browser.
+  'packages/core/src/modules/customers/__integration__/TC-AI-AGENT-DEAL-ANALYZER-008-docked-selection.spec.ts': 120_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-12644-exists-tasks.spec.ts': 90_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-8989-root-workload.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-AGENT-010.spec.ts': 90_000,

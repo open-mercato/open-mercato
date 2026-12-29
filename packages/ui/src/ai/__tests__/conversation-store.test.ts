@@ -1,4 +1,6 @@
 import {
+  createAiServerConversation,
+  importAiLocalConversation,
   listAiServerConversations,
   loadAiServerTranscript,
   updateAiServerConversation,
@@ -10,6 +12,24 @@ describe('AI conversation store', () => {
   afterEach(() => {
     global.fetch = originalFetch
     jest.restoreAllMocks()
+  })
+
+  it('keeps per-turn selections out of conversation creation and import snapshots', async () => {
+    const bodies: string[] = []
+    global.fetch = jest.fn(async (_url, init) => {
+      bodies.push(String(init.body))
+      return new Response('{}', { status: 200 })
+    }) as unknown as typeof fetch
+    for (const recordId of [null, Array(100).fill('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa').join(',')]) {
+      const input = {
+        agentId: 'customers.deal_analyzer', conversationId: 'conversation-1',
+        pageContext: { transientSelection: true, entityType: 'customers.deal', recordId },
+      }
+      await createAiServerConversation(input)
+      await importAiLocalConversation({ ...input, messages: [] })
+    }
+    expect(bodies).toHaveLength(4)
+    for (const body of bodies) expect(body).not.toContain('pageContext')
   })
 
   it('suppresses auth redirects for optional conversation sync calls', async () => {
