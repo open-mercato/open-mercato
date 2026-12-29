@@ -2,6 +2,8 @@
 
 # Agent Attachments (inputs) & Artifacts (outputs)
 
+> ⚠️ Superseded by `.ai/specs/enterprise/agent-orchestrator/2026-12-25-native-agent-input-attachments.md` (2026-12-25) — sections: Attachment-in staging, Reserved runtime input envelope (`__files`). Current state: see the new spec.
+
 > **Status:** Draft · **Owner:** Patryk Lewczuk (Comerito) · **Created:** 2026-06-26
 > **Module:** `agent_orchestrator` (enterprise module, `packages/enterprise/src/modules/agent_orchestrator/`) · **subdomain:** `files`
 > **Depends:** `attachments` (`packages/core/src/modules/attachments/`), `storage-s3`, OpenCode runtime (`docker/opencode/`, `lib/runtime/openCodeAgentRunner.ts`), file-agent SDK (`lib/sdk/defineFileAgent.ts`), `submit_outcome` MCP tool (`ai-tools.ts`), disposition/effector (`lib/runtime/executeProposal.ts`)

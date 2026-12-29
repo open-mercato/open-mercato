@@ -115,7 +115,38 @@ describe('ResendChannelAdapter', () => {
       text: 'Hello',
       replyTo: 'reply@example.com',
       attachments: [{ filename: 'a.txt', content: 'dGVzdA==', contentType: 'text/plain' }],
+      tags: [
+        { name: 'om_tenant_id', value: 'tenant' },
+        { name: 'om_organization_id', value: 'org' },
+      ],
     }))
+  })
+
+  it('does not tag a send that has no real tenant', async () => {
+    const adapter = getResendChannelAdapter()
+
+    await adapter.sendMessage({
+      content: { text: 'Hi' },
+      credentials: { apiKey: 'key', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'system', organizationId: 'system' },
+      metadata: { to: 'user@example.com', subject: 'Hi' },
+    })
+
+    expect(sendMock.mock.calls[0][0]).not.toHaveProperty('tags')
+  })
+
+  it('leaves externalMessageId empty instead of inventing a synthetic id when Resend returns no id', async () => {
+    sendMock.mockResolvedValueOnce({ data: {}, error: null })
+    const adapter = getResendChannelAdapter()
+
+    const result = await adapter.sendMessage({
+      content: { text: 'Hi' },
+      credentials: { apiKey: 'key', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: 'user@example.com', subject: 'Hi' },
+    })
+
+    expect(result).toEqual(expect.objectContaining({ status: 'sent', externalMessageId: '' }))
   })
 
   it('accepts the raw recipient string a direct sendMessage caller passes', async () => {

@@ -35,6 +35,10 @@ Modules listed below as **Pre-GA** are temporarily exempt from deprecation proto
 - **Boundaries that still apply:** other `packages/enterprise/package.json` entry points and shared/core OSS contract surfaces touched outside `agent_orchestrator` remain governed by this contract.
 - **Ending the exemption:** promoting a module to GA removes its entry here and subjects subsequent changes to the standard deprecation protocol.
 
+### Single-Stage Removal Exemptions
+
+- **OpenCode & Legacy Command Palette**: maintainer-authorized (`@kmrosiek`) single-stage removal. Full surface/env list & migration paths: [record](upgrade-notes/compatibility-records/2026-12-24-remove-opencode-and-legacy-command-palette.md).
+
 ---
 
 ## Contract Surface Categories

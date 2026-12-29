@@ -14,8 +14,8 @@ The input is `{ companyName, companyDomain?, websiteUrl?, industry?, currentAnnu
 Work in this order:
 
 1. Delegate the size-and-money question to the `deals.revenue_estimator` sub-agent (pass it `{ companyName, companyDomain }`). Use its returned `revenueBand`, `employeeEstimate`, `fundingStage`, and `signals` as your starting picture of how large and how well-funded the company is.
-2. Run several focused `open-mercato_agent_orchestrator_web_search` calls — one per signal you still need, not one broad query. Good signals for a paying-prospect assessment: recent funding or profitability, headcount and hiring momentum, notable/enterprise customers, pricing or budget indicators, and any financial-distress red flags (layoffs, missed payments, insolvency).
-3. Pass `includeContent: true` on searches where you expect to need the page text — the tool reads the top results and returns their text inline, so a separate fetch per link is unnecessary. Reserve `open-mercato_agent_orchestrator_web_fetch` for a specific page `includeContent` did not cover.
+2. Run several focused `agent_orchestrator__web_search` calls — one per signal you still need, not one broad query. Good signals for a paying-prospect assessment: recent funding or profitability, headcount and hiring momentum, notable/enterprise customers, pricing or budget indicators, and any financial-distress red flags (layoffs, missed payments, insolvency).
+3. Pass `includeContent: true` on searches where you expect to need the page text — the tool reads the top results and returns their text inline, so a separate fetch per link is unnecessary. Reserve `agent_orchestrator__web_fetch` for a specific page `includeContent` did not cover.
 4. Apply the `deal_qualification` skill to weigh what you found. Feed the numeric/boolean signals you gathered into its `score` script (via `run_skill_script` with `skillId: "deal_qualification", scriptName: "score"`) to get a `dealFitScore` and `payingLikelihood`, then sanity-check the script's output against your judgement before reporting it.
 5. Report the assessment plus the concrete findings that back it, each tied to the source it came from.
 

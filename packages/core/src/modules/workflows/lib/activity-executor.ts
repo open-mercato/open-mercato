@@ -79,10 +79,15 @@ import {
   WORKFLOW_ACTIVITIES_QUEUE_NAME,
   WORKFLOW_INVOKE_AGENT_QUEUE_NAME,
 } from './activity-queue-types'
+import {
+  resolveWorkflowActivitiesConcurrency,
+  resolveWorkflowInvokeAgentConcurrency,
+} from './worker-concurrency'
 import './activity-registry-bootstrap'
 import { bindActivityExecutor } from './activity-types'
 import { getActivityType } from './activity-registry'
 import { logWorkflowEvent } from './event-logger'
+import { createStepProgressReporter, type StepProgressReporter } from './step-progress'
 import {
   assertInProcessWaitDelay,
   calculateWaitDelayMs,
@@ -272,6 +277,9 @@ export interface ActivityContext {
   // Async activities enforce strict mode at enqueue-time, so the worker-side
   // context deliberately leaves this unset.
   interpolationMode?: WorkflowInterpolationMode
+  // Bound by EXECUTE_FUNCTION only, when the activity runs against a step
+  // attempt: report a sub-status and/or a run-log message (lib/step-progress.ts).
+  reportProgress?: StepProgressReporter
 }
 
 type RbacFeatureResolver = {
@@ -395,7 +403,7 @@ export function getActivityQueue(): Queue<WorkflowActivityJob> {
   if (!activityQueue) {
     activityQueue = createModuleQueue<WorkflowActivityJob>(
       WORKFLOW_ACTIVITIES_QUEUE_NAME,
-      { concurrency: parseInt(process.env.WORKFLOW_WORKER_CONCURRENCY || '5') },
+      { concurrency: resolveWorkflowActivitiesConcurrency() },
     )
   }
 
@@ -413,7 +421,7 @@ function getInvokeAgentQueue(): Queue<WorkflowActivityJob> {
   if (!invokeAgentQueue) {
     invokeAgentQueue = createModuleQueue<WorkflowActivityJob>(
       WORKFLOW_INVOKE_AGENT_QUEUE_NAME,
-      { concurrency: parseInt(process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY || '5', 10) },
+      { concurrency: resolveWorkflowInvokeAgentConcurrency() },
     )
   }
 
@@ -1716,6 +1724,22 @@ export async function executeCallWebhook(
   }, deps.timeoutMs && deps.timeoutMs > 0 ? deps.timeoutMs : WEBHOOK_TIMEOUT_MS)
 }
 
+function withStepProgressReporter(context: ActivityContext, em?: EntityManager): ActivityContext {
+  if (!em || !context.stepInstanceId || context.reportProgress) return context
+  const instance = context.workflowInstance
+  if (!instance?.id || !instance.tenantId || !instance.organizationId) return context
+  return {
+    ...context,
+    reportProgress: createStepProgressReporter(em, {
+      instanceId: instance.id,
+      stepInstanceId: context.stepInstanceId,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+      userId: context.userId ?? null,
+    }),
+  }
+}
+
 /**
  * EXECUTE_FUNCTION activity handler
  *
@@ -1727,7 +1751,8 @@ export async function executeFunction(
   config: any,
   context: ActivityContext,
   container: AwilixContainer,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  em?: EntityManager
 ): Promise<any> {
   const { functionName, args = {} } = config
 
@@ -1749,8 +1774,9 @@ export async function executeFunction(
 
     // Call function with args, context, and optional abort signal (additive —
     // existing two-arg functions ignore the third parameter).
+    const functionContext = withStepProgressReporter(context, em)
     const result = await raceAbortable(
-      Promise.resolve(fn(args, context, signal)),
+      Promise.resolve(fn(args, functionContext, signal)),
       signal
     )
     throwIfAborted(signal)
@@ -1914,7 +1940,9 @@ export async function executeInvokeAgent(
   }
   const { agentId, input, inputFromWorkflowContext, onResult, outputMapping, subject, review, callSettings } = parsed.data
   const agentInput = inputFromWorkflowContext && Object.keys(input).length === 0
-    ? Object.fromEntries(Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__')))
+    ? Object.fromEntries(
+        Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__') || key === '__files'),
+      )
     : input
 
   // The Review section is resolved HERE, against the context the step ran with,
@@ -2008,15 +2036,13 @@ export async function executeInvokeAgent(
 
   // Run the agent OUTSIDE the workflow transaction. Previously the agent ran
   // inline here, on the workflow's transactional EM: a failing statement aborted
-  // the whole workflow transaction ("current transaction is aborted, …") and,
-  // for cross-process OpenCode agents, the per-run api_key / session rows were
-  // written into the still-open transaction so the separate mcp:serve-http
-  // process could not see them to authenticate submit_outcome. Instead we enqueue
-  // a dedicated job and PARK the step on the proposal-ready signal: the
-  // workflow-invoke-agent worker runs the agent on its own connection (committed,
-  // cross-process visible) and resumes the parked step via sendSignal. user_task
-  // outcomes stay parked until agent_orchestrator's human dispose fires the same
-  // signal — identical to the prior park behavior.
+  // the whole workflow transaction ("current transaction is aborted, …") and
+  // long-running/external agents held the workflow transaction open. Instead we
+  // enqueue a dedicated job and PARK the step on the proposal-ready signal: the
+  // workflow-invoke-agent worker runs the agent on its own connection and
+  // resumes the parked step via sendSignal. user_task outcomes stay parked until
+  // agent_orchestrator's human dispose fires the same signal — identical to the
+  // prior park behavior.
   const queue = getInvokeAgentQueue()
   const job: WorkflowActivityJobInvokeAgent = {
     kind: 'invoke_agent',

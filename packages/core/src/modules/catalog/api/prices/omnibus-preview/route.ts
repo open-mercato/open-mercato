@@ -101,8 +101,12 @@ export async function GET(req: Request) {
       decryptionScope,
     )
     if (!product) return NextResponse.json(NOT_FOUND, { status: 404 })
-    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
-    if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id))) {
+    const recordAccess = resolveRouteRecordReadGuard(
+      container,
+      { request: req, auth, requiredFeatures: metadata.GET.requireFeatures },
+      { organizationScope: { allowedOrganizationIds: organizationIds } },
+    )
+    if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id, { organizationId: product.organizationId }))) {
       return NextResponse.json(NOT_FOUND, { status: 404 })
     }
     const organizationId = product.organizationId

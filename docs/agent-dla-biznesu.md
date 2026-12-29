@@ -4,14 +4,14 @@ Ten dokument tłumaczy **prostymi słowami**, czym jest agent AI i z czego się 
 Nie musisz znać się na programowaniu, żeby go zrozumieć. Druga część pokazuje,
 jak taki agent powstaje w Open Mercato — żebyś wiedział(a), o co poprosić zespół.
 
-> **O jakim agencie mówimy?** O **agencie plikowym uruchamianym na silniku OpenCode**
+> **O jakim agencie mówimy?** O **agencie plikowym uruchamianym na natywnym silniku agentowym**
 > (moduł *Agent Orchestrator*). To zaawansowany agent, którego uruchamiasz z panelu
 > („Playground”) i który ma wszystkie cztery klocki opisane niżej: **instrukcje,
 > umiejętności, narzędzia i podagentów**.
 >
 > Open Mercato ma też prostsze asystenty „w aplikacji” (np. okno czatu na liście
 > klientów) — te działają inaczej i nie korzystają z umiejętności ani podagentów.
-> Ten przewodnik dotyczy **agenta OpenCode**.
+> Ten przewodnik dotyczy **agenta plikowego**.
 
 ---
 
@@ -95,16 +95,16 @@ tak jak pracownik przekazuje część zadania koledze z innego działu.
 
 ---
 
-## Część 2. Jak powstaje taki agent w Open Mercato? (na OpenCode)
+## Część 2. Jak powstaje taki agent w Open Mercato?
 
 Tę część czyta zwykle zespół techniczny, ale opisujemy ją tak, żebyś **wiedział(a),
-co się dzieje i o co zapytać**. Kluczowa rzecz: agent OpenCode to **zestaw zwykłych
+co się dzieje i o co zapytać**. Kluczowa rzecz: agent plikowy to **zestaw zwykłych
 plików tekstowych** w folderze. Nie trzeba pisać skomplikowanego programu — większość
 to opis po ludzku, w plikach Markdown.
 
 ### Krok 0. Włączenie modułu (jednorazowo)
 
-Agenci OpenCode to funkcja **enterprise**. Trzeba ją najpierw włączyć w konfiguracji
+Agenci plikowi to funkcja **enterprise**. Trzeba ją najpierw włączyć w konfiguracji
 (`apps/mercato/.env`):
 
 ```
@@ -112,8 +112,8 @@ OM_ENABLE_ENTERPRISE_MODULES=true
 OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true
 ```
 
-Działa też **silnik OpenCode** (uruchamiany jako osobny kontener Docker), który
-faktycznie „myśli” za agenta, oraz **klucz do dostawcy AI** (np. Anthropic / OpenAI).
+Agent działa natywnie w procesie aplikacji (bez osobnego kontenera zewnętrznego silnika) —
+wystarczy skonfigurowany **klucz do dostawcy AI** (np. Anthropic / OpenAI).
 
 ### Krok 1. Decyzja: po co nam agent?
 
@@ -172,14 +172,14 @@ proponowanych działań, poziom pewności (0–1) i uzasadnienie dla menedżera.
 ### Krok 4. Bezpieczeństwo jest wbudowane
 
 To nie wymaga konfiguracji „ręcznej” — pilnuje tego sam system:
-- agent OpenCode **może tylko czytać** dane i **proponować** — nie zmienia niczego
+- agent plikowy **może tylko czytać** dane i **proponować** — nie zmienia niczego
   bezpośrednio;
 - każde użycie narzędzia jest **sprawdzane pod kątem uprawnień** przy każdym wywołaniu;
 - agent widzi **wyłącznie dane swojej firmy/klienta** (brak podglądu cudzych danych).
 
 ### Krok 5. Uruchomienie i zatwierdzanie
 
-1. Po dodaniu/zmianie plików zespół uruchamia `yarn generate` i odświeża silnik OpenCode.
+1. Po dodaniu/zmianie plików zespół uruchamia `yarn generate` — aplikacja natychmiast wczytuje zaktualizowaną definicję agenta.
 2. Agent pojawia się w panelu w sekcji **Playground**, gdzie można go odpalić na
    przykładowych danych i zobaczyć wynik.
 3. Gdy agent zaproponuje działanie, trafia ono na **listę propozycji do zatwierdzenia** —
@@ -187,7 +187,7 @@ To nie wymaga konfiguracji „ręcznej” — pilnuje tego sam system:
 
 ### W skrócie dla decydenta
 
-Agent OpenCode w Open Mercato to **zestaw czytelnych plików**, a nie „czarna skrzynka”.
+Agent plikowy w Open Mercato to **zestaw czytelnych plików**, a nie „czarna skrzynka”.
 Zawsze wiadomo:
 - **co** agent potrafi (lista narzędzi i umiejętności w plikach),
 - **jak** ma działać (instrukcje w `AGENT.md`),

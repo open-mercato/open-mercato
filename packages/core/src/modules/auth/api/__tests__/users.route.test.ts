@@ -383,6 +383,71 @@ describe('GET /api/auth/users', () => {
     expect(body.isSuperAdmin).toBe(false)
   })
 
+  test('falls back to plaintext $ilike on email and name when OM_SEARCH_ENABLED=false and TENANT_DATA_ENCRYPTION=false', async () => {
+    const prevSearchEnabled = process.env.OM_SEARCH_ENABLED
+    const prevEncryption = process.env.TENANT_DATA_ENCRYPTION
+    process.env.OM_SEARCH_ENABLED = 'false'
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    try {
+      const matchedUserId = '423e4567-e89b-12d3-a456-426614174011'
+      mockEm.findAndCount.mockResolvedValueOnce([
+        [
+          {
+            id: matchedUserId,
+            email: 'alice@acme.com',
+            name: 'Alice Example',
+            tenantId,
+            organizationId,
+          },
+        ],
+        1,
+      ])
+
+      const response = await GET(makeRequest('/api/auth/users?search=alice&page=1&pageSize=50'))
+      const body = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(mockSelectFrom).not.toHaveBeenCalled()
+      expect(body.total).toBe(1)
+      expect(body.items[0]).toMatchObject({ id: matchedUserId, email: 'alice@acme.com', name: 'Alice Example' })
+      const where = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+      expect(where.$and).toEqual(expect.arrayContaining([
+        {
+          $or: [
+            { email: { $ilike: '%alice%' } },
+            { name: { $ilike: '%alice%' } },
+          ],
+        },
+      ]))
+    } finally {
+      if (prevSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+      else process.env.OM_SEARCH_ENABLED = prevSearchEnabled
+      if (prevEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prevEncryption
+    }
+  })
+
+  test('remains fail-closed without $ilike when OM_SEARCH_ENABLED=false and TENANT_DATA_ENCRYPTION=true', async () => {
+    const prevSearchEnabled = process.env.OM_SEARCH_ENABLED
+    const prevEncryption = process.env.TENANT_DATA_ENCRYPTION
+    process.env.OM_SEARCH_ENABLED = 'false'
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    try {
+      const response = await GET(makeRequest('/api/auth/users?search=alice&page=1&pageSize=50'))
+      const body = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(mockSelectFrom).not.toHaveBeenCalled()
+      expect(mockEm.findAndCount).not.toHaveBeenCalled()
+      expect(body).toEqual({ items: [], total: 0, totalPages: 1, isSuperAdmin: false })
+    } finally {
+      if (prevSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+      else process.env.OM_SEARCH_ENABLED = prevSearchEnabled
+      if (prevEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prevEncryption
+    }
+  })
+
   test('guards large search_tokens user ID matches against PostgreSQL 65,535 bind-parameter limit using ANY(?::uuid[])', async () => {
     const totalMatched = ARRAY_BOUND_LIST_THRESHOLD + 5
     const matchedIds = Array.from({ length: totalMatched }, (_, idx) => {
