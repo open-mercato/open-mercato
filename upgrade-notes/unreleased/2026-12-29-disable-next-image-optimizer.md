@@ -1,4 +1,8 @@
-## Disable the Next.js image optimizer (`/_next/image`) by default (#14660)
+---
+pr: 14739
+---
+
+## Disable the Next.js image optimizer (`/_next/image`) by default (#14739)
 
 No database migration.
 

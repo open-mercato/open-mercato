@@ -1,5 +1,9 @@
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import {
+  apiRequest,
+  getAuthToken,
+  withCredentialIsolatedRequest,
+} from '@open-mercato/core/modules/core/__integration__/helpers/api'
 
 const VALID_PNG_BYTES = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -42,21 +46,24 @@ test.describe('TC-STG-14660: Public storage uploads cannot reach the Next.js ima
       uploadedKeys.push(uploaded.key)
       expect(uploaded.publicUrl).toBeTruthy()
 
-      // Control: the public upload itself is served without authentication.
-      const publicRes = await request.get(uploaded.publicUrl!)
-      expect(publicRes.status()).toBe(200)
-      expect(publicRes.headers()['content-type']).toBe('image/png')
-
-      // Regression: the Next.js image optimizer endpoint is disabled (404).
       const publicPath = new URL(uploaded.publicUrl!, 'http://localhost').pathname
       expect(publicPath).toMatch(/^\/api\/storage-providers\/public\//)
-      const optimizerRes = await request.get(
-        `/_next/image?url=${encodeURIComponent(publicPath)}&w=640&q=75`,
-        {
-          headers: { Accept: 'image/webp' },
-        },
-      )
-      expect(optimizerRes.status()).toBe(404)
+
+      await withCredentialIsolatedRequest(async (anonRequest) => {
+        // Control: the public upload itself is served without authentication or cookies.
+        const publicRes = await anonRequest.get(publicPath)
+        expect(publicRes.status()).toBe(200)
+        expect(publicRes.headers()['content-type']).toBe('image/png')
+
+        // Regression: the Next.js image optimizer endpoint is disabled (404).
+        const optimizerRes = await anonRequest.get(
+          `/_next/image?url=${encodeURIComponent(publicPath)}&w=640&q=75`,
+          {
+            headers: { Accept: 'image/webp' },
+          },
+        )
+        expect(optimizerRes.status()).toBe(404)
+      })
     } finally {
       for (const key of uploadedKeys) {
         await apiRequest(request, 'DELETE', '/api/storage-providers/local/objects', {
