@@ -233,6 +233,38 @@ describe('GET /api/cart/carts/:id', () => {
     expect(mockBuildCartResponseEnvelope).toHaveBeenCalledWith(expect.objectContaining({ kind: 'proposal' }))
   })
 
+  it('checks cart.proposals.view against the cart organization under All-organizations scope', async () => {
+    mockAuth = { sub: 'staff-1', tenantId: TENANT_ID, orgId: ORG_ID }
+    mockOrgScope = { selectedId: null, filterIds: [ORG_ID, OTHER_ORG_ID], allowedIds: [ORG_ID, OTHER_ORG_ID], tenantId: TENANT_ID }
+    mockUserHasAllFeatures.mockImplementation(async (_sub: unknown, _features: unknown, opts: { organizationId?: string | null }) =>
+      opts?.organizationId === ORG_ID,
+    )
+
+    seededCart = makeCartRow({ kind: 'proposal', organizationId: OTHER_ORG_ID, proposedToCartId: TARGET_CART_ID })
+    const denied = await callGet()
+    expect(denied.status).toBe(403)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith('staff-1', ['cart.proposals.view'], {
+      tenantId: TENANT_ID,
+      organizationId: OTHER_ORG_ID,
+    })
+
+    seededCart = makeCartRow({ kind: 'proposal', organizationId: ORG_ID, proposedToCartId: TARGET_CART_ID })
+    const allowed = await callGet()
+    expect(allowed.status).toBe(200)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith('staff-1', ['cart.proposals.view'], {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+  })
+
+  it('answers 404 when organization scope is explicitly empty instead of falling back to auth.orgId', async () => {
+    mockAuth = { sub: 'staff-1', tenantId: TENANT_ID, orgId: ORG_ID }
+    mockOrgScope = { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID }
+    seededCart = makeCartRow({ organizationId: ORG_ID })
+    expect((await callGet()).status).toBe(404)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
   it("decrypts customerName in the cart's own organization through the DI-registered CustomerEntity", async () => {
     seededCart = makeCartRow({ customerId: 'customer-1' })
     seededCustomer = { id: 'customer-1', tenantId: TENANT_ID, organizationId: ORG_ID, displayName: 'Alice Buyer' }

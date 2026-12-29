@@ -45,19 +45,41 @@ export interface AiAgentRunDispatcher {
 
 /**
  * `agent_call_settings_unsupported`: the request carried call-time model settings the
- * agent's runtime cannot apply (an Agent Orchestrator agent on OpenCode).
+ * agent's runtime cannot apply (an external-runtime Agent Orchestrator agent).
+ * `agent_attachment_error`: the agent's native attachment pipeline rejected or failed
+ * to resolve `__files` (carries `httpStatus` and `detailCode` for HTTP callers).
  */
-export type AiAgentDispatchDeniedCode = 'agent_invoke_denied' | 'agent_principal_missing' | 'agent_call_settings_unsupported'
+export type AiAgentDispatchDeniedCode =
+  | 'agent_invoke_denied'
+  | 'agent_principal_missing'
+  | 'agent_call_settings_unsupported'
+  | 'agent_attachment_error'
+
+export type AiAgentDispatchAttachmentHttpStatus = 403 | 404 | 422 | 503 | 504
+
+export type AiAgentDispatchDeniedOptions = {
+  httpStatus?: AiAgentDispatchAttachmentHttpStatus
+  detailCode?: string
+}
 
 export class AiAgentDispatchDeniedError extends Error {
   readonly code: AiAgentDispatchDeniedCode
   readonly agentId: string
+  readonly httpStatus?: AiAgentDispatchAttachmentHttpStatus
+  readonly detailCode?: string
 
-  constructor(code: AiAgentDispatchDeniedCode, agentId: string, message?: string) {
+  constructor(
+    code: AiAgentDispatchDeniedCode,
+    agentId: string,
+    message?: string,
+    options?: AiAgentDispatchDeniedOptions,
+  ) {
     super(message ?? `[internal] Agent dispatch denied (${code}) for agent ${agentId}`)
     this.name = 'AiAgentDispatchDeniedError'
     this.code = code
     this.agentId = agentId
+    if (options?.httpStatus !== undefined) this.httpStatus = options.httpStatus
+    if (options?.detailCode !== undefined) this.detailCode = options.detailCode
   }
 }
 

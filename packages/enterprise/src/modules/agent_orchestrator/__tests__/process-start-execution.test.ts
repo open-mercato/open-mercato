@@ -464,6 +464,41 @@ describe('agent_orchestrator.processes.startExecution', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
+  it('returns 403 over HTTP when home org A is outside a role limited to org B with no selection (#13898)', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+    const commandBusExecute = jest.fn()
+    const container = createContainer().register({
+      em: asValue(em),
+      commandBus: asValue({ execute: commandBusExecute }),
+    })
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: baseInput.triggeredBy.ref,
+      tenantId: TENANT,
+      orgId: ORG,
+    })
+    jest.mocked(createRequestContainer).mockResolvedValue(container)
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: [OTHER_ORG],
+      allowedIds: [OTHER_ORG],
+      tenantId: TENANT,
+    })
+
+    const response = await startProcessExecution(
+      new Request(`http://localhost/api/agent_orchestrator/processes/${TASK_ID}/executions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+      { params: Promise.resolve({ id: TASK_ID }) },
+    )
+
+    expect(response.status).toBe(403)
+    expect(commandBusExecute).not.toHaveBeenCalled()
+    expect(storeFor(ProcessInstance)).toHaveLength(0)
+  })
+
   it('409s a disabled definition', async () => {
     const { em, storeFor } = createFakeEm()
     seedDefinition(storeFor, { enabled: false })
@@ -497,6 +532,37 @@ describe('agent_orchestrator.processes.startExecution', () => {
     await expect(
       startProcessExecutionCommand.execute({ ...baseInput, input: { claimId: 'CLM-9' } }, makeCtx(em)),
     ).resolves.toMatchObject({ deduplicated: false })
+  })
+
+  it('allows reserved __files envelope on strict additionalProperties:false inputSchema while still rejecting unknown fields', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor, {
+      inputDefaults: null,
+      inputSchema: {
+        type: 'object',
+        properties: { claimId: { type: 'string' } },
+        required: ['claimId'],
+        additionalProperties: false,
+      },
+    })
+
+    const filesEnvelope = { attachments: [{ attachmentId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }] }
+    const result = await startProcessExecutionCommand.execute(
+      { ...baseInput, input: { claimId: 'CLM-10', __files: filesEnvelope } },
+      makeCtx(em),
+    )
+    expect(result.deduplicated).toBe(false)
+    expect(storeFor(ProcessInstance)[0].input).toEqual({
+      claimId: 'CLM-10',
+      __files: filesEnvelope,
+    })
+
+    await expect(
+      startProcessExecutionCommand.execute(
+        { ...baseInput, input: { claimId: 'CLM-11', unexpected: true } },
+        makeCtx(em),
+      ),
+    ).rejects.toMatchObject({ status: 400 })
   })
 })
 
