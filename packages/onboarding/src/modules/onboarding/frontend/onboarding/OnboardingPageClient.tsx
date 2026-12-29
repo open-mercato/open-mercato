@@ -85,18 +85,42 @@ export default function OnboardingPageClient({ onboardingEnabled, legalEntity = 
       parsed.error.issues.forEach((issue) => {
         const path = issue.path[0]
         if (!path) return
+        const isInvalidText = issue.code === 'custom' || issue.code === 'too_big'
         switch (path) {
           case 'email':
-            issueMap.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+            if (!issueMap.email) {
+              issueMap.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+            }
             break
           case 'firstName':
-            issueMap.firstName = translate('onboarding.errors.firstNameRequired', 'First name is required.')
+            if (!issueMap.firstName) {
+              issueMap.firstName = isInvalidText
+                ? translate(
+                    'onboarding.errors.firstNameInvalid',
+                    'Enter a valid first name without links, domains, email addresses, or control characters.',
+                  )
+                : translate('onboarding.errors.firstNameRequired', 'First name is required.')
+            }
             break
           case 'lastName':
-            issueMap.lastName = translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+            if (!issueMap.lastName) {
+              issueMap.lastName = isInvalidText
+                ? translate(
+                    'onboarding.errors.lastNameInvalid',
+                    'Enter a valid last name without links, domains, email addresses, or control characters.',
+                  )
+                : translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+            }
             break
           case 'organizationName':
-            issueMap.organizationName = translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+            if (!issueMap.organizationName) {
+              issueMap.organizationName = isInvalidText
+                ? translate(
+                    'onboarding.errors.organizationNameInvalid',
+                    'Enter a valid organization name without links, domains, email addresses, or control characters.',
+                  )
+                : translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+            }
             break
           case 'password':
             issueMap.password = translate(
@@ -109,7 +133,9 @@ export default function OnboardingPageClient({ onboardingEnabled, legalEntity = 
             issueMap.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
             break
           case 'termsAccepted':
-            issueMap.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+            if (!issueMap.termsAccepted) {
+              issueMap.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+            }
             break
           default:
             break
