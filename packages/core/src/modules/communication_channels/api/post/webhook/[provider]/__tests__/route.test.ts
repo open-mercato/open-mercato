@@ -614,5 +614,101 @@ describe('POST /api/communication_channels/webhook/[provider]', () => {
       )
       expect(counts.size).toBe(0)
     })
+
+    it('isolates ambiguous delivery-status webhooks into provider:ambiguous without draining a verified channel bucket', async () => {
+      const { counts } = installStatefulLimiter(0)
+      const channelA = systemEmailChannel({ id: 'ch-a', tenantId: 'tenant-a', organizationId: 'org-a' })
+      const channelB = systemEmailChannel({ id: 'ch-b', tenantId: 'tenant-b', organizationId: 'org-b' })
+      mockFindWithDecryption.mockResolvedValue([channelA, channelB])
+      mockRegistryGet.mockReturnValue({
+        verifyWebhook: jest.fn(async ({ headers, scope }: { headers: Record<string, string>; scope: { tenantId: string } }) => {
+          if (headers['x-ambiguous'] === '1') {
+            return { eventType: 'status_update', deliveryStatus: { status: 'delivered', externalMessageId: 'ext-1' }, raw: {} }
+          }
+          if (headers['x-tenant-sig'] === scope.tenantId) {
+            return { eventType: 'message', raw: {} }
+          }
+          throw new Error('invalid signature')
+        }),
+      })
+
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        const res = await POST(
+          new Request('http://localhost/api/communication_channels/webhook/resend', {
+            method: 'POST',
+            headers: { 'x-ambiguous': '1' },
+            body: '{}',
+          }),
+          { params: Promise.resolve({ provider: 'resend' }) },
+        )
+        expect(res.status).toBe(202)
+      }
+      expect(counts.get('cc_webhook_inbound:verified:resend:ambiguous')).toBe(120)
+
+      const ambiguousLimited = await POST(
+        new Request('http://localhost/api/communication_channels/webhook/resend', {
+          method: 'POST',
+          headers: { 'x-ambiguous': '1' },
+          body: '{}',
+        }),
+        { params: Promise.resolve({ provider: 'resend' }) },
+      )
+      expect(ambiguousLimited.status).toBe(429)
+
+      const verifiedStillAllowed = await POST(
+        new Request('http://localhost/api/communication_channels/webhook/resend', {
+          method: 'POST',
+          headers: { 'x-tenant-sig': 'tenant-a' },
+          body: '{}',
+        }),
+        { params: Promise.resolve({ provider: 'resend' }) },
+      )
+      expect(verifiedStillAllowed.status).toBe(202)
+    })
+
+    it('releases the admission concurrency slot even when em resolution throws at trustProxyDepth=0', async () => {
+      installStatefulLimiter(0)
+      mockRegistryGet.mockReturnValue({
+        verifyWebhook: jest.fn(async () => ({ eventType: 'message', raw: {} })),
+      })
+      mockFindWithDecryption.mockResolvedValue([systemEmailChannel()])
+
+      // Exhaust the unverified bucket so under-pressure concurrency cap (2) is active.
+      mockRegistryGet.mockReturnValueOnce({ verifyWebhook: jest.fn(async () => { throw new Error('bad') }) })
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        mockRegistryGet.mockReturnValueOnce({ verifyWebhook: jest.fn(async () => { throw new Error('bad') }) })
+        await postWebhook('resend')
+      }
+
+      // Throw during em.fork() 3 times (exceeding under-pressure concurrency cap of 2).
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        mockEm.fork.mockImplementationOnce(() => {
+          throw new Error('em fork failed')
+        })
+        const failed = await POST(
+          new Request('http://localhost/api/communication_channels/webhook/resend', {
+            method: 'POST',
+            headers: { 'x-attempt': String(attempt) },
+            body: `{"attempt":${attempt}}`,
+          }),
+          { params: Promise.resolve({ provider: 'resend' }) },
+        )
+        expect(failed.status).toBe(401)
+      }
+
+      // Scope must NOT be wedged — a valid signed webhook still succeeds.
+      mockRegistryGet.mockReturnValue({
+        verifyWebhook: jest.fn(async () => ({ eventType: 'message', raw: {} })),
+      })
+      const validAfterErrors = await POST(
+        new Request('http://localhost/api/communication_channels/webhook/resend', {
+          method: 'POST',
+          headers: { 'x-valid': '1' },
+          body: '{"valid":true}',
+        }),
+        { params: Promise.resolve({ provider: 'resend' }) },
+      )
+      expect(validAfterErrors.status).toBe(202)
+    })
   })
 })

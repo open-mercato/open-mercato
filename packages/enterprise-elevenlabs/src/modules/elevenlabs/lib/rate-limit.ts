@@ -10,7 +10,7 @@ import {
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { UntrustedAdmissionScope } from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 import type { ServiceResolver } from './conversation-service'
 
@@ -160,7 +160,7 @@ export async function enforceElevenLabsRateLimits(
       const limited = await checkRateLimit(limiter, check.config, key, errorMessage)
       if (limited) return limited
     } catch (error) {
-      getTelemetryRuntime()?.reportError(error, {
+      reportTelemetryError(error, {
         module: 'elevenlabs',
         code: 'elevenlabs.rate_limit_failed',
       })

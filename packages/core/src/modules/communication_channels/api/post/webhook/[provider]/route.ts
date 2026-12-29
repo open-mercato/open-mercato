@@ -22,6 +22,7 @@ import type { InboundProcessorPayload } from '../../../../workers/inbound-proces
 import type { ReactionInboundJob } from '../../../../lib/reaction-processor-types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { resolveChannelCredentials } from '../../../../lib/channel-credentials'
 import { emitCommunicationChannelsEvent } from '../../../../events'
@@ -177,20 +178,11 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
   )
   if (!admission.allowed) return admission.response
 
-  // Forked EntityManager isolates cross-tenant candidate lookup from request-level identity map state.
-  const em = (container.resolve('em') as EntityManager).fork()
-
   type CredentialsServiceLike = {
     resolve: (
       providerOrIntegrationId: string,
       scope: { organizationId: string; tenantId: string; userId?: string | null },
     ) => Promise<Record<string, unknown> | null>
-  }
-  let credentialsService: CredentialsServiceLike | null = null
-  try {
-    credentialsService = container.resolve<CredentialsServiceLike>('integrationCredentialsService')
-  } catch {
-    credentialsService = null
   }
 
   let matchedChannel: CommunicationChannel | null = null
@@ -200,6 +192,19 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
   let shouldChargeUnverified = false
 
   try {
+    // Forked EntityManager isolates cross-tenant candidate lookup from request-level identity map state.
+    const em = (container.resolve('em') as EntityManager).fork()
+
+    let credentialsService: CredentialsServiceLike | null = null
+    const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
+    if (integrationsAvailable) {
+      try {
+        credentialsService = container.resolve<CredentialsServiceLike>('integrationCredentialsService')
+      } catch {
+        credentialsService = null
+      }
+    }
+
     // The webhook is unauthenticated. The TENANT MUST be derived from a channel whose
     // per-tenant credentials successfully verify the inbound signature — NEVER from
     // attacker-controlled payload headers or unsigned retries.

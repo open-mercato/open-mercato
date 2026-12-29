@@ -1,7 +1,8 @@
 import { ElevenLabsAgentBinding, ElevenLabsConversation, ElevenLabsWebhookReceipt, ElevenLabsWebhookRouteKey } from '../data/entities'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ELEVENLABS_INTEGRATION_ID, ELEVENLABS_RUNTIME_STATE_ID } from '../lib/constants'
 import { INVITEE_MAX_BODY_BYTES, resolveInviteeRoute } from '../lib/invitee-route'
-import { ELEVENLABS_RATE_LIMITS, enforceElevenLabsRateLimits } from '../lib/rate-limit'
+import { buildElevenLabsScopedBucketKey, ELEVENLABS_RATE_LIMITS, enforceElevenLabsRateLimits } from '../lib/rate-limit'
 import { computeCredentialRouteKey } from '../lib/route-keys'
 import { generateLinkToken, hashLinkToken } from '../lib/invitee'
 import {
@@ -19,6 +20,7 @@ import { resetUntrustedAdmissionState } from '@open-mercato/core/modules/integra
 
 const mockFindOne = jest.fn()
 const mockAuth = jest.fn()
+const mockAuthDetailed = jest.fn()
 const mockEnqueuePostCall = jest.fn(async () => undefined)
 let mockContainer: { resolve: <T>(name: string, options?: unknown) => T } | null = null
 
@@ -32,6 +34,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockAuth(...args),
+  resolveAuthFromRequestDetailed: (...args: unknown[]) => mockAuthDetailed(...args),
+  TRUSTED_AUTH_CONTEXT_SYMBOL: Symbol.for('open-mercato.auth.trustedContext'),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -107,6 +111,11 @@ beforeEach(() => {
   mockFindOne.mockReset()
   mockAuth.mockReset()
   mockAuth.mockResolvedValue(null)
+  mockAuthDetailed.mockReset()
+  mockAuthDetailed.mockImplementation(async (...args: unknown[]) => {
+    const auth = await mockAuth(...args)
+    return { auth, status: auth ? 'authenticated' : 'invalid' }
+  })
   mockEnqueuePostCall.mockReset()
   mockEnqueuePostCall.mockResolvedValue(undefined)
   mockContainer = null
@@ -144,6 +153,32 @@ describe('enforceElevenLabsRateLimits', () => {
     expect(limited?.status).toBe(429)
     expect(calls).toHaveLength(1)
     expect(await enforceElevenLabsRateLimits(makeContainer({}), req, [{ config: ELEVENLABS_RATE_LIMITS.toolPerIp, key: 'ip' }])).toBeNull()
+  })
+
+  it('fails open and reports telemetry safely even when the limiter and telemetry throw', async () => {
+    const reported: string[] = []
+    const unregister = registerTelemetryErrorReporter((_err, ctx) => {
+      reported.push(ctx?.code ?? '')
+      throw new Error('telemetry sink failure')
+    })
+    try {
+      const brokenLimiter = {
+        trustProxyDepth: 0,
+        consume: jest.fn(async () => {
+          throw new Error('redis down')
+        }),
+      }
+      const req = new Request('https://om.test/x', { method: 'POST' })
+      const result = await enforceElevenLabsRateLimits(
+        makeContainer({ rateLimiterService: brokenLimiter }),
+        req,
+        [{ config: ELEVENLABS_RATE_LIMITS.toolPerIp, key: 'ip' }],
+      )
+      expect(result).toBeNull()
+      expect(reported).toEqual(['elevenlabs.rate_limit_failed'])
+    } finally {
+      unregister()
+    }
   })
 })
 
@@ -296,7 +331,8 @@ describe('invitee routes', () => {
     const anonymous = await failure(await call())
     mockFindOne.mockResolvedValue(conversationRecord())
     mockAuth.mockResolvedValueOnce({ sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT })
-    const otherUser = await failure(await call())
+    const otherUser = await failure(await call({ headers: { authorization: 'Bearer other-user-jwt' } }))
+    expect(mockAuth).toHaveBeenCalledTimes(1)
     mockFindOne.mockResolvedValue(conversationRecord({ inviteeKind: 'link', inviteeRef: hashLinkToken(generateLinkToken()) }))
     const wrongLink = await failure(await call({ headers: { 'x-om-conversation-link': generateLinkToken() } }))
     expect(unknown).toEqual({ status: 404, body: { ok: false, code: 'conversation_not_found', error: 'Conversation not found.' } })
@@ -443,13 +479,17 @@ describe('trustProxyDepth=0 bucket isolation and staff link limiter (#14664)', (
     expect(validResult.ok).toBe(true)
     expect(counts.get('elevenlabs:invitee:admission:invitee') ?? 0).toBe(0)
 
-    // One more bad request (replayed wrong token or missing credentials) gets 429 without DB lookups.
+    // One more bad request (replayed wrong token, even with rotating unrelated cookies, or missing credentials) gets 429 without DB lookups.
     mockFindOne.mockClear()
     const replayedWrong = await resolveInviteeRoute(
       new Request(`https://om.test/api/elevenlabs/conversations/${CONVERSATION_ID}/decline`, {
         method: 'POST',
         body: '{}',
-        headers: { 'x-om-conversation-link': repeatedWrongToken, 'x-forwarded-for': '203.0.113.55' },
+        headers: {
+          'x-om-conversation-link': repeatedWrongToken,
+          'x-forwarded-for': '203.0.113.55',
+          cookie: 'unrelated=rotate-1; pad=abc',
+        },
       }),
       routeParams({ id: CONVERSATION_ID }),
     )
@@ -512,6 +552,7 @@ describe('trustProxyDepth=0 bucket isolation and staff link limiter (#14664)', (
       new Request(`https://om.test/api/elevenlabs/conversations/${userConversationId}/accept`, {
         method: 'POST',
         body: '{}',
+        headers: { authorization: 'Bearer wrong-user-jwt' },
       }),
       routeParams({ id: userConversationId }),
     )
@@ -523,10 +564,133 @@ describe('trustProxyDepth=0 bucket isolation and staff link limiter (#14664)', (
       new Request(`https://om.test/api/elevenlabs/conversations/${userConversationId}/accept`, {
         method: 'POST',
         body: '{}',
+        headers: { authorization: 'Bearer bound-user-jwt' },
       }),
       routeParams({ id: userConversationId }),
     )
     expect(boundUser.ok).toBe(true)
+
+    // Rotating bogus API keys are bounded by inviteeAdmission (10/10s) and never invoke getAuthFromRequest once denied.
+    mockAuth.mockClear()
+    mockAuth.mockResolvedValue(null)
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      const denied = await resolveInviteeRoute(
+        new Request(`https://om.test/api/elevenlabs/conversations/${userConversationId}/accept`, {
+          method: 'POST',
+          body: '{}',
+          headers: { 'x-api-key': `omk_bogus_${attempt}` },
+        }),
+        routeParams({ id: userConversationId }),
+      )
+      expect(denied.ok).toBe(false)
+      if (!denied.ok) expect(denied.response.status).toBe(429)
+    }
+    mockAuth.mockClear()
+    const overflowApiKey = await resolveInviteeRoute(
+      new Request(`https://om.test/api/elevenlabs/conversations/${userConversationId}/accept`, {
+        method: 'POST',
+        body: '{}',
+        headers: { 'x-api-key': 'omk_bogus_overflow' },
+      }),
+      routeParams({ id: userConversationId }),
+    )
+    expect(overflowApiKey.ok).toBe(false)
+    if (!overflowApiKey.ok) expect(overflowApiKey.response.status).toBe(429)
+    expect(mockAuth).not.toHaveBeenCalled()
+  })
+
+  it('invitee route releases the admission concurrency slot when em resolution throws at trustProxyDepth=0', async () => {
+    const { limiter } = createStatefulLimiter(0)
+    const token = generateLinkToken()
+    const conv = conversationRecord({ inviteeKind: 'link', inviteeRef: hashLinkToken(token) })
+    const healthyEm = { fork: () => healthyEm }
+    const brokenEm = { fork: () => { throw new Error('em fork failed') } }
+    let currentEm: { fork: () => unknown } = healthyEm
+    mockContainer = makeContainer({
+      rateLimiterService: limiter,
+      em: { fork: () => currentEm.fork() },
+      integrationStateService: { isEnabled: jest.fn(async () => true) },
+    })
+    mockFindOne.mockResolvedValue(conv)
+
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      await resolveInviteeRoute(
+        new Request(`https://om.test/api/elevenlabs/conversations/${CONVERSATION_ID}/accept`, { method: 'POST', body: '{}' }),
+        routeParams({ id: CONVERSATION_ID }),
+      )
+    }
+
+    currentEm = brokenEm
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(
+        resolveInviteeRoute(
+          new Request(`https://om.test/api/elevenlabs/conversations/${CONVERSATION_ID}/accept`, {
+            method: 'POST',
+            body: '{}',
+            headers: { 'x-om-conversation-link': generateLinkToken() },
+          }),
+          routeParams({ id: CONVERSATION_ID }),
+        ),
+      ).rejects.toThrow('em fork failed')
+    }
+
+    currentEm = healthyEm
+    const validAfterErrors = await resolveInviteeRoute(
+      new Request(`https://om.test/api/elevenlabs/conversations/${CONVERSATION_ID}/accept`, {
+        method: 'POST',
+        body: '{}',
+        headers: { 'x-om-conversation-link': token },
+      }),
+      routeParams({ id: CONVERSATION_ID }),
+    )
+    expect(validAfterErrors.ok).toBe(true)
+  })
+
+  it('invitee route does not charge unverified failures or poison negative fingerprints on transient auth resolution errors at trustProxyDepth=0', async () => {
+    const { counts, limiter } = createStatefulLimiter(0)
+    const em = { fork: () => em }
+    const userConversation = conversationRecord({ inviteeKind: 'user', inviteeRef: USER })
+    mockContainer = makeContainer({
+      rateLimiterService: limiter,
+      em,
+      integrationStateService: { isEnabled: jest.fn(async () => true) },
+    })
+    mockFindOne.mockResolvedValue(userConversation)
+
+    mockAuthDetailed.mockResolvedValueOnce({ auth: null, status: 'error' })
+    const transientFail = await resolveInviteeRoute(
+      new Request(`https://om.test/api/elevenlabs/conversations/${CONVERSATION_ID}/accept`, {
+        method: 'POST',
+        body: '{}',
+        headers: { authorization: 'Bearer bound-user-transient-jwt' },
+      }),
+      routeParams({ id: CONVERSATION_ID }),
+    )
+    expect(transientFail.ok).toBe(false)
+    if (!transientFail.ok) expect(transientFail.response.status).toBe(404)
+    expect(counts.size).toBe(0)
+
+    // Exhaust the unverified bucket afterward and verify the exact same Bearer token was NOT cached as negative.
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      await resolveInviteeRoute(
+        new Request(`https://om.test/api/elevenlabs/conversations/${CONVERSATION_ID}/accept`, {
+          method: 'POST',
+          body: '{}',
+        }),
+        routeParams({ id: CONVERSATION_ID }),
+      )
+    }
+
+    mockAuth.mockResolvedValueOnce({ sub: USER, tenantId: TENANT })
+    const recovered = await resolveInviteeRoute(
+      new Request(`https://om.test/api/elevenlabs/conversations/${CONVERSATION_ID}/accept`, {
+        method: 'POST',
+        body: '{}',
+        headers: { authorization: 'Bearer bound-user-transient-jwt' },
+      }),
+      routeParams({ id: CONVERSATION_ID }),
+    )
+    expect(recovered.ok).toBe(true)
   })
 
   it('post-call webhook at trustProxyDepth=0 isolates valid signed webhooks from unverified floods and charges postCallGlobal only after verification', async () => {
@@ -761,7 +925,9 @@ describe('trustProxyDepth=0 bucket isolation and staff link limiter (#14664)', (
       expect(res.status).toBe(401)
     }
 
-    // Wrong secrets did NOT charge the binding's verified per-route-key bucket.
+    // Wrong secrets did NOT charge the binding's hashed verified bucket, and raw routeKey is never used as a bucket key.
+    const bindingABucketKey = buildElevenLabsScopedBucketKey([TENANT, ORG, bindingA.id])
+    expect(counts.get(`elevenlabs:tool:route:${bindingABucketKey}`) ?? 0).toBe(0)
     expect(counts.get(`elevenlabs:tool:route:${TOOL_ROUTE_KEY}`) ?? 0).toBe(0)
 
     // Valid tool secret call succeeds with 200 and executes the gateway.
@@ -776,6 +942,8 @@ describe('trustProxyDepth=0 bucket isolation and staff link limiter (#14664)', (
     expect(validRes.status).toBe(200)
     expect(await validRes.json()).toEqual({ ok: true, result: { matched: 1 } })
     expect(counts.get('elevenlabs:tool:admission:tool') ?? 0).toBe(0)
+    expect(counts.get(`elevenlabs:tool:route:${bindingABucketKey}`)).toBe(1)
+    expect([...counts.keys()].some((key) => key.includes(TOOL_ROUTE_KEY))).toBe(false)
 
     // One more bad request gets 429 pre-DB.
     mockFindOne.mockClear()
@@ -876,5 +1044,66 @@ describe('trustProxyDepth=0 bucket isolation and staff link limiter (#14664)', (
       routeParams({ id: CONVERSATION_ID }),
     )
     expect(userBAllowed.status).toBe(200)
+  })
+
+  it('post-call webhook releases the admission concurrency slot when em resolution throws at trustProxyDepth=0', async () => {
+    const { limiter } = createStatefulLimiter(0)
+    const persist = jest.fn(() => ({ flush: jest.fn(async () => undefined) }))
+    const create = jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: 'receipt-em', ...data }))
+    const healthyEm = { fork: () => healthyEm, persist, create, clear: jest.fn() }
+    const brokenEm = { fork: () => { throw new Error('em fork failed') } }
+    let currentEm: { fork: () => unknown } = healthyEm
+    mockContainer = makeContainer({
+      rateLimiterService: limiter,
+      em: { fork: () => currentEm.fork() },
+      integrationStateService: { isEnabled: jest.fn(async () => true) },
+      integrationCredentialsService: {
+        getRaw: jest.fn(async (id: string) =>
+          id === ELEVENLABS_INTEGRATION_ID ? { apiKey: API_KEY, postCallWebhookSecret: POST_CALL_SECRET } : {},
+        ),
+      },
+    })
+    mockFindOne.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === ElevenLabsWebhookRouteKey && where.routeKey === ROUTE_KEY) {
+        return Object.assign(new ElevenLabsWebhookRouteKey(), { routeKey: ROUTE_KEY, tenantId: TENANT, organizationId: ORG })
+      }
+      if (entity === ElevenLabsConversation && where.remoteConversationId === 'conv_after_em_err') {
+        return conversationRecord({ remoteConversationId: 'conv_after_em_err' })
+      }
+      return null
+    })
+
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      await postCallWebhook(
+        new Request(`https://om.test/api/elevenlabs/webhooks/post-call/${ROUTE_KEY}`, { method: 'POST', body: '{}' }),
+        routeParams({ credentialRouteKey: ROUTE_KEY }),
+      )
+    }
+
+    currentEm = brokenEm
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const body = JSON.stringify({ type: 'post_call_transcription', data: { conversation_id: `err_${attempt}` } })
+      const failed = await postCallWebhook(
+        new Request(`https://om.test/api/elevenlabs/webhooks/post-call/${ROUTE_KEY}`, {
+          method: 'POST',
+          body,
+          headers: { 'elevenlabs-signature': signPostCallPayload('whsec_other', body) },
+        }),
+        routeParams({ credentialRouteKey: ROUTE_KEY }),
+      )
+      expect(failed.status).toBe(500)
+    }
+
+    currentEm = healthyEm
+    const validBody = JSON.stringify({ type: 'post_call_transcription', data: { conversation_id: 'conv_after_em_err' } })
+    const ok = await postCallWebhook(
+      new Request(`https://om.test/api/elevenlabs/webhooks/post-call/${ROUTE_KEY}`, {
+        method: 'POST',
+        body: validBody,
+        headers: { 'elevenlabs-signature': signPostCallPayload(POST_CALL_SECRET, validBody) },
+      }),
+      routeParams({ credentialRouteKey: ROUTE_KEY }),
+    )
+    expect(ok.status).toBe(200)
   })
 })

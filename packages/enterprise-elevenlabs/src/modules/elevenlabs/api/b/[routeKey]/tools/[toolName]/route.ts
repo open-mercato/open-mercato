@@ -17,6 +17,7 @@ import { isElevenLabsEnterpriseEnabled } from '../../../../../lib/enterprise'
 import type { ServiceResolver } from '../../../../../lib/conversation-service'
 import { handleToolCall, isValidToolRouteKey } from '../../../../../lib/tool-route'
 import {
+  buildElevenLabsScopedBucketKey,
   ELEVENLABS_RATE_LIMITS,
   ELEVENLABS_TOOL_ADMISSION_SCOPE,
   enforceElevenLabsExplicitRateLimit,
@@ -34,7 +35,9 @@ const MAX_TOOL_BODY_BYTES = 64 * 1024
  * Server-tool endpoint called by ElevenLabs during a live conversation. Public by design: there is
  * no OM session. Authentication is the unguessable binding route key plus the tool secret header,
  * verified before the body is read; the conversation must be in progress. Per-IP and per-route-key
- * ceilings apply before the binding lookup and the secret check, so neither can be brute-forced.
+ * ceilings apply before the binding lookup when a trusted client IP is available; at
+ * `trustProxyDepth=0`, failed attempts charge the unverified bucket behind untrusted admission and
+ * verified calls charge a hashed per-binding bucket only after secret verification succeeds.
  */
 export const metadata = {
   POST: { requireAuth: false },
@@ -117,7 +120,7 @@ export async function POST(req: Request, routeCtx: RouteParams) {
             container,
             req,
             ELEVENLABS_RATE_LIMITS.toolPerRouteKey,
-            binding.routeKey.slice(0, 64),
+            buildElevenLabsScopedBucketKey([binding.tenantId, binding.organizationId, binding.id]),
             RATE_LIMIT_ERROR_FALLBACK,
             'elevenlabs.tool_rate_limit_failed',
           )

@@ -2,6 +2,7 @@ import { generateKeyPairSync, sign } from 'node:crypto'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DEFAULT_WEBHOOK_BODY_LIMIT_BYTES } from '@open-mercato/shared/lib/webhooks'
 import { resetUntrustedAdmissionState } from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 import { resolveDiscordInteraction } from '../../../lib/interactions-handler'
@@ -538,5 +539,41 @@ describe('Discord interaction rate-limit bucket isolation (#14664)', () => {
     }))
     expect(response.status).toBe(413)
     expect(counts.size).toBe(0)
+  })
+
+  it('does not charge unverified failures or poison negative fingerprints on transient DB errors at trustProxyDepth=0', async () => {
+    const { counts } = installLimiter(0)
+    const reported: Array<{ code?: string }> = []
+    const unregister = registerTelemetryErrorReporter((_error, context) => {
+      reported.push({ code: context?.code })
+    })
+    try {
+      const pingBody = JSON.stringify({ type: 1, application_id: 'app-1', id: 'db-err-1' })
+      const headers = signWithKey(pingBody, privateKey)
+      jest.mocked(findWithDecryption).mockRejectedValueOnce(new Error('db unavailable'))
+
+      const failed = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers,
+        body: pingBody,
+      }))
+      expect(failed.status).toBe(401)
+      expect(counts.size).toBe(0)
+      expect(reported).toEqual([{ code: 'channel_discord.interactions_lookup_failed' }])
+
+      // Exhaust the unverified bucket afterward and verify the identical signed payload was NOT cached as negative.
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        await POST(new Request('http://localhost/api/channel_discord/interactions', { method: 'POST', body: '{}' }))
+      }
+      const retryOk = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers,
+        body: pingBody,
+      }))
+      expect(retryOk.status).toBe(200)
+      expect(await retryOk.json()).toEqual({ type: 1 })
+    } finally {
+      unregister()
+    }
   })
 })

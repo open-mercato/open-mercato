@@ -98,13 +98,14 @@ export async function POST(req: Request, routeCtx: RouteParams) {
     return jsonError(500, 'internal_error', translate('elevenlabs.errors.internal', 'Something went wrong. Try again.'))
   }
 
-  // Forked EntityManager isolates unauthenticated webhook lookup and receipt writes.
-  const em = (container.resolve('em') as EntityManager).fork()
   let shouldChargeUnverified = false
   let response: Response | null = null
   try {
+    let em: EntityManager
     let registration: Awaited<ReturnType<typeof findPostCallRouteKey>>
     try {
+      // Forked EntityManager isolates unauthenticated webhook lookup and receipt writes.
+      em = (container.resolve('em') as EntityManager).fork()
       registration = await findPostCallRouteKey(em, routeKey)
     } catch (error) {
       response = failed(error)

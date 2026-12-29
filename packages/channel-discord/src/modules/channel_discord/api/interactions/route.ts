@@ -6,6 +6,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { enforceIpRateLimit, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { resolveChannelCredentials, type ChannelCredentialsService } from '@open-mercato/core/modules/communication_channels/lib/channel-credentials'
@@ -141,6 +142,13 @@ async function checkVerifiedDiscordInteractionRateLimit(
   })
 }
 
+class DiscordInteractionLookupError extends Error {
+  constructor(cause: unknown) {
+    super('Failed to load Discord interaction candidates', { cause })
+    this.name = 'DiscordInteractionLookupError'
+  }
+}
+
 export async function POST(req: Request): Promise<Response> {
   const container = await createRequestContainer()
   const ipRateLimitResponse = await checkDiscordInteractionsIpRateLimit(container, req)
@@ -207,6 +215,16 @@ export async function POST(req: Request): Promise<Response> {
         unsupported: translate('channel_discord.interactions.unsupported', DEFAULT_INTERACTION_MESSAGES.unsupported),
       },
     })
+  } catch (err) {
+    if (err instanceof DiscordInteractionLookupError) {
+      logger.warn('failed to load discord interaction candidates', { err: err.cause })
+      reportTelemetryError(err.cause ?? err, {
+        module: 'channel_discord',
+        code: 'channel_discord.interactions_lookup_failed',
+      })
+      return NextResponse.json({ error: 'invalid_signature' }, { status: 401 })
+    }
+    throw err
   } finally {
     admission.release()
   }
@@ -352,8 +370,7 @@ async function loadInteractionCandidates(
       })
     }
   } catch (err) {
-    logger.warn('failed to load discord interaction candidates', { err })
-    return []
+    throw new DiscordInteractionLookupError(err)
   }
 
   return candidates

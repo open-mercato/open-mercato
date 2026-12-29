@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { STAFF_AUTH_COOKIE_NAME, readUniqueSessionCookieFromHeader } from '@open-mercato/shared/lib/auth/cookies'
+import { resolveAuthFromRequestDetailed, TRUSTED_AUTH_CONTEXT_SYMBOL, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY, type RateLimiterContainer } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -67,13 +68,63 @@ async function readInviteeBody(req: Request): Promise<unknown> {
   }
 }
 
+const TRUSTED_AUTH_KEY = TRUSTED_AUTH_CONTEXT_SYMBOL ?? Symbol.for('open-mercato.auth.trustedContext')
+
+function readPresentedInviteeAuthCredential(req: Request): {
+  hasCredential: boolean
+  fingerprintParts: string[]
+} {
+  const carrier = req as unknown as Record<symbol, { auth?: AuthContext } | undefined>
+  const trustedAuth = carrier[TRUSTED_AUTH_KEY]?.auth ?? null
+  if (trustedAuth && typeof trustedAuth.sub === 'string' && trustedAuth.sub.length > 0) {
+    return {
+      hasCredential: true,
+      fingerprintParts: [
+        'trusted',
+        trustedAuth.tenantId ?? '',
+        trustedAuth.sub,
+        trustedAuth.isApiKey ? 'api_key' : 'user',
+        typeof trustedAuth.keyId === 'string' ? trustedAuth.keyId : '',
+      ],
+    }
+  }
+
+  const parts: string[] = []
+  const authHeader = (req.headers.get('authorization') || '').trim()
+  const lowerAuth = authHeader.toLowerCase()
+  let hasBearer = false
+  if (lowerAuth.startsWith('bearer ') && authHeader.slice(7).trim().length > 0) {
+    parts.push(`bearer:${authHeader.slice(7).trim()}`)
+    hasBearer = true
+  } else if (lowerAuth.startsWith('apikey ') && authHeader.slice(7).trim().length > 0) {
+    parts.push(`apikey:${authHeader.slice(7).trim()}`)
+  }
+  const apiKeyHeader = (req.headers.get('x-api-key') || '').trim()
+  if (apiKeyHeader.length > 0) {
+    parts.push(`x-api-key:${apiKeyHeader}`)
+  }
+  if (!hasBearer) {
+    const sessionCookie = readUniqueSessionCookieFromHeader(req.headers.get('cookie'), STAFF_AUTH_COOKIE_NAME)
+    if (sessionCookie.status === 'present') {
+      parts.push(`cookie:${sessionCookie.value}`)
+    }
+  }
+  return {
+    hasCredential: parts.length > 0,
+    fingerprintParts: parts,
+  }
+}
+
 /**
  * Resolves a conversation for its invitee. These routes have no session requirement (a link
  * invitee has no OM account), so authorization happens here: the request must present the bound
  * user session, the bound API key, or the link token (header or body `token`). Tenant and
  * organization come from the stored conversation, never from the request. A per-IP ceiling applies
- * before any lookup, the body is read with a 4 KB cap, and an unknown conversation, a missing
- * credential and a wrong invitee all answer the same 404 so the routes are no existence oracle.
+ * before any lookup when a trusted proxy IP is available; at `trustProxyDepth=0`, failed
+ * attempts charge a dedicated unverified bucket and lookups are bounded by untrusted admission
+ * while verified callers get a per-conversation bucket. The body is read with a 4 KB cap, and an
+ * unknown conversation, a missing credential and a wrong invitee all answer the same 404 so the
+ * routes are no existence oracle.
  */
 export async function resolveInviteeRoute(
   req: Request,
@@ -113,8 +164,9 @@ export async function resolveInviteeRoute(
   const linkToken = headerToken?.trim() || (body.success ? body.data.token ?? null : null)
   const notFound = () => jsonError(404, 'conversation_not_found', translate('elevenlabs.errors.conversationNotFound', 'Conversation not found.'))
 
-  const auth = await getAuthFromRequest(req)
-  if (!auth && !isValidLinkTokenShape(linkToken)) {
+  const hasValidLinkToken = isValidLinkTokenShape(linkToken)
+  const presentedAuth = readPresentedInviteeAuthCredential(req)
+  if (!presentedAuth.hasCredential && !hasValidLinkToken) {
     const unverifiedLimited = await chargeUnverifiedFailure(
       rateLimitContainer,
       req,
@@ -127,13 +179,8 @@ export async function resolveInviteeRoute(
 
   const requestFingerprint = buildPublicRequestFingerprint('elevenlabs:invitee', [
     id,
-    linkToken ?? '',
-    auth?.tenantId ?? '',
-    auth?.sub ?? '',
-    typeof auth?.keyId === 'string' ? auth.keyId : '',
-    req.headers.get('authorization') ?? '',
-    req.headers.get('x-api-key') ?? '',
-    req.headers.get('cookie') ?? '',
+    hasValidLinkToken ? linkToken! : '',
+    ...presentedAuth.fingerprintParts,
   ])
   const admission = await acquireUntrustedAdmission(
     rateLimitContainer,
@@ -143,31 +190,44 @@ export async function resolveInviteeRoute(
   )
   if (!admission.allowed) return { ok: false, response: admission.response }
 
-  // Forked EntityManager isolates unauthenticated conversation resolution from ambient identity state.
-  const em = container.resolve<EntityManager>('em').fork()
+  let em: EntityManager | null = null
   let conversation: ElevenLabsConversation | null = null
   let authorized = false
+  let authResolutionUnavailable = false
   try {
-    conversation = await loadConversation(em, id)
-    if (conversation) {
-      const check = checkInvitee(conversation, {
-        auth: auth
-          ? {
-              sub: auth.sub,
-              tenantId: auth.tenantId ?? null,
-              isApiKey: auth.isApiKey === true,
-              keyId: typeof auth.keyId === 'string' ? auth.keyId : undefined,
-            }
-          : null,
-        linkToken,
-      })
-      authorized = check.ok
+    let auth: AuthContext = null
+    if (presentedAuth.hasCredential) {
+      const authResolution = await resolveAuthFromRequestDetailed(req)
+      auth = authResolution.auth
+      authResolutionUnavailable = authResolution.status === 'error'
+    }
+    if (auth || hasValidLinkToken) {
+      // Forked EntityManager isolates unauthenticated conversation resolution from ambient identity state.
+      em = container.resolve<EntityManager>('em').fork()
+      conversation = await loadConversation(em, id)
+      if (conversation) {
+        const check = checkInvitee(conversation, {
+          auth: auth
+            ? {
+                sub: auth.sub,
+                tenantId: auth.tenantId ?? null,
+                isApiKey: auth.isApiKey === true,
+                keyId: typeof auth.keyId === 'string' ? auth.keyId : undefined,
+              }
+            : null,
+          linkToken,
+        })
+        authorized = check.ok
+      }
     }
   } finally {
     admission.release()
   }
 
-  if (!conversation || !authorized) {
+  if (!em || !conversation || !authorized) {
+    if (authResolutionUnavailable) {
+      return { ok: false, response: notFound() }
+    }
     const unverifiedLimited = await chargeUnverifiedFailure(
       rateLimitContainer,
       req,
