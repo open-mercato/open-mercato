@@ -42,10 +42,11 @@ export default async function handle(job: QueuedJob<LlmJudgeJobPayload>, _ctx: J
     committedResults = result.judged + result.skipped
   } catch (error) {
     // Warn-only tier: a judge/provider failure must not fail the job loudly or
-    // affect the run's gate verdict. Log and move on.
+    // affect the run's gate verdict. Log only the error shape (never the raw
+    // error object or message, which can carry decrypted prompt/input/output).
     logger.warn('llm_judge scoring failed', {
       runId,
-      error: error instanceof Error ? error.message : String(error),
+      errorName: error instanceof Error ? error.name : 'unknown',
     })
   }
   if (committedResults === 0) return

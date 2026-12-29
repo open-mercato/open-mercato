@@ -30,7 +30,12 @@ export type JudgeVerdict = z.infer<typeof judgeVerdictSchema>
  * testable without a model. `rubric` is the normalized structured rubric; the
  * legacy free-text form is lifted into a binary rubric by `normalizeJudgeRubric`.
  */
-export type JudgeFn = (args: { rubric: JudgeRubric; runOutput: unknown; expected?: unknown }) => Promise<JudgeVerdict>
+export type JudgeFn = (args: {
+  rubric: JudgeRubric
+  runOutput: unknown
+  expected?: unknown
+  runInput?: unknown
+}) => Promise<JudgeVerdict>
 
 /**
  * The production judge: resolve a model via the shared factory and score with the
@@ -38,14 +43,14 @@ export type JudgeFn = (args: { rubric: JudgeRubric; runOutput: unknown; expected
  * treats that as best-effort (llm_judge is warn-only and never blocks production).
  */
 export function createModelJudge(container: AwilixContainer): JudgeFn {
-  return async ({ rubric, runOutput, expected }) => {
+  return async ({ rubric, runOutput, expected, runInput }) => {
     const resolution = createModelFactory(container).resolveModel({
       moduleId: 'agent_orchestrator',
       ...(rubric.model ? { callerOverride: rubric.model } : {}),
     })
 
     const schema = buildVerdictSchema(rubric)
-    const prompt = buildJudgePrompt(rubric, runOutput, expected ?? null)
+    const prompt = buildJudgePrompt(rubric, runOutput, expected ?? null, rubric.includeInput ? runInput : undefined)
 
     // Repeat sampling MEASURES variance rather than assuming it away. Inspect's
     // guidance is temperature 0 AND a seed AND multiple epochs — a seed alone
@@ -206,9 +211,12 @@ export async function runLlmJudgeForRun(
       continue
     }
 
-    const verdict = await judge(
-      linkage ? { rubric, runOutput: run.output, expected: linkage.expected ?? null } : { rubric, runOutput: run.output },
-    )
+    const verdict = await judge({
+      rubric,
+      runOutput: run.output,
+      ...(linkage ? { expected: linkage.expected ?? null } : {}),
+      ...(rubric.includeInput ? { runInput: run.input } : {}),
+    })
     em.persist(
       em.create(AgentEvalResult, {
         tenantId: scope.tenantId,

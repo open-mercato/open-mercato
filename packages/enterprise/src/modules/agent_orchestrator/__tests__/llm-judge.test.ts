@@ -64,10 +64,18 @@ function createFakeEm(seed: {
 
 const passingJudge: JudgeFn = async () => ({ passed: true, score: 0.9, feedback: 'looks good' })
 
-function run() {
-  return { id: 'run-1', ...SCOPE, agentId: 'a', output: { ok: true }, evalPassed: true }
+function run(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'run-1',
+    ...SCOPE,
+    agentId: 'a',
+    input: { ticket: 'customer asks about invoice #42' },
+    output: { ok: true },
+    evalPassed: true,
+    ...overrides,
+  }
 }
-function judgeAssertion(key: string) {
+function judgeAssertion(key: string, config: Record<string, unknown> = { rubric: 'be helpful' }) {
   return {
     id: `assert-${key}`,
     ...SCOPE,
@@ -77,7 +85,7 @@ function judgeAssertion(key: string) {
     enabled: true,
     deletedAt: null,
     severity: 'warn',
-    config: { rubric: 'be helpful' },
+    config,
   }
 }
 
@@ -110,6 +118,31 @@ describe('runLlmJudgeForRun', () => {
   it('no-ops when the agent has no llm_judge assertions', async () => {
     const { em } = createFakeEm({ runs: [run()], assertions: [] })
     expect(await runLlmJudgeForRun(em, SCOPE, 'run-1', passingJudge)).toEqual({ judged: 0, skipped: 0 })
+  })
+
+  it('forwards run.input only when rubric.includeInput is true', async () => {
+    const { em } = createFakeEm({
+      runs: [run()],
+      assertions: [
+        judgeAssertion('without-input', { rubric: 'check output only' }),
+        judgeAssertion('with-input', { rubric: 'check grounding against input', includeInput: true }),
+      ],
+    })
+    const calls: Array<Parameters<JudgeFn>[0]> = []
+    const spyJudge: JudgeFn = async (args) => {
+      calls.push(args)
+      return { passed: true, score: 1, feedback: 'ok' }
+    }
+
+    const result = await runLlmJudgeForRun(em, SCOPE, 'run-1', spyJudge)
+    expect(result).toEqual({ judged: 2, skipped: 0 })
+    expect(calls).toHaveLength(2)
+
+    expect('runInput' in calls[0]).toBe(false)
+    expect(Object.keys(calls[0]).sort()).toEqual(['rubric', 'runOutput'])
+
+    expect(calls[1].runInput).toEqual({ ticket: 'customer asks about invoice #42' })
+    expect(calls[1].rubric.includeInput).toBe(true)
   })
 })
 
@@ -152,7 +185,7 @@ describe('createModelJudge', () => {
     }
   })
 
-  function buildRubric(model?: string) {
+  function buildRubric(overrides: { model?: string; includeInput?: boolean; maxInputChars?: number } = {}) {
     return judgeRubricSchema.parse({
       promptTemplate: 'Check helpfulness.',
       scoring: {
@@ -160,7 +193,7 @@ describe('createModelJudge', () => {
         passDescription: 'Helpful',
         failDescription: 'Not helpful',
       },
-      ...(model !== undefined ? { model } : {}),
+      ...overrides,
     })
   }
 
@@ -174,7 +207,7 @@ describe('createModelJudge', () => {
         observed.push({ input, resolution })
         return resolution
       },
-      () => judge({ rubric: buildRubric('gpt-5-mini'), runOutput: { answer: 'hi' } }),
+      () => judge({ rubric: buildRubric({ model: 'gpt-5-mini' }), runOutput: { answer: 'hi' } }),
     )
 
     expect(verdict).toEqual({ passed: true, score: 1, feedback: 'satisfies rubric' })
@@ -200,7 +233,7 @@ describe('createModelJudge', () => {
         observed.push({ input, resolution })
         return resolution
       },
-      () => judge({ rubric: buildRubric('anthropic/claude-sonnet-4-5'), runOutput: { answer: 'hi' } }),
+      () => judge({ rubric: buildRubric({ model: 'anthropic/claude-sonnet-4-5' }), runOutput: { answer: 'hi' } }),
     )
 
     expect(observed).toHaveLength(1)
@@ -231,5 +264,38 @@ describe('createModelJudge', () => {
     expect(observed[0].resolution.providerId).toBe('openai')
     expect(observed[0].resolution.modelId).toBe('gpt-4o-mini')
     expect(observed[0].resolution.source).toBe('module_env')
+  })
+
+  it('includes fenced runInput in the judge prompt only when rubric.includeInput is true', async () => {
+    const judge = createModelJudge({} as AwilixContainer)
+
+    await withModelFactoryOverride(
+      (_input, resolveLive) => resolveLive(),
+      () =>
+        judge({
+          rubric: buildRubric({ includeInput: true }),
+          runOutput: { answer: 'hi' },
+          runInput: { question: 'Where is order #99?' },
+        }),
+    )
+
+    const withInputPrompt = (mockGenerateObject.mock.calls[0]?.[0] as { prompt?: string })?.prompt ?? ''
+    expect(withInputPrompt).toContain('Agent input:\n[BEGIN DATA]\n{"question":"Where is order #99?"}\n[END DATA]')
+
+    mockGenerateObject.mockClear()
+
+    await withModelFactoryOverride(
+      (_input, resolveLive) => resolveLive(),
+      () =>
+        judge({
+          rubric: buildRubric({ includeInput: false }),
+          runOutput: { answer: 'hi' },
+          runInput: { question: 'Sensitive prompt context' },
+        }),
+    )
+
+    const withoutInputPrompt = (mockGenerateObject.mock.calls[0]?.[0] as { prompt?: string })?.prompt ?? ''
+    expect(withoutInputPrompt).not.toContain('Agent input:')
+    expect(withoutInputPrompt).not.toContain('Sensitive prompt context')
   })
 })

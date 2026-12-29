@@ -94,7 +94,12 @@ export async function POST(req: Request) {
     }
     const rubric = resolution.rubric
     try {
-      const verdict = await createModelJudge(container)({ rubric, runOutput: run.output, expected })
+      const verdict = await createModelJudge(container)({
+        rubric,
+        runOutput: run.output,
+        expected,
+        ...(rubric.includeInput ? { runInput: run.input } : {}),
+      })
       return NextResponse.json({ ...verdict, scorerKey: input.scorerKey, runId: run.id })
     } catch (error) {
       // No provider configured, or the model refused: a preview failure is
