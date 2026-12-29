@@ -2,6 +2,7 @@
 pr: 14760
 surface: "AI assistant settings, allowlist, and agent loop/prompt/mutation-policy mutation authorization and organization-selection error behavior (STABLE API routes)"
 classification: STABLE
+waiver_by: "@kmrosiek"
 spec: .ai/specs/2026-12-29-ai-assistant-tenant-wide-settings-authorization.md
 ---
 
@@ -13,4 +14,4 @@ Previously, `ai_assistant.settings.manage` granted for a subset of organizations
 
 Clients must handle the denials and use a supported administrator flow. Operators must delegate configuration writes to an intentionally unrestricted administrator and review existing values; no database conversion is needed. See the [upgrade note](../unreleased/2026-12-29-ai-assistant-tenant-wide-settings-authorization.md) and [specification](../../.ai/specs/2026-12-29-ai-assistant-tenant-wide-settings-authorization.md#migration--backward-compatibility).
 
-**Sign-off pending:** a human core-team maintainer must acknowledge the Emergency Security Exception and waiver of deprecation steps 1–3 in their own comment or review on PR #14760 before merge. No waiver is asserted by this record or by automation.
+Deprecation steps 1–3 were waived by core-team maintainer `@kmrosiek` on 2026-12-29 under the Emergency Security Exception ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/14760#issuecomment-8187797576)).

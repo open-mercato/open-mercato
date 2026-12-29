@@ -1,7 +1,7 @@
 # AI assistant tenant-wide settings authorization
 
 **Date:** 2026-12-29
-**Status:** Implemented in PR #14760; emergency security exception awaiting human sign-off.
+**Status:** Implemented in PR #14760; Emergency Security Exception waived by `@kmrosiek` on 2026-12-29.
 **Issue:** #14754
 **Scope:** OSS, `@open-mercato/ai-assistant`.
 
@@ -43,7 +43,7 @@ Organization-restricted administrators now receive `403` for these mutations. Un
 
 ## Migration & Backward Compatibility
 
-This changes authorization and error behavior on STABLE API routes. The Emergency Security Exception is requested for deprecation steps 1–3 because continuing to permit organization-restricted writes would preserve the vulnerability. A named core-team maintainer must explicitly acknowledge the waiver on PR #14760; automation cannot provide it.
+This changes authorization and error behavior on STABLE API routes. Deprecation steps 1–3 were waived by core-team maintainer `@kmrosiek` on 2026-12-29 under the Emergency Security Exception ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/14760#issuecomment-8187797576)) because continuing to permit organization-restricted writes would preserve the vulnerability.
 
 Client authors must handle `403` without retrying as a different organization and handle `422` by selecting an authorized organization. Operator-managed automation that used an API key to mutate settings or allowlists must move to a supported authenticated administrator flow. Operators should delegate these settings to an administrator intentionally granted `ai_assistant.settings.manage` for all organizations; do not broaden an organization administrator's unrelated grants solely to hide the denial. Existing configuration needs no data conversion, but operators should review values written by previously organization-restricted actors. Downgrading restores the vulnerable authorization behavior.
 
@@ -63,8 +63,9 @@ See the [upgrade fragment](../../upgrade-notes/unreleased/2026-12-29-ai-assistan
 
 ## Final Compliance Report
 
-No contract identifiers or response fields are removed. Hosted checks on `d35d3798df5cc00266831f00b05090225e430a38` passed the new boundary regression and relevant settings tests; the broader integration job failed in an unchanged attachment scope test. The emergency security exception remains unapproved until a core-team human acknowledges it on the PR.
+No contract identifiers or response fields are removed. Hosted checks on `d6dbcbfb1cc0b1aaca6b3cc5c841c6398d2a7376` passed `ephemeral-integration (1/1)` and all unit/lint/build suites, and independent live ephemeral QA passed across all five routes. The Emergency Security Exception waiver was signed off by core-team maintainer `@kmrosiek` on 2026-12-29 ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/14760#issuecomment-8187797576)).
 
 ## Changelog
 
+- 2026-12-29: Recorded core-team Emergency Security Exception waiver sign-off by `@kmrosiek` (PR #14760).
 - 2026-12-29: Documented implemented authorization behavior, integration coverage, client/operator migration, and pending security-exception sign-off.

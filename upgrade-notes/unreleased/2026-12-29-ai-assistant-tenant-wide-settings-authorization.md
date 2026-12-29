@@ -13,4 +13,4 @@ Client authors: handle `403` as insufficient authority and `422` by selecting an
 
 Operators: use an administrator intentionally granted `ai_assistant.settings.manage` for all organizations. Keep restricted organization administrators restricted and delegate these configuration changes to the authorized operator. Existing rows need no conversion, but review settings previously written by restricted actors. Downgrading restores the vulnerable authorization behavior.
 
-The [Emergency Security Exception](../security-exceptions/2026-12-29-ai-assistant-tenant-wide-settings-authorization.md) requires named human core-team sign-off before merge.
+Deprecation steps 1–3 were waived by core-team maintainer `@kmrosiek` on 2026-12-29 under the [Emergency Security Exception](../security-exceptions/2026-12-29-ai-assistant-tenant-wide-settings-authorization.md) ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/14760#issuecomment-8187797576)).
