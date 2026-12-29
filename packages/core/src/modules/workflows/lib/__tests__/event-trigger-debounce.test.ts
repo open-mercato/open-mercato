@@ -80,6 +80,11 @@ function codeWorkflow(
 function fakeEntityManager(runningInstances = 0): EntityManager {
   const em = {
     count: jest.fn().mockResolvedValue(runningInstances),
+<<<<<<< HEAD
+=======
+    execute: jest.fn().mockResolvedValue([{ locked: true }]),
+    transactional: jest.fn(async (cb: (txEm: unknown) => Promise<unknown>) => cb(em)),
+>>>>>>> f58bd30b4a (fix(workflows): enforce event trigger maxConcurrentInstances under concurrency (#13994) (#14506))
     fork: jest.fn(() => em),
   }
   return em as unknown as EntityManager
