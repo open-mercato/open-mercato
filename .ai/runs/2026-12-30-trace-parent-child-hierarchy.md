@@ -49,6 +49,8 @@ Visualize parent–child sub-agent delegation trees and multi-agent workflow ins
 
 ## Progress
 
+PR: #14894
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Backend Runs Hierarchy API & Helpers
@@ -64,5 +66,5 @@ Visualize parent–child sub-agent delegation trees and multi-agent workflow ins
 
 ### Phase 3: Tests & Validation
 
-- [ ] 3.1 Add API and UI tests for run hierarchy and tenant/org isolation
-- [ ] 3.2 Run validation checks and verify DS compliance
+- [x] 3.1 Add API and UI tests for run hierarchy and tenant/org isolation — 468532c84d3
+- [x] 3.2 Run validation checks and verify DS compliance — 2912c577fc7
