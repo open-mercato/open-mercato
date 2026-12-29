@@ -602,7 +602,6 @@ export function TraceExplorer({
   const childRunBars = React.useMemo(() => {
     const map = new Map<string, { offsetRatio: number; widthRatio: number }>()
     if (!timeline || normalizedChildRuns.length === 0) return map
-    const totalMs = Math.max(1, timeline.totalMs)
     for (const child of normalizedChildRuns) {
       const startedMs = child.startedAt ? Date.parse(child.startedAt) : Number.NaN
       if (!Number.isFinite(startedMs)) continue
@@ -612,8 +611,9 @@ export function TraceExplorer({
           : child.completedAt && Number.isFinite(Date.parse(child.completedAt))
             ? Math.max(0, Date.parse(child.completedAt) - startedMs)
             : 0
-      const offsetRatio = Math.max(0, Math.min(1, (startedMs - timeline.startMs) / totalMs))
-      const widthRatio = Math.max(0, Math.min(1 - offsetRatio, durationMs / totalMs))
+      const offsetRatio = timeline.ratioAtTime(startedMs)
+      const endRatio = timeline.ratioAtTime(startedMs + durationMs)
+      const widthRatio = Math.max(0, Math.min(1 - offsetRatio, endRatio - offsetRatio))
       map.set(`${CHILD_RUN_PREFIX}${child.id}`, { offsetRatio, widthRatio })
     }
     return map

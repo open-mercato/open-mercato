@@ -43,7 +43,9 @@ export function RunHierarchySection({
   const dateLocaleSettings = useDateLocaleSettings()
 
   const showChildren = childRuns.length > 0
-  const showWorkflow = Boolean(workflowInstanceId) && workflowRuns.length > 0
+  const showWorkflow =
+    Boolean(workflowInstanceId) &&
+    (workflowRuns.length > 1 || workflowRuns.some((stepRun) => stepRun.id !== currentRunId))
 
   if (!showChildren && !showWorkflow) return null
 

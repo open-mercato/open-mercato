@@ -3,16 +3,45 @@
  */
 
 import * as React from 'react'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../i18n/en.json'
+import AgentTracesPage from '../backend/traces/page'
 import { RunHierarchySection } from '../components/trace/RunHierarchySection'
 import { TraceExplorer } from '../components/trace/TraceExplorer'
 import type { RunHierarchySummaryView, RunView, SpanView } from '../components/types'
 
+const apiCallMock = jest.fn().mockResolvedValue({ ok: false, status: 404, result: null })
+const mockSearchParams = new URLSearchParams()
+const mockRouter = { push: jest.fn(), replace: jest.fn() }
+
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: jest.fn().mockResolvedValue({ ok: false, status: 404, result: null }),
+  apiCall: (...args: unknown[]) => apiCallMock(...args),
 }))
+
+jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
+  useAppEvent: () => undefined,
+}))
+
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
+  flash: jest.fn(),
+}))
+
+jest.mock('next/navigation', () => ({
+  usePathname: () => '/backend/traces',
+  useSearchParams: () => mockSearchParams,
+  useRouter: () => mockRouter,
+}))
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  }
+})
 
 const dict = en as Record<string, string>
 
@@ -139,6 +168,20 @@ describe('RunHierarchySection', () => {
     expect(container.firstChild).toBeNull()
   })
 
+  it('renders nothing when workflowRuns only contains the current run itself', () => {
+    const { container } = renderWithProviders(
+      <RunHierarchySection
+        currentRunId={RUN_ID}
+        childRuns={[]}
+        workflowRuns={[workflowSummaries[1]]}
+        workflowInstanceId={WORKFLOW_ID}
+        agentLabels={AGENT_LABELS}
+      />,
+      { dict },
+    )
+    expect(container.firstChild).toBeNull()
+  })
+
   it('renders Sub-agent runs and Workflow step runs with links, status, duration, cost, and current-run marker', () => {
     renderWithProviders(
       <RunHierarchySection
@@ -242,5 +285,141 @@ describe('TraceExplorer — parent and child run hierarchy', () => {
     fireEvent.click(rows[2])
     const openChildLink = within(detail).getByTestId('trace-explorer-open-child-link')
     expect(openChildLink.getAttribute('href')).toBe(`/backend/traces/${CHILD_1_ID}`)
+  })
+
+  it('aligns sub-agent bars with compressed span positions in Timeline view', () => {
+    const compressedSpans: SpanView[] = [
+      {
+        id: 'span-early',
+        externalSpanId: null,
+        parentSpanId: null,
+        sequence: 0,
+        name: 'llm:early',
+        kind: 'llm',
+        startedAt: '2026-12-20T10:00:00.000Z',
+        endedAt: '2026-12-20T10:00:00.100Z',
+        durationMs: 100,
+        status: 'ok',
+        attributes: {},
+      },
+      {
+        id: 'span-delegate',
+        externalSpanId: null,
+        parentSpanId: null,
+        sequence: 1,
+        name: 'tool:delegate_agent',
+        kind: 'tool',
+        startedAt: '2026-12-20T10:05:00.000Z',
+        endedAt: '2026-12-20T10:05:00.500Z',
+        durationMs: 500,
+        status: 'ok',
+        attributes: {},
+      },
+    ]
+    const lateChild: RunHierarchySummaryView = {
+      ...childSummaries[0],
+      startedAt: '2026-12-20T10:05:00.000Z',
+      completedAt: '2026-12-20T10:05:00.500Z',
+      durationMs: 500,
+    }
+    const { container } = renderWithProviders(
+      <TraceExplorer
+        run={{ ...baseRun, latencyMs: 300_500 }}
+        agentLabel="Triage Lead"
+        spans={compressedSpans}
+        toolCalls={[]}
+        canViewContent
+        childRuns={[lateChild]}
+        agentLabels={AGENT_LABELS}
+      />,
+      { dict },
+    )
+
+    fireEvent.click(screen.getByTestId('trace-explorer-view-timeline'))
+    const rows = screen.getAllByTestId('trace-explorer-row')
+    const delegateBar = rows[2].querySelector('div[style*="left:"]') as HTMLElement | null
+    const childBar = rows[3].querySelector('div[style*="left:"]') as HTMLElement | null
+    expect(delegateBar).not.toBeNull()
+    expect(childBar).not.toBeNull()
+    expect(childBar!.style.left).toBe(delegateBar!.style.left)
+    expect(childBar!.style.width).toBe(delegateBar!.style.width)
+    expect(container.querySelector('[data-testid="trace-explorer"]')).not.toBeNull()
+  })
+})
+
+describe('AgentTracesPage — expandable parent-child rows and search preservation', () => {
+  beforeEach(() => {
+    apiCallMock.mockReset()
+    mockRouter.push.mockReset()
+    mockRouter.replace.mockReset()
+  })
+
+  it('lazily loads child runs on expand, suppresses duplicate top-level rows, and keeps matching children during quick search', async () => {
+    const parentRow = {
+      id: PARENT_ID,
+      agent_id: 'lead.coordinator',
+      status: 'ok',
+      created_at: '2026-12-20T10:00:00.000Z',
+      parent_run_id: null,
+      parentRunId: null,
+      childRunCount: 1,
+    }
+    const childRow = {
+      id: CHILD_1_ID,
+      agent_id: 'research.specialist',
+      status: 'ok',
+      created_at: '2026-12-20T10:00:01.000Z',
+      parent_run_id: PARENT_ID,
+      parentRunId: PARENT_ID,
+      childRunCount: 0,
+    }
+
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/agent_orchestrator/runs')) {
+        const query = new URLSearchParams(url.split('?')[1] ?? '')
+        if (query.get('parentRunId') === PARENT_ID) {
+          return { ok: true, status: 200, result: { items: [childRow], total: 1 } }
+        }
+        return { ok: true, status: 200, result: { items: [parentRow, childRow], total: 2 } }
+      }
+      if (url.startsWith('/api/agent_orchestrator/metrics/overview')) {
+        return { ok: true, status: 200, result: { runsTotal: 2, traces: { runsTotal: 2 } } }
+      }
+      if (url.startsWith('/api/agent_orchestrator/agents')) {
+        return { ok: true, status: 200, result: { items: [] } }
+      }
+      return { ok: true, status: 200, result: {} }
+    })
+
+    renderWithProviders(<AgentTracesPage />, { dict })
+
+    await waitFor(() => {
+      expect(screen.getByText('lead.coordinator')).toBeTruthy()
+      expect(screen.getByText('research.specialist')).toBeTruthy()
+    })
+
+    // Expand parent row -> triggers lazy parentRunId fetch and keeps child rendered once (nested)
+    const expandButton = screen.getByRole('button', { name: /expand/i })
+    fireEvent.click(expandButton)
+
+    await waitFor(() => {
+      expect(apiCallMock).toHaveBeenCalledWith(
+        expect.stringContaining(`parentRunId=${PARENT_ID}`),
+        undefined,
+        expect.any(Object),
+      )
+    })
+    await waitFor(() => {
+      expect(screen.getAllByText('research.specialist')).toHaveLength(1)
+    })
+
+    // Quick search matching only the child must still display the child even though parent is expanded
+    const searchInput = screen.getByPlaceholderText(dict['agent_orchestrator.traces.searchPlaceholder'])
+    fireEvent.change(searchInput, { target: { value: 'specialist' } })
+
+    await waitFor(() => {
+      expect(screen.queryByText('lead.coordinator')).toBeNull()
+      expect(screen.getByText('research.specialist')).toBeTruthy()
+    })
   })
 })

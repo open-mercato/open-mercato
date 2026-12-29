@@ -361,30 +361,32 @@ export default function AgentTracesPage() {
     }
   }, [childrenByParentId, t])
 
-  const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>((updater) => {
-    setExpanded((previous) => {
-      const next = typeof updater === 'function' ? updater(previous) : updater
-      const prevMap = previous === true ? {} : previous
-      if (next === true) {
-        for (const run of runs) {
-          if ((run.childRunCount ?? 0) > 0) void loadChildrenForParent(run.id)
-        }
-      } else {
-        for (const [rowId, isOpen] of Object.entries(next)) {
-          if (isOpen && !prevMap[rowId]) {
-            void loadChildrenForParent(rowId)
-          }
+  React.useEffect(() => {
+    if (expanded === true) {
+      for (const run of runs) {
+        if ((run.childRunCount ?? 0) > 0 && !childrenByParentId[run.id]) {
+          void loadChildrenForParent(run.id)
         }
       }
-      return next
-    })
-  }, [loadChildrenForParent, runs])
+      return
+    }
+    for (const [rowId, isOpen] of Object.entries(expanded)) {
+      if (isOpen && !childrenByParentId[rowId]) {
+        void loadChildrenForParent(rowId)
+      }
+    }
+  }, [expanded, runs, childrenByParentId, loadChildrenForParent])
+
+  const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>((updater) => {
+    setExpanded(updater)
+  }, [])
 
   // Page-scoped quick filter (server rows for the current page only).
-  // When a parent row is expanded in "All runs" mode and its child also appears
-  // on the same page, hide the duplicate top-level child so it nests cleanly.
+  // When a visible parent row is expanded in "All runs" mode and its child also
+  // appears on the same page, hide the duplicate top-level child so it nests cleanly.
   const pagedRows = React.useMemo(() => {
     const filtered = search.trim() ? runs.filter((run) => matchesSearch(run, search)) : runs
+    const visibleIds = new Set(filtered.map((run) => run.id))
     const expandedParentIds = new Set<string>()
     if (expanded === true) {
       for (const run of filtered) {
@@ -392,7 +394,7 @@ export default function AgentTracesPage() {
       }
     } else {
       for (const [id, isOpen] of Object.entries(expanded)) {
-        if (isOpen) expandedParentIds.add(id)
+        if (isOpen && visibleIds.has(id)) expandedParentIds.add(id)
       }
     }
     if (expandedParentIds.size === 0) return filtered
