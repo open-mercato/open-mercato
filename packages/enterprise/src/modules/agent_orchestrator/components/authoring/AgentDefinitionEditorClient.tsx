@@ -33,6 +33,9 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
   if (editor.notFound) {
     return <ErrorMessage label={t('agent_orchestrator.authoring.notFound', 'Agent definition not found')} />
   }
+  if (editor.loadError) {
+    return <ErrorMessage label={t('agent_orchestrator.agentDetail.error', 'Failed to load the agent definition.')} />
+  }
   if (editor.orgScopeRequired) {
     return (
       <EmptyState
@@ -91,7 +94,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" size="sm" disabled={editor.busy} data-testid="save-draft-button">
+          <Button type="submit" size="sm" disabled={editor.busy || editor.loading || editor.loadError} data-testid="save-draft-button">
             <Save className="mr-1.5 size-4" />
             {t('agent_orchestrator.authoring.actions.saveDraft', 'Save draft')}
           </Button>

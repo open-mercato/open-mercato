@@ -292,3 +292,56 @@ test('TC-AGENT-UIDEF-002: keeps constrained schemas JSON-only and preserves hidd
     await cleanupAgentDefinition(request, token, agentId)
   }
 })
+
+for (const failingDependency of ['detail', 'catalog'] as const) {
+  test(`TC-AGENT-UIDEF-002: fails closed for ${failingDependency} load errors and recovers after reload`, async ({ page, request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const slug = uniqueSlug(`ui_${failingDependency}_failure`)
+    const agentId = `custom.${slug}`
+    const outcomeSchema = { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false }
+    const modelSettings = { temperature: 0.25, topP: 0.65, seed: 42, stopSequences: ['COMPLETE'] }
+    const dependencyPath = failingDependency === 'catalog' ? `${BASE_PATH}/catalog` : `${BASE_PATH}/${encodeURIComponent(agentId)}`
+    let authoringWrites = 0
+    const trackWrite = (request: PlaywrightRequest) => {
+      if (['POST', 'PUT'].includes(request.method()) && new URL(request.url()).pathname.startsWith(BASE_PATH)) authoringWrites += 1
+    }
+    try {
+      const created = await apiRequest(request, 'POST', BASE_PATH, {
+        token,
+        data: { slug, label: 'Load failure fixture', agentType: 'researcher', resultKind: 'research', instructions: 'Return a structured summary.', tools: [], skills: [], outcomeSchema, modelSettings },
+      })
+      expect(created.status(), await created.text()).toBe(201)
+      await login(page, 'admin')
+      await page.route(`**${dependencyPath}`, (route) => route.fulfill({ status: 503, json: { error: 'Controlled integration dependency unavailability' } }))
+      page.on('request', trackWrite)
+      await page.goto(`/backend/agents/${encodeURIComponent(agentId)}/edit`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByText('Failed to load the agent definition.', { exact: true })).toBeVisible()
+      await expect(page.getByTestId('agent-definition-editor')).toBeHidden()
+      await expect(page.getByTestId('save-draft-button')).toBeHidden()
+      await page.keyboard.press('Control+Enter')
+      await page.waitForTimeout(250)
+      expect(authoringWrites).toBe(0)
+      page.off('request', trackWrite)
+      await page.unroute(`**${dependencyPath}`)
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(page.locator('#agent-def-label')).toHaveValue('Load failure fixture')
+      await expect(page.getByText('Failed to load the agent definition.', { exact: true })).toBeHidden()
+      await expect(page.locator('#agent-def-temp')).toHaveValue('0.25')
+      await page.locator('#agent-def-label').fill('Recovered load fixture')
+      const [saved] = await Promise.all([
+        page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === `${BASE_PATH}/${encodeURIComponent(agentId)}`),
+        page.getByTestId('save-draft-button').click(),
+      ])
+      expect(saved.status(), await saved.text()).toBe(200)
+      const detail = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token })
+      const body = await readJsonSafe<{ draft: { label: string; outcomeSchema: unknown; modelSettings: unknown } }>(detail)
+      expect(body?.draft.label).toBe('Recovered load fixture')
+      expect(body?.draft.outcomeSchema).toEqual(outcomeSchema)
+      expect(body?.draft.modelSettings).toEqual(modelSettings)
+    } finally {
+      page.off('request', trackWrite)
+      await page.unroute(`**${dependencyPath}`)
+      await cleanupAgentDefinition(request, token, agentId)
+    }
+  })
+}

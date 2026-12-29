@@ -40,6 +40,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const errorBannerRef = React.useRef<HTMLDivElement | null>(null)
 
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState(false)
   const [notFound, setNotFound] = React.useState(false)
   const [orgScopeRequired, setOrgScopeRequired] = React.useState(false)
   const [catalog, setCatalog] = React.useState<AuthoringCatalogDto>(EMPTY_CATALOG)
@@ -69,6 +70,8 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
 
   React.useEffect(() => {
     if (chromeReady && currentOrgId == null) {
+      setLoadError(false)
+      setNotFound(false)
       setOrgScopeRequired(true)
       setLoading(false)
       return
@@ -77,6 +80,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     let cancelled = false
     async function load() {
       setLoading(true)
+      setLoadError(false)
       setNotFound(false)
       const [catCall, defCall] = await Promise.all([
         apiCall<AuthoringCatalogDto & { code?: string }>('/api/agent_orchestrator/agent-definitions/catalog'),
@@ -92,7 +96,6 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         setLoading(false)
         return
       }
-      if (catCall.ok && catCall.result) setCatalog(catCall.result)
       if (mode === 'edit') {
         if (!defCall || defCall.status === 404) {
           setNotFound(true)
@@ -104,18 +107,28 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
           setLoading(false)
           return
         }
-        if (defCall.ok && defCall.result) {
-          setDetail(defCall.result)
-          const active = defCall.result.draft ?? defCall.result.published ?? defCall.result.latestArchived
-          if (active) {
-            setForm(recordToForm(active))
-            setVisualFieldsValid(true)
-          }
+      }
+      if (!catCall.ok || !catCall.result || (mode === 'edit' && (!defCall?.ok || !defCall.result))) {
+        setLoadError(true)
+        setLoading(false)
+        return
+      }
+      setCatalog(catCall.result)
+      if (mode === 'edit' && defCall?.result) {
+        setDetail(defCall.result)
+        const active = defCall.result.draft ?? defCall.result.published ?? defCall.result.latestArchived
+        if (active) {
+          setForm(recordToForm(active))
+          setVisualFieldsValid(true)
         }
       }
       setLoading(false)
     }
-    void load()
+    void load().catch(() => {
+      if (cancelled) return
+      setLoadError(true)
+      setLoading(false)
+    })
     return () => {
       cancelled = true
     }
@@ -165,6 +178,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
 
   const handleSave = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (loading || loadError || notFound || orgScopeRequired) return
     setErrorMessage(null)
     setFieldErrors({})
     let outcomeSchema: Record<string, unknown>
@@ -254,7 +268,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   }
 
   const handleConfirmAction = async (opts: { includeDraft: boolean }) => {
-    if (!confirmKind || !agentId) return
+    if (loading || loadError || !confirmKind || !agentId) return
     setBusy(true)
     setErrorMessage(null)
     try {
@@ -321,6 +335,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
 
   return {
     loading,
+    loadError,
     notFound,
     orgScopeRequired,
     catalog,

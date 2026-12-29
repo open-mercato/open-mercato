@@ -708,7 +708,7 @@ Per `BACKWARD_COMPATIBILITY.md`:
 
 ### 2026-12-29
 - Review corrections: make forward writes and audit persistence atomic, retain locked snapshots and synchronize replay timestamps; honor archive guard transformations; group and paginate agent summaries in SQL.
-- Preserve schema-field focus, incomplete edits, constrained JSON schemas, hidden model settings and draft Playground selection; block saves of invalid visible JSON. Mask whole sensitive audit values independently of their JSON shape. Accept all API-valid fractional temperatures in the browser while preserving the0–2 bounds.
+- Preserve schema-field focus, incomplete edits, constrained JSON schemas, hidden model settings and draft Playground selection; block saves of invalid visible JSON. Mask whole sensitive audit values independently of their JSON shape. Accept all API-valid fractional temperatures in the browser while preserving the 0–2 bounds. Show a localized load error and block authoring writes when catalog or definition loading fails; recover after a successful reload.
 - Add focused unit/command-bus regressions and API/browser coverage for scope, permissions, audit replay/redaction, bounded pagination and authoring interactions.
 
 ### 2026-12-24

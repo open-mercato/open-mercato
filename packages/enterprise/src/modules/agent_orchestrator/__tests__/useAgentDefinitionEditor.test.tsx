@@ -129,6 +129,85 @@ describe('useAgentDefinitionEditor', () => {
     dismissRecordConflict()
   })
 
+  it.each(['catalog', 'detail'])('blocks writes after a failed %s load and recovers on a successful reload', async (failedResource) => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    let failed = true
+    apiCallMock.mockImplementation(async (url: string) => {
+      const resource = url.includes('/catalog') ? 'catalog' : 'detail'
+      if (failed && resource === failedResource) return { ok: false, status: 503, result: { error: 'Unavailable' } }
+      return respond(resource === 'catalog' ? CATALOG : DETAIL)
+    })
+    const { result, rerender } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.loadError).toBe(true)
+    expect(result.current.notFound).toBe(false)
+    expect(result.current.orgScopeRequired).toBe(false)
+    expect(result.current.detail).toBeNull()
+    act(() => result.current.setConfirmKind('publish'))
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+      await result.current.handleConfirmAction({ includeDraft: false })
+    })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+
+    failed = false
+    useOrganizationScopeVersionMock.mockReturnValue(2)
+    rerender()
+    await waitFor(() => expect(result.current.form.label).toBe('Original Agent Label'))
+    expect(result.current.loadError).toBe(false)
+    expect(result.current.loading).toBe(false)
+    expect(result.current.detail).toEqual(DETAIL)
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, result: { item: DETAIL.draft } })
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks create writes when the catalog fails and settles rejected requests into loadError', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    apiCallMock.mockRejectedValue(new TypeError('Network unavailable'))
+    const { result } = renderHook(() => useAgentDefinitionEditor('create'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.loadError).toBe(true)
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+
+  it('blocks writes while the definition is still loading', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    let resolveDetail: (value: ReturnType<typeof respond>) => void = () => undefined
+    const pendingDetail = new Promise<ReturnType<typeof respond>>((resolve) => { resolveDetail = resolve })
+    apiCallMock.mockImplementation((url: string) => url.includes('/catalog') ? Promise.resolve(respond(CATALOG)) : pendingDetail)
+    const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    expect(result.current.loading).toBe(true)
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    await act(async () => { resolveDetail(respond(DETAIL)) })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.loadError).toBe(false)
+    expect(result.current.form.label).toBe('Original Agent Label')
+  })
+
+  it.each([
+    { status: 404, code: 'not_found', notFound: true, orgScopeRequired: false },
+    { status: 400, code: 'organization_scope_required', notFound: false, orgScopeRequired: true },
+  ])('preserves the specific detail status $status state', async ({ status, code, notFound, orgScopeRequired }) => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    apiCallMock.mockImplementation(async (url: string) => url.includes('/catalog')
+      ? respond(CATALOG)
+      : { ok: false, status, result: { code } })
+    const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.loadError).toBe(false)
+    expect(result.current.notFound).toBe(notFound)
+    expect(result.current.orgScopeRequired).toBe(orgScopeRequired)
+  })
+
   it('does not reload, toggle loading, or overwrite dirty form state in edit mode when currentOrganization gets a new object reference with the same id', async () => {
     setChrome({ id: 'org-1', name: 'Acme Corp' })
     const loadingHistory: boolean[] = []
