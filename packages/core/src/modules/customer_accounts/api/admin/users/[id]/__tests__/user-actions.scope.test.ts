@@ -224,11 +224,19 @@ describe('admin customer-user actions — target organization scope', () => {
 
   it('returns 403 before verifying the email when the caller lacks customer_accounts.manage in the target user organization', async () => {
     mockResolveOrganizationScope.mockResolvedValue(organizationScope(null))
-    mockUserHasAllFeatures.mockImplementation(grantFeaturesOnlyIn(orgId))
+    mockUserHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === null || scope.organizationId === orgId,
+    )
 
     const res = await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })
 
     expect(res.status).toBe(403)
+    expect(mockUserHasAllFeatures).toHaveBeenLastCalledWith(
+      adminId,
+      ['customer_accounts.manage'],
+      { tenantId, organizationId: foreignOrgId },
+    )
     expect(mockEmNativeUpdate).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
   })

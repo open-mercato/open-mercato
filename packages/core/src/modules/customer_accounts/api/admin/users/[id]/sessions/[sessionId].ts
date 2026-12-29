@@ -112,7 +112,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string; s
 }
 
 const successSchema = z.object({ ok: z.literal(true) })
-const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
+const errorSchema = z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Revoke a customer user session (admin)',

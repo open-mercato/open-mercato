@@ -274,7 +274,7 @@ const userDetailSchema = z.object({
 })
 
 const successSchema = z.object({ ok: z.literal(true) })
-const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
+const errorSchema = z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() })
 
 const getMethodDoc: OpenApiMethodDoc = {
   summary: 'Get customer user detail (admin)',

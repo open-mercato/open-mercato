@@ -155,7 +155,7 @@ test('TC-CACC-14876: customer_accounts admin domain-mappings and user routes enf
     const otherDomain = await createDomainMapping(otherOrgId, 'other')
 
     // --- A. domain-mappings.ts ---
-    // A1. Non-home-only actor lists otherOrgId mappings when om_selected_org=otherOrgId (no grant in homeOrgId).
+    // A1. Non-home-only actor lists, registers, and removes otherOrgId mappings when om_selected_org=otherOrgId (no grant in homeOrgId).
     const otherDomainList = await apiRequest(request, 'GET', '/api/customer_accounts/admin/domain-mappings', {
       token: otherOnlyToken,
       headers: select(otherOrgId),
@@ -165,6 +165,63 @@ test('TC-CACC-14876: customer_accounts admin domain-mappings and user routes enf
     const otherDomainIds = (otherDomainListBody?.domainMappings ?? []).map((item) => item.id)
     expect(otherDomainIds).toContain(otherDomain.id)
     expect(otherDomainIds).not.toContain(homeDomain.id)
+
+    const createdByOtherOnly = await apiRequest(request, 'POST', '/api/customer_accounts/admin/domain-mappings', {
+      token: otherOnlyToken,
+      headers: select(otherOrgId),
+      data: { hostname: `cacc14876-other-own-${compactSuffix}.example.test`, organizationId: otherOrgId },
+    })
+    expect(createdByOtherOnly.status(), 'POST /domain-mappings with non-home-only grant').toBe(201)
+    const createdByOtherOnlyId = expectId(
+      (await readJsonSafe<{ domainMapping?: { id?: string } }>(createdByOtherOnly))?.domainMapping?.id,
+      'otherOnly created domain mapping id',
+    )
+    domainMappings.push(createdByOtherOnlyId)
+
+    const deletedByOtherOnly = await apiRequest(
+      request,
+      'DELETE',
+      `/api/customer_accounts/admin/domain-mappings?id=${encodeURIComponent(createdByOtherOnlyId)}`,
+      { token: otherOnlyToken, headers: select(otherOrgId) },
+    )
+    expect(deletedByOtherOnly.status(), 'DELETE /domain-mappings with non-home-only grant').toBe(200)
+
+    // A1b. Cross-org denial & existence-oracle protection + malformed UUID validation on domain-mappings.
+    expect((await apiRequest(
+      request,
+      'GET',
+      `/api/customer_accounts/admin/domain-mappings?organizationId=${encodeURIComponent(homeOrgId)}`,
+      { token: otherOnlyToken, headers: select(otherOrgId) },
+    )).status(), 'GET /domain-mappings?organizationId=homeOrgId denied for otherOnlyToken').toBe(403)
+    expect((await apiRequest(request, 'POST', '/api/customer_accounts/admin/domain-mappings', {
+      token: otherOnlyToken,
+      headers: select(otherOrgId),
+      data: { hostname: `cacc14876-cross-${compactSuffix}.example.test`, organizationId: homeOrgId },
+    })).status(), 'POST /domain-mappings for unauthorized homeOrgId denied').toBe(403)
+    expect((await apiRequest(
+      request,
+      'DELETE',
+      `/api/customer_accounts/admin/domain-mappings?id=${encodeURIComponent(homeDomain.id)}`,
+      { token: otherOnlyToken, headers: select(otherOrgId) },
+    )).status(), 'DELETE /domain-mappings for out-of-scope org hides existence with 404').toBe(404)
+    expect((await apiRequest(
+      request,
+      'DELETE',
+      `/api/customer_accounts/admin/domain-mappings?id=${encodeURIComponent(homeDomain.id)}`,
+      { token: splitToken, headers: select(otherOrgId) },
+    )).status(), 'DELETE /domain-mappings for homeOrgId lacking domain.manage returns 404 under feature-bound scope').toBe(404)
+    expect((await apiRequest(
+      request,
+      'GET',
+      '/api/customer_accounts/admin/domain-mappings?organizationId=not-a-uuid',
+      { token: superadminToken, headers: select('__all__') },
+    )).status(), 'GET /domain-mappings with non-UUID organizationId returns 400').toBe(400)
+    expect((await apiRequest(
+      request,
+      'DELETE',
+      '/api/customer_accounts/admin/domain-mappings?id=not-a-uuid',
+      { token: superadminToken, headers: select('__all__') },
+    )).status(), 'DELETE /domain-mappings with non-UUID id returns 400').toBe(400)
 
     // A2. Superadmin selecting otherOrgId sees only otherOrgId; selecting __all__ sees both.
     const superadminSelectedDomains = await apiRequest(request, 'GET', '/api/customer_accounts/admin/domain-mappings', {

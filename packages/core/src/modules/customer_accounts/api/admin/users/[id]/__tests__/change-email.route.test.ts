@@ -474,12 +474,17 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
       mockResolveOrganizationScope.mockResolvedValue(organizationScope(null))
       mockEmFindOne.mockResolvedValue(foreignUser)
       mockUserHasAllFeatures.mockImplementation(async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
-        scope.organizationId === orgId,
+        scope.organizationId === null || scope.organizationId === orgId,
       )
 
       const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
 
       expect(res.status).toBe(403)
+      expect(mockUserHasAllFeatures).toHaveBeenLastCalledWith(
+        adminId,
+        ['customer_accounts.manage'],
+        { tenantId, organizationId: foreignOrgId },
+      )
       expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
       expect(mockChangeEmail).not.toHaveBeenCalled()
       expect(mockEmit).not.toHaveBeenCalled()

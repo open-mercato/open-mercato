@@ -36,6 +36,7 @@ import {
 } from '../../lib/domainMappingLifecycle'
 
 const FEATURE = 'customer_accounts.domain.manage'
+const uuidSchema = z.string().uuid()
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [FEATURE] },
@@ -136,6 +137,9 @@ export async function GET(req: Request) {
   let decryptionOrgId: string | null = null
 
   if (orgFilter) {
+    if (!uuidSchema.safeParse(orgFilter).success) {
+      return NextResponse.json({ ok: false, error: 'Invalid organizationId' }, { status: 400 })
+    }
     if (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(orgFilter)) {
       return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
     }
@@ -325,12 +329,15 @@ export async function DELETE(req: Request) {
   const url = new URL(req.url)
   const id = url.searchParams.get('id')
   if (!id) return NextResponse.json({ ok: false, error: 'id is required' }, { status: 400 })
+  if (!uuidSchema.safeParse(id).success) {
+    return NextResponse.json({ ok: false, error: 'Invalid id' }, { status: 400 })
+  }
 
   const service = container.resolve('domainMappingService') as DomainMappingService
   const existing = await service.findById(id, { tenantId })
   if (!existing) return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
   if (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(existing.organizationId)) {
-    return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+    return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
   }
   const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
     tenantId,
@@ -374,7 +381,7 @@ export async function DELETE(req: Request) {
   return NextResponse.json({ ok: true })
 }
 
-const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
+const errorSchema = z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() })
 const domainMappingSchema = z.object({
   id: z.string().uuid(),
   hostname: z.string(),
@@ -402,6 +409,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List domain mappings',
       description: 'Returns custom-domain mappings for authorized organizations in the current tenant, optionally filtered by organization.',
+      query: z.object({ organizationId: z.string().uuid().optional() }),
       responses: [
         {
           status: 200,
@@ -417,6 +425,7 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
+        { status: 400, description: 'Invalid organizationId', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
@@ -451,12 +460,14 @@ export const openApi: OpenApiRouteDoc = {
     DELETE: {
       summary: 'Remove a custom domain',
       description: 'Removes the domain mapping identified by ?id=. Cache and Traefik routing drain within TTL.',
+      query: z.object({ id: z.string().uuid() }),
       responses: [{ status: 200, description: 'OK', schema: z.object({ ok: z.literal(true) }) }],
       errors: [
         { status: 409, description: 'The mapping changed after it was loaded', schema: z.object({ error: z.string(), code: z.literal('optimistic_lock_conflict'), currentUpdatedAt: z.string(), expectedUpdatedAt: z.string() }) },
         { status: 400, description: 'Bad request', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 404, description: 'Not found', schema: errorSchema },
         { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },

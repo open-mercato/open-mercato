@@ -96,7 +96,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
 }
 
 const successSchema = z.object({ ok: z.literal(true), alreadyVerified: z.boolean().optional() })
-const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
+const errorSchema = z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Verify customer user email (admin)',

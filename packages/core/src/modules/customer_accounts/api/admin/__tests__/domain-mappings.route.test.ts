@@ -292,6 +292,40 @@ describe('domain mapping list authorization', () => {
     expect(mockService.remove).not.toHaveBeenCalled()
   })
 
+  it('returns 400 on malformed ?organizationId= (even for unrestricted principals) and malformed ?id= on DELETE', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId,
+    })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+
+    const getRes = await GET(new Request(`${baseUrl}?organizationId=not-a-uuid`))
+    expect(getRes.status).toBe(400)
+    expect(mockFind).not.toHaveBeenCalled()
+
+    const deleteRes = await DELETE(new Request(`${baseUrl}?id=not-a-uuid`, { method: 'DELETE' }))
+    expect(deleteRes.status).toBe(400)
+    expect(mockService.findById).not.toHaveBeenCalled()
+    expect(mockService.remove).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 (not 403) on DELETE when mapping belongs to an organization outside allowedIds', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: organizationA,
+      filterIds: [organizationA],
+      allowedIds: [organizationA],
+      tenantId,
+    })
+    mockService.findById.mockResolvedValue(mapping(organizationB))
+
+    const deleteRes = await DELETE(new Request(`${baseUrl}?id=${mappingId}`, { method: 'DELETE' }))
+    expect(deleteRes.status).toBe(404)
+    expect(mockGuard).not.toHaveBeenCalled()
+    expect(mockService.remove).not.toHaveBeenCalled()
+  })
+
   it('uses an empty organization constraint when bulk authorization denies every organization', async () => {
     mockFilterOrganizationIds.mockReturnValue([])
 

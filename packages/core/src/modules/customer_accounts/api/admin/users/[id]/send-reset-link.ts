@@ -105,7 +105,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
 }
 
 const successSchema = z.object({ ok: z.literal(true), resetLink: z.string(), resolvedResetLink: z.string().optional() })
-const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
+const errorSchema = z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Send password reset link for customer user (admin)',
