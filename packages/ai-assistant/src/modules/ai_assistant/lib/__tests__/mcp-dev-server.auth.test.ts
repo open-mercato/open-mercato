@@ -16,7 +16,7 @@ const mockExecuteTool = jest.fn<Promise<ToolExecutionResult>, [string, unknown, 
 const mockLogTransportAuthRejection = jest.fn<boolean, [unknown]>(() => true)
 const mockReportAiAssistantError = jest.fn()
 let mockForkSeq = 0
-const mockBaseEmFork = jest.fn((options?: { clear?: boolean }) => ({ forked: true, options, seq: ++mockForkSeq }))
+const mockBaseEmFork = jest.fn((options?: { clear?: boolean }) => ({ forked: true, options, seq: ++mockForkSeq, find: jest.fn(async () => []) }))
 const mockBaseEm = { fork: mockBaseEmFork }
 const mockAccessLogEntries: Array<Record<string, unknown>> = []
 

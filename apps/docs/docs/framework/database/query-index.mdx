@@ -63,11 +63,57 @@ Goal: make querying base entities together with custom fields fast and simple by
 
 ## Exclude entity types from the query index
 
-Set `OM_QUERY_INDEX_ENTITY_BLOCKLIST` to a comma-separated list of exact entity IDs, for example `communication_channels:message_channel_link`. Use the same setting in the app, workers, and CLI. Leaving it empty keeps the existing behavior.
+Out of the box, `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` (`packages/core/src/modules/query_index/lib/entity-exclusions.ts`) excludes **31 high-churn operational, log, join, webhook, token, cursor, and interaction entities** from `entity_indexes` and PostgreSQL `search_tokens`:
 
-Blocked types are skipped by the query-index rebuild and reindex commands. When an ordinary indexing event revisits a blocked record, the query index removes the projection and PostgreSQL search tokens for that record in its resolved scope. List queries for a blocked type that need custom fields use the basic query engine instead of the projection, and the query index does not schedule automatic reindexing for it. Token search for a blocked type may return fewer matches.
+- **CRM (7):** `customers:customer_deal_company_link`, `customers:customer_deal_person_link`, `customers:customer_deal_stage_transition`, `customers:customer_interaction`, `customers:customer_label_assignment`, `customers:customer_person_company_link`, `customers:customer_tag_assignment`
+- **Catalog / Sales / Resources M:N join tables (5):** `catalog:catalog_product_category_assignment`, `catalog:catalog_product_tag_assignment`, `catalog:catalog_product_variant_relation`, `resources:resources_resource_tag_assignment`, `sales:sales_document_tag_assignment`
+- **Audit, operational logs, webhooks, tokens, scheduler executions, sync cursors (19):** `ai_assistant:ai_agent_run_step`, `ai_assistant:ai_agent_run_tool_call`, `ai_assistant:ai_token_usage_event`, `audit_logs:access_log`, `audit_logs:action_log`, `business_rules:rule_execution_log`, `communication_channels:channel_ingest_dead_letter`, `communication_channels:message_channel_link`, `communication_channels:system_email_delivery`, `data_sync:sync_cursor`, `data_sync:sync_mapping`, `integrations:integration_log`, `integrations:sync_external_id_mapping`, `messages:message_access_token`, `payment_gateways:webhook_processed_event`, `scheduler:scheduled_job_execution`, `scheduler:scheduled_job_occurrence`, `shipping_carriers:carrier_webhook_processed_event`, `workflows:workflow_event`
 
-Configuration alone does not clear historical rows. Use the existing `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` command for stored projections. For an organization-scoped entity, run it once for each organization: without `--org` it only removes rows that have no organization. Existing tokens are removed for each record revisited by index maintenance. The setting affects query-index projections and PostgreSQL search tokens. External full-text and vector strategies use their own policies.
+Use `OM_QUERY_INDEX_ENTITY_BLOCKLIST` (comma-separated exact `module:entity` IDs) to adjust this effective set **additively**, evaluated left-to-right (last entry wins):
+
+- **Exclude additional entities:** list plain `module:entity` IDs (for example `OM_QUERY_INDEX_ENTITY_BLOCKLIST=custom:my_log_entity`). Setting the variable never drops the built-in defaults.
+- **Opt back into a default-excluded entity:** prefix it with `-` (for example `OM_QUERY_INDEX_ENTITY_BLOCKLIST=-customers:customer_interaction`). Combine both in one value (`-customers:customer_interaction,custom:my_log_entity`).
+- **Reserved system tables stay excluded:** `RESERVED_SYSTEM_ENTITY_TYPES` (such as `query_index:*`) remain unconditional and cannot be opted back in via `-module:entity`. Similarly, `audit_logs:action_log` and `audit_logs:access_log` remain unconditionally excluded from `search_tokens`.
+
+Use the same `OM_QUERY_INDEX_ENTITY_BLOCKLIST` value in the app, workers, and CLI.
+
+Blocked types are skipped by the query-index rebuild, reindex, coverage warmup, status listing, and incremental write paths. When an ordinary indexing event revisits a blocked record, the query index removes any stale projection and PostgreSQL search tokens for that record in its resolved scope. List queries for a blocked type that request custom fields fall back to `BasicQueryEngine` instead of the JSONB projection (note: encrypted `cf:*` `ilike` queries on `customers:customer_interaction` require opting back in), and the query index does not schedule automatic reindexing for it. Token search for a blocked type may return fewer matches. External full-text and vector strategies use their own policies.
+
+### Opting back in and rebuilding
+
+If a deployment relies on indexed custom-field queries (such as encrypted `cf:*` `ilike`) on a default-excluded entity like `customers:customer_interaction`:
+
+1. Set `OM_QUERY_INDEX_ENTITY_BLOCKLIST=-customers:customer_interaction` across the app, workers, and CLI.
+2. Rebuild its projection and search tokens:
+
+   ```bash
+   yarn mercato query_index rebuild --entity customers:customer_interaction --global
+   ```
+
+### Reclaiming historical space on existing databases
+
+Configuration alone does not delete historical rows written before an entity was excluded. To purge historical `search_tokens`, `entity_indexes`, and `entity_index_coverage` rows for all effectively excluded entities (the 31 built-in defaults plus any additive `OM_QUERY_INDEX_ENTITY_BLOCKLIST` entries and reserved `query_index:*` types):
+
+```bash
+# Scoped to one tenant (add --org <organizationId> to narrow further, or --dry-run to preview):
+yarn mercato query_index search-tokens:purge --excluded --include-index --tenant <tenantId>
+
+# Or across all tenants in a maintenance context:
+yarn mercato query_index search-tokens:purge --excluded --include-index --all-tenants
+```
+
+Then reclaim disk space and repopulate PostgreSQL's Visibility Map so covering index-only scans stay fast:
+
+```sql
+VACUUM FULL search_tokens;
+VACUUM FULL entity_indexes;
+VACUUM search_tokens;
+VACUUM entity_indexes;
+ANALYZE search_tokens;
+ANALYZE entity_indexes;
+```
+
+For single-entity projection-only cleanup without touching `search_tokens`, `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` also remains available (for organization-scoped entities, run it once per organization; omitting `--org` targets only null-organization rows).
 
 ## Backfill
 - CLI: `mercato query_index rebuild --entity <module:entity>` reindexes existing rows with a live progress bar.

@@ -19,7 +19,7 @@
 - Forms retention removes every answer, not only the answers flagged as sensitive.
 - Failed queue jobs get an age bound.
 
-**Not in scope:** business records (CRM, sales, form content beyond each form's own period, messages, attachments), which stay for a period the controller chooses; Enterprise tables and the action-log age bound (#2980); access logs, which are already rotated when they are written (`audit_logs/services/accessLogService.ts:45-46, 414-432`, 7 days core / 8 hours non-core).
+**Not in scope:** business records (CRM, sales, form content beyond each form's own period, messages, attachments), which stay for a period the controller chooses; Enterprise tables; access logs, which are already rotated when they are written (`audit_logs/services/accessLogService.ts:45-46, 414-432`, 7 days core / 8 hours non-core). (`action_logs` later gained an OSS installation-wide default of 365 days via `OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS` with Enterprise per-tenant override precedence — see the retention table below.)
 
 ## Overview
 
@@ -74,6 +74,7 @@ The windows are installation-wide. `*` marks an existing worker that this spec s
 | `attachments` with entity `ai-chat-draft` | attachments | not listed by any assistant message or pending action (`created_at`) | 30 d | `OM_ATTACHMENTS_AI_CHAT_DRAFTS_RETENTION_DAYS` |
 | `forms_form_access_audit` | forms* | all (`accessed_at`) | 365 d | `OM_FORMS_FORMS_FORM_ACCESS_AUDIT_RETENTION_DAYS` |
 | `forms_form_submission` with its revisions, uploads and invitations | forms* | past the form's own `retention_days` | per form | `OM_FORMS_SUBMISSION_RETENTION_ENABLED` (default `true`) |
+| `action_logs` | audit_logs | ordinary rows (`created_at`); preserves `undoing`/`redoing` and `privacy.*`/`data_exit.subject*` evidence; skips tenants with explicit `module_configs` override (`0` or `> 0`) | 365 d | `OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS` |
 
 **Variables.** Each name is built mechanically: `OM_<MODULE>_<TABLE>_RETENTION_DAYS`. A rule that covers only part of a table uses a name for that part (`AI_CHAT_DRAFTS`). If a variable is unset or empty, its default applies. `0` turns the rule off. A positive integer sets the window in days. Any other value falls back to the default, and each process logs the variable's name once, without its value. The existing `AI_TOKEN_USAGE_EVENTS_RETENTION_DAYS`, `AI_AGENT_RUNS_RETENTION_DAYS` and `AUDIT_LOGS_*` variables do not change. Setting the log window below 30 days shortens the integrations analytics view, which covers 30 days (`integrations/lib/log-service.ts:204`).
 

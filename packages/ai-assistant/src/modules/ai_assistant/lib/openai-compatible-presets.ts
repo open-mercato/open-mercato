@@ -8,7 +8,7 @@
  *
  * Preset model catalogs are curated snapshots as of 2026-04-14 and should
  * be updated as upstream catalogs evolve. Users can always override the
- * selected model via the `OPENCODE_MODEL` env var without editing this
+ * selected model via the `OM_AI_MODEL` env var without editing this
  * file.
  *
  * @see ./llm-adapters/openai.ts
@@ -25,7 +25,7 @@ const OPENAI_PRESET: OpenAICompatiblePreset = {
   name: 'OpenAI',
   baseURL: undefined,
   baseURLEnvKeys: ['OPENAI_BASE_URL'],
-  envKeys: ['OPENAI_API_KEY', 'OPENCODE_OPENAI_API_KEY'],
+  envKeys: ['OPENAI_API_KEY'],
   apiMode: 'responses',
   supportsInputModeration: true,
   supportsEndUserSafetyIdentifier: true,

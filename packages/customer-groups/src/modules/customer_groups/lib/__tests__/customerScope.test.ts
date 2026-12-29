@@ -62,6 +62,18 @@ describe('organizationIdsFromScope', () => {
       organizationIdsFromScope({ selectedId: null, filterIds: null, allowedIds: [], tenantId: TENANT_ID }, ORG_A),
     ).toEqual([])
   })
+
+  it('never widens to an out-of-scope fallback organization when filterIds is null (#13898)', () => {
+    expect(
+      organizationIdsFromScope({ selectedId: null, filterIds: null, allowedIds: [ORG_B], tenantId: TENANT_ID }, ORG_A),
+    ).toEqual([ORG_B])
+    expect(
+      organizationIdsFromScope(
+        { selectedId: null, filterIds: null, allowedIds: [ORG_A, ORG_B], tenantId: TENANT_ID },
+        ORG_B,
+      ),
+    ).toEqual([ORG_B])
+  })
 })
 
 describe('permittedOrganizationIds and resolvePermittedOrganizationIdsForFeature', () => {

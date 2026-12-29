@@ -24,18 +24,10 @@ function defineResearcher(id: string, subAgents?: string[]) {
   })
 }
 
-function makeCtx(options: { sessionAgentId?: string | null; storeThrows?: boolean; sessionId?: string } = {}) {
+function makeCtx(options: { sessionId?: string } = {}) {
   const run = jest.fn(async () => ({ kind: 'research' as const, data: { ok: true } }))
-  const agentRunSessionStore = {
-    resolveActiveRunId: async () => null,
-    resolveActiveAgentId: async (token: string) => {
-      if (options.storeThrows) throw new Error('store unavailable')
-      return token === SESSION_TOKEN ? (options.sessionAgentId ?? null) : null
-    },
-  }
   const container = {
-    resolve: (name: string) =>
-      name === 'agentRuntime' ? { run } : name === 'agentRunSessionStore' ? agentRunSessionStore : undefined,
+    resolve: (name: string) => (name === 'agentRuntime' ? { run } : undefined),
   }
   const ctx = {
     tenantId: 't1',
@@ -102,20 +94,6 @@ describe('delegate_agent is scoped to the calling agent declared subAgents', () 
     expect(run).not.toHaveBeenCalled()
   })
 
-  it('resolves the OpenCode parent from the run session and runs a declared sub-agent', async () => {
-    const { ctx, run } = makeCtx({ sessionAgentId: PARENT_ID, sessionId: SESSION_TOKEN })
-    const result = await delegateTool!.handler({ agentId: DECLARED_ID, input: {} }, ctx as never)
-    expect(result).toMatchObject({ ok: true, agentId: DECLARED_ID })
-    expect(run).toHaveBeenCalledTimes(1)
-  })
-
-  it('refuses an undeclared target for the OpenCode parent resolved from the run session', async () => {
-    const { ctx, run } = makeCtx({ sessionAgentId: PARENT_ID, sessionId: SESSION_TOKEN })
-    const result = await delegateTool!.handler({ agentId: UNDECLARED_ID, input: {} }, ctx as never)
-    expect(result).toEqual({ ok: false, agentId: UNDECLARED_ID, error: DELEGATE_SUB_AGENT_NOT_ALLOWED_CODE })
-    expect(run).not.toHaveBeenCalled()
-  })
-
   it('fails closed with no_active_run outside any run and without a session', async () => {
     const { ctx, run } = makeCtx()
     const result = await delegateTool!.handler({ agentId: DECLARED_ID, input: {} }, ctx as never)
@@ -123,15 +101,8 @@ describe('delegate_agent is scoped to the calling agent declared subAgents', () 
     expect(run).not.toHaveBeenCalled()
   })
 
-  it('fails closed with no_active_run when the session resolves no active agent', async () => {
-    const { ctx, run } = makeCtx({ sessionAgentId: null, sessionId: SESSION_TOKEN })
-    const result = await delegateTool!.handler({ agentId: DECLARED_ID, input: {} }, ctx as never)
-    expect(result).toEqual({ ok: false, agentId: DECLARED_ID, error: DELEGATE_NO_ACTIVE_RUN_CODE })
-    expect(run).not.toHaveBeenCalled()
-  })
-
-  it('fails closed with no_active_run when the run session store is unavailable', async () => {
-    const { ctx, run } = makeCtx({ storeThrows: true, sessionId: SESSION_TOKEN })
+  it('fails closed with no_active_run outside a run context even when sessionId is supplied', async () => {
+    const { ctx, run } = makeCtx({ sessionId: SESSION_TOKEN })
     const result = await delegateTool!.handler({ agentId: DECLARED_ID, input: {} }, ctx as never)
     expect(result).toEqual({ ok: false, agentId: DECLARED_ID, error: DELEGATE_NO_ACTIVE_RUN_CODE })
     expect(run).not.toHaveBeenCalled()

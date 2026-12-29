@@ -19,6 +19,7 @@
 import { generateObject } from 'ai'
 import { z } from 'zod'
 import { AiModelFactoryError } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
+import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
 import * as llmProvider from '../lib/llmProvider'
 import { extractionOutputSchema } from '../data/validators'
 
@@ -217,11 +218,12 @@ describe('inbox_ops llmProvider shim', () => {
     expect(resolveModel).toHaveBeenCalledWith({ moduleId: 'inbox_ops', callerOverride: undefined })
   })
 
-  it('fails loudly (never silently openai) when a non-native OM_AI_PROVIDER reaches the legacy fallback', async () => {
-    const prev = process.env.OM_AI_PROVIDER
-    process.env.OM_AI_PROVIDER = 'openrouter'
+  it('propagates AiModelFactoryError loudly when no provider is configured', async () => {
     const resolveModel = jest.fn(() => {
-      throw new AiModelFactoryError('no_provider_configured', 'none configured')
+      throw new AiModelFactoryError(
+        'no_provider_configured',
+        'No LLM provider is configured. Set OM_AI_PROVIDER plus a matching API key.',
+      )
     })
     llmProvider.__inboxOpsLlmProviderInternal.createModelFactory = (() => ({
       resolveModel,
@@ -229,14 +231,9 @@ describe('inbox_ops llmProvider shim', () => {
     llmProvider.__inboxOpsLlmProviderInternal.createContainer =
       (() => ({})) as unknown as typeof originalContainer
 
-    try {
-      await expect(
-        llmProvider.resolveConfiguredStructuredModel({ moduleId: 'inbox_ops' }),
-      ).rejects.toThrow(/OM_AI_PROVIDER="openrouter"/)
-    } finally {
-      if (prev === undefined) delete process.env.OM_AI_PROVIDER
-      else process.env.OM_AI_PROVIDER = prev
-    }
+    await expect(
+      llmProvider.resolveConfiguredStructuredModel({ moduleId: 'inbox_ops' }),
+    ).rejects.toThrow(AiModelFactoryError)
   })
 })
 
@@ -270,35 +267,81 @@ describe('extractionOutputSchema vs OpenAI strict structured outputs', () => {
   })
 })
 
-describe('resolveExtractionProviderId — loud failure vs BC fall-through', () => {
-  const savedOm = process.env.OM_AI_PROVIDER
-  const savedOc = process.env.OPENCODE_PROVIDER
+describe('resolveExtractionProviderId — registry-backed resolution and loud failure', () => {
+  const EXTRA_ENV_KEYS = [
+    'OM_AI_PROVIDER',
+    'AZURE_OPENAI_RESOURCE_NAME',
+    'AZURE_RESOURCE_NAME',
+    'AZURE_OPENAI_BASE_URL',
+    'OLLAMA_BASE_URL',
+    'LM_STUDIO_BASE_URL',
+    'LITELLM_BASE_URL',
+  ] as const
 
-  const setEnv = (key: 'OM_AI_PROVIDER' | 'OPENCODE_PROVIDER', value: string | undefined) => {
-    if (value === undefined) delete process.env[key]
-    else process.env[key] = value
-  }
+  const resolveScrubbedKeys = (): string[] =>
+    Array.from(
+      new Set([
+        ...EXTRA_ENV_KEYS,
+        ...llmProviderRegistry.list().flatMap((provider) => provider.envKeys),
+      ]),
+    )
+
+  let scrubbedKeys: string[] = []
+  const saved: Record<string, string | undefined> = {}
+
+  beforeEach(() => {
+    scrubbedKeys = resolveScrubbedKeys()
+    for (const key of scrubbedKeys) {
+      saved[key] = process.env[key]
+      delete process.env[key]
+    }
+  })
 
   afterEach(() => {
-    setEnv('OM_AI_PROVIDER', savedOm)
-    setEnv('OPENCODE_PROVIDER', savedOc)
+    for (const key of scrubbedKeys) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
   })
 
-  it('throws a descriptive error for a non-native canonical OM_AI_PROVIDER', () => {
-    setEnv('OM_AI_PROVIDER', 'openrouter')
-    setEnv('OPENCODE_PROVIDER', undefined)
-    expect(() => llmProvider.resolveExtractionProviderId()).toThrow(/OM_AI_PROVIDER="openrouter"/)
+  it('throws a descriptive error naming OM_AI_PROVIDER and missing API key when OM_AI_PROVIDER is unconfigured', () => {
+    process.env.OM_AI_PROVIDER = 'openrouter'
+    expect(() => llmProvider.resolveExtractionProviderId()).toThrow(/OM_AI_PROVIDER="openrouter".*OPENROUTER_API_KEY/)
   })
 
-  it('still honors a native canonical OM_AI_PROVIDER', () => {
-    setEnv('OM_AI_PROVIDER', 'anthropic')
-    setEnv('OPENCODE_PROVIDER', undefined)
+  it('throws a descriptive error when OM_AI_PROVIDER is unknown', () => {
+    process.env.OM_AI_PROVIDER = 'nonexistent-provider'
+    expect(() => llmProvider.resolveExtractionProviderId()).toThrow(/OM_AI_PROVIDER="nonexistent-provider"/)
+  })
+
+  it('honors a configured canonical OM_AI_PROVIDER including gateway providers', () => {
+    process.env.OM_AI_PROVIDER = 'openrouter'
+    process.env.OPENROUTER_API_KEY = 'sk-or-test'
+    expect(llmProvider.resolveExtractionProviderId()).toBe('openrouter')
+  })
+
+  it('resolves the first configured registry provider when OM_AI_PROVIDER is unset', () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-test'
     expect(llmProvider.resolveExtractionProviderId()).toBe('anthropic')
   })
 
-  it('leaves the legacy OPENCODE_PROVIDER fall-through untouched (no throw)', () => {
-    setEnv('OM_AI_PROVIDER', undefined)
-    setEnv('OPENCODE_PROVIDER', 'google')
-    expect(llmProvider.resolveExtractionProviderId()).toBe('google')
+  it('throws loudly when no provider is configured', () => {
+    expect(() => llmProvider.resolveExtractionProviderId()).toThrow(/OM_AI_PROVIDER/)
+  })
+
+  it('normalizes snake_case provider aliases in resolveExtractionProviderId and createStructuredModel', async () => {
+    process.env.OM_AI_PROVIDER = 'lm_studio'
+    process.env.LM_STUDIO_API_KEY = 'sk-lm-test'
+    expect(llmProvider.resolveExtractionProviderId()).toBe('lm-studio')
+    const model = await llmProvider.createStructuredModel('lm_studio', 'sk-lm-test', 'local-model')
+    expect(model).toBeDefined()
+  })
+
+  it('creates structured models through llmProviderRegistry for any registered provider', async () => {
+    const model = await llmProvider.createStructuredModel('openai', 'sk-test', 'gpt-4o-mini')
+    expect(model).toBeDefined()
+    await expect(
+      llmProvider.createStructuredModel('unknown-provider', 'sk-test', 'm'),
+    ).rejects.toThrow(/Unsupported provider/)
   })
 })

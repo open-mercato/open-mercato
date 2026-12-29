@@ -10,6 +10,7 @@
   "query_index.errors.guardTargetChanged": "Una protección de modificaciones no puede cambiar el destino de la purga.",
   "query_index.errors.invalidEntityType": "El parámetro entityType no es válido.",
   "query_index.errors.missingEntityType": "Falta el parámetro entityType.",
+  "query_index.errors.organizationAccessDenied": "Acceso a la organización denegado.",
   "query_index.nav.queryIndexes": "Índices de consultas",
   "query_index.table.actions.fulltextPurge": "Purgar búsqueda de texto completo",
   "query_index.table.actions.fulltextReindex": "Reindexar búsqueda de texto completo",

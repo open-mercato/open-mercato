@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../../services/ssoConfigService'
 import { resolveSsoAdminConfigContext } from '../context'
 import { handleSsoAdminApiError } from '../../../error-handler'
@@ -13,9 +12,8 @@ export const metadata = {
 
 export async function POST(req: Request, ctx: RouteContext) {
   try {
-    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const result = await service.testConnection(scope, id)
 

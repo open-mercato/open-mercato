@@ -46,6 +46,7 @@
   "integrations.detail.health.meaning.unconfigured": "Hinterlegen Sie Zugangsdaten und führen Sie einen Health-Check aus, oder warten Sie auf den geplanten Lauf.",
   "integrations.detail.health.missingOauthStateSecret": "Das OAuth-State-Secret ist nicht konfiguriert.",
   "integrations.detail.health.neverChecked": "Nie geprüft",
+  "integrations.detail.health.serverIdentityDisabled": "Amazon-SES-Kanäle nutzen die Server-AWS-Identität, die standardmäßig deaktiviert ist. Ein Betreiber muss OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true setzen, um SES-Kanäle zuzulassen.",
   "integrations.detail.health.title": "Gesundheitsstatus",
   "integrations.detail.health.unconfigured": "Nicht konfiguriert",
   "integrations.detail.health.unhealthy": "Nicht gesund",

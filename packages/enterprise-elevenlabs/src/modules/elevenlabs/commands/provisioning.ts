@@ -36,7 +36,7 @@ import {
   type ProvisioningDiff,
   type WebhookPlan,
 } from '../lib/provisioning'
-import { areExternalWritesEnabled, loadToolCandidates } from '../lib/tool-candidates'
+import { loadToolCandidates } from '../lib/tool-candidates'
 import { resolvePublicBaseUrl } from '../lib/preset'
 import { isElevenLabsApiError, type RemoteAgent } from '../lib/client'
 import { bindingCrudEvents } from './bindings'
@@ -223,7 +223,12 @@ async function prepareProvisioning(ctx: CommandRuntimeContext, record: ElevenLab
   const agent = await client.getAgent(record.remoteAgentId, { branchId: record.remoteBranchId ?? null })
   const publicBaseUrl = resolvePublicBaseUrl()
   const webhook = await resolveWebhookPlan(store, scope, credentials.postCallWebhookSecret)
-  const [candidates, writesEnabled] = await Promise.all([loadToolCandidates(), areExternalWritesEnabled()])
+  const candidates = await loadToolCandidates({
+    container: ctx.container,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  const writesEnabled = candidates.some((candidate) => candidate.writeActive)
 
   const plan = planProvisioning({
     allowedTools: record.allowedTools ?? [],

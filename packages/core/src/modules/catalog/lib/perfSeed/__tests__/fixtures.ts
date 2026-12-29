@@ -1,5 +1,5 @@
 import { idNamespace, parseAnchorDate, resolveProductCount, resolveServiceCount } from '../generator'
-import { PERF_V1, type PerfTier } from '../profile'
+import { PERF_V2, type PerfTier } from '../profile'
 import { buildPlaceholderRefs } from '../setup'
 import type { GeneratorContext } from '../types'
 
@@ -14,11 +14,11 @@ export function buildTestContext(
   const seed = overrides.seed ?? 42
   const scale = overrides.scale ?? 1
   const scope = { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID }
-  const productCount = overrides.productCount ?? resolveProductCount(PERF_V1, tier, scale)
-  const serviceCount = overrides.serviceCount ?? resolveServiceCount(PERF_V1, productCount)
-  const namespace = idNamespace({ profile: PERF_V1, seed, scope })
+  const productCount = overrides.productCount ?? resolveProductCount(PERF_V2, tier, scale)
+  const serviceCount = overrides.serviceCount ?? resolveServiceCount(PERF_V2, productCount)
+  const namespace = idNamespace({ profile: PERF_V2, seed, scope })
   return {
-    profile: PERF_V1,
+    profile: PERF_V2,
     tier,
     seed,
     anchor: parseAnchorDate(TEST_ANCHOR),
@@ -26,6 +26,6 @@ export function buildTestContext(
     scope,
     productCount,
     serviceCount,
-    refs: buildPlaceholderRefs(namespace, PERF_V1),
+    refs: buildPlaceholderRefs(namespace, PERF_V2),
   }
 }

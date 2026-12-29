@@ -2,9 +2,13 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercato/core/modules/attachments/lib/imageUrls'
 import { CatalogProduct } from '../../data/entities'
@@ -37,40 +41,75 @@ export async function GET(request: Request) {
   }
 
   const container = await createRequestContainer()
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
-    container,
-    auth,
-    request,
-    allowAllOrganizations: true,
-  })
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(
+      422,
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      { headers: { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` } },
+    )
+  }
+  const allowedOrganizationIds = Array.isArray(scope.filterIds)
+    ? Array.from(new Set(scope.filterIds))
+    : scope.selectedId
+      ? [scope.selectedId]
+      : Array.isArray(scope.allowedIds)
+        ? Array.from(new Set(scope.allowedIds))
+        : null
+  const tenantId = scope.tenantId ?? auth.tenantId ?? null
+  if (!tenantId || isExplicitlyEmptyOrganizationScope(scope) || (allowedOrganizationIds !== null && allowedOrganizationIds.length === 0)) {
+    throw new CrudHttpError(404, { error: 'Product not found' })
+  }
+  const organizationFilter = allowedOrganizationIds === null
+    ? {}
+    : allowedOrganizationIds.length === 1
+      ? { organizationId: allowedOrganizationIds[0] }
+      : { organizationId: { $in: allowedOrganizationIds } }
   const em = (container.resolve('em') as EntityManager).fork()
+  const decryptionScope = { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null }
 
-  const product = await em.findOne(
+  const product = await findOneWithDecryption(
+    em,
     CatalogProduct,
     {
       id: parsed.data.productId,
-      organizationId: organizationId ?? undefined,
-      tenantId: auth.tenantId ?? undefined,
+      tenantId,
+      ...organizationFilter,
     },
     { fields: ['id', 'organizationId', 'tenantId'] },
+    decryptionScope,
   )
   if (!product) {
     throw new CrudHttpError(404, { error: 'Product not found' })
   }
-  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
-  if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id))) {
+  const recordAccess = resolveRouteRecordReadGuard(
+    container,
+    { request, auth, requiredFeatures: metadata.GET.requireFeatures },
+    { organizationScope: { allowedOrganizationIds } },
+  )
+  if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id, { organizationId: product.organizationId }))) {
     throw new CrudHttpError(404, { error: 'Product not found' })
   }
 
-  const attachments = await em.find(
+  const productTenantId = product.tenantId ?? tenantId
+  const attachments = await findWithDecryption(
+    em,
     Attachment,
     {
       entityId: E.catalog.catalog_product,
       recordId: product.id,
-      organizationId: product.organizationId ?? undefined,
-      tenantId: product.tenantId ?? undefined,
+      tenantId: productTenantId,
+      ...(product.organizationId ? { organizationId: product.organizationId } : {}),
     },
     { fields: ['id', 'fileName', 'url'] },
+    { tenantId: productTenantId, organizationId: product.organizationId ?? null },
   )
 
   const items = attachments.map((attachment) => ({

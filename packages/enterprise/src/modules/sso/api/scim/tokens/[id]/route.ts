@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { ScimTokenService } from '../../../../services/scimTokenService'
 import { resolveSsoAdminContext } from '../../../admin-context'
 import { handleSsoAdminApiError } from '../../../error-handler'
@@ -14,9 +13,8 @@ type RouteContext = { params: Promise<{ id: string }> }
 export async function DELETE(req: Request, ctx: RouteContext) {
   try {
     const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { scope, container } = await resolveSsoAdminContext(req)
 
-    const container = await createRequestContainer()
     const service = container.resolve<ScimTokenService>('scimTokenService')
     await service.revokeToken(id, scope)
 

@@ -5,10 +5,13 @@ const INTERACTION = 'customers:customer_interaction'
 const PERSON = 'customers:person'
 
 const originalBlocklist = process.env.OM_SEARCH_FIELD_BLOCKLIST
+const originalEntityBlocklist = process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
 
 afterEach(() => {
   if (originalBlocklist === undefined) delete process.env.OM_SEARCH_FIELD_BLOCKLIST
   else process.env.OM_SEARCH_FIELD_BLOCKLIST = originalBlocklist
+  if (originalEntityBlocklist === undefined) delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+  else process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = originalEntityBlocklist
 })
 
 describe('search_text aggregate honours the field blocklist', () => {
@@ -78,7 +81,13 @@ describe('per-field search tokens honour entity-scoped blocklist entries', () =>
   const buildRows = (entityType: string, doc: Record<string, unknown>) =>
     buildSearchTokenRows({ entityType, recordId: 'rec-1', doc })
 
+  it('skips tokens for customers:customer_interaction by default until opted back in', () => {
+    delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    expect(buildRows(INTERACTION, { subject: 'Quarterly', body: 'Confidential' })).toEqual([])
+  })
+
   it('drops tokens for an entity-scoped blocklisted field', () => {
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${INTERACTION}`
     process.env.OM_SEARCH_FIELD_BLOCKLIST = `${INTERACTION}@body`
     const fields = new Set(buildRows(INTERACTION, { subject: 'Quarterly', body: 'Confidential' }).map((row) => row.field))
     expect(fields.has('subject')).toBe(true)
@@ -97,6 +106,7 @@ describe('per-field search tokens honour entity-scoped blocklist entries', () =>
   })
 
   it('drops synthetic search_text tokens completely while keeping non-blocklisted fields indexed', () => {
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${INTERACTION}`
     process.env.OM_SEARCH_FIELD_BLOCKLIST = `${INTERACTION}@body`
     const doc = attachAggregateSearchField(
       { subject: 'Quarterly', body: 'Confidential' },

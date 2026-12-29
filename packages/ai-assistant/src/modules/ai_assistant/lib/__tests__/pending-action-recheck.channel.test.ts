@@ -10,7 +10,7 @@ import { DEFAULT_MCP_EXPOSURE_CONFIG, type McpExposureConfig } from '../mcp-expo
 import { AI_RAW_TOOL_AGENT_ID } from '../pending-action-types'
 import type { AiAgentDefinition } from '../ai-agent-definition'
 import type { AiToolDefinition } from '../types'
-import type { AiPendingAction } from '../../data/entities'
+import { AiMcpToolPolicy, type AiPendingAction } from '../../data/entities'
 
 const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
@@ -18,7 +18,7 @@ const activeUserMock = jest.fn()
 const loadAclMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
+  findWithDecryption: (...args: unknown[]) => args[1] === AiMcpToolPolicy ? Promise.resolve([]) : findWithDecryptionMock(...args),
   findOneWithDecryption: (...args: unknown[]) => (args[2] as { isConfirmed?: boolean }).isConfirmed
     ? activeUserMock(...args)
     : findOneWithDecryptionMock(...args),
@@ -114,7 +114,7 @@ function makeCtx(overrides: Partial<PendingActionAuthContext> = {}): PendingActi
     isSuperAdmin: false,
     container: {
       resolve: (name: string) => {
-        if (name === 'em') return {}
+        if (name === 'em') return { find: jest.fn(async () => []) }
         if (name === 'rbacService') return { loadAcl: loadAclMock }
         throw new Error(`unknown dep ${name}`)
       },

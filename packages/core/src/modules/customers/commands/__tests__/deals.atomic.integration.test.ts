@@ -233,7 +233,7 @@ describePostgres('standalone deal command transactions', () => {
     const before = await prepareDelete(dealId)
     await remove().execute({ id: dealId }, ctx)
     markChange.mockClear()
-    await expect(remove().undo!({ input: undefined, ctx: foreignCtx, logEntry: before })).rejects.toMatchObject({ status: 403 })
+    await expect(remove().undo!({ input: undefined, ctx: foreignCtx, logEntry: before })).rejects.toMatchObject({ status: 404 })
     expect(await readGraph()).toEqual({ ...absent, custom: ['foreign'] })
     expect(markChange).not.toHaveBeenCalled()
   })

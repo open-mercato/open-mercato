@@ -10,7 +10,10 @@ import type { AiAgentDefinition } from '../ai-agent-definition'
 
 const prepareMutationMock = jest.fn()
 const container = createContainer()
-container.register({ rbacService: asValue({}) })
+container.register({
+  rbacService: asValue({}),
+  em: asValue({ find: async () => [] }),
+})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => container,
