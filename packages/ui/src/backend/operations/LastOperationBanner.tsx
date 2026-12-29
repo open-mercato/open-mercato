@@ -6,9 +6,50 @@ import { Button } from '../../primitives/button'
 import { apiCall } from '../utils/apiCall'
 import { flash } from '../FlashMessages'
 import { useLastOperation, markUndoSuccess, markUndoRefused, dismissOperation, getOperationStorageKey, operationStackConstants } from './store'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '../BackendChromeProvider'
+
+function normalizeCommandSegment(segment: string): string {
+  const parts = segment.split(/([-_]+)/)
+  return parts.map((part, index) => {
+    if (!/^[-_]+$/.test(part)) return part
+    const next = parts[index + 1]
+    if (!next || !/^[A-Za-z0-9]/.test(next)) return part
+    parts[index + 1] = next.charAt(0).toUpperCase() + next.slice(1)
+    return ''
+  }).join('')
+}
+
+function operationAuditKeys(commandId: string): string[] {
+  const trimmed = commandId.trim()
+  const parts = trimmed.split('.').filter(Boolean)
+  if (parts.length < 2) return [trimmed]
+  const [moduleId, ...segments] = parts
+  const candidates = [
+    `${moduleId}.audit.${segments.join('.')}`,
+    `${moduleId}.audit.${segments.map(normalizeCommandSegment).join('.')}`,
+  ]
+  if (parts.length >= 3 && segments[0] === moduleId) {
+    const tail = segments.slice(1)
+    candidates.push(
+      `${moduleId}.audit.${tail.join('.')}`,
+      `${moduleId}.audit.${tail.map(normalizeCommandSegment).join('.')}`,
+    )
+  }
+  return [...candidates, trimmed]
+}
+
+function resolveOperationLabel(operation: { commandId: string; actionLabel: string | null }, t: TranslateFn): string {
+  const rawLabel = operation.actionLabel ?? operation.commandId
+  const translatedLabel = t(rawLabel, rawLabel)
+  if (translatedLabel !== rawLabel) return translatedLabel
+  for (const candidate of operationAuditKeys(operation.commandId)) {
+    const translated = t(candidate, candidate)
+    if (translated !== candidate && translated.trim() && !/\{\{?[a-zA-Z0-9_]+\}?\}/.test(translated)) return translated
+  }
+  return rawLabel
+}
 
 export function LastOperationBanner() {
   const t = useT()
@@ -31,9 +72,7 @@ export function LastOperationBanner() {
 
   if (!operation || !canUndo) return null
 
-  const rawLabel = operation.actionLabel ?? operation.commandId
-  const translatedLabel = t(rawLabel)
-  const label = translatedLabel === rawLabel ? rawLabel : translatedLabel
+  const label = resolveOperationLabel(operation, t)
 
   async function handleUndo() {
     const undoToken = operation?.undoToken

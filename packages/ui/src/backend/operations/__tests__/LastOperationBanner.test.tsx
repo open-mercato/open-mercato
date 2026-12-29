@@ -5,6 +5,7 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { LastOperationBanner } from '../LastOperationBanner'
 import { apiCall } from '../../utils/apiCall'
 import { flash } from '../../FlashMessages'
@@ -158,6 +159,55 @@ describe('LastOperationBanner', () => {
     })
     expect(markUndoSuccess).toHaveBeenCalledWith(['token-123'])
     expect(flash).toHaveBeenCalledWith('Undo completed', 'success')
+  })
+
+  it('re-localizes a stored literal operation label when the viewer changes language', () => {
+    jest.mocked(useLastOperation).mockReturnValue({
+      ...mockOperation,
+      commandId: 'customers.companies.update',
+      actionLabel: 'Update company',
+    } as ReturnType<typeof useLastOperation>)
+    const englishDict = { ...dict, 'customers.audit.companies.update': 'Update company' }
+    const polishDict = {
+      ...dict,
+      'audit_logs.banner.last_operation': 'Ostatnia operacja',
+      'customers.audit.companies.update': 'Zaktualizuj firmę',
+    }
+    const { rerender } = renderWithProviders(
+      <I18nProvider locale="en" dict={englishDict}><LastOperationBanner /></I18nProvider>,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Update company')
+
+    rerender(<I18nProvider locale="pl" dict={polishDict}><LastOperationBanner /></I18nProvider>)
+
+    expect(screen.getByRole('status')).toHaveTextContent('Ostatnia operacja')
+    expect(screen.getByRole('status')).toHaveTextContent('Zaktualizuj firmę')
+    expect(screen.getByRole('status')).not.toHaveTextContent('Update company')
+    expect(dismissOperation).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { commandId: 'catalog.option-schemas.create', actionLabel: 'Create option schema', key: 'catalog.audit.optionSchemas.create', translated: 'Utwórz schemat opcji' },
+    { commandId: 'catalog.option_schemas.create', actionLabel: 'Create option schema', key: 'catalog.audit.optionSchemas.create', translated: 'Utwórz schemat opcji' },
+    { commandId: 'currencies.currencies.update', actionLabel: 'Update currency', key: 'currencies.audit.update', translated: 'Zaktualizuj walutę' },
+  ])('resolves an audit label for $commandId', ({ commandId, actionLabel, key, translated }) => {
+    jest.mocked(useLastOperation).mockReturnValue({ ...mockOperation, commandId, actionLabel } as ReturnType<typeof useLastOperation>)
+
+    renderWithProviders(<LastOperationBanner />, { dict: { ...dict, [key]: translated }, locale: 'pl' })
+
+    expect(screen.getByRole('status')).toHaveTextContent(translated)
+  })
+
+  it.each([
+    { commandId: 'custom.unknown.action', actionLabel: 'Operator note 42', translations: {} },
+    { commandId: 'customer_groups.credit.adjust', actionLabel: 'Reversal of adjustment 42', translations: { 'customer_groups.audit.credit.adjust': 'Cofnięcie korekty {entryId}' } },
+  ])('preserves unknown or interpolated labels for $commandId', ({ commandId, actionLabel, translations }) => {
+    jest.mocked(useLastOperation).mockReturnValue({ ...mockOperation, commandId, actionLabel } as ReturnType<typeof useLastOperation>)
+
+    renderWithProviders(<LastOperationBanner />, { dict: { ...dict, ...translations }, locale: 'pl' })
+
+    expect(screen.getByRole('status')).toHaveTextContent(actionLabel)
+    expect(screen.getByRole('status')).not.toHaveTextContent('{entryId}')
   })
 
   it('iterates bulkUndoTokens in reverse and reports completed tokens to the store on full success', async () => {

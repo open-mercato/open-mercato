@@ -96,9 +96,11 @@ export function VersionHistoryPanel({
   React.useEffect(() => {
     if (!open) return
     const prev = document.body.style.overflow
+    const opener = document.activeElement
     document.body.style.overflow = 'hidden'
     return () => {
       document.body.style.overflow = prev
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
     }
   }, [open])
 
