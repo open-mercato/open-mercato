@@ -210,6 +210,25 @@ describe('LastOperationBanner', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent('{entryId}')
   })
 
+  it('preserves coalesced bulk operation labels instead of overwriting them with singular command audit labels', () => {
+    jest.mocked(useLastOperation).mockReturnValue({
+      ...mockOperation,
+      undoToken: 'bulk:companies',
+      commandId: 'customers.companies.delete',
+      actionLabel: 'Delete 5 companies',
+      bulkUndoTokens: ['tk-1', 'tk-2', 'tk-3', 'tk-4', 'tk-5'],
+      bulkCount: 5,
+    } as ReturnType<typeof useLastOperation>)
+
+    renderWithProviders(<LastOperationBanner />, {
+      dict: { ...dict, 'customers.audit.companies.delete': 'Delete company' },
+      locale: 'en',
+    })
+
+    expect(screen.getByRole('status')).toHaveTextContent('Delete 5 companies')
+    expect(screen.getByRole('status')).not.toHaveTextContent('Delete company')
+  })
+
   it('iterates bulkUndoTokens in reverse and reports completed tokens to the store on full success', async () => {
     ;(useLastOperation as jest.Mock).mockReturnValue({
       ...mockOperation,

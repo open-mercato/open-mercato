@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Button } from '../../primitives/button'
 import { apiCall } from '../utils/apiCall'
 import { flash } from '../FlashMessages'
-import { useLastOperation, markUndoSuccess, markUndoRefused, dismissOperation, getOperationStorageKey, operationStackConstants } from './store'
+import { useLastOperation, markUndoSuccess, markUndoRefused, dismissOperation, getOperationStorageKey, operationStackConstants, type OperationEntry } from './store'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '../BackendChromeProvider'
@@ -40,10 +40,18 @@ function operationAuditKeys(commandId: string): string[] {
   return [...candidates, trimmed]
 }
 
-function resolveOperationLabel(operation: { commandId: string; actionLabel: string | null }, t: TranslateFn): string {
-  const rawLabel = operation.actionLabel ?? operation.commandId
+function resolveOperationLabel(
+  operation: Pick<OperationEntry, 'commandId' | 'actionLabel' | 'bulkUndoTokens' | 'bulkCount'>,
+  t: TranslateFn,
+): string {
+  const trimmedActionLabel = operation.actionLabel?.trim() ?? ''
+  const rawLabel = trimmedActionLabel ? operation.actionLabel! : operation.commandId
   const translatedLabel = t(rawLabel, rawLabel)
   if (translatedLabel !== rawLabel) return translatedLabel
+  const isCoalescedBulk =
+    (Array.isArray(operation.bulkUndoTokens) && operation.bulkUndoTokens.length > 0)
+    || (typeof operation.bulkCount === 'number' && operation.bulkCount > 1)
+  if (isCoalescedBulk && trimmedActionLabel) return rawLabel
   for (const candidate of operationAuditKeys(operation.commandId)) {
     const translated = t(candidate, candidate)
     if (translated !== candidate && translated.trim() && !/\{\{?[a-zA-Z0-9_]+\}?\}/.test(translated)) return translated
