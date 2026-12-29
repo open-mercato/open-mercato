@@ -42,6 +42,8 @@ Implement Phases 2 and 3 of the UI-defined agents specification in one PR: comma
 
 ## Progress
 
+PR: #14748
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 2: Commands, ACL, APIs & Playground Draft Execution
@@ -53,6 +55,6 @@ Implement Phases 2 and 3 of the UI-defined agents specification in one PR: comma
 
 ### Phase 3: Authoring UI, Managed Proposal Editor & Integration Tests
 
-- [ ] 3.1 Build `OutcomeSchemaEditor`, `VisualFieldBuilder`, `ToolPickerDrawer`, and `FactsEditor`
-- [ ] 3.2 Build `AgentDefinitionEditorClient`, server roots `new`/`edit`, extracted cockpit/playground helpers, Traces `Draft` support, 5-locale i18n, and run `yarn generate`
-- [ ] 3.3 Add `TC-AGENT-UIDEF-002.spec.ts` and `TC-AGENT-UIDEF-003.spec.ts`, verify client boundaries, build, and full validation gate
+- [x] 3.1 Build `OutcomeSchemaEditor`, `VisualFieldBuilder`, `ToolPickerDrawer`, and `FactsEditor` — d774c0e5322
+- [x] 3.2 Build `AgentDefinitionEditorClient`, server roots `new`/`edit`, extracted cockpit/playground helpers, Traces `Draft` support, 5-locale i18n, and run `yarn generate` — d774c0e5322
+- [x] 3.3 Add `TC-AGENT-UIDEF-002.spec.ts` and `TC-AGENT-UIDEF-003.spec.ts`, verify client boundaries, build, and full validation gate — d774c0e5322
