@@ -61,6 +61,11 @@ export class AgentPolicyError extends Error {
 
 export interface ResolveAiAgentToolsInput {
   agentId: string
+  /**
+   * Optional server-only ephemeral definition for trusted internal callers
+   * (e.g. org-scoped DB-backed UI agents). Never accepted from HTTP payloads.
+   */
+  agentDefinition?: AiAgentDefinition
   authContext: AiChatRequestContext
   pageContext?: Record<string, unknown>
   attachmentIds?: string[]
@@ -525,12 +530,13 @@ export async function resolveAiAgentTools(
   const mutationPolicyOverride = resolveAgentRunMutationPolicyOverride({
     channel,
     mutationMode: input.mutationMode,
-    declaredPolicy: getAgent(input.agentId)?.mutationPolicy,
+    declaredPolicy: (input.agentDefinition ?? getAgent(input.agentId))?.mutationPolicy,
     tenantOverride: input.mutationPolicyOverride,
     canQueueMutations: typeof input.container !== 'undefined',
   })
   const agentDecision = checkAgentPolicy({
     agentId: input.agentId,
+    agentDefinition: input.agentDefinition,
     authContext: policyAuth,
     requestedExecutionMode: input.requestedExecutionMode ?? 'chat',
     mutationPolicyOverride,
@@ -570,6 +576,7 @@ export async function resolveAiAgentTools(
   for (const toolName of agent.allowedTools) {
     const toolDecision = checkAgentPolicy({
       agentId: input.agentId,
+      agentDefinition: input.agentDefinition,
       authContext: policyAuth,
       toolName,
       mutationPolicyOverride,

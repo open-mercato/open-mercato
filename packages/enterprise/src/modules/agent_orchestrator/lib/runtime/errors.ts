@@ -14,6 +14,36 @@ export class AgentNotFoundError extends Error {
   }
 }
 
+export const AGENT_DEFINITION_STALE_CODE = 'agent_definition_stale_reference' as const
+
+/**
+ * Thrown when a persisted UI-defined agent references a tool or skill that was
+ * removed, became a mutation tool, or became forbidden in a later code deploy.
+ * Execution and rerun paths fail closed with HTTP 503; list/read paths catch
+ * and return a degraded `stale: true` entry instead.
+ */
+export class AgentDefinitionStaleError extends Error {
+  readonly code = AGENT_DEFINITION_STALE_CODE
+  readonly status = 503
+  readonly agentId: string
+  readonly reason: string
+  constructor(agentId: string, reason: string) {
+    super(`[internal] ${AGENT_DEFINITION_STALE_CODE}: agent "${agentId}" cannot compile: ${reason}`)
+    this.name = 'AgentDefinitionStaleError'
+    this.agentId = agentId
+    this.reason = reason
+  }
+}
+
+/** Structural match, like {@link isAgentInvokeDeniedError}. */
+export function isAgentDefinitionStaleError(
+  err: unknown,
+): err is { code: typeof AGENT_DEFINITION_STALE_CODE; agentId?: string; reason?: string; status?: number } {
+  if (err instanceof AgentDefinitionStaleError) return true
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === AGENT_DEFINITION_STALE_CODE
+}
+
 /**
  * The run's invoker does not hold every feature the agent declares in
  * `requiredFeatures`. The message never names the missing features so a

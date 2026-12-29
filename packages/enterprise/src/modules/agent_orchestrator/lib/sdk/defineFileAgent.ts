@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AgentFact, AgentRegistryEntry } from './defineAgent'
-import { normalizeAgentRequiredFeatures } from '../../data/validators'
+import { agentFactSchema, normalizeAgentRequiredFeatures } from '../../data/validators'
 import { parseAgentMarkdown } from './agentMarkdown'
 import { parseAgentLocalSkillMarkdown } from './skillMarkdown'
 import { compileOutcome, type JsonSchemaNode, type OutcomeKind } from './outcomeSchema'
@@ -125,9 +125,6 @@ function loadSampleInput(dir: string): unknown {
   }
 }
 
-const FACT_SOURCES = ['input', 'payload', 'output'] as const
-const FACT_FORMATS = ['text', 'number', 'boolean', 'percent'] as const
-
 /**
  * Read the optional `agents/<id>/FACTS.json` Caseload fact declarations.
  * Must stay in sync with the generator's `discoverFacts`.
@@ -143,19 +140,11 @@ function loadFacts(dir: string): AgentFact[] | undefined {
         ? ((parsed as { facts: unknown[] }).facts)
         : null
     if (!entries) throw new Error('expected an array or { "facts": [...] }')
-    const facts = entries.filter((entry): entry is AgentFact => {
-      const fact = entry as Partial<AgentFact> | null
-      return Boolean(
-        fact &&
-          typeof fact.label === 'string' &&
-          fact.label.trim() &&
-          typeof fact.path === 'string' &&
-          fact.path.trim() &&
-          FACT_SOURCES.includes(fact.source as (typeof FACT_SOURCES)[number]) &&
-          (fact.format === undefined ||
-            FACT_FORMATS.includes(fact.format as (typeof FACT_FORMATS)[number])),
-      )
-    })
+    const facts: AgentFact[] = []
+    for (const entry of entries) {
+      const result = agentFactSchema.safeParse(entry)
+      if (result.success) facts.push(result.data)
+    }
     return facts.length > 0 ? facts : undefined
   } catch (err) {
     logger.warn('malformed FACTS.json; ignoring', {

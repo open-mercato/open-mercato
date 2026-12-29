@@ -50,6 +50,22 @@ export const privacy: PrivacyModuleDeclaration = {
       capabilities: ['export', 'erase'],
       identifierKinds: ['user_id'],
     },
+    {
+      id: 'agent_orchestrator.agent_definitions',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Organization-owned agent definitions retained until archived/deleted by tenant admins; user attribution is anonymized on user erasure.',
+      },
+      subjectKinds: ['auth:user'],
+      tables: ['agent_definitions'],
+      handler: 'agentDefinitionsPrivacyHandler',
+      eraseMode: 'anonymize',
+      erasePhase: 'dependant',
+      eraseOrder: 55,
+      supportedEraseModes: ['anonymize'],
+      capabilities: ['export', 'erase'],
+      identifierKinds: ['user_id'],
+    },
   ],
   exemptTables: {
     agent_principals: {
