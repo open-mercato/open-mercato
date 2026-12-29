@@ -25,20 +25,23 @@ Non-goals: changing renderer arguments, runtime detection, supported paths, PDF 
 ## Risks
 
 - Preserve environment-variable precedence, trimming, common-path order, and the route's existing 503 response when Chromium is unavailable.
-- Runner: local, selected after checking the configured Compose candidates; no running app container was found.
+- Runner: Docker / Linux for resumed validation, with immutable dependencies and an isolated workspace at code revision `871ac5942cbde7f3265e6ae3a333150ccc9d7a72`.
 - The authenticated fork contributor has no upstream push/triage permissions. Maintainers must assign upstream labels and perform gated review.
-- The first `yarn build:packages` attempt could not start because this isolated worktree had no Yarn install state. An immutable, scripts-disabled restore using `hardlinks-global` failed in Yarn's Windows file-link operation while cloning `ts-jest` between unrelated Enterprise workspaces. Retrying with standard `classic` copying succeeded without lockfile changes.
-- The configured gate then stopped at its first command: `yarn build:packages` failed with `[build:enterprise-channel-google-calendar] No entry points found!` on Windows (67 build tasks succeeded). That package has no diff against the base. The ordered remainder (`generate`, second package build, i18n checks, workspace typecheck/tests, and app build) was not run. This is a gate failure, not a passing full validation; resolving the unrelated build belongs to separate scope or validation on another supported host.
+- The earlier Windows-only Google Calendar build blocker is resolved by Linux validation: both full package builds passed.
+- The global typecheck remains incomplete: the unchanged `core` package reached the isolated runner's 6 GiB RAM limit. Limiting compiler parallelism did not resolve that resource constraint; no passing workspace typecheck is claimed.
+- The full workspace test command failed its unchanged CLI module-facts CPU budget (148 seconds against a 90-second limit), after 50 successful tasks. The isolated CLI guard passed all 430 tests. This does not turn the failed full run into a passing gate.
+- The default application build was interrupted after sustained memory pressure exhausted RAM and swap. The additional CI-style build (`OM_SKIP_NEXT_BUILD_TYPECHECK=1 yarn build:app`, as in the repository's CI workflow) then exited 129 after the kernel OOM-killed its process at 6.5 GiB RAM plus 2 GiB swap. This is a confirmed runner resource failure, not a passing app build or typecheck.
 - The required automated PR review cannot acquire its upstream claim or start before current-head triage and human external-contributor acceptance. No self-approval or review verdict is claimed; the PR remains a draft.
 
 ## Validation evidence
 
-- `yarn workspace @open-mercato/documents test --testMatch '**/__tests__/**/*.test.ts' --runInBand chromiumExecutablePath.test.ts pdfRenderer.test.ts exportRequestPolicy.test.ts --passWithNoTests=false`: 3 suites / 38 tests passed with the restored worktree dependencies, including 13 new resolver cases. The explicit matcher avoids Windows root-path discovery issues; the `.ts` pattern also avoids a shell pipe in the glob when using `yarn.cmd`.
-- `node packages/documents/build.mjs`: Documents' 238 entries and the collaboration-server entry built successfully. The sandbox denied esbuild's directory traversal on the initial attempt; the authorized run outside the sandbox passed.
-- Strict TypeScript 7.0.2 check of `lib/pdfRenderer.ts` and `chromiumExecutablePath.test.ts`: passed again using the complete worktree dependencies and Node/Jest types after restoration.
-- Built-package smoke: imported `@open-mercato/documents/modules/documents/lib/pdfRenderer`, verified the resolver export, and resolved a trimmed configured path successfully.
+- `yarn workspace @open-mercato/documents test`: 171 suites / 1,326 tests passed; 3 suites / 10 tests skipped under their existing environment gates. The 3 focused Chromium/export suites also passed separately (38 tests, including 13 new resolver cases).
+- Configured gate stages 1-6 passed in order: `build:packages` (135/135 tasks), `generate`, second `build:packages` (135/135 tasks), `i18n:check-sync`, `i18n:check-values --baseline`, and `i18n:check-usage`. Generation left tracked source unchanged.
+- Strict TypeScript 7.0.2 check of `lib/pdfRenderer.ts` and `chromiumExecutablePath.test.ts`: passed during the earlier focused validation.
+- Built-package smoke: imported `@open-mercato/documents/modules/documents/lib/pdfRenderer`, resolved system Chromium, and rendered a valid 9,197-byte PDF through the real shared renderer with the browser sandbox enabled.
+- `yarn workspace @open-mercato/cli test --runInBand src/lib/generators/__tests__/module-facts.bc-guard.test.ts`: 430 tests passed in isolation after the full-run CPU-budget failure.
 - `git diff --check`: passed.
-- Existing API scenario `TC-DOCUMENTS-006` covers export artifacts, unavailable Chromium, and viewer authorization. It was inspected but not run: neither a test-app descriptor nor a running Docker daemon is available. The extraction adds no HTTP or UI paths.
+- Existing API scenario `TC-DOCUMENTS-006` covers export artifacts, unavailable Chromium, and viewer authorization. It was not run: the required application build failed under the available memory budget, so there are no prebuilt artifacts for the managed ephemeral runner. The extraction adds no HTTP or UI paths; the real-renderer PDF smoke is separate from an HTTP integration pass.
 - Standalone harness assessment: evidence-only/no evaluation. This additive server helper changes no routing, discovery, generated facts, extension-point contract, or harness knowledge owner. Existing `OMH-234` continues to cover reuse of the installed Documents module; no harness or template change is needed for this extraction.
 
 ## Progress
@@ -54,3 +57,5 @@ PR: #14695
 ### Phase 2: Validation and delivery
 
 - [ ] 2.1 Run focused tests and package checks, attempt the configured validation gate, inspect compatibility and scope, and publish the PR with accurate validation evidence.
+
+Author implementation and focused validation are complete. Remaining completion gates: rerun the full workspace gate and managed export integration on a runner with sufficient memory, then obtain current-head triage, human external-contributor acceptance, and the required independent review. The PR remains a draft with `Status: in-progress`; no global green gate, HTTP integration pass, or review approval is claimed.
