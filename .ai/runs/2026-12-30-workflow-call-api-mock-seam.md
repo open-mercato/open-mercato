@@ -61,6 +61,8 @@ Add an `AsyncLocalStorage`-backed mock and record-replay seam for `CALL_API` wor
 
 ## Progress
 
+PR: #14895
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Mock & Record-Replay Context
@@ -76,3 +78,4 @@ Add an `AsyncLocalStorage`-backed mock and record-replay seam for `CALL_API` wor
 ### Phase 3: Comprehensive Unit Tests & Verification
 
 - [x] 3.1 Add unit tests covering mock, record-replay, redaction, dry-run safety, and test-step — 5093e9817d6
+- [x] Post-review fix: tighten Zod `.strict()` schemas, replace regex glob with linear-time DP matcher, enforce `AbortSignal`, and redact URLs in recorded errors — ebffcb137da
