@@ -737,6 +737,57 @@ describe('GET /api/ai_assistant/settings', () => {
       expect(json.resolvedDefault).not.toHaveProperty('baseURLBlocked')
       expect(json.agents[0]).toMatchObject({ baseURL: null, baseURLBlocked: true })
     })
+
+    it('resolves per-agent rows above agentDefaultModel and org/tenant defaults below it (Option A)', async () => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = ''
+      getDefaultMock.mockResolvedValue({
+        providerId: 'fixture-primary',
+        modelId: 'tenant-default-model',
+        baseUrl: null,
+        agentId: null,
+        inputModeration: null,
+        updatedAt,
+      })
+      getExactMock
+        .mockResolvedValueOnce({
+          providerId: 'fixture-primary',
+          modelId: 'per-agent-override-model',
+          baseUrl: null,
+          allowedOverrideProviders: null,
+          allowedOverrideModelsByProvider: {},
+          inputModeration: null,
+          updatedAt,
+        })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+      listAgentsMock.mockReturnValue([
+        { id: 'customers.overridden', moduleId: 'customers', defaultModel: 'agent-pinned-model' },
+        { id: 'customers.pinned', moduleId: 'customers', defaultModel: 'agent-pinned-model' },
+        { id: 'customers.unpinned', moduleId: 'customers' },
+      ])
+
+      const response = await GET(new NextRequest('http://localhost/api/ai_assistant/settings'))
+      const json = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(json.agents).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          agentId: 'customers.overridden',
+          modelId: 'per-agent-override-model',
+          source: 'agent_override',
+        }),
+        expect.objectContaining({
+          agentId: 'customers.pinned',
+          modelId: 'agent-pinned-model',
+          source: 'agent_default',
+        }),
+        expect.objectContaining({
+          agentId: 'customers.unpinned',
+          modelId: 'tenant-default-model',
+          source: 'tenant_override',
+        }),
+      ]))
+    })
   })
 })
 
