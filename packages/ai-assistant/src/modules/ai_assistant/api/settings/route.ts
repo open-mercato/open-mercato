@@ -299,20 +299,21 @@ export async function GET(req: NextRequest) {
         const agentResolutionPromises = agents.map(async (agent) => {
           const agentOverrideRow = overrides.get(agent.id)
           const allowRuntimeOverride = resolveAllowRuntimeOverride(agent)
-          const agentTenantOverride = agentOverrideRow
+          const agentOverride = agentOverrideRow
             ? {
-                providerId: agentOverrideRow.providerId ?? tenantOverride?.providerId ?? null,
-                modelId: agentOverrideRow.modelId ?? tenantOverride?.modelId ?? null,
-                baseURL: agentOverrideRow.baseUrl ?? tenantOverride?.baseURL ?? null,
+                providerId: agentOverrideRow.providerId ?? null,
+                modelId: agentOverrideRow.modelId ?? null,
+                baseURL: agentOverrideRow.baseUrl ?? null,
               }
-            : tenantOverride ?? undefined
+            : undefined
           const agentResolution = factory.resolveModel({
             moduleId: agent.moduleId,
             agentDefaultModel: agent.defaultModel,
             agentDefaultProvider: agent.defaultProvider,
             agentDefaultBaseUrl: agent.defaultBaseUrl,
             allowRuntimeOverride,
-            tenantOverride: agentTenantOverride,
+            agentOverride,
+            tenantOverride: tenantOverride ?? undefined,
             tenantAllowlist: tenantAllowlistSnapshot,
           })
           const agentEnvAllowlist = readAgentRuntimeOverrideAllowlist(
@@ -703,12 +704,14 @@ export async function PUT(req: NextRequest) {
       const tenantAllowlist = await new AiTenantModelAllowlistRepository(em).getSnapshot(scope)
       if (agentId) await loadAgentRegistry()
       const agent = agentId ? getAgent(agentId) : undefined
-      validateModelSelection = (tenantOverride) => {
+      validateModelSelection = (overrideSelection) => {
         const selection = {
           moduleId: agent?.moduleId,
           agentDefaultModel: agent?.defaultModel,
           agentDefaultProvider: agent?.defaultProvider,
-          tenantOverride,
+          ...(agentId
+            ? { agentOverride: overrideSelection }
+            : { tenantOverride: overrideSelection }),
           tenantAllowlist,
         }
         if (verifySelectedModel && putEffectiveAllowlist) {
