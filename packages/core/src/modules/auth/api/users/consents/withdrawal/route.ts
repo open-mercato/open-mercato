@@ -9,7 +9,10 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveFeatureCheckContext,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { User, UserConsent } from '@open-mercato/core/modules/auth/data/entities'
 import { ConsentWithdrawalConflict, type ConsentLogService } from '@open-mercato/core/modules/auth/lib/consentLogService'
 import {
@@ -36,20 +39,41 @@ async function consentWithdrawal(req: Request, auth: AuthContext, targetUserId?:
   const em = container.resolve<EntityManager>('em')
   const rbacService = container.resolve<RbacService>('rbacService')
   const tenantId = auth.tenantId ?? null
-  const organizationId = auth.orgId ?? null
-  const scope = { tenantId, organizationId }
+  let organizationId = auth.orgId ?? null
   const forbidden = () => NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
-  if (targetUserId && !await rbacService.userHasAllFeatures(auth.sub, ['auth.users.edit'], scope)) {
-    return forbidden()
+
+  let organizationScope: OrganizationScope | null = null
+  if (targetUserId) {
+    const featureContext = await resolveFeatureCheckContext({
+      container,
+      auth,
+      request: req,
+      tenantId,
+      requiredFeatures: ['auth.users.edit'],
+    })
+    organizationScope = featureContext.scope
+    organizationId = featureContext.organizationId ?? null
+    const hasEmptyOrganizationScope = Array.isArray(featureContext.allowedOrganizationIds)
+      && featureContext.allowedOrganizationIds.length === 0
+    if (
+      featureContext.outsideScope
+      || hasEmptyOrganizationScope
+      || isExplicitlyEmptyOrganizationScope(organizationScope)
+    ) {
+      return forbidden()
+    }
+    const featureScope = {
+      tenantId: organizationScope.tenantId ?? tenantId,
+      organizationId,
+    }
+    if (!await rbacService.userHasAllFeatures(auth.sub, ['auth.users.edit'], featureScope)) {
+      return forbidden()
+    }
   }
 
+  const scope = { tenantId, organizationId }
   const actorAcl = targetUserId || !tenantId ? await rbacService.loadAcl(auth.sub, scope) : null
   if (!tenantId && !actorAcl?.isSuperAdmin) return forbidden()
-
-  const organizationScope = targetUserId
-    ? await resolveOrganizationScopeForRequest({ container, auth, request: req, tenantId })
-    : null
-  if (organizationScope && isExplicitlyEmptyOrganizationScope(organizationScope)) return forbidden()
 
   const userId = targetUserId ?? auth.sub
   if (targetUserId && organizationScope) {
