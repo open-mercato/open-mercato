@@ -10,6 +10,7 @@
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesOrder, SalesQuote } from '../../data/entities'
 import '../documents'
@@ -144,7 +145,7 @@ function createHarness(kind: DocKind, initialOverrides: Record<string, unknown> 
   })
   jest.mocked(findWithDecryption).mockImplementation(async () => [] as never)
 
-  const em: any = {
+  const em: Record<string, unknown> = {
     fork: () => em,
     transactional: async (cb: (tx: unknown) => Promise<unknown>) => cb(em),
     findOne: jest.fn(async (requested: unknown) => (requested === entityClass ? storedDoc : null)),
@@ -193,9 +194,9 @@ function createHarness(kind: DocKind, initialOverrides: Record<string, unknown> 
     dataEngine: asValue(dataEngine),
   })
 
-  const ctx: any = {
+  const ctx: CommandRuntimeContext = {
     container,
-    auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1' },
+    auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1', roles: [] },
     selectedOrganizationId: ORG_ID,
     organizationScope: null,
     organizationIds: null,

@@ -177,11 +177,19 @@ test('TC-SALES-14993: Order detail UI shows Undo bar, Version History, and Audit
   expect(await custSaved.headerValue('x-om-operation'), 'UI customer reference update returns x-om-operation').toBeTruthy()
   await expect(custButton).toContainText(custValue)
 
-  // Verify Version History shows both reference changes and Undo restores Customer reference
+  // Verify Version History lists both reference updates, inspect their Change Details, and undo Customer reference
   await page.getByRole('button', { name: 'Version History', exact: true }).click()
   const history = page.getByRole('dialog', { name: 'Version History' })
+  const updateEntries = history.getByRole('button', { name: /Update sales order/ })
+  await expect(updateEntries.nth(1)).toBeVisible()
+
+  await updateEntries.nth(0).click()
   await expect(history).toContainText(custValue)
+  await history.getByRole('button', { name: 'Back', exact: true }).click()
+
+  await updateEntries.nth(1).click()
   await expect(history).toContainText(extValue)
+  await history.getByRole('button', { name: 'Back', exact: true }).click()
 
   const [undone] = await Promise.all([
     waitForWrite(page, undoPath, 'POST'),
