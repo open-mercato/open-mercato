@@ -31,6 +31,7 @@ export type SuiteRunSummary = {
   evalSetVersion: string | null
   manifestHash: string | null
   agentVersions: Array<string | null>
+  judgeMayGate?: boolean
   createdAt: string
   finishedAt: string | null
 }
@@ -190,7 +191,9 @@ export function diffSuiteRuns(
 ): SuiteRunComparison {
   const baseBuckets = summarizeBuckets(base.suite.results, assertionsById)
   const headBuckets = summarizeBuckets(head.suite.results, assertionsById)
-  const baseline = compareToBaseline(headBuckets, baseBuckets, base.summary.id)
+  const baseline = compareToBaseline(headBuckets, baseBuckets, base.summary.id, {
+    judgeMayGate: head.summary.judgeMayGate === true,
+  })
   const regressions = new Set(baseline.safetyRegressions)
 
   const typeByKey = new Map<string, string>()
@@ -298,6 +301,7 @@ function toSummary(run: AgentEvalSuiteRun): SuiteRunSummary {
     evalSetVersion: run.evalSetVersion ?? null,
     manifestHash: run.manifestHash ?? null,
     agentVersions: suiteAgentVersions(run),
+    judgeMayGate: run.judgeMayGate,
     createdAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt ? run.finishedAt.toISOString() : null,
   }

@@ -158,4 +158,31 @@ describePostgres('TokenSearchStrategy partial-match fallback against PostgreSQL 
       { entityId: catalogue, recordId: 'global', organizationId: null, source: 'tokens', score: 1 },
     ])
   })
+
+  it('restricts matching and partialMatch calculation to options.fields (#13949)', async () => {
+    const strategy = new TokenSearchStrategy(db as never)
+    const allowedOnly = await strategy.search('Elar example', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      limit: 10,
+      fields: ['display_name'],
+    })
+    const bogusSecondWord = await strategy.search('Elar nonexistenttoken', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      limit: 10,
+      fields: ['display_name'],
+    })
+
+    expect(allowedOnly).toEqual(bogusSecondWord)
+    expect(allowedOnly.length).toBeGreaterThan(0)
+    expect(allowedOnly.every((row) => row.partialMatch === true)).toBe(true)
+
+    const unrestricted = await strategy.search('Elar example', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      limit: 10,
+    })
+    expect(unrestricted.some((row) => byName.get(row.recordId) === 'full-1' && row.partialMatch !== true)).toBe(true)
+  })
 })

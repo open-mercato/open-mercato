@@ -944,6 +944,7 @@ async function routeAdmittedRequest(
     ? { auth: null, status: 'missing' as const }
     : await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
+  const cacheTenantId = auth?.tenantId ?? verifiedTenantId ?? null
   routeContext.tenantId = verifiedTenantId ?? auth?.tenantId ?? null
   const initialOrganizationId = verifiedContext.customerAuth?.orgId ?? auth?.orgId ?? null
   if (isRateLimitTelemetryActive()) {
@@ -968,7 +969,9 @@ async function routeAdmittedRequest(
       requireFeatures: methodMetadata?.requireFeatures ?? [],
       effectiveOrganizationId: null,
     })
-    const authError = alternativeAuth ? null : await checkAuthorization(methodMetadata, auth, req, ensureContainer)
+    const authError = alternativeAuth
+      ? null
+      : await runWithCacheTenant(cacheTenantId, () => checkAuthorization(methodMetadata, auth, req, ensureContainer))
     if (authError) {
       // Auth could not be verified because of a transient/unexpected failure (DB
       // unavailable, pool exhausted, timeout). Do NOT clear the session cookies or
@@ -1214,7 +1217,7 @@ async function routeAdmittedRequest(
         }
       }
       const handlerContext: HandlerContext = { params: match.params, auth, ...verifiedContext }
-      const runHandler = () => runWithCacheTenant(auth?.tenantId ?? verifiedTenantId ?? null, () => handler(req, handlerContext))
+      const runHandler = () => runWithCacheTenant(cacheTenantId, () => handler(req, handlerContext))
       const handlerResponse = methodMetadata?.skipModuleResourceUsageTracking !== true
         ? await withModuleResourceUsage(
           {

@@ -93,7 +93,7 @@ The team targets about 80 merged PRs a day. Running scoped or full integration C
 | Fast gate | 1–2 min | Typecheck of the changed packages, lint, related unit tests, enterprise guard, CLA | Every PR with code changes. Docs-only PRs run even less ([Docs-only PRs](#docs-only-prs)) |
 | Targeted tests | ~15–35 min | Integration tests of the affected modules only, on one runner. CI picks modules from changed paths; labels add more | Exists today on every PR; here only on PRs that need it |
 | Full suite | ~45–70 min | Everything `ci.yml` runs: all unit tests, build, all integration tests in 15 shards | Shared packages, the batch PR, pushes to `main` (latest commit, see [Keeping main green](#keeping-main-green)), release lines |
-| QA pass (by hand) | as long as it takes | A tester uses the running app on a QA slot (`qa-deploy.yml`, `qa1`–`qa4`): smoke of main flows, then a checklist of the batch's PRs that need a human eye; verdict stable or unstable | Once per batch (one build, all PRs since the last batch) plus retests of fixed areas; once on a release line before each release. No PR waits for QA before merge |
+| QA pass (by hand) | as long as it takes | A tester uses the running app in a sandbox (`preview-deploy.yml`): smoke of main flows, then a checklist of the batch's PRs that need a human eye; verdict stable or unstable | Once per batch (one build, all PRs since the last batch) plus retests of fixed areas; once on a release line before each release. No PR waits for QA before merge |
 
 Times are wall clock from green CI runs on 2026-11-23 and 2026-11-24, queueing included.
 
@@ -314,7 +314,7 @@ This is close to today: `stabilize/` branches are already cut by hand, fixed on 
 Rules from QA, source of truth `.ai/docs/pr-workflow.md` → "Batch QA". One build holds every PR since the last batch, so QA does not switch branches or rebuild per PR. The `om-qa-batch` skill (skills #210) turns the batch into a short checklist and records the verdict.
 
 1. **Checklist.** `om-qa-batch` lists the batch's PRs from the commit range and picks those that need a human eye: PRs labelled `qa-batch-check`; PRs that reached `main` with `needs-human-qa` but no human `qa-approved`; customer-facing or visibly changed PRs with no human QA evidence. A `qa-approved` counts as human QA only when a human from `qaBatch.testers` or `.github/core-team.json` applied it with a `QA head: <sha>` evidence comment; one applied by an agent or automation account, or backed only by an agent comment, counts as not covered and the PR is tested again. Plus open blockers and the fixed smoke in `.ai/qa/batch-smoke.md` (about 30 min, risk first). Trial on 55 PRs merged 23–25.11: smoke + 6 PRs to check by hand; single days of 17–41 PRs gave 2–5. At 80 PRs a day this is one session.
-2. **Deploy and start.** `qa-deploy.yml` deploys the batch branch to a QA slot. `om-qa-batch --start` assigns the tester and adds `qa-in-progress` to the batch PR. While it is on, the batch is not refreshed with newer `main` commits; an untouched batch may be refreshed.
+2. **Deploy and start.** `preview-deploy.yml` deploys the batch branch to a sandbox. `om-qa-batch --start` assigns the tester and adds `qa-in-progress` to the batch PR. While it is on, the batch is not refreshed with newer `main` commits; an untouched batch may be refreshed.
 3. **What blocks the batch:** a user cannot finish a main task. A main screen does not load or a main path returns a server error; signing in, saving or creating a basic record fails; data is lost, saved wrong or shown to another organization or tenant; a migration fails or the app does not start. Cosmetics, translations and small UX issues never block.
 4. **Reporting.** Blocker: issue with `bug` + `daily-qa` + `qa-blocker`, plus a comment on the batch PR mentioning the stabilizer; open `qa-blocker` issues are listed at the start of the next batch. After a passing retest of the fix, QA (or the stabilizer) closes the `qa-blocker` issue by hand; `Fixes #N` on the batch PR is traceability only, since it closes nothing until the batch merges. Anything else: issue with `bug` + `daily-qa`.
 5. **Verdict.** On the batch PR: `qa-approved` = stable for the tested head; `qa-failed` = unstable (at least one open blocker), frozen until the retest. The verdict comment carries `QA verdict: STABLE|UNSTABLE`, `QA head: <sha>` and the range. A new head needs a new verdict, except the merge-back conflict fix after the green tag ([Merge-back conflicts](#merge-back-conflicts)); retests cover only the fixed area. `om-qa-batch` refuses `stable` while a blocker is open, and a bot identity cannot give a verdict. It trusts verdicts and checklists only from `qaBatch.testers` plus the current user; with an empty list one tester's write action treats another's verdict as untrusted and withdraws a valid `qa-approved`, so teams with more than one tester set `qaBatch.testers`. QA judges quality; the stabilizer owns the branch, tags `green/<date>` and merges back.
@@ -572,7 +572,7 @@ Phases 0–6 plus optional follow-ups. The order is deliberate:
 ### Phase 0: batch by hand
 
 **Goal.** Trial the process on the current draft of this spec: batches cut on demand, full suite, one QA pass, stabilizer fixes on the batch branch, tag, merge back. Learn the real QA time per batch and how often batches go red. The data feeds [Phase 1](#phase-1-spec-and-decisions), which agrees the final spec.
-**Why first.** Everything later assumes a working batch, and it needs only one small CI change: `FORCE_FULL_SUITE` already forces the full suite on the batch PR (`stabilize/` head) and `qa-deploy.yml` already takes any branch.
+**Why first.** Everything later assumes a working batch, and it needs only one small CI change: `FORCE_FULL_SUITE` already forces the full suite on the batch PR (`stabilize/` head) and `preview-deploy.yml` already takes any branch.
 **Owner.** Maintainers (the stabilizer who cuts each batch), QA.
 **Size.** 2–3 days to set up, then 2 weeks of running it.
 
@@ -582,7 +582,7 @@ Phases 0–6 plus optional follow-ups. The order is deliberate:
 1. **CI for PRs into the batch.** Add `'stabilize/**'` to `pull_request.branches` in `.github/workflows/ci.yml`, so a PR with a `stabilize/qa-<date>` base would get today's scoped CI. Superseded: batch fixes are stabilizer commits on the batch branch, not PRs. `FORCE_FULL_SUITE` stays keyed on `head_ref`, so the batch PR (head `stabilize/…`) runs the full suite on every push. Touches: `ci.yml`. Owner: maintainers.
 2. **Stabilizer.** The maintainer who cuts a batch owns it and names themselves in the batch PR. No rotation, no files.
 3. **Cut on demand.** The stabilizer branches `stabilize/qa-<YYYY-MM-DD>` from `main` and opens the batch PR into `main` as part of the cut: the batch gets its full suite (`FORCE_FULL_SUITE`) and the Enterprise guard only through that PR.
-4. **QA deploy.** QA runs `qa-deploy.yml` with `branch: stabilize/qa-<date>` on a free slot (`qa1`–`qa4`). No changes.
+4. **QA deploy.** QA runs `preview-deploy.yml` with `branch: stabilize/qa-<date>` and `auto_delete_after_hours: 168`.
 5. **Labels.** Already exist: `qa-batch-check`, `daily-qa`, `qa-blocker`. The batch PR uses `qa-in-progress`, `qa-approved`, `qa-failed`. No action.
 6. **QA pass and reporting.** Smoke from `.ai/qa/batch-smoke.md` plus a checklist (by hand until `om-qa-batch` is deployed), reported as in [QA on the batch](#qa-on-the-batch).
 7. **QA lanes rollout (parallel; QA + maintainers).** Merge open-mercato/skills#210 and make sure review and merge workers run it; then follow PR #10712's rollout: re-triage open PRs carrying `needs-qa` while the old gate holds, clean the open `needs-human-qa` queue against the new rules, pause merges, then drop the per-PR QA gate (`qaGate: false`; done on `main` 2026-11-27, no label is a QA merge gate), resume. Touches: skills repo, `.ai/agentic.config.json`, `.ai/docs/pr-workflow.md`, `.ai/qa/batch-smoke.md`, `AGENTS.md`, `SDLC.md`, PR template.
@@ -750,7 +750,7 @@ Phases 0–6 plus optional follow-ups. The order is deliberate:
 | Affected-module (targeted) integration tests | exists: `prepare` job in `ci.yml`, on every PR |
 | Full suite on every push to `main` | exists: the safety net |
 | `release-cut.yml`, `release.yml`, `release-publish.yml`, `backport.yml` | exists: `release/v0.9.x` and `release/v0.10.x` are live and get backports |
-| Deploy any branch to a QA slot | exists: `qa-deploy.yml` takes a branch input |
+| Deploy any branch for QA | exists: `preview-deploy.yml` takes a branch input |
 | QA labels `needs-human-qa`, `qa-batch-check`, `daily-qa`, `qa-blocker`, `qa-in-progress` | exist; no QA label gates the merge (`qaGate: false`, 2026-11-27) |
 | QA triage lanes in `om-auto-review-pr` and the `om-qa-batch` skill | in review: skills #210, then PR #10712 (rules, `.ai/qa/batch-smoke.md`) |
 | `merge-queue` guard workflow (`decide()` in `scripts/ci/merge-queue-guard.mts`) | in review: PR #10757 (Phase 0) |
@@ -873,6 +873,7 @@ Other:
 
 ## Changelog
 
+- 2026-12-29: QA batches deploy with `preview-deploy.yml`; the Dokploy QA slots and `qa-deploy.yml` are removed.
 - 2026-12-10: Levels widen integration only. On a PR the `test` job runs the unit tests closest to the changed files (`scripts/ci/run-related-unit-tests.mts`) plus the modules of any `ci-area:*` label; the full unit suite and its full-only gates (packed kernel, create-app parity, DS scaffold, Redis, markitdown) run on pushes, on an explicit `ci-full` label or a `stabilize/` branch, and when root test infrastructure changes. `risk-high`, `security`, `backport …`, `ci-targeted` and a `FULL_SUITE_PATTERN` diff no longer select the full unit suite. A workspace `package.json` edit no longer runs that workspace's whole suite, and a deleted file runs the tests that still import it instead of every consumer's full suite. Measured on 32 PR runs: those labels and paths sent 15 of them to a 20–34 min `test` job, versus 2–6 min for closest-only runs.
 - 2026-12-10: QA batch PRs audit their exact head and full dependency graph with the existing severity threshold and advisory allowlist, including when dependency files are unchanged. Ordinary dependency PRs retain their incremental baseline. Executable workflow regressions cover the same-repository batch, fork, non-batch stabilization and ordinary dependency-change paths.
 
