@@ -480,7 +480,7 @@ export const updateInstanceContextResponseSchema = z.object({
 export const validateStartRequestSchema = z.object({
   workflowId: z.string().min(1).describe('Workflow definition ID'),
   version: z.number().int().positive().optional().describe('Optional workflow definition version'),
-  context: z.record(z.string(), z.unknown()).optional().describe('Initial workflow context variables'),
+  context: z.record(z.string(), z.unknown()).optional().describe('Initial workflow context variables (serialized UTF-8 JSON limited to 64 KiB)'),
   locale: z.string().optional().describe('Locale for validation messages'),
 })
 

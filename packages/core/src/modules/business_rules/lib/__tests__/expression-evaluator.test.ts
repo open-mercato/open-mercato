@@ -1,6 +1,7 @@
 import { describe, test, expect } from '@jest/globals'
 import {
   evaluateExpression,
+  MAX_NUMERIC_STRING_LENGTH,
   type SimpleCondition,
   type GroupCondition,
   type EvaluationContext,
@@ -643,6 +644,58 @@ describe('RuleExpressionEvaluator', () => {
       }
       expect(evaluateExpression(condition, { email: 'user@example.com' }, {})).toBe(true)
       expect(evaluateExpression(condition, { email: 'invalid-email' }, {})).toBe(false)
+    })
+
+    test('should handle long number-like strings without quadratic regex backtracking', () => {
+      const longInvalidDigits = `${'1'.repeat(100_000)}a`
+      const longZeroFraction = `0.${'0'.repeat(100_000)}1`
+      const longAllDigits = '9'.repeat(100_000)
+      const longDateLike = `2026-01-01T00:00:00.${'0'.repeat(100_000)}x`
+
+      const numericGtZero: SimpleCondition = { field: 'itemCount', operator: '>', value: 0 }
+      const stringGtZero: SimpleCondition = { field: 'itemCount', operator: '>', value: '0' }
+      const equalsZero: SimpleCondition = { field: 'itemCount', operator: '=', value: 0 }
+
+      const startedAt = performance.now()
+      expect(evaluateExpression(numericGtZero, { itemCount: longInvalidDigits }, {})).toBe(false)
+      expect(evaluateExpression(numericGtZero, { itemCount: longZeroFraction }, {})).toBe(false)
+      expect(evaluateExpression(numericGtZero, { itemCount: longAllDigits }, {})).toBe(false)
+      expect(evaluateExpression(numericGtZero, { itemCount: longDateLike }, {})).toBe(false)
+      expect(evaluateExpression(equalsZero, { itemCount: longInvalidDigits }, {})).toBe(false)
+      expect(evaluateExpression(equalsZero, { itemCount: longZeroFraction }, {})).toBe(false)
+      expect(evaluateExpression(equalsZero, { itemCount: longAllDigits }, {})).toBe(false)
+      expect(evaluateExpression(stringGtZero, { itemCount: longInvalidDigits }, {})).toBe(true)
+      expect(evaluateExpression(stringGtZero, { itemCount: longZeroFraction }, {})).toBe(true)
+      expect(performance.now() - startedAt).toBeLessThan(100)
+    })
+
+    test('should enforce MAX_NUMERIC_STRING_LENGTH boundary while preserving ordinary numeric comparisons', () => {
+      const maxLenInteger = '1'.repeat(MAX_NUMERIC_STRING_LENGTH)
+      const overMaxLenInteger = '1'.repeat(MAX_NUMERIC_STRING_LENGTH + 1)
+      const maxLenDecimal = `0.${'0'.repeat(MAX_NUMERIC_STRING_LENGTH - 3)}1`
+      const overMaxLenDecimal = `0.${'0'.repeat(MAX_NUMERIC_STRING_LENGTH - 2)}1`
+
+      // Within the 64-character limit: numeric comparison still applies
+      expect(evaluateExpression({ field: 'n', operator: '>', value: 0 }, { n: maxLenInteger }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '>', value: 0 }, { n: maxLenDecimal }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '=', value: maxLenInteger }, { n: maxLenInteger }, {})).toBe(true)
+
+      // Above the 64-character limit: treated as non-numeric string
+      expect(evaluateExpression({ field: 'n', operator: '>', value: 0 }, { n: overMaxLenInteger }, {})).toBe(false)
+      expect(evaluateExpression({ field: 'n', operator: '>', value: 0 }, { n: overMaxLenDecimal }, {})).toBe(false)
+      expect(evaluateExpression({ field: 'n', operator: '=', value: 0 }, { n: '0'.repeat(MAX_NUMERIC_STRING_LENGTH + 1) }, {})).toBe(false)
+      expect(evaluateExpression({ field: 'n', operator: '=', value: overMaxLenInteger }, { n: overMaxLenInteger }, {})).toBe(true)
+
+      // Ordinary decimals, signs, leading/trailing zeros, and scientific notation compare as before
+      expect(evaluateExpression({ field: 'n', operator: '=', value: '100' }, { n: '00100.000' }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '=', value: 0 }, { n: '-0.000' }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '=', value: 0.5 }, { n: '.50' }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '=', value: 0.5 }, { n: '+.5' }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '=', value: -0.5 }, { n: '-.500' }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '=', value: 10 }, { n: '10.' }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '=', value: 1000 }, { n: '1e3' }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '>', value: '0.0001' }, { n: '0.0002' }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'n', operator: '<', value: '0.0002' }, { n: '0.0001000' }, {})).toBe(true)
     })
   })
 })

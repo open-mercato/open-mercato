@@ -2115,6 +2115,7 @@
   "workflows.validation.mustHaveStartEnd": "El flujo de trabajo debe tener pasos de INICIO y FIN",
   "workflows.validation.noOrphanSteps": "Todos los pasos deben estar conectados",
   "workflows.validation.required": "Este campo es obligatorio",
+  "workflows.validation.startContextTooLarge": "El contexto de validación de inicio supera los 64 KiB.",
   "workflows.validation.taskDeadline.bothForms": "El plazo de una tarea es \"deadline\" (una duración) o \"deadlineAt\" (una fecha absoluta), no ambos",
   "workflows.validation.taskDeadline.invalidAt": "\"deadlineAt\" debe ser una fecha ISO (AAAA-MM-DD) o una fecha y hora ISO con desplazamiento de zona horaria o Z",
   "workflows.validation.taskDeadline.invalidResolvedAt": "\"deadlineAt\" de la tarea no válido: \"{authored}\" se resolvió como \"{resolved}\", que no es una fecha ISO (AAAA-MM-DD) ni una fecha y hora ISO con zona horaria o Z",

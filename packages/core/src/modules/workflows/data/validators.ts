@@ -1229,11 +1229,30 @@ export const workflowMetadataSchema = z.object({
 
 export const WORKFLOW_EDITOR_EXTENSIONS_MAX_BYTES = 65_536
 export const WORKFLOW_DRAFT_MAX_BYTES = 1_048_576
+export const WORKFLOW_VALIDATE_START_CONTEXT_MAX_BYTES = 65_536
+export const WORKFLOW_VALIDATE_START_BODY_MAX_BYTES = 131_072
 
 function fitsJsonByteLimit(value: object, maxBytes: number): boolean {
-  const json = JSON.stringify(value)
-  return json.length <= maxBytes && new TextEncoder().encode(json).byteLength <= maxBytes
+  try {
+    const json = JSON.stringify(value)
+    return typeof json === 'string' && json.length <= maxBytes && new TextEncoder().encode(json).byteLength <= maxBytes
+  } catch {
+    return false
+  }
 }
+
+export const validateStartInputSchema = z.object({
+  workflowId: z.string().min(1),
+  version: z.number().int().positive().optional(),
+  context: z.record(z.string(), z.unknown()).optional().default({}).refine(
+    (value) => fitsJsonByteLimit(value, WORKFLOW_VALIDATE_START_CONTEXT_MAX_BYTES),
+    {
+      message: 'Start validation context exceeds 64 KiB',
+      params: { i18nKey: 'workflows.validation.startContextTooLarge' },
+    },
+  ),
+  locale: z.string().default('en'),
+})
 
 // Keep the independent limits for samples, annotations and fixtures. Only the
 // remaining editor extension keys share this additional write budget.

@@ -252,9 +252,28 @@ function applyOperator(left: any, operator: ComparisonOperator, right: any): boo
   }
 }
 
-const NUMERIC_STRING_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+export const MAX_NUMERIC_STRING_LENGTH = 64
+const MAX_ISO_DATE_STRING_LENGTH = 64
+
+const NUMERIC_STRING_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 const EXACT_DECIMAL_RE = /^([+-]?)(\d+)(?:\.(\d+))?$/
 const ANCHORED_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?$/
+
+function stripLeadingZeros(digits: string): string {
+  let start = 0
+  while (start < digits.length - 1 && digits.charCodeAt(start) === 48) {
+    start += 1
+  }
+  return start === 0 ? digits : digits.slice(start)
+}
+
+function stripTrailingZeros(digits: string): string {
+  let end = digits.length
+  while (end > 0 && digits.charCodeAt(end - 1) === 48) {
+    end -= 1
+  }
+  return end === digits.length ? digits : digits.slice(0, end)
+}
 
 function isNumericOperand(value: unknown): value is number | string {
   if (typeof value === 'number') {
@@ -262,7 +281,11 @@ function isNumericOperand(value: unknown): value is number | string {
   }
   if (typeof value === 'string') {
     const trimmed = value.trim()
-    return trimmed.length > 0 && NUMERIC_STRING_RE.test(trimmed)
+    return (
+      trimmed.length > 0 &&
+      trimmed.length <= MAX_NUMERIC_STRING_LENGTH &&
+      NUMERIC_STRING_RE.test(trimmed)
+    )
   }
   return false
 }
@@ -271,6 +294,9 @@ function parseExactDecimal(value: number | string): { negative: boolean; intPart
   const raw = typeof value === 'number'
     ? (Number.isFinite(value) ? String(value) : '')
     : value.trim()
+  if (raw.length === 0 || raw.length > MAX_NUMERIC_STRING_LENGTH) {
+    return null
+  }
   const normalized = raw.startsWith('.')
     ? `0${raw}`
     : raw.startsWith('+.')
@@ -281,8 +307,8 @@ function parseExactDecimal(value: number | string): { negative: boolean; intPart
   const match = EXACT_DECIMAL_RE.exec(normalized)
   if (!match) return null
   const sign = match[1]
-  const intPart = match[2].replace(/^0+(?=\d)/, '')
-  const fracPart = (match[3] ?? '').replace(/0+$/, '')
+  const intPart = stripLeadingZeros(match[2])
+  const fracPart = stripTrailingZeros(match[3] ?? '')
   const isZero = intPart === '0' && fracPart.length === 0
   return {
     negative: !isZero && sign === '-',
@@ -518,6 +544,7 @@ function isEmpty(value: any): boolean {
  */
 function isDateString(value: unknown): value is string {
   if (typeof value !== 'string') return false
+  if (value.length < 10 || value.length > MAX_ISO_DATE_STRING_LENGTH) return false
 
   if (ANCHORED_ISO_DATE_RE.test(value)) {
     const time = Date.parse(value)

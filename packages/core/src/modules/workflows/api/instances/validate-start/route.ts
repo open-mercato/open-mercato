@@ -1,4 +1,5 @@
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 /**
  * Workflow Start Validation API
  *
@@ -10,12 +11,17 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import * as startValidator from '../../../lib/start-validator'
+import { resolveIssueMessage } from '../../../lib/definition-error-body'
+import {
+  validateStartInputSchema,
+  WORKFLOW_VALIDATE_START_BODY_MAX_BYTES,
+} from '../../../data/validators'
 import {
   workflowsTag,
   validateStartRequestSchema,
@@ -32,14 +38,6 @@ export const metadata = {
   requireAuth: true,
   requireFeatures: ['workflows.instances.view'],
 }
-
-// Input schema for validation request
-const validateStartInputSchema = z.object({
-  workflowId: z.string().min(1),
-  version: z.number().int().positive().optional(),
-  context: z.record(z.string(), z.any()).optional().default({}),
-  locale: z.string().default('en'),
-})
 
 /**
  * POST /api/workflows/instances/validate-start
@@ -68,12 +66,45 @@ export async function POST(request: NextRequest, routeContext?: WorkflowRouteAut
       )
     }
 
-    const body = await readJsonSafe(request)
+    let rawBody: string
+    try {
+      rawBody = await readBoundedRequestBody(request, {
+        maxBytes: WORKFLOW_VALIDATE_START_BODY_MAX_BYTES,
+      })
+    } catch (error) {
+      if (error instanceof WebhookBodyTooLargeError) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          {
+            error: 'Validation failed',
+            details: [
+              {
+                code: 'custom',
+                path: ['context'],
+                message: translate(
+                  'workflows.validation.startContextTooLarge',
+                  'Start validation context exceeds 64 KiB',
+                ),
+              },
+            ],
+          },
+          { status: 400 },
+        )
+      }
+      throw error
+    }
+
+    const body = await readJsonSafe(rawBody)
     const validation = validateStartInputSchema.safeParse(body)
 
     if (!validation.success) {
+      const { translate } = await resolveTranslations()
+      const details = validation.error.issues.map((issue) => ({
+        ...issue,
+        message: resolveIssueMessage(issue, translate),
+      }))
       return NextResponse.json(
-        { error: 'Validation failed', details: validation.error.issues },
+        { error: 'Validation failed', details },
         { status: 400 }
       )
     }
