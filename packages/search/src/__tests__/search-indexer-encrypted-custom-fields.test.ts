@@ -50,12 +50,16 @@ describe('SearchIndexer encrypted custom fields', () => {
     }
     const queryEngine: QueryEngine = {
       query: jest.fn(async (entity, opts) => {
-        const filters = opts?.filters as { id?: string } | undefined
+        const filters = opts?.filters as { id?: string | { $in?: string[] } } | undefined
         if (entity === parentEntityId) {
           const items = options.parentRecord ? [options.parentRecord] : []
           return { items, total: items.length, page: 1, pageSize: 1 } as QueryResult
         }
-        const items = filters?.id === record.id ? [{ ...record }] : []
+        const idFilter = filters?.id
+        const matched = typeof idFilter === 'string'
+          ? idFilter === record.id
+          : Array.isArray(idFilter?.$in) && idFilter.$in.includes(record.id)
+        const items = matched ? [{ ...record }] : []
         return { items, total: items.length, page: 1, pageSize: 1 } as QueryResult
       }),
     }
@@ -197,9 +201,13 @@ describe('SearchIndexer encrypted custom fields', () => {
     ;(indexer as unknown as { queryEngine: QueryEngine }).queryEngine = {
       query: jest.fn(async (entity, opts) => {
         if (entity === parentEntityId) return { items: [], total: 0, page: 1, pageSize: 1 } as QueryResult
-        const wantedId = (opts?.filters as { id?: string } | undefined)?.id
-        const items = records.filter((candidate) => candidate.id === wantedId)
-        return { items, total: items.length, page: 1, pageSize: 1 } as QueryResult
+        const idFilter = (opts?.filters as { id?: string | { $in?: string[] } } | undefined)?.id
+        const items = typeof idFilter === 'string'
+          ? records.filter((candidate) => candidate.id === idFilter)
+          : Array.isArray(idFilter?.$in)
+            ? records.filter((candidate) => idFilter.$in!.includes(candidate.id))
+            : []
+        return { items, total: items.length, page: 1, pageSize: items.length || 1 } as QueryResult
       }),
     }
 
@@ -293,9 +301,13 @@ describe('SearchIndexer encrypted custom fields', () => {
       const records = ['profile-1', 'profile-2'].map((id) => ({ ...record, id }))
       ;(indexer as unknown as { queryEngine: QueryEngine }).queryEngine = {
         query: jest.fn(async (_entity, opts) => {
-          const wantedId = (opts?.filters as { id?: string } | undefined)?.id
-          const items = records.filter((candidate) => candidate.id === wantedId)
-          return { items, total: items.length, page: 1, pageSize: 1 } as QueryResult
+          const idFilter = (opts?.filters as { id?: string | { $in?: string[] } } | undefined)?.id
+          const items = typeof idFilter === 'string'
+            ? records.filter((candidate) => candidate.id === idFilter)
+            : Array.isArray(idFilter?.$in)
+              ? records.filter((candidate) => idFilter.$in!.includes(candidate.id))
+              : []
+          return { items, total: items.length, page: 1, pageSize: items.length || 1 } as QueryResult
         }),
       }
 

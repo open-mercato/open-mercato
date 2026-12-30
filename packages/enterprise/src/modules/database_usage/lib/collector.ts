@@ -86,17 +86,19 @@ function resolveLeafRowEstimate(row: PhysicalLeafMetricRow): {
   const hasValidReltuples = Number.isFinite(reltuplesNum) && reltuplesNum >= 0
   const nLive = parseNonNegativeBigInt(row.n_live_tup)
   const nIns = parseNonNegativeBigInt(row.n_tup_ins)
-  const hasStatsSignals =
-    (nLive !== null && nLive > 0n)
-    || (nIns !== null && nIns > 0n)
-    || Boolean(row.last_analyze)
-    || Boolean(row.last_autoanalyze)
+  const hasAnalyzeSignal = Boolean(row.last_analyze) || Boolean(row.last_autoanalyze)
 
-  if (nLive !== null && hasStatsSignals) {
+  if (nLive !== null && hasAnalyzeSignal) {
     return { rows: nLive, quality: 'live_stats' }
   }
   if (hasValidReltuples) {
     return { rows: BigInt(Math.trunc(reltuplesNum)), quality: 'catalog_fallback' }
+  }
+  const hasLiveCounterActivity =
+    (nLive !== null && nLive > 0n)
+    || (nIns !== null && nIns > 0n)
+  if (nLive !== null && hasLiveCounterActivity) {
+    return { rows: nLive, quality: 'live_stats' }
   }
   return { rows: null, quality: 'unknown' }
 }
