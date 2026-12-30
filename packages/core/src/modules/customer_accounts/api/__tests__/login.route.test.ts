@@ -129,6 +129,16 @@ describe('POST /api/customer_accounts/login — account-enumeration hardening (#
     mockCheckLockout.mockReturnValue(false)
     mockVerifyPassword.mockResolvedValue(false)
     mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+    setPasswordHasher(createPasswordHasher(undefined, {
+      bcrypt: {
+        hash: jest.requireActual<typeof import('bcryptjs')>('bcryptjs').hash,
+        compare: (...args: [string, string]) => mockBcryptCompare(...args),
+      },
+    }))
+  })
+
+  afterEach(() => {
+    setPasswordHasher(null)
   })
 
   test('unknown email runs the bcrypt timing floor and returns generic 401', async () => {
@@ -443,7 +453,13 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
             maxSaltLength: 16, maxOutputLength: 64, maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
         } } : {}),
       },
-      { loadArgon2: async () => argon2 },
+      {
+        loadArgon2: async () => argon2,
+        bcrypt: {
+          hash: bcrypt.hash,
+          compare: (...args: [string, string]) => mockBcryptCompare(...args),
+        },
+      },
     ))
     return argon2
   }
@@ -517,4 +533,112 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
     expect(mockCreateSession).not.toHaveBeenCalled()
   })
+<<<<<<< HEAD
+=======
+
+  test('answers a saturated default bcrypt queue with 503 and Retry-After for both existing and unknown portal users', async () => {
+    const releases: Array<() => void> = []
+    setPasswordHasher(createPasswordHasher(
+      {
+        algorithm: 'bcrypt',
+        bcryptCost: 4,
+        argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 },
+        argon2Limits: { maxConcurrency: 1, maxQueue: 0 },
+      },
+      {
+        bcrypt: {
+          hash: async () => storedHash,
+          compare: () => new Promise<boolean>((resolve) => {
+            releases.push(() => resolve(false))
+          }),
+        },
+      },
+    ))
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    const active = POST(makeRequest(baseBody()))
+    for (let attempt = 0; attempt < 20 && releases.length === 0; attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    expect(releases).toHaveLength(1)
+
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    const overflowExisting = await POST(makeRequest(baseBody()))
+    expect(overflowExisting.status).toBe(503)
+    expect(overflowExisting.headers.get('retry-after')).toBe('1')
+
+    mockFindByEmail.mockResolvedValueOnce(null)
+    const overflowUnknown = await POST(makeRequest(baseBody()))
+    expect(overflowUnknown.status).toBe(503)
+    expect(overflowUnknown.headers.get('retry-after')).toBe('1')
+    expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
+    expect(mockCreateSession).not.toHaveBeenCalled()
+
+    releases.splice(0).forEach((release) => release())
+    expect((await active).status).toBe(401)
+  })
+
+  test.each(['deadline', 'transient_db'] as const)(
+    'returns 503 with Retry-After: 1 when session issuance fails with %s',
+    async (reason) => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+      mockCreateSession.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, 'synthetic-lock-key'))
+      mockTranslate.mockImplementation((key: string) => `translated:${key}`)
+
+      const res = await POST(makeRequest(baseBody()))
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBe('1')
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('set-cookie')).toBeNull()
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.secondFactorUnavailable' })
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each([
+    new AdvisoryLockUnavailableError('commit_unknown', 'synthetic-lock-key'),
+    new Error('Unrelated session failure'),
+  ])('propagates %s from session issuance', async (error) => {
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    mockCreateSession.mockRejectedValueOnce(error)
+
+    await expect(POST(makeRequest(baseBody()))).rejects.toBe(error)
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/customer_accounts/login — rate limit precedes tenant resolution', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+  })
+
+  test('AC-1: a rate-limited caller is refused before any tenant/organization lookup', async () => {
+    const { NextResponse } = await import('next/server')
+    mockCheckAuthRateLimit.mockResolvedValue({
+      error: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+      compoundKey: null,
+    })
+    mockResolveTenantContext.mockResolvedValue({ tenantId })
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(429)
+    expect(mockResolveTenantContext).not.toHaveBeenCalled()
+  })
+
+  test('AC-1: an unknown organization is only reported after the rate limit admitted the request', async () => {
+    const { TenantResolutionError } = jest.requireMock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext') as {
+      TenantResolutionError: new (message: string, status?: number) => Error
+    }
+    mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
+    mockResolveTenantContext.mockRejectedValue(new TenantResolutionError('Organization not found', 400))
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(400)
+    expect(mockCheckAuthRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockCheckAuthRateLimit.mock.invocationCallOrder[0]).toBeLessThan(mockResolveTenantContext.mock.invocationCallOrder[0])
+  })
+>>>>>>> acd6fa07a0 (fix(auth): run bcrypt password checks in worker pool behind concurrency limit (#13968) (#14574))
 })
