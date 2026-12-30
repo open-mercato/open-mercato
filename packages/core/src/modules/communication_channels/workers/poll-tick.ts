@@ -3,6 +3,11 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
+<<<<<<< HEAD
+=======
+import { tryAcquirePollLease, type PollLeaseStore } from '../lib/poll-lease'
+import { findActiveChannelOwnerIds } from '../lib/owner-active'
+>>>>>>> 017a1457ba (fix(communication_channels,calendar_sync,sso): stop mailbox and calendar sync for deactivated users (#13938) (#14522))
 import type { PollChannelJobPayload } from './poll-channel'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -160,10 +165,20 @@ export default async function handle(
     scope,
   )
 
+  const activeOwnerIds = await findActiveChannelOwnerIds(
+    em,
+    [
+      ...(connectedCandidates as CommunicationChannel[]),
+      ...(errorCandidates as CommunicationChannel[]),
+    ].map((channel) => channel.userId),
+    scope,
+  )
+
   const queue = getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.poll)
   let enqueued = 0
   let recovered = 0
   for (const channel of connectedCandidates as CommunicationChannel[]) {
+    if (channel.userId && !activeOwnerIds.has(channel.userId)) continue
     const intervalSeconds = channel.pollIntervalSeconds
     if (!intervalSeconds || intervalSeconds <= 0) continue
     if (!isDue(channel.lastPolledAt ?? null, intervalSeconds, now)) continue
@@ -184,6 +199,19 @@ export default async function handle(
   // (poll-channel leaves `lastPolledAt` untouched on failure, so without this a
   // persistently-failing channel would be re-enqueued every tick).
   for (const channel of errorCandidates as CommunicationChannel[]) {
+<<<<<<< HEAD
+=======
+    if (channel.userId && !activeOwnerIds.has(channel.userId)) continue
+    // Same enqueue-time dedupe guard as the connected pool above — skip (and
+    // don't bump `lastPolledAt`) when a job is already in flight for this
+    // channel; that in-flight job already owns this recovery attempt.
+    if (
+      cache &&
+      !(await tryAcquirePollLease(cache, { tenantId: channel.tenantId, channelId: channel.id }))
+    ) {
+      continue
+    }
+>>>>>>> 017a1457ba (fix(communication_channels,calendar_sync,sso): stop mailbox and calendar sync for deactivated users (#13938) (#14522))
     const payload: PollChannelJobPayload = {
       channelId: channel.id,
       scope: {

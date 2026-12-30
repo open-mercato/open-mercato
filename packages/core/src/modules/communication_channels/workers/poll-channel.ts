@@ -19,6 +19,11 @@ import type { ChannelAdapterRegistry } from '../lib/registry'
 import type { NormalizedInboundMessage } from '../lib/adapter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+<<<<<<< HEAD
+=======
+import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelOwnerActive } from '../lib/owner-active'
+>>>>>>> 017a1457ba (fix(communication_channels,calendar_sync,sso): stop mailbox and calendar sync for deactivated users (#13938) (#14522))
 
 const logger = createLogger('communication_channels').child({ component: 'poll-channel' })
 
@@ -121,6 +126,19 @@ export default async function handle(
   // flip them back to `connected`). `requires_reauth` and `disconnected`
   // are owned by the credential-refresh and disconnect flows.
   if (channel.status !== 'connected' && channel.status !== 'error') return
+  if (
+    channel.userId &&
+    !(await isChannelOwnerActive(em, channel.userId, {
+      tenantId: channel.tenantId,
+      organizationId: channel.organizationId ?? scope.organizationId ?? null,
+    }))
+  ) {
+    logger.info('skipping poll — channel owner is deactivated or deleted', {
+      channelId: channel.id,
+      userId: channel.userId,
+    })
+    return
+  }
 
   const adapter = adapterRegistry?.get(channel.providerKey)
   if (!adapter) {

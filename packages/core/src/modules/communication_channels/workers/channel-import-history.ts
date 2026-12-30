@@ -23,6 +23,82 @@ import type {
   ProgressServiceContext,
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+<<<<<<< HEAD
+=======
+import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelOwnerActive } from '../lib/owner-active'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import { defaultLocale, type Locale } from '@open-mercato/shared/lib/i18n/config'
+import { isSupportedLocale, normalizeLocaleCode } from '@open-mercato/shared/lib/i18n/locale-set'
+import { readStoredInboundSources } from '../lib/inbound-sources'
+import {
+  assertInboundSourcesVersion,
+  isInboundSourcesChangedError,
+  readInboundSourcesStaleReason,
+  withInboundSourcesFence,
+  type InboundSourcesStaleReason,
+} from '../lib/inbound-sources-fence'
+
+const CHANNEL_REMOVED_REASON = 'the channel was removed or deactivated during the import'
+const INBOUND_SOURCES_CHANGED_REASON =
+  'the channel inbound sources changed during the import; start it again to import from the new sources'
+
+type ImportStopReason = 'channel_removed' | 'sources_changed' | 'failed' | 'sources_unreadable' | 'sources_unreadable_unnamed'
+
+const FENCE_STOP_MESSAGES: Record<ImportStopReason, { key: string; fallback: string }> = {
+  channel_removed: {
+    key: 'communication_channels.importHistory.stopped.channelRemoved',
+    fallback: 'History import stopped because the channel was removed or deactivated during the import. Messages imported before the stop: {count}.',
+  },
+  failed: {
+    key: 'communication_channels.importHistory.stopped.failed',
+    fallback: 'History import failed. Messages imported before the failure: {count}.',
+  },
+  sources_changed: {
+    key: 'communication_channels.importHistory.stopped.sourcesChanged',
+    fallback:
+      'History import stopped because the channel inbound sources changed. Messages imported before the stop: {count}. Start it again to import from the new sources.',
+  },
+  sources_unreadable_unnamed: {
+    key: 'communication_channels.importHistory.stopped.sourcesUnreadableUnnamed',
+    fallback:
+      'History import finished, but some sources could not be read and were skipped. Messages imported: {count}. Start it again once the sources are available.',
+  },
+  sources_unreadable: {
+    key: 'communication_channels.importHistory.stopped.sourcesUnreadable',
+    fallback:
+      'History import finished, but these sources could not be read and were skipped: {sources}. Messages imported: {count}. Start it again once the sources are available.',
+  },
+}
+
+async function fenceStopMessage(
+  reason: ImportStopReason,
+  importedCount: number,
+  locale: string | undefined,
+  extra: Record<string, string> = {},
+): Promise<string> {
+  const { key, fallback } = FENCE_STOP_MESSAGES[reason]
+  const normalized = typeof locale === 'string' && locale.length > 0 ? normalizeLocaleCode(locale) : ''
+  const resolved = (normalized && isSupportedLocale(normalized) ? normalized : defaultLocale) as Locale
+  try {
+    return createFallbackTranslator(await loadDictionary(resolved))(key, fallback, { ...extra, count: importedCount })
+  } catch (error) {
+    logger.warn('could not load translations for a history import stop message', { locale: resolved, err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.import_history_stop_message_i18n_failed',
+        attributes: { locale: resolved },
+      })
+    } catch {
+      logger.warn('could not report a stop message translation failure')
+    }
+    return createFallbackTranslator({})(key, fallback, { ...extra, count: importedCount })
+  }
+}
+>>>>>>> 017a1457ba (fix(communication_channels,calendar_sync,sso): stop mailbox and calendar sync for deactivated users (#13938) (#14522))
 
 const logger = createLogger('communication_channels').child({ component: 'channel-import-history' })
 
@@ -104,6 +180,20 @@ export default async function handle(
       await progressService.failJob(
         progressJobId,
         { errorMessage: `Channel is not connected (status=${channel.status})` },
+        progressContext,
+      )
+      return
+    }
+    if (
+      channel.userId &&
+      !(await isChannelOwnerActive(em, channel.userId, {
+        tenantId: channel.tenantId,
+        organizationId: channel.organizationId ?? scope.organizationId ?? null,
+      }))
+    ) {
+      await progressService.failJob(
+        progressJobId,
+        { errorMessage: await fenceStopMessage('channel_removed', importedCount, payload.locale) },
         progressContext,
       )
       return
