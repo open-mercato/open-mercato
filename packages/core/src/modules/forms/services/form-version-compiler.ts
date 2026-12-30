@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import Ajv from 'ajv'
 import addFormats from 'ajv-formats'
-import type { ValidateFunction } from 'ajv'
+import type { ErrorObject, ValidateFunction } from 'ajv'
 import { z } from 'zod'
 import { testLinearRegex } from '@open-mercato/shared/lib/regex/linear'
 import {
@@ -24,6 +24,7 @@ import {
   findInvalidFormSchemaPattern,
   sanitizeFormSchemaForAjv,
 } from '../schema/schema-keywords'
+import { findDuplicateArrayItemIndices } from '../schema/linear-unique-items'
 import {
   compileFieldValidationRules,
   type ValidationRules,
@@ -754,6 +755,35 @@ function compileAjv(schema: Record<string, unknown>): ValidateFunction {
       }
     },
   })
+  ajv.removeKeyword('uniqueItems')
+  ajv.addKeyword({
+    keyword: 'uniqueItems',
+    type: 'array',
+    schemaType: 'boolean',
+    errors: true,
+    compile(schemaVal: boolean) {
+      if (!schemaVal) {
+        return () => true
+      }
+      const validateUniqueItems: ((data: unknown) => boolean) & {
+        errors?: Partial<ErrorObject>[]
+      } = (data: unknown) => {
+        validateUniqueItems.errors = undefined
+        if (!Array.isArray(data) || data.length <= 1) return true
+        const duplicate = findDuplicateArrayItemIndices(data)
+        if (!duplicate) return true
+        validateUniqueItems.errors = [
+          {
+            keyword: 'uniqueItems',
+            message: `must NOT have duplicate items (items ## ${duplicate.firstIndex} and ${duplicate.duplicateIndex} are identical)`,
+            params: { i: duplicate.duplicateIndex, j: duplicate.firstIndex },
+          },
+        ]
+        return false
+      }
+      return validateUniqueItems
+    },
+  })
   try {
     return ajv.compile(stripOmKeywordsForAjv(schema))
   } catch (error) {
@@ -766,8 +796,9 @@ function compileAjv(schema: Record<string, unknown>): ValidateFunction {
 /**
  * Structurally retains only allowlisted Ajv keywords and proven linear-time
  * formats before compilation, stripping `x-om-*`, `patternProperties`, and any
- * other unsupported keyword (defense in depth). `pattern` stays in place and
- * executes through the linear-time RE2 keyword registered in `compileAjv`.
+ * other unsupported keyword (defense in depth). `pattern` executes through the
+ * linear-time RE2 keyword and `uniqueItems` executes through the linear-time
+ * canonical-serialization keyword registered in `compileAjv`.
  */
 function stripOmKeywordsForAjv(schema: Record<string, unknown>): Record<string, unknown> {
   return sanitizeFormSchemaForAjv(schema)

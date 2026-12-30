@@ -1442,7 +1442,7 @@ describe('SubmissionService — already-published patternProperties protection (
     })
   })
 
-  it('refuses stored published form versions containing uniqueItems on start() (#14958)', async () => {
+  it('preserves stored published form versions with uniqueItems and validates large object arrays in linear time on start() and save() (#14958)', async () => {
     const { service } = createTestSetup({
       autosaveIntervalMs: 0,
       schema: {
@@ -1460,46 +1460,7 @@ describe('SubmissionService — already-published patternProperties protection (
               type: 'object',
               additionalProperties: false,
               properties: {
-                name: { type: 'string', 'x-om-type': 'text' },
-              },
-            },
-          },
-        },
-        additionalProperties: false,
-      },
-    })
-
-    await expect(
-      service.start({
-        organizationId: ORG_ID,
-        tenantId: TENANT_ID,
-        formKey: FORM_KEY,
-        subjectType: 'patient',
-        subjectId: randomUUID(),
-        startedBy: randomUUID(),
-      }),
-    ).rejects.toThrow(/uniqueItems/)
-  })
-
-  it('refuses stored published form versions containing uniqueItems on save() for an existing submission (#14958)', async () => {
-    const { em, service, formVersionId } = createTestSetup({
-      autosaveIntervalMs: 0,
-      schema: {
-        type: 'object',
-        'x-om-roles': ['admin', 'patient'],
-        'x-om-default-actor-role': 'patient',
-        properties: {
-          meds: {
-            type: 'array',
-            uniqueItems: true,
-            'x-om-type': 'group',
-            'x-om-editable-by': ['patient'],
-            'x-om-visible-to': ['patient', 'admin'],
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                name: { type: 'string', 'x-om-type': 'text' },
+                k: { type: 'number', 'x-om-type': 'number' },
               },
             },
           },
@@ -1509,61 +1470,52 @@ describe('SubmissionService — already-published patternProperties protection (
     })
 
     const patient = randomUUID()
-    const submissionId = randomUUID()
-    const revisionId = randomUUID()
-    em.persist({
-      id: submissionId,
+    const started = await service.start({
       organizationId: ORG_ID,
       tenantId: TENANT_ID,
-      formVersionId,
+      formKey: FORM_KEY,
       subjectType: 'patient',
       subjectId: randomUUID(),
-      status: 'draft',
       startedBy: patient,
-      currentRevisionId: revisionId,
-      firstSavedAt: new Date(Date.now() - 60_000),
-      createdAt: new Date(Date.now() - 60_000),
-      updatedAt: new Date(Date.now() - 60_000),
-      deletedAt: null,
-    } as Row)
-    em.persist({
-      id: randomUUID(),
-      submissionId,
-      organizationId: ORG_ID,
-      userId: patient,
-      role: 'patient',
-      assignedAt: new Date(),
-      revokedAt: null,
-      deletedAt: null,
-    } as Row)
-    em.persist({
-      id: revisionId,
-      submissionId,
-      organizationId: ORG_ID,
-      revisionNumber: 1,
-      data: Buffer.from('{}', 'utf8'),
-      encryptionKeyVersion: 1,
-      savedAt: new Date(Date.now() - 60_000),
-      savedBy: patient,
-      savedByRole: 'patient',
-      changeSource: 'user',
-      changedFieldKeys: [],
-      changeSummary: null,
-      anonymizedAt: null,
-    } as Row)
+    })
 
-    const startedAt = Date.now()
+    // Duplicate objects are still rejected with 422 uniqueItems.
     await expect(
       service.save({
-        submissionId,
+        submissionId: started.submission.id,
         organizationId: ORG_ID,
         tenantId: TENANT_ID,
-        baseRevisionId: revisionId,
-        patch: { meds: Array.from({ length: 100 }, (_, idx) => ({ name: `item-${idx}` })) },
+        baseRevisionId: started.revision.id,
+        patch: { meds: [{ k: 1 }, { k: 2 }, { k: 1 }] },
         savedBy: patient,
       }),
-    ).rejects.toBeInstanceOf(FormCompilationError)
-    expect(Date.now() - startedAt).toBeLessThan(500)
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      httpStatus: 422,
+      details: {
+        errors: [
+          expect.objectContaining({
+            instancePath: '/meds',
+            keyword: 'uniqueItems',
+            message: 'must NOT have duplicate items (items ## 0 and 2 are identical)',
+            params: { i: 2, j: 0 },
+          }),
+        ],
+      },
+    })
+
+    // 10,000 distinct small objects (well inside 256 KB) complete in linear time without blocking.
+    const startedAt = Date.now()
+    const saved = await service.save({
+      submissionId: started.submission.id,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      baseRevisionId: started.revision.id,
+      patch: { meds: Array.from({ length: 10_000 }, (_, idx) => ({ k: idx })) },
+      savedBy: patient,
+    })
+    expect(saved.revision.revisionNumber).toBe(2)
+    expect(Date.now() - startedAt).toBeLessThan(1_500)
   })
 
   it('enforces standard maxItems and stricter min(maxItems, x-om-max-items) including nested arrays before AJV (#14958)', async () => {

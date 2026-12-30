@@ -757,7 +757,7 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
     expect(compiled.ajv({ full_name: 'abc!' })).toBe(false)
   })
 
-  it('rejects uniqueItems on array fields and nested item schemas to prevent quadratic validation DoS (#14958)', () => {
+  it('validates uniqueItems in linear time on array fields and nested schemas while rejecting non-boolean uniqueItems (#14958)', () => {
     const fieldSchema = baseSchema()
     ;(fieldSchema.properties as Record<string, unknown>).items_list = {
       type: 'array',
@@ -769,56 +769,100 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
         additionalProperties: false,
         properties: {
           name: { type: 'string', 'x-om-type': 'text' },
+          code: { type: 'number', 'x-om-type': 'number' },
         },
       },
     }
 
+    const compiled = compiler.compile({
+      id: 'unique-items-linear',
+      updatedAt: new Date(),
+      schema: fieldSchema,
+      uiSchema: {},
+    })
+
+    // Exact JSON Schema structural equality: key order does not matter, distinct items pass.
+    expect(
+      compiled.ajv({
+        full_name: 'Alice',
+        items_list: [
+          { name: 'a', code: 1 },
+          { code: 2, name: 'b' },
+        ],
+      }),
+    ).toBe(true)
+    expect(
+      compiled.ajv({
+        full_name: 'Alice',
+        items_list: [
+          { name: 'a', code: 1 },
+          { code: 1, name: 'a' },
+        ],
+      }),
+    ).toBe(false)
+    expect(compiled.ajv.errors?.[0]).toMatchObject({
+      instancePath: '/items_list',
+      keyword: 'uniqueItems',
+      message: 'must NOT have duplicate items (items ## 0 and 1 are identical)',
+      params: { i: 1, j: 0 },
+    })
+
+    // Non-quadratic performance check reproducing #14958 (~18,000 distinct objects inside 256 KB).
+    const largeDistinct = Array.from({ length: 18_000 }, (_, index) => ({
+      name: `n${index}`,
+      code: index,
+    }))
+    const startedAt = Date.now()
+    expect(compiled.ajv({ full_name: 'Alice', items_list: largeDistinct })).toBe(true)
+    expect(Date.now() - startedAt).toBeLessThan(1_500)
+
+    // uniqueItems: false behaves as a no-op per JSON Schema spec.
+    const disabledSchema = baseSchema()
+    ;(disabledSchema.properties as Record<string, unknown>).items_list = {
+      type: 'array',
+      uniqueItems: false,
+      'x-om-type': 'group',
+      'x-om-editable-by': ['patient'],
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { name: { type: 'string', 'x-om-type': 'text' } },
+      },
+    }
+    const compiledDisabled = compiler.compile({
+      id: 'unique-items-disabled',
+      updatedAt: new Date(),
+      schema: disabledSchema,
+      uiSchema: {},
+    })
+    expect(
+      compiledDisabled.ajv({ full_name: 'Alice', items_list: [{ name: 'dup' }, { name: 'dup' }] }),
+    ).toBe(true)
+
+    // Non-boolean uniqueItems is rejected cleanly at compile / save time.
+    const invalidSchema = baseSchema()
+    ;(invalidSchema.properties as Record<string, unknown>).items_list = {
+      type: 'array',
+      uniqueItems: 'yes',
+      'x-om-type': 'group',
+      'x-om-editable-by': ['patient'],
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { name: { type: 'string', 'x-om-type': 'text' } },
+      },
+    }
     try {
-      compiler.compile({ id: 'unique-items-field', updatedAt: new Date(), schema: fieldSchema, uiSchema: {} })
+      compiler.compile({ id: 'unique-items-invalid', updatedAt: new Date(), schema: invalidSchema, uiSchema: {} })
       throw new Error('expected throw')
     } catch (error) {
       expect(error).toBeInstanceOf(FormCompilationError)
       expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
       expect((error as FormCompilationError).path).toEqual(['properties', 'items_list', 'uniqueItems'])
     }
-
-    const nestedSchema = baseSchema()
-    ;(nestedSchema.properties as Record<string, unknown>).meds = {
-      type: 'array',
-      'x-om-type': 'group',
-      'x-om-editable-by': ['patient'],
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          tags: {
-            type: 'array',
-            uniqueItems: true,
-            'x-om-type': 'multiselect',
-            items: { type: 'string' },
-          },
-        },
-      },
-    }
-
-    try {
-      compiler.compile({ id: 'unique-items-nested', updatedAt: new Date(), schema: nestedSchema, uiSchema: {} })
-      throw new Error('expected throw')
-    } catch (error) {
-      expect(error).toBeInstanceOf(FormCompilationError)
-      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
-      expect((error as FormCompilationError).path).toEqual([
-        'properties',
-        'meds',
-        'items',
-        'properties',
-        'tags',
-        'uniqueItems',
-      ])
-    }
   })
 
-  it('sanitizeFormSchemaForAjv strips uniqueItems from stored schemas before Ajv compilation (#14958)', () => {
+  it('sanitizeFormSchemaForAjv preserves boolean uniqueItems and drops malformed uniqueItems (#14958)', () => {
     const raw = {
       type: 'object',
       'x-om-roles': ['admin', 'patient'],
@@ -833,6 +877,7 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
             additionalProperties: false,
             properties: {
               k: { type: 'string', 'x-om-type': 'text' },
+              bad: { type: 'array', uniqueItems: 'yes', items: { type: 'string' } },
             },
           },
         },
@@ -845,11 +890,13 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
       properties: {
         rows: {
           type: 'array',
+          uniqueItems: true,
           items: {
             type: 'object',
             additionalProperties: false,
             properties: {
               k: { type: 'string' },
+              bad: { type: 'array', items: { type: 'string' } },
             },
           },
         },
