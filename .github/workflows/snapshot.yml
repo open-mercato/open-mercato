@@ -209,6 +209,7 @@ jobs:
       - name: Generate test encryption key
         run: |
           encryption_key=$(openssl rand -hex 32)
+          echo "::add-mask::$encryption_key"
           printf 'OM_STANDALONE_TEST_ENCRYPTION_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
 
       - name: Run published standalone integration suite

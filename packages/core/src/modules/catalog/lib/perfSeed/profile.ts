@@ -1,10 +1,11 @@
+import { PERF_TIERS, type PerfTier } from '@open-mercato/shared/lib/perfSeed'
 import type { CatalogPriceDisplayMode, CatalogProductOptionSchema } from '../../data/types'
 
-export const PERF_TIERS = ['XS', 'S', 'M', 'L'] as const
-export type PerfTier = (typeof PERF_TIERS)[number]
+export { PERF_TIERS, type PerfTier }
 
-export const PERF_PROFILE_IDS = ['perf-v1'] as const
+export const PERF_PROFILE_IDS = ['perf-v2'] as const
 export type PerfProfileId = (typeof PERF_PROFILE_IDS)[number]
+export const RETIRED_PERF_PROFILE_IDS = ['perf-v1'] as const
 
 export type ProductBucket = 'light' | 'medium' | 'heavy' | 'extreme'
 
@@ -628,8 +629,8 @@ export const PERF_CATEGORY_TREE: CategoryRootSpec[] = CATEGORY_SPEC_SEED.map((ro
   })),
 }))
 
-export const PERF_V1: PerfProfile = {
-  id: 'perf-v1',
+export const PERF_V2: PerfProfile = {
+  id: 'perf-v2',
   tierProducts: {
     XS: 500,
     S: 10_000,
@@ -668,7 +669,7 @@ export const PERF_V1: PerfProfile = {
 }
 
 export const PERF_PROFILES: Record<PerfProfileId, PerfProfile> = {
-  'perf-v1': PERF_V1,
+  'perf-v2': PERF_V2,
 }
 
 export const PRODUCT_BRANDS = [

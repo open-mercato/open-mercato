@@ -48,6 +48,11 @@ export const userTaskSchema = z.object({
   dueDate: z.string().nullable().optional(),
   escalatedAt: z.string().nullable().optional(),
   escalatedTo: z.string().nullable().optional(),
+  remindersSent: z
+    .record(z.string(), z.string())
+    .nullable()
+    .optional()
+    .describe('Map of scheduled reminder fireAt ISO timestamps to claimed sent-at ISO timestamps'),
   completedBy: z.string().nullable().optional(),
   completedAt: z.string().nullable().optional(),
   comments: z.string().nullable().optional(),
@@ -752,6 +757,11 @@ export const workflowStepInstanceRowSchema = z.object({
   stepName: z.string(),
   stepType: z.string(),
   status: z.string(),
+  subStatus: z
+    .string()
+    .nullable()
+    .optional()
+    .describe('Last progress key an external activity reported for this attempt (e.g. `ringing`, `on_call`); null when none was reported.'),
   inputData: z.unknown().nullable().optional(),
   outputData: z.unknown().nullable().optional(),
   errorData: z.unknown().nullable().optional(),

@@ -159,9 +159,10 @@ describe('wms sales order warehouse assignment commands', () => {
     const checkSalesOrderExists = jest.fn()
     const handler = commandRegistry.get('wms.sales-order.assign-warehouse')
     const input = { salesOrderId: 'order-1', warehouseId: 'warehouse-1', ...scope }
+    const expectedStatus = scope.tenantId !== TENANT ? 404 : 403
 
-    await expect(handler!.prepare!(input, createCtx(em, checkSalesOrderExists))).rejects.toMatchObject({ status: 403 })
-    await expect(handler!.execute!(input, createCtx(em, checkSalesOrderExists))).rejects.toMatchObject({ status: 403 })
+    await expect(handler!.prepare!(input, createCtx(em, checkSalesOrderExists))).rejects.toMatchObject({ status: expectedStatus })
+    await expect(handler!.execute!(input, createCtx(em, checkSalesOrderExists))).rejects.toMatchObject({ status: expectedStatus })
     expect(em.findOne).not.toHaveBeenCalled()
     expect(checkSalesOrderExists).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()

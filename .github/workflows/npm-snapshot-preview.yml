@@ -24,6 +24,8 @@ concurrency:
 jobs:
   resolve-pr:
     name: Resolve PR
+    # Dispatch from main only. The environment's branch policy is the real boundary (CONTRIBUTING.md § Releasing).
+    if: github.ref == 'refs/heads/main'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       head_sha: ${{ steps.pr.outputs.head_sha }}
@@ -71,7 +73,7 @@ jobs:
   snapshot:
     name: Publish NPM Snapshot Preview
     needs: resolve-pr
-    if: needs.resolve-pr.outputs.same_repo == 'true'
+    if: github.ref == 'refs/heads/main' && needs.resolve-pr.outputs.same_repo == 'true'
     environment: npm-preview
     permissions:
       actions: read
@@ -328,6 +330,7 @@ jobs:
       - name: Generate test encryption key
         run: |
           encryption_key=$(openssl rand -hex 32)
+          echo "::add-mask::$encryption_key"
           printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
 
       - name: Configure standalone app environment

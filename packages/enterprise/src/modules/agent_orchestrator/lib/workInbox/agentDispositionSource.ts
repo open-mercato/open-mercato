@@ -63,7 +63,7 @@ import {
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { AgentProposal } from '../../data/entities'
-import { ensureAgentsLoaded, getAgentEntry } from '../sdk/defineAgent'
+import { getStaticAgent, resolveAgentRegistry } from '../sdk/agentRegistry'
 
 export const AGENT_ORCHESTRATOR_MODULE_ID = 'agent_orchestrator'
 
@@ -257,27 +257,47 @@ async function resolveWorkInboxTranslator(): Promise<TranslateWithFallbackFn> {
  * Registry labels for the agents on THIS page only — the projection never needs
  * the whole registry, and a missing entry is left to fall back to the id.
  */
-async function resolveAgentLabels(agentIds: string[]): Promise<ReadonlyMap<string, string>> {
+async function resolveAgentLabels(
+  agentIds: string[],
+  context: WorkInboxSourceContext,
+): Promise<ReadonlyMap<string, string>> {
   const labels = new Map<string, string>()
-  if (agentIds.length === 0) return labels
+  const uniqueIds = Array.from(new Set(agentIds))
+  if (uniqueIds.length === 0) return labels
+  const singleOrgId =
+    context.scope.organizationIds && context.scope.organizationIds.length === 1
+      ? context.scope.organizationIds[0]
+      : null
+  const agentRegistry = singleOrgId ? resolveAgentRegistry(context) : null
   try {
-    await ensureAgentsLoaded()
+    const entries = await Promise.all(
+      uniqueIds.map(async (agentId) => {
+        const entry =
+          agentRegistry && singleOrgId
+            ? await agentRegistry.get(agentId, {
+                tenantId: context.scope.tenantId,
+                organizationId: singleOrgId,
+              })
+            : await getStaticAgent(agentId)
+        return [agentId, entry?.label] as const
+      }),
+    )
+    for (const [agentId, label] of entries) {
+      if (label) labels.set(agentId, label)
+    }
   } catch {
     return labels
-  }
-  for (const agentId of new Set(agentIds)) {
-    const label = getAgentEntry(agentId)?.label
-    if (label) labels.set(agentId, label)
   }
   return labels
 }
 
 async function resolveAgentDispositionPresentation(
   agentIds: string[],
+  context: WorkInboxSourceContext,
 ): Promise<AgentDispositionRowPresentation> {
   const [translate, agentLabels] = await Promise.all([
     resolveWorkInboxTranslator(),
-    resolveAgentLabels(agentIds),
+    resolveAgentLabels(agentIds, context),
   ])
   return { translate, agentLabels }
 }
@@ -314,6 +334,7 @@ async function prepareAgentDispositionWorkItems(
       )
       const presentation = await resolveAgentDispositionPresentation(
         proposals.map((proposal) => proposal.agentId),
+        hydrationContext,
       )
       return {
         rows: proposals.map((proposal) => toAgentDispositionRow(proposal, query.now, presentation)),
@@ -357,6 +378,7 @@ async function listAgentDispositionWorkItems(
 
   const presentation = await resolveAgentDispositionPresentation(
     proposals.map((proposal) => proposal.agentId),
+    context,
   )
 
   return {

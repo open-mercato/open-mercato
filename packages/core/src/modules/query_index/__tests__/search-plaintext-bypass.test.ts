@@ -15,6 +15,7 @@ import salesSearchConfig from '../../sales/search'
 import phoneCallsSearchConfig from '../../phone_calls/search'
 import customersSearchConfig from '../../customers/search'
 import staffSearchConfig from '../../staff/search'
+import wmsSearchConfig from '../../wms/search'
 
 const database = new Kysely<Record<string, Record<string, unknown>>>({
   dialect: {
@@ -97,6 +98,7 @@ describe('Phase 1 plaintext enum/literal bypass and long-text tokenization (#118
       phoneCallsSearchConfig,
       customersSearchConfig,
       staffSearchConfig,
+      wmsSearchConfig,
     ])
   })
 
@@ -191,6 +193,39 @@ describe('Phase 1 plaintext enum/literal bypass and long-text tokenization (#118
 
       expect(compiled.sql).toContain('search_tokens')
       expect(compiled.sql).not.toContain('"b"."notes" ilike')
+    }
+  })
+
+  test('bypasses search_tokens declaratively for wms:asn reference_number literalSearchFields with flag off (#14331)', () => {
+    const entity = 'wms:asn'
+    const rt = makeRuntime(entity, new Set())
+    expect(isPlaintextBypassField(rt.fieldPolicy, 'reference_number')).toBe(true)
+
+    for (const pattern of ['%11111111-1111-4111-8111-111111111111%', '%ASN-2026-0042%']) {
+      const compiled = hybrid.applyColumnFilter(
+        makeBase('wms_asns'),
+        'b.reference_number',
+        { field: 'reference_number', op: 'ilike', value: pattern },
+        { ...rt, entity, field: 'reference_number', recordIdColumn: 'b.id' },
+      ).compile()
+
+      expect(compiled.sql).not.toContain('search_tokens')
+      expect(compiled.sql).toContain('"b"."reference_number" ilike')
+      expect(compiled.parameters).toContain(pattern)
+    }
+
+    // Fail closed back to search_tokens when reference_number is encrypted or encryption map is unavailable.
+    for (const known of [new Set(['reference_number']), null, undefined]) {
+      const encryptedRt = makeRuntime(entity, known)
+      const compiled = hybrid.applyColumnFilter(
+        makeBase('wms_asns'),
+        'b.reference_number',
+        { field: 'reference_number', op: 'ilike', value: '%ASN-2026-0042%' },
+        { ...encryptedRt, entity, field: 'reference_number', recordIdColumn: 'b.id' },
+      ).compile()
+
+      expect(compiled.sql).toContain('search_tokens')
+      expect(compiled.sql).not.toContain('"b"."reference_number" ilike')
     }
   })
 

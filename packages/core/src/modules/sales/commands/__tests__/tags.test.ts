@@ -103,7 +103,7 @@ describe('sales.tags.update / sales.tags.delete — scope the stored tag, not th
         { id: TAG_ID, label: 'Hijacked', tenantId: TENANT_ID },
         makeCtx(em, { tenantId: TENANT_ID, orgId: ORG_ID })
       )
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
 
     expect(tag.label).toBe('VIP')
     expect(em.flush).not.toHaveBeenCalled()
@@ -153,7 +153,7 @@ describe('sales.tags.update / sales.tags.delete — scope the stored tag, not th
 
     await expect(
       getDelete().execute({ id: TAG_ID }, makeCtx(em, { tenantId: TENANT_ID, orgId: ORG_ID }))
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
 
     expect(em.remove).not.toHaveBeenCalled()
     expect(em.nativeDelete).not.toHaveBeenCalled()

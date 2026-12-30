@@ -84,6 +84,7 @@ describe('agent_orchestrator data-exit GDPR return declaration & owner enumerati
     expect(declaredEntities).toEqual([
       'agent_orchestrator:agent_context_bundle',
       'agent_orchestrator:agent_correction',
+      'agent_orchestrator:agent_definition',
       'agent_orchestrator:agent_delegation_grant',
       'agent_orchestrator:agent_eval_assertion',
       'agent_orchestrator:agent_eval_case',
@@ -110,8 +111,6 @@ describe('agent_orchestrator data-exit GDPR return declaration & owner enumerati
       'agent_orchestrator:process_definition',
       'agent_orchestrator:process_instance',
     ])
-    // Credential table agent_run_sessions stays policy-exempt (never projected).
-    expect(declaredEntities).not.toContain('agent_orchestrator:agent_run_session')
     expect(validated.gdprReturn?.externalObjects?.map((source) => [source.id, source.kind])).toEqual([
       ['agent_orchestrator.run_artifacts', 'artifact'],
     ])
@@ -306,6 +305,39 @@ describe('agent_orchestrator data-exit GDPR return declaration & owner enumerati
         'sources',
       ]),
     )
+
+    const defPolicy = agentOrchestratorDataExit.gdprReturn!.entities!['agent_orchestrator:agent_definition']
+    const defProjected = projectGdprReturnRecord(
+      {
+        id: ART_1,
+        tenant_id: TENANT_A,
+        organization_id: ORG_A,
+        agent_id: 'custom.triage',
+        slug: 'triage',
+        version: 1,
+        lifecycle: 'published',
+        definition_hash: 'sha256:abc',
+        label: 'Triage Agent',
+        description: 'Triages tickets',
+        agent_type: 'researcher',
+        result_kind: 'research',
+        instructions: 'Secret prompt instructions',
+        sample_input: { customer: 'Alice' },
+        tools: [],
+        skills: [],
+        required_features: ['agent_orchestrator.agents.run'],
+      },
+      defPolicy,
+    )
+    expect(defProjected.projected).toMatchObject({
+      id: ART_1,
+      agent_id: 'custom.triage',
+      slug: 'triage',
+      version: 1,
+    })
+    expect(defProjected.projected).not.toHaveProperty('instructions')
+    expect(defProjected.projected).not.toHaveProperty('sample_input')
+    expect(defProjected.omittedFields).toEqual(expect.arrayContaining(['instructions', 'sample_input', 'tenant_id']))
   })
 
   it('keeps privacy derivedStores in lockstep with data-exit externalObjects (only agent-run-artifacts streams)', () => {
