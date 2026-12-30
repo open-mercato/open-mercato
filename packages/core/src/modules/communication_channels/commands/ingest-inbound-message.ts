@@ -922,19 +922,6 @@ type HubRecordInput = {
   threadMatch: ThreadMatch | null
 }
 
-/**
- * Create and persist the hub-side `ExternalMessage` + `MessageChannelLink`.
- *
- * The PrimaryKey for both uses `defaultRaw: 'gen_random_uuid()'` — a
- * Postgres-side default that doesn't populate the entity's `id` field until
- * after the INSERT returns. If we let MikroORM generate both, then
- * `em.create(MessageChannelLink, { externalMessageId: externalMessage.id })`
- * reads `undefined` for `externalMessage.id` (it hasn't been flushed yet) and
- * writes NULL to `message_channel_links.external_message_id`, breaking the FK
- * and causing downstream joins to silently return 0 rows. Pre-generating both
- * UUIDs client-side fixes the cross-row reference problem and keeps the
- * single-transaction flush semantics intact.
- */
 function boundInboundChannelPayload(
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -949,6 +936,19 @@ function boundInboundChannelPayload(
   }
 }
 
+/**
+ * Create and persist the hub-side `ExternalMessage` + `MessageChannelLink`.
+ *
+ * The PrimaryKey for both uses `defaultRaw: 'gen_random_uuid()'` — a
+ * Postgres-side default that doesn't populate the entity's `id` field until
+ * after the INSERT returns. If we let MikroORM generate both, then
+ * `em.create(MessageChannelLink, { externalMessageId: externalMessage.id })`
+ * reads `undefined` for `externalMessage.id` (it hasn't been flushed yet) and
+ * writes NULL to `message_channel_links.external_message_id`, breaking the FK
+ * and causing downstream joins to silently return 0 rows. Pre-generating both
+ * UUIDs client-side fixes the cross-row reference problem and keeps the
+ * single-transaction flush semantics intact.
+ */
 function persistHubRecords(
   em: EntityManager,
   { input, conversationId, messageId, threadMatch }: HubRecordInput,
@@ -1021,9 +1021,10 @@ async function findLegacyInboundCopy(
   )
   const payload = link?.channelPayload
   if (!link || !payload || payload.messageId !== legacyId) return null
+  const storedPayload = boundInboundChannelPayload(payload)
   const incomingPayload = boundInboundChannelPayload(message.channelPayload)
-  if (['subject', 'text', 'html'].some((key) => (payload[key] ?? null) !== (incomingPayload[key] ?? null))) return null
-  if (!sameInboundRecipients(payload, incomingPayload)) return null
+  if (['subject', 'text', 'html'].some((key) => (storedPayload[key] ?? null) !== (incomingPayload[key] ?? null))) return null
+  if (!sameInboundRecipients(storedPayload, incomingPayload)) return null
   return {
     status: 'duplicate',
     externalMessageId: stored.id,

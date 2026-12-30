@@ -1,4 +1,5 @@
 import sanitizeHtml from 'sanitize-html'
+import { truncateInboundEmailHtml } from './email-mime'
 
 /**
  * HTML sanitizer for channel-supplied payloads (email MIME, Slack rich-text, future channel types).
@@ -157,7 +158,7 @@ const SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
  */
 export function sanitizeChannelHtml(html: string): string {
   if (!html) return ''
-  return sanitizeHtml(html, SANITIZE_OPTIONS)
+  return sanitizeHtml(truncateInboundEmailHtml(html).html, SANITIZE_OPTIONS)
 }
 
 export default sanitizeChannelHtml

@@ -672,7 +672,11 @@ export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): Norm
     headers: extractHeaders(parsed.headers),
   }
 
+  const providerPayload = { ...(options.channelPayload?.(parsed) ?? {}) }
+  delete providerPayload.htmlTruncated
+
   const channelPayload: Record<string, unknown> = {
+    ...providerPayload,
     subject,
     from: from ? { address: from.address, name: from.name } : null,
     to: parsed.to?.value ?? [],
@@ -682,7 +686,6 @@ export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): Norm
     ...(boundedBodyHtml?.truncated ? { htmlTruncated: true } : {}),
     text: bodyText ?? null,
     messageId,
-    ...(options.channelPayload?.(parsed) ?? {}),
   }
 
   return {

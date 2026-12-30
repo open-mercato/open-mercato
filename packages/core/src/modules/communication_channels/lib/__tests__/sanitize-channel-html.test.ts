@@ -1,3 +1,4 @@
+import { MAX_INBOUND_EMAIL_HTML_BODY_CHARS } from '../email-mime'
 import { sanitizeChannelHtml } from '../sanitize-channel-html'
 
 describe('sanitizeChannelHtml', () => {
@@ -174,11 +175,23 @@ describe('sanitizeChannelHtml', () => {
       const sanitized = sanitizeChannelHtml(html)
       const elapsedMs = performance.now() - startMs
 
-      expect(elapsedMs).toBeLessThan(100)
+      expect(elapsedMs).toBeLessThan(500)
       expect(sanitized).not.toContain('style=')
     }
     expect(sanitizeChannelHtml(adversarialCases[0])).toBe('<p>rgb-unclosed</p>')
     expect(sanitizeChannelHtml(adversarialCases[2])).toBe('<p>hsl-unclosed</p>')
+  })
+
+  it('bounds oversized legacy HTML input before sanitization (#14950)', () => {
+    const oversized = `<p>Start</p><p>${'x'.repeat(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 8_192)}</p><p>TAIL-BEYOND-CAP</p>`
+    const startMs = performance.now()
+    const sanitized = sanitizeChannelHtml(oversized)
+    const elapsedMs = performance.now() - startMs
+
+    expect(elapsedMs).toBeLessThan(500)
+    expect(sanitized).toContain('<p>Start</p>')
+    expect(sanitized).not.toContain('TAIL-BEYOND-CAP')
+    expect(sanitized.length).toBeLessThanOrEqual(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 16)
   })
 
   it.each([

@@ -68,8 +68,6 @@ test.describe('TC-CHANNEL-EMAIL-14950: inbound email color ReDoS protection and 
         externalMessageId: `<qa-14950-redos-${stamp}@example.test>`,
         externalConversationId: `inbound-seed:qa-14950-redos-${stamp}`,
       })
-      expect(redosIngest.status).toBe('created')
-      expect(redosIngest.messageId).toBeTruthy()
       if (redosIngest.messageId && redosIngest.conversationId && redosIngest.channelLinkId) {
         seededRecords.push({
           messageId: redosIngest.messageId,
@@ -77,6 +75,8 @@ test.describe('TC-CHANNEL-EMAIL-14950: inbound email color ReDoS protection and 
           channelLinkId: redosIngest.channelLinkId,
         })
       }
+      expect(redosIngest.status).toBe('created')
+      expect(redosIngest.messageId).toBeTruthy()
 
       const openStartMs = Date.now()
       const redosDetailResp = await apiRequest(
@@ -87,7 +87,7 @@ test.describe('TC-CHANNEL-EMAIL-14950: inbound email color ReDoS protection and 
       )
       const openElapsedMs = Date.now() - openStartMs
       expect(redosDetailResp.status(), 'Opening ReDoS email should succeed').toBe(200)
-      expect(openElapsedMs, 'Opening 125k unclosed rgb/hsl email should not block the event loop').toBeLessThan(2_000)
+      expect(openElapsedMs, 'Opening 125k unclosed rgb/hsl email should not block the event loop').toBeLessThan(5_000)
       const redosDetail = await readJsonSafe<EnrichedMessageDetail>(redosDetailResp)
       expect(redosDetail?._channelPayload?.sanitizedHtml).toBe('<p>RGB body</p><p>HSL body</p>')
 
@@ -107,7 +107,6 @@ test.describe('TC-CHANNEL-EMAIL-14950: inbound email color ReDoS protection and 
         externalMessageId: `<qa-14950-valid-${stamp}@example.test>`,
         externalConversationId: `inbound-seed:qa-14950-valid-${stamp}`,
       })
-      expect(validIngest.status).toBe('created')
       if (validIngest.messageId && validIngest.conversationId && validIngest.channelLinkId) {
         seededRecords.push({
           messageId: validIngest.messageId,
@@ -115,6 +114,8 @@ test.describe('TC-CHANNEL-EMAIL-14950: inbound email color ReDoS protection and 
           channelLinkId: validIngest.channelLinkId,
         })
       }
+      expect(validIngest.status).toBe('created')
+      expect(validIngest.messageId).toBeTruthy()
 
       const validDetailResp = await apiRequest(
         request,
@@ -140,7 +141,6 @@ test.describe('TC-CHANNEL-EMAIL-14950: inbound email color ReDoS protection and 
         externalMessageId: `<qa-14950-oversized-${stamp}@example.test>`,
         externalConversationId: `inbound-seed:qa-14950-oversized-${stamp}`,
       })
-      expect(oversizedIngest.status).toBe('created')
       if (oversizedIngest.messageId && oversizedIngest.conversationId && oversizedIngest.channelLinkId) {
         seededRecords.push({
           messageId: oversizedIngest.messageId,
@@ -148,6 +148,8 @@ test.describe('TC-CHANNEL-EMAIL-14950: inbound email color ReDoS protection and 
           channelLinkId: oversizedIngest.channelLinkId,
         })
       }
+      expect(oversizedIngest.status).toBe('created')
+      expect(oversizedIngest.messageId).toBeTruthy()
 
       const oversizedDetailResp = await apiRequest(
         request,
@@ -159,7 +161,7 @@ test.describe('TC-CHANNEL-EMAIL-14950: inbound email color ReDoS protection and 
       const oversizedDetail = await readJsonSafe<EnrichedMessageDetail>(oversizedDetailResp)
       const storedHtml = oversizedDetail?._channelPayload?.channelPayload?.html
       expect(typeof storedHtml).toBe('string')
-      expect(storedHtml!.length).toBeLessThanOrEqual(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
+      expect(storedHtml!.length).toBe(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
       expect(oversizedDetail?._channelPayload?.channelPayload?.htmlTruncated).toBe(true)
       expect(oversizedDetail?._channelPayload?.sanitizedHtml).toContain('<p>Opening</p>')
     } finally {

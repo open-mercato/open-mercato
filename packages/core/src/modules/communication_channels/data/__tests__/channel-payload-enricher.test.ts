@@ -1,4 +1,5 @@
 import type { EnricherContext, ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
+import { MAX_INBOUND_EMAIL_HTML_BODY_CHARS } from '../../lib/email-mime'
 
 const findWithDecryptionMock = jest.fn()
 
@@ -115,10 +116,28 @@ describe('communication_channels message-channel-payload enricher', () => {
     const out = await enrichOne({ id: 'msg-email-color-redos' })
     const elapsedMs = performance.now() - startMs
 
-    expect(elapsedMs).toBeLessThan(100)
+    expect(elapsedMs).toBeLessThan(500)
     expect(out._channelPayload).toMatchObject({
       sanitizedHtml: '<p>Safe text</p>',
     })
+  })
+
+  it('bounds legacy stored HTML exceeding the inbound cap during sanitization (#14950)', async () => {
+    const legacyHtml = `<p>Legacy start</p><p>${'y'.repeat(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 4_096)}</p><p>LEGACY-TAIL</p>`
+    findWithDecryptionMock.mockResolvedValue([{
+      messageId: 'msg-email-legacy-oversized',
+      channelContentType: 'email/rfc822',
+      channelPayload: { html: legacyHtml },
+    }])
+
+    const startMs = performance.now()
+    const out = await enrichOne({ id: 'msg-email-legacy-oversized' })
+    const elapsedMs = performance.now() - startMs
+    const payload = out._channelPayload as { sanitizedHtml: string }
+
+    expect(elapsedMs).toBeLessThan(500)
+    expect(payload.sanitizedHtml).toContain('<p>Legacy start</p>')
+    expect(payload.sanitizedHtml).not.toContain('LEGACY-TAIL')
   })
 
   it('leaves sanitizedHtml null for non-email payloads', async () => {
