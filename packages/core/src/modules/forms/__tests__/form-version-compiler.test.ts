@@ -756,4 +756,104 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
     expect(compiled.ajv({ full_name: 'ABC-123' })).toBe(true)
     expect(compiled.ajv({ full_name: 'abc!' })).toBe(false)
   })
+
+  it('rejects uniqueItems on array fields and nested item schemas to prevent quadratic validation DoS (#14958)', () => {
+    const fieldSchema = baseSchema()
+    ;(fieldSchema.properties as Record<string, unknown>).items_list = {
+      type: 'array',
+      uniqueItems: true,
+      'x-om-type': 'group',
+      'x-om-editable-by': ['patient'],
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string', 'x-om-type': 'text' },
+        },
+      },
+    }
+
+    try {
+      compiler.compile({ id: 'unique-items-field', updatedAt: new Date(), schema: fieldSchema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect(error).toBeInstanceOf(FormCompilationError)
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual(['properties', 'items_list', 'uniqueItems'])
+    }
+
+    const nestedSchema = baseSchema()
+    ;(nestedSchema.properties as Record<string, unknown>).meds = {
+      type: 'array',
+      'x-om-type': 'group',
+      'x-om-editable-by': ['patient'],
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          tags: {
+            type: 'array',
+            uniqueItems: true,
+            'x-om-type': 'multiselect',
+            items: { type: 'string' },
+          },
+        },
+      },
+    }
+
+    try {
+      compiler.compile({ id: 'unique-items-nested', updatedAt: new Date(), schema: nestedSchema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect(error).toBeInstanceOf(FormCompilationError)
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual([
+        'properties',
+        'meds',
+        'items',
+        'properties',
+        'tags',
+        'uniqueItems',
+      ])
+    }
+  })
+
+  it('sanitizeFormSchemaForAjv strips uniqueItems from stored schemas before Ajv compilation (#14958)', () => {
+    const raw = {
+      type: 'object',
+      'x-om-roles': ['admin', 'patient'],
+      properties: {
+        rows: {
+          type: 'array',
+          uniqueItems: true,
+          'x-om-type': 'group',
+          'x-om-max-items': 5,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              k: { type: 'string', 'x-om-type': 'text' },
+            },
+          },
+        },
+      },
+    }
+
+    const sanitized = sanitizeFormSchemaForAjv(raw)
+    expect(sanitized).toEqual({
+      type: 'object',
+      properties: {
+        rows: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              k: { type: 'string' },
+            },
+          },
+        },
+      },
+    })
+  })
 })

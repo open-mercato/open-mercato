@@ -6,10 +6,11 @@ import { testLinearRegex } from '@open-mercato/shared/lib/regex/linear'
  * `additionalProperties` sub-schemas).
  *
  * Keywords outside this set (notably `patternProperties`, `propertyNames`,
- * `$ref`, `$defs`, `definitions`, `allOf`, `anyOf`, `oneOf`, `not`, `if`,
- * `then`, `else`, `dependentSchemas`, `dependencies`) are rejected so an
- * authored schema cannot pass unbounded backtracking regular expressions or
- * arbitrary JSON Schema combinators to Ajv.
+ * `uniqueItems`, `$ref`, `$defs`, `definitions`, `allOf`, `anyOf`, `oneOf`,
+ * `not`, `if`, `then`, `else`, `dependentSchemas`, `dependencies`) are
+ * rejected so an authored schema cannot pass unbounded backtracking regular
+ * expressions, O(n^2) deep-equality array checks, or arbitrary JSON Schema
+ * combinators to Ajv.
  *
  * Open Mercato `x-om-*` extension keywords are permitted on schema nodes and
  * validated separately by `OM_ROOT_VALIDATORS` / `OM_FIELD_VALIDATORS`, then
@@ -36,7 +37,6 @@ export const ALLOWED_FORM_JSON_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
   'multipleOf',
   'minItems',
   'maxItems',
-  'uniqueItems',
   'minProperties',
   'maxProperties',
   'title',
