@@ -1,5 +1,6 @@
 import { EntityManager, LockMode, type FilterQuery, type RequiredEntityData } from '@mikro-orm/postgresql'
-import { User, Session } from '@open-mercato/core/modules/auth/data/entities'
+import { LoginToken, User, Session } from '@open-mercato/core/modules/auth/data/entities'
+import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
 import {
@@ -7,6 +8,8 @@ import {
   lockLateAuthorizationApiKeyRows,
 } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { SsoConfig, SsoIdentity, SsoUserDeactivation, ScimProvisioningLog } from '../data/entities'
 import { toScimUserResource, fromScimUserPayload, type ScimUserResource, type ScimUserPayload } from '../lib/scim-mapper'
 import { coerceBoolean } from '../lib/scim-utils'
@@ -20,8 +23,6 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
 import { isBrandedSsoHttpError } from '../lib/errors'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { SsoReportingLineSyncHook } from '../lib/reporting-line-sync-hook'
 import {
   readScimManagerFromPatch,
@@ -29,7 +30,7 @@ import {
   type ScimManagerChange,
 } from '../lib/scim-manager'
 
-const logger = createLogger('sso').child({ component: 'scim-manager' })
+const managerLogger = createLogger('sso').child({ component: 'scim-manager' })
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const UNKNOWN_MANAGER_LOG_LIMIT = 1000
 const loggedUnknownManagers = new Set<string>()
@@ -39,11 +40,19 @@ function logUnknownManagerOnce(scope: ScimScope, userId: string, managerRef: str
   if (loggedUnknownManagers.has(key)) return
   if (loggedUnknownManagers.size >= UNKNOWN_MANAGER_LOG_LIMIT) loggedUnknownManagers.clear()
   loggedUnknownManagers.add(key)
-  logger.warn('SCIM manager is not provisioned yet; the existing reporting line is kept', {
+  managerLogger.warn('SCIM manager is not provisioned yet; the existing reporting line is kept', {
     tenantId: scope.tenantId,
     ssoConfigId: scope.ssoConfigId,
     userId,
   })
+}
+
+const logger = createLogger('sso').child({ component: 'scim-service' })
+
+type UserStatusChangeEvent = {
+  id: string
+  tenantId: string | null
+  organizationId: string | null
 }
 
 async function isApiKeysModuleAvailable(em: EntityManager): Promise<boolean> {
@@ -80,7 +89,8 @@ export class ScimService {
     }
 
     const managerChange = readScimManagerFromResource(payload)
-    const created = await this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
+    let userStatusEvent: UserStatusChangeEvent | null = null
+    const outcome = await this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
       if (parsed.externalId) {
         const existingIdentity = await txEm.findOne(SsoIdentity, {
           ssoConfigId: scope.ssoConfigId,
@@ -175,6 +185,13 @@ export class ScimService {
         const deactivation = parsed.active === false
           ? await this.createDeactivationTx(txEm, existingUser.id, scope, resolvedTenantId, onCommit)
           : null
+        if (deactivation) {
+          userStatusEvent = {
+            id: existingUser.id,
+            tenantId: existingUser.tenantId ?? scope.tenantId ?? resolvedTenantId ?? null,
+            organizationId: existingUser.organizationId ?? scope.organizationId,
+          }
+        }
 
         await this.logTx(txEm, scope, 'CREATE', identity.id, parsed.externalId, 201)
         return {
@@ -219,6 +236,13 @@ export class ScimService {
       const deactivation = parsed.active === false
         ? await this.createDeactivationTx(txEm, user.id, scope, tenantId, onCommit)
         : null
+      if (deactivation) {
+        userStatusEvent = {
+          id: user.id,
+          tenantId: user.tenantId ?? tenantId ?? scope.tenantId ?? null,
+          organizationId: user.organizationId ?? scope.organizationId,
+        }
+      }
 
       await this.logTx(txEm, scope, 'CREATE', identity.id, parsed.externalId, 201)
       return {
@@ -226,8 +250,9 @@ export class ScimService {
         status: 201,
       }
     })
-    await this.syncScimManager(scope, created.resource.id, managerChange)
-    return created
+    await this.emitUserStatusUpdated(userStatusEvent)
+    await this.syncScimManager(scope, outcome.resource.id, managerChange)
+    return outcome
   }
 
   async getUser(scimId: string, scope: ScimScope, baseUrl: string): Promise<ScimUserResource> {
@@ -315,7 +340,8 @@ export class ScimService {
     baseUrl: string,
   ): Promise<ScimUserResource> {
     const managerChange = readScimManagerFromPatch(operations)
-    const patched = await this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
+    let userStatusEvent: UserStatusChangeEvent | null = null
+    const resource = await this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
       const identity = await txEm.findOne(SsoIdentity, {
         id: scimId,
         ssoConfigId: scope.ssoConfigId,
@@ -365,8 +391,20 @@ export class ScimService {
 
         if (activeValue === false) {
           await this.deactivateUserInTransaction(txEm, user.id, scope, resolvedTenantId, onCommit)
+          userStatusEvent = {
+            id: user.id,
+            tenantId: effectiveTenantId ?? resolvedTenantId,
+            organizationId: user.organizationId ?? scope.organizationId,
+          }
         } else if (activeValue === true) {
-          await this.reactivateUserInTransaction(txEm, user.id, scope)
+          const reactivated = await this.reactivateUserInTransaction(txEm, user.id, scope)
+          if (reactivated) {
+            userStatusEvent = {
+              id: user.id,
+              tenantId: effectiveTenantId ?? resolvedTenantId,
+              organizationId: user.organizationId ?? scope.organizationId,
+            }
+          }
         }
       }
 
@@ -379,8 +417,9 @@ export class ScimService {
       await this.logTx(txEm, scope, 'PATCH', identity.id, identity.externalId, 200)
       return toScimUserResource(user, identity, baseUrl, deactivation)
     })
-    await this.syncScimManager(scope, patched.id, managerChange)
-    return patched
+    await this.emitUserStatusUpdated(userStatusEvent)
+    await this.syncScimManager(scope, resource.id, managerChange)
+    return resource
   }
 
   private async syncScimManager(scope: ScimScope, identityId: string, change: ScimManagerChange): Promise<void> {
@@ -396,7 +435,7 @@ export class ScimService {
       })
       if (!identity) return
       if ('unreadable' in change) {
-        logger.warn('SCIM manager value is unreadable; the existing reporting line is kept', {
+        managerLogger.warn('SCIM manager value is unreadable; the existing reporting line is kept', {
           tenantId: scope.tenantId,
           ssoConfigId: scope.ssoConfigId,
           userId: identity.userId,
@@ -428,13 +467,14 @@ export class ScimService {
         actorUserId: scope.actorUserId ?? null,
       })
     } catch (error) {
-      logger.error('SCIM manager mapping failed', { tenantId: scope.tenantId, ssoConfigId: scope.ssoConfigId, error })
+      managerLogger.error('SCIM manager mapping failed', { tenantId: scope.tenantId, ssoConfigId: scope.ssoConfigId, error })
       getTelemetryRuntime()?.reportError(error, { module: 'sso', code: 'sso.scim_manager_sync_failed' })
     }
   }
 
   async deleteUser(scimId: string, scope: ScimScope): Promise<void> {
-    return this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
+    let userStatusEvent: UserStatusChangeEvent | null = null
+    await this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
       const identity = await txEm.findOne(SsoIdentity, {
         id: scimId,
         ssoConfigId: scope.ssoConfigId,
@@ -452,8 +492,14 @@ export class ScimService {
       if (!user) throw new ScimServiceError(404, 'User not found')
       const resolvedTenantId = await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
       await this.deactivateUserInTransaction(txEm, identity.userId, scope, resolvedTenantId, onCommit)
+      userStatusEvent = {
+        id: identity.userId,
+        tenantId: user.tenantId ?? scope.tenantId ?? resolvedTenantId ?? null,
+        organizationId: user.organizationId ?? scope.organizationId,
+      }
       await this.logTx(txEm, scope, 'DELETE', identity.id, identity.externalId, 204)
     })
+    await this.emitUserStatusUpdated(userStatusEvent)
   }
 
   private async withConfigTransaction<Result>(
@@ -599,6 +645,7 @@ export class ScimService {
     await this.setUserActiveInTransaction(txEm, userId, scope, false)
     const sessionWhere: FilterQuery<Session> = { user: userId }
     await txEm.nativeDelete(Session, sessionWhere)
+    await txEm.nativeDelete(LoginToken, { user: userId, usedAt: null })
     const apiKeyTenantId = resolvedTenantId ?? scope.tenantId ?? null
     if (apiKeyTenantId && await isApiKeysModuleAvailable(txEm)) {
       const { deleteSessionApiKeysForUser } = await import('@open-mercato/core/modules/api_keys/lib/privacy')
@@ -623,7 +670,7 @@ export class ScimService {
     return deactivation
   }
 
-  private async reactivateUserInTransaction(txEm: EntityManager, userId: string, scope: ScimScope): Promise<void> {
+  private async reactivateUserInTransaction(txEm: EntityManager, userId: string, scope: ScimScope): Promise<boolean> {
     await lockAuthorizationUserRows(txEm, [userId])
     const deactivation = await findOneWithDecryption(
       txEm, SsoUserDeactivation,
@@ -641,9 +688,10 @@ export class ScimService {
         id: { $ne: deactivation.id },
       })
       if (otherOpenDeactivations === 0) {
-        await this.setUserActiveInTransaction(txEm, userId, scope, true)
+        return this.setUserActiveInTransaction(txEm, userId, scope, true)
       }
     }
+    return false
   }
 
   /**
@@ -656,7 +704,7 @@ export class ScimService {
     userId: string,
     scope: ScimScope,
     active: boolean,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const user = await findOneWithDecryption(
       txEm, User,
       {
@@ -670,6 +718,41 @@ export class ScimService {
     )
     if (user && user.isConfirmed !== active) {
       user.isConfirmed = active
+      return true
+    }
+    return false
+  }
+
+  private async emitUserStatusUpdated(event: UserStatusChangeEvent | null): Promise<void> {
+    if (!event?.id || !event.tenantId) return
+    try {
+      await emitAuthEvent(
+        'auth.user.updated',
+        {
+          id: event.id,
+          tenantId: event.tenantId,
+          organizationId: event.organizationId,
+        },
+        {
+          persistent: true,
+          tenantId: event.tenantId,
+          organizationId: event.organizationId,
+        },
+      )
+    } catch (err) {
+      logger.warn('Failed to emit auth.user.updated after SCIM status change', {
+        userId: event.id,
+        err,
+      })
+      try {
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'sso',
+          code: 'sso.scim_user_status_event_failed',
+          attributes: { userId: event.id },
+        })
+      } catch {
+        logger.warn('Could not report SCIM auth.user.updated emit failure', { userId: event.id })
+      }
     }
   }
 
