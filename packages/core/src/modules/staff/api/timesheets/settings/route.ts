@@ -4,6 +4,12 @@ import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -39,6 +45,7 @@ const EXPECTED_TENANT_PARAM = 'expectedTenantId'
 const CHANGED_KEYS_PARAM = 'changedKeys'
 const changedKeysSchema = z.array(z.string().min(1)).min(1).describe('Registry keys to update, one changedKeys query parameter per key. Omit for a legacy full settings update.')
 const TENANT_SCOPE_CHANGED_CODE = 'tenant_scope_changed'
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [VIEW_FEATURE] },
@@ -74,10 +81,53 @@ async function resolveSettingsContext(req: Request): Promise<SettingsContext> {
     (typeof auth.userId === 'string' && auth.userId.trim().length > 0 && auth.userId) ||
     (typeof auth.keyId === 'string' && auth.keyId.trim().length > 0 && auth.keyId) ||
     'system'
+  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  if (
+    !organizationScope.tenantId
+    || organizationScope.tenantId !== auth.tenantId
+    || (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0)
+  ) {
+    throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
+  }
+  if (organizationScope.selectionRejected === true) {
+    if (isSelectionRejectedByFeatureScope(organizationScope)) {
+      throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
+    }
+    const headers = req.method === 'GET' ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE } : undefined
+    throw new CrudHttpError(
+      422,
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      headers ? { headers } : undefined,
+    )
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
+  }
+  const organizationId = organizationScope.selectedId
+    ?? (Array.isArray(organizationScope.filterIds) && organizationScope.filterIds.length === 1
+      ? organizationScope.filterIds[0]
+      : Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 1
+        ? organizationScope.allowedIds[0]
+        : null)
+  if (
+    organizationId !== null
+    && (
+      (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(organizationId))
+      || (Array.isArray(organizationScope.filterIds) && !organizationScope.filterIds.includes(organizationId))
+    )
+  ) {
+    throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
+  }
   return {
     container,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    tenantId: organizationScope.tenantId,
+    organizationId,
     actorId,
     translate,
   }
@@ -90,6 +140,13 @@ function resolveConfigService(context: SettingsContext): ModuleConfigService {
 async function GET(req: Request) {
   try {
     const context = await resolveSettingsContext(req)
+    const access = await resolveFeatureAccess(context.container, context.actorId || null, [VIEW_FEATURE], {
+      tenantId: context.tenantId,
+      organizationId: context.organizationId,
+    })
+    if (!access.allowed) {
+      throw forbidden(context.translate('staff.errors.forbidden', 'Forbidden'))
+    }
     const interceptors = await runTimesheetInterceptors({
       request: req,
       method: 'GET',
@@ -98,6 +155,7 @@ async function GET(req: Request) {
         userId: context.actorId,
         tenantId: context.tenantId,
         organizationId: context.organizationId,
+        userFeatures: access.grantedFeatures,
         tenantGlobal: true,
       },
       query: readSearchParamsRecord(req.url),
@@ -326,7 +384,10 @@ async function PUT(req: Request) {
 
 async function errorResponse(err: unknown, message: string) {
   if (isCrudHttpError(err)) {
-    return NextResponse.json(err.body, { status: err.status })
+    return NextResponse.json(err.body, {
+      status: err.status,
+      ...(err.headers ? { headers: err.headers } : {}),
+    })
   }
   const { translate } = await resolveTranslations()
   if (err instanceof z.ZodError) {
@@ -349,6 +410,12 @@ const getDoc: OpenApiMethodDoc = {
     return [
       { status: 200, description: 'Tenant time tracking settings', schema: settingsResponseSchema() },
       { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
+      { status: 403, description: 'Forbidden or empty organization scope', schema: z.object({ error: z.string() }) },
+      {
+        status: 422,
+        description: 'Selected organization is no longer available',
+        schema: z.object({ error: z.string(), code: z.literal('organization_selection_invalid') }),
+      },
     ]
   },
 }
@@ -371,8 +438,9 @@ const putDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Invalid request body' },
     { status: 401, description: 'Unauthorized' },
-    { status: 403, description: 'Missing staff.timesheets.settings.manage' },
+    { status: 403, description: 'Missing staff.timesheets.settings.manage or empty organization scope' },
     { status: 409, description: 'The resolved tenant differs from expectedTenantId' },
+    { status: 422, description: 'Selected organization is no longer available (organization_selection_invalid)' },
   ],
 }
 
