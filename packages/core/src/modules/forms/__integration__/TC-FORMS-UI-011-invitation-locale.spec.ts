@@ -9,7 +9,7 @@ import {
   deleteDistributionIfExists,
   deleteFormIfExists,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
-import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
+import { useRaisedExternalEmailBudget } from './helpers/externalEmailBudget'
 
 const polish = JSON.parse(readFileSync(new URL('../i18n/pl.json', import.meta.url), 'utf8')) as Record<string, string>
 

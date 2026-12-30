@@ -24,7 +24,7 @@ import {
   seedSystemEmailChannel,
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
-import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
+import { useRaisedExternalEmailBudget } from './helpers/externalEmailBudget'
 
 export const integrationMeta = { dependsOnModules: ['sales', 'customers'] }
 

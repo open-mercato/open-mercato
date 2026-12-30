@@ -9,7 +9,7 @@ import {
   skipIfUndoTestsDisabled,
   undoOk,
 } from '@open-mercato/core/helpers/integration/undoHarness'
-import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
+import { useRaisedExternalEmailBudget } from './helpers/externalEmailBudget'
 
 /**
  * TC-SALES-053 — recurring order state integrity (spec 2026-10-21-sales-recurring-orders, R7/R10).

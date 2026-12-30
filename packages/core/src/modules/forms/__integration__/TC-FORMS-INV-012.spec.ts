@@ -16,7 +16,7 @@ import {
   startPublicSubmission,
   uniqueClientIp,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
-import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
+import { useRaisedExternalEmailBudget } from './helpers/externalEmailBudget'
 
 /**
  * TC-FORMS-INV-012: unknown, revoked and unusable invitation tokens are all

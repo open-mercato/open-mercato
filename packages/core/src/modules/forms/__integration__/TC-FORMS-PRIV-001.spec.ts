@@ -24,7 +24,7 @@ import {
   uniqueClientIp,
   waitForAutosaveWindow,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
-import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
+import { useRaisedExternalEmailBudget } from './helpers/externalEmailBudget'
 
 type ErasurePreviewResponse = {
   canApply: boolean

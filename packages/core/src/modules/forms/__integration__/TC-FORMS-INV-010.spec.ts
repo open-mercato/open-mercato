@@ -11,7 +11,7 @@ import {
   deleteFormIfExists,
   listInvitations,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
-import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
+import { useRaisedExternalEmailBudget } from './helpers/externalEmailBudget'
 
 async function capturedInvitationMessages(recipient: string) {
   const path = process.env.OM_TEST_EMAIL_CAPTURE_PATH?.trim() || join(process.cwd(), '.ai', 'qa', 'email-capture.jsonl')

@@ -15,7 +15,7 @@ import {
   createEmailBudgetFixture,
   deleteEmailBudgetSystemChannel,
   readEmailBudgetLedger,
-} from '@open-mercato/core/modules/messages/__integration__/emailBudgetFixture'
+} from './helpers/externalEmailBudget'
 
 export const integrationMeta = {
   dependsOnModules: ['sales', 'messages', 'configs'],
