@@ -991,6 +991,7 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
   it('preserves selectedOrganizationId: null when All organizations is selected even if feature check falls back to home org', async () => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { resolveFeatureCheckContext, resolveOrganizationScope } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+    const { ALL_ORGANIZATIONS_COOKIE_VALUE } = await import('@open-mercato/core/modules/directory/constants')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
       sub: 'user-multi-org',
       tenantId: 'tenant-1',
@@ -1006,7 +1007,15 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
       organizationId: 'org-home',
       scope: allOrgsScope,
     })
-    ;(resolveOrganizationScope as jest.Mock).mockResolvedValue(allOrgsScope)
+    ;(resolveOrganizationScope as jest.Mock).mockImplementation(async (args: { selectedId?: string | null }) => {
+      if (args.selectedId === ALL_ORGANIZATIONS_COOKIE_VALUE) return allOrgsScope
+      return {
+        selectedId: args.selectedId ?? 'org-home',
+        filterIds: [args.selectedId ?? 'org-home'],
+        allowedIds: ['org-home', 'org-other'],
+        tenantId: 'tenant-1',
+      }
+    })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockRbac.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
 
@@ -1027,12 +1036,81 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
 
     const res = await POST(makeRequest({ logId: 'log-org-other-undone' }))
     expect(res.status).toBe(200)
+    expect(resolveOrganizationScope).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedId: ALL_ORGANIZATIONS_COOKIE_VALUE,
+      }),
+    )
     expect(mockCommandBus.execute).toHaveBeenCalledWith(
       'auth.users.update',
       expect.objectContaining({
         ctx: expect.objectContaining({
           selectedOrganizationId: null,
           organizationIds: ['org-home', 'org-other'],
+        }),
+      }),
+    )
+  })
+
+  it('allows unrestricted tenant admin under All organizations (allowedIds: null, selectedId: null) to redo action in another org', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { resolveFeatureCheckContext, resolveOrganizationScope } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+    const { ALL_ORGANIZATIONS_COOKIE_VALUE } = await import('@open-mercato/core/modules/directory/constants')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'tenant-admin',
+      tenantId: 'tenant-1',
+      orgId: 'org-home',
+    })
+    const unrestrictedAllOrgsScope = {
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: 'tenant-1',
+    }
+    ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
+      organizationId: 'org-home',
+      scope: unrestrictedAllOrgsScope,
+    })
+    ;(resolveOrganizationScope as jest.Mock).mockImplementation(async (args: { selectedId?: string | null }) => {
+      if (args.selectedId === ALL_ORGANIZATIONS_COOKIE_VALUE) return unrestrictedAllOrgsScope
+      return {
+        selectedId: args.selectedId ?? 'org-home',
+        filterIds: [args.selectedId ?? 'org-home'],
+        allowedIds: null,
+        tenantId: 'tenant-1',
+      }
+    })
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockRbac.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+
+    const log = {
+      id: 'log-admin-other-org-undone',
+      commandId: 'auth.users.update',
+      actorUserId: 'other-user',
+      tenantId: 'tenant-1',
+      organizationId: 'org-other',
+      resourceKind: 'auth.user',
+      resourceId: 'user-99',
+      executionState: 'undone',
+      commandPayload: { __redoInput: { id: 'user-99', name: 'Updated' } },
+      contextJson: null,
+    }
+    mockLogs.findById.mockResolvedValue(log)
+    mockLogs.latestUndoneForActor.mockResolvedValue(log)
+
+    const res = await POST(makeRequest({ logId: 'log-admin-other-org-undone' }))
+    expect(res.status).toBe(200)
+    expect(resolveOrganizationScope).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedId: ALL_ORGANIZATIONS_COOKIE_VALUE,
+      }),
+    )
+    expect(mockCommandBus.execute).toHaveBeenCalledWith(
+      'auth.users.update',
+      expect.objectContaining({
+        ctx: expect.objectContaining({
+          selectedOrganizationId: null,
+          organizationIds: null,
         }),
       }),
     )

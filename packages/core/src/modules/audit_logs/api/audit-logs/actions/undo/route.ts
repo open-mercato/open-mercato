@@ -163,12 +163,18 @@ export async function POST(req: Request) {
   if (target.tenantId && target.tenantId !== actorTenantId) {
     return undoTokenUnavailableResponse()
   }
-  const scopedOrgId = canUndoTenant ? organizationId ?? null : singleOrganizationId
+  const selectedOrganizationId = scope.selectedId !== undefined
+    ? scope.selectedId
+    : (organizationId ?? null)
+  const allOrganizationsSelected = selectedOrganizationId === null && Boolean(organizationId)
+  const scopedOrgId = canUndoTenant
+    ? selectedOrganizationId
+    : (allOrganizationsSelected ? null : singleOrganizationId)
   const preflightCtx: CommandRuntimeContext = {
     container,
     auth,
     organizationScope: scope,
-    selectedOrganizationId: scope.selectedId !== undefined ? scope.selectedId : (organizationId ?? null),
+    selectedOrganizationId,
     organizationIds: scope.filterIds ?? null,
     request: req,
   }
@@ -192,6 +198,7 @@ export async function POST(req: Request) {
             log: target,
             scope,
             organizationId: scopedOrgId,
+            allOrganizationsSelected,
             canReplayTenant: canUndoTenant,
             selfFeature: 'audit_logs.undo_self',
             tenantFeature: 'audit_logs.undo_tenant',
@@ -276,6 +283,7 @@ export async function POST(req: Request) {
       await authorizeAuditReplayWithEntityManager(transactionalEm, replayRbac, logEntry, {
         auth,
         organizationId,
+        selectedOrganizationId,
         selfFeature: 'audit_logs.undo_self',
         tenantFeature: 'audit_logs.undo_tenant',
         unavailableMessage,

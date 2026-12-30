@@ -5,6 +5,7 @@ import type {
   CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { actionLogBelongsToAuth } from '@open-mercato/shared/lib/commands/actor-subject'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -282,6 +283,7 @@ async function evaluateTeamMemberCreateReplayAccess(params: {
   }
 
   if (ctx.auth?.isApiKey === true) return false
+  if (!ctx.auth || !actionLogBelongsToAuth(logEntry, ctx.auth)) return false
   if (!(await hasStaffReplayFeature(ctx, 'staff.leave_requests.send', scope, replayEm))) {
     return false
   }

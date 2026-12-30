@@ -88,6 +88,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
   resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
@@ -514,11 +515,13 @@ async function evaluateReportReplayAccess(params: {
   if (!scope) return false
 
   const replayEm = resolveStaffReplayEm(ctx, em)
-  const reportId =
-    normalizeStaffReplayId(before?.id)
-    ?? normalizeStaffReplayId(after?.id)
-    ?? normalizeStaffReplayId(logEntry.resourceId)
-    ?? normalizeStaffReplayId(inputRecord?.id)
+  const reportIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!reportIdResult.ok) return false
+  const reportId = reportIdResult.id
 
   const projectIds = new Set<string>()
   const addProjectIds = (raw: unknown) => {

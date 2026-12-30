@@ -136,17 +136,44 @@ function readNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
-function extractStoredRedoRecord(input: unknown, logEntry: CommandUndoLogEntry): Record<string, unknown> | null {
+function isNonEmptyPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0)
+}
+
+function extractStoredRedoInputs(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): Record<string, unknown>[] {
+  const results: Record<string, unknown>[] = []
   const direct = asPlainRecord(input)
-  if (direct) {
-    if ('__redoInput' in direct) return asPlainRecord(direct.__redoInput)
-    return direct
-  }
+  const fromDirect = direct && '__redoInput' in direct
+    ? (isNonEmptyPlainRecord(direct.__redoInput) ? direct.__redoInput : null)
+    : null
+  const isPureUndoEnvelope = direct !== null
+    && !('__redoInput' in direct)
+    && Object.keys(direct).length === 1
+    && Object.keys(direct)[0] === 'undo'
+  const liveDirect = fromDirect ?? (
+    direct && !('__redoInput' in direct) && !isPureUndoEnvelope && Object.keys(direct).length > 0
+      ? direct
+      : null
+  )
   const payload = asPlainRecord(logEntry.commandPayload)
-  if (payload && '__redoInput' in payload) {
-    return asPlainRecord(payload.__redoInput)
+  const fromPayload = payload && '__redoInput' in payload && isNonEmptyPlainRecord(payload.__redoInput)
+    ? payload.__redoInput
+    : null
+  if (operation === 'redo') {
+    if (liveDirect) results.push(liveDirect)
+    if (fromPayload && fromPayload !== liveDirect) results.push(fromPayload)
+    return results
   }
-  return null
+  if (fromDirect) {
+    results.push(fromDirect)
+  } else if (fromPayload) {
+    results.push(fromPayload)
+  }
+  return results
 }
 
 function resolveOptionalPlannerEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
@@ -192,21 +219,38 @@ async function authorizeAvailabilityRuleReplay(
   const payload = extractUndoPayload<AvailabilityRuleUndoPayload>(logEntry)
   const before = payload?.before ?? toAvailabilityRuleSnapshotCandidate(logEntry.snapshotBefore)
   const after = payload?.after ?? toAvailabilityRuleSnapshotCandidate(logEntry.snapshotAfter)
-  const redoInput = operation === 'redo' ? extractStoredRedoRecord(input, logEntry) : null
+  const redoInputs = operation === 'redo' ? extractStoredRedoInputs(operation, input, logEntry) : []
+  const firstRedoInputId = redoInputs
+    .map((candidate) => readNonEmptyString(candidate.id))
+    .find((id): id is string => Boolean(id)) ?? null
+  const firstRedoTenantId = redoInputs
+    .map((candidate) => readNonEmptyString(candidate.tenantId))
+    .find((id): id is string => Boolean(id)) ?? null
+  const firstRedoOrgId = redoInputs
+    .map((candidate) => readNonEmptyString(candidate.organizationId))
+    .find((id): id is string => Boolean(id)) ?? null
 
   const ruleId = readNonEmptyString(after?.id)
     ?? readNonEmptyString(before?.id)
     ?? readNonEmptyString(logEntry.resourceId)
-    ?? readNonEmptyString(redoInput?.id)
+    ?? firstRedoInputId
 
   if (operation === 'redo' && commandKind !== 'create') {
-    const redoInputId = readNonEmptyString(redoInput?.id)
     const canonicalRuleIds = [
       readNonEmptyString(after?.id),
       readNonEmptyString(before?.id),
       readNonEmptyString(logEntry.resourceId),
     ].filter((id): id is string => Boolean(id))
-    if (redoInputId && canonicalRuleIds.some((candidateId) => candidateId !== redoInputId)) {
+    const seenRedoIds = new Set<string>()
+    for (const redoInput of redoInputs) {
+      const redoInputId = readNonEmptyString(redoInput.id)
+      if (!redoInputId) continue
+      seenRedoIds.add(redoInputId)
+      if (canonicalRuleIds.some((candidateId) => candidateId !== redoInputId)) {
+        throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+      }
+    }
+    if (seenRedoIds.size > 1) {
       throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
     }
   }
@@ -216,7 +260,7 @@ async function authorizeAvailabilityRuleReplay(
   for (const candidate of [
     before?.tenantId,
     after?.tenantId,
-    readNonEmptyString(redoInput?.tenantId),
+    ...redoInputs.map((redoInput) => readNonEmptyString(redoInput.tenantId)),
     logEntry.tenantId,
   ]) {
     const normalized = readNonEmptyString(candidate)
@@ -225,7 +269,7 @@ async function authorizeAvailabilityRuleReplay(
   for (const candidate of [
     before?.organizationId,
     after?.organizationId,
-    readNonEmptyString(redoInput?.organizationId),
+    ...redoInputs.map((redoInput) => readNonEmptyString(redoInput.organizationId)),
     logEntry.organizationId,
   ]) {
     const normalized = readNonEmptyString(candidate)
@@ -239,10 +283,10 @@ async function authorizeAvailabilityRuleReplay(
   for (const organizationId of organizationIds) ensureOrganizationScope(ctx, organizationId)
 
   const scopedTenantId = readNonEmptyString(operation === 'undo' ? before?.tenantId ?? after?.tenantId : after?.tenantId ?? before?.tenantId)
-    ?? readNonEmptyString(redoInput?.tenantId)
+    ?? firstRedoTenantId
     ?? readNonEmptyString(logEntry.tenantId)
   const scopedOrgId = readNonEmptyString(operation === 'undo' ? before?.organizationId ?? after?.organizationId : after?.organizationId ?? before?.organizationId)
-    ?? readNonEmptyString(redoInput?.organizationId)
+    ?? firstRedoOrgId
     ?? readNonEmptyString(logEntry.organizationId)
 
   const resolvedEm = resolveOptionalPlannerEm(ctx, em)
@@ -266,7 +310,7 @@ async function authorizeAvailabilityRuleReplay(
     liveRecord?.kind,
     before?.kind,
     after?.kind,
-    readNonEmptyString(redoInput?.kind),
+    ...redoInputs.map((redoInput) => readNonEmptyString(redoInput.kind)),
   ].includes('unavailability')
 
   // Verify write access on the primary subject and forbid non-canManageAll replay
@@ -287,12 +331,14 @@ async function authorizeAvailabilityRuleReplay(
     pushSubject(before?.subjectType, before?.subjectId)
     pushSubject(after?.subjectType, after?.subjectId)
   }
-  if (redoInput && (redoInput.subjectType !== undefined || redoInput.subjectId !== undefined)) {
-    const fallback = candidates[0]
-    pushSubject(
-      redoInput.subjectType ?? fallback?.subjectType,
-      redoInput.subjectId ?? fallback?.subjectId,
-    )
+  for (const redoInput of redoInputs) {
+    if (redoInput.subjectType !== undefined || redoInput.subjectId !== undefined) {
+      const fallback = candidates[0]
+      pushSubject(
+        redoInput.subjectType ?? fallback?.subjectType,
+        redoInput.subjectId ?? fallback?.subjectId,
+      )
+    }
   }
 
   const primary = candidates[0]
@@ -317,13 +363,15 @@ async function authorizeAvailabilityRuleReplay(
         throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
       }
     }
-    const explicitSubjectType = readNonEmptyString(redoInput?.subjectType)
-    const explicitSubjectId = readNonEmptyString(redoInput?.subjectId)
-    if (explicitSubjectType && explicitSubjectType !== primary.subjectType) {
-      throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
-    }
-    if (explicitSubjectId && explicitSubjectId !== primary.subjectId) {
-      throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+    for (const redoInput of redoInputs) {
+      const explicitSubjectType = readNonEmptyString(redoInput.subjectType)
+      const explicitSubjectId = readNonEmptyString(redoInput.subjectId)
+      if (explicitSubjectType && explicitSubjectType !== primary.subjectType) {
+        throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+      }
+      if (explicitSubjectId && explicitSubjectId !== primary.subjectId) {
+        throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+      }
     }
   }
 }

@@ -399,7 +399,12 @@ export async function evaluateCommandReplayAuthorization(
     return { allowed: true, reason: 'custom' }
   }
 
-  // 5. Resolve target scope
+  // 5. Validate log tenant before scope resolution, then resolve target scope
+  const actorTenantId = normalizeScopeId(auth.tenantId)
+  const logTenantId = normalizeScopeId(logEntry.tenantId)
+  if (logTenantId !== null && actorTenantId !== logTenantId) {
+    return { allowed: false, reason: 'tenant_mismatch' }
+  }
   const resolvedScope = args.preResolvedScope ?? await resolveEffectiveReplayScope({
     policy,
     operation,
@@ -407,7 +412,6 @@ export async function evaluateCommandReplayAuthorization(
     logEntry,
     em,
   })
-  const actorTenantId = normalizeScopeId(auth.tenantId)
   if (resolvedScope.tenantId !== null && actorTenantId !== resolvedScope.tenantId) {
     return { allowed: false, reason: 'tenant_mismatch', resolvedScope }
   }
@@ -528,10 +532,12 @@ export async function evaluateCommandReplayAuthorization(
         )
         if (resolvedScope.effectiveOrganizationId && hasFeatureAccessResolver) {
           for (const featureSet of featureSets) {
-            const access = typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function' && em !== undefined
-              ? await rbac.resolveFeatureOrganizationAccessWithEntityManager(em, userId, featureSet, {
-                  tenantId: resolvedScope.tenantId,
-                })
+            const access = typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function'
+              ? (em
+                  ? await rbac.resolveFeatureOrganizationAccessWithEntityManager(em, userId, featureSet, {
+                      tenantId: resolvedScope.tenantId,
+                    })
+                  : null)
               : typeof rbac.resolveFeatureOrganizationAccess === 'function'
                 ? await rbac.resolveFeatureOrganizationAccess(userId, featureSet, {
                     tenantId: resolvedScope.tenantId,

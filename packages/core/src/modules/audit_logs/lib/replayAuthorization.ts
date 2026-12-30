@@ -31,6 +31,8 @@ import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/direc
 export type ReplayAuthorizationInput = {
   auth: NonNullable<AuthContext>
   organizationId: string | null
+  /** Explicit organization selection from request scope (`null` means "All organizations"). */
+  selectedOrganizationId?: string | null
   selfFeature: string
   tenantFeature: string
   unavailableMessage: string
@@ -49,6 +51,7 @@ export type AuditReplayScopeCheckInput = {
   log: Pick<CommandUndoLogEntry, 'actorUserId' | 'contextJson' | 'tenantId' | 'organizationId'>
   scope: Pick<OrganizationScope, 'filterIds' | 'allowedIds'>
   organizationId: string | null
+  allOrganizationsSelected?: boolean
   canReplayTenant: boolean
   selfFeature: string
   tenantFeature: string
@@ -100,6 +103,7 @@ export function isAuditReplayOrganizationAllowed(input: {
   canReplayTenant: boolean
   isTenantWide?: boolean
   personalNullOrgSelfReplay?: boolean
+  allOrganizationsSelected?: boolean
 }): boolean {
   if (isExplicitlyEmptyOrganizationScope(input.scope)) return false
   if (input.personalNullOrgSelfReplay && !input.targetOrganizationId && !input.isTenantWide) return true
@@ -119,7 +123,7 @@ export function isAuditReplayOrganizationAllowed(input: {
     })
   }
   return input.targetOrganizationId === input.organizationId
-    || (input.canReplayTenant && input.organizationId === null)
+    || ((input.canReplayTenant || input.allOrganizationsSelected === true) && input.organizationId === null)
 }
 
 async function isLiveGlobalSuperAdmin(args: {
@@ -342,6 +346,7 @@ export async function isAuditReplayScopeAuthorized(
     canReplayTenant: input.canReplayTenant,
     isTenantWide: effectiveIsTenantWide,
     personalNullOrgSelfReplay: effectivePersonalNullOrgSelfReplay,
+    allOrganizationsSelected: input.allOrganizationsSelected,
   })) {
     return false
   }
@@ -461,16 +466,27 @@ export async function authorizeAuditReplayWithEntityManager(
     throw unavailable()
   }
 
-  const scopedOrganizationId = canReplayTenant
-    ? input.organizationId
-    : input.organizationId ?? input.auth.orgId ?? null
+  const hasExplicitSelection = input.selectedOrganizationId !== undefined
+  const hasAllOrganizationsSelection = input.selectedOrganizationId === null
+  const allOrganizationsSelected = hasAllOrganizationsSelection && Boolean(input.organizationId)
+  const scopedOrganizationId = hasExplicitSelection
+    ? (canReplayTenant
+        ? input.selectedOrganizationId ?? null
+        : (allOrganizationsSelected
+            ? null
+            : (input.selectedOrganizationId ?? input.organizationId ?? input.auth.orgId ?? null)))
+    : (canReplayTenant
+        ? input.organizationId
+        : input.organizationId ?? input.auth.orgId ?? null)
   const organizationScope = await resolveOrganizationScope({
     em,
     rbac: {
       loadAcl: (userId, aclScope) => rbac.loadAclWithEntityManager(em, userId, aclScope),
     },
     auth: input.auth,
-    selectedId: scopedOrganizationId ?? (canReplayTenant ? ALL_ORGANIZATIONS_COOKIE_VALUE : null),
+    selectedId: hasAllOrganizationsSelection
+      ? ALL_ORGANIZATIONS_COOKIE_VALUE
+      : (scopedOrganizationId ?? (canReplayTenant ? ALL_ORGANIZATIONS_COOKIE_VALUE : null)),
   })
   const allowed = await isAuditReplayScopeAuthorized({
     em,
@@ -479,6 +495,7 @@ export async function authorizeAuditReplayWithEntityManager(
     log,
     scope: organizationScope,
     organizationId: scopedOrganizationId,
+    allOrganizationsSelected,
     canReplayTenant,
     selfFeature: input.selfFeature,
     tenantFeature: input.tenantFeature,

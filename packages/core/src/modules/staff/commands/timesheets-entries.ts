@@ -84,6 +84,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
   resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
@@ -1170,11 +1171,13 @@ async function evaluateStandardTimeEntryReplayAccess(params: {
     return { allowed: false }
   }
 
-  const entryId =
-    before?.id
-    ?? after?.id
-    ?? normalizeStaffReplayId(logEntry.resourceId)
-    ?? normalizeStaffReplayId(inputRecord?.id)
+  const entryIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!entryIdResult.ok) return { allowed: false }
+  const entryId = entryIdResult.id
   const liveEntry = entryId
     ? await findOneWithDecryption(
         replayEm,
@@ -1281,7 +1284,7 @@ async function evaluateStrictOwnerTimerReplayAccess(params: {
   logEntry: CommandUndoLogEntry
   em?: unknown
 }): Promise<TimeEntryReplayCheckResult> {
-  const { checkProjectAccess, input, ctx, logEntry, em } = params
+  const { checkProjectAccess, operation, input, ctx, logEntry, em } = params
   if (isStaffReplaySystemActor(ctx)) return { allowed: true }
   const userId = normalizeStaffReplayId(ctx.auth?.sub)
   if (!userId) return { allowed: false }
@@ -1304,12 +1307,13 @@ async function evaluateStrictOwnerTimerReplayAccess(params: {
     return { allowed: false }
   }
 
-  const entryId =
-    beforeState?.entryId
-    ?? snapBefore?.id
-    ?? snapAfter?.id
-    ?? normalizeStaffReplayId(logEntry.resourceId)
-    ?? normalizeStaffReplayId(inputRecord?.id)
+  const entryIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [beforeState?.entryId, snapBefore?.id, snapAfter?.id, logEntry.resourceId],
+  })
+  if (!entryIdResult.ok) return { allowed: false }
+  const entryId = entryIdResult.id
   const liveEntry = entryId
     ? await findOneWithDecryption(
         replayEm,

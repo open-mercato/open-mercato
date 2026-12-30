@@ -44,6 +44,7 @@ import {
   normalizeStaffReplayId,
   requireTeamMember,
   resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
   resolveStaffReplayInputRecord,
   resolveStaffReplayScope,
   scopeForDecryption,
@@ -422,11 +423,13 @@ async function evaluateLeaveRequestReplayAccess(params: {
   const ownMemberIds = await getOwnStaffMemberIds(replayEm, userId, scope.tenantId, scope.organizationId)
   if (ownMemberIds.length === 0) return false
 
-  const requestId =
-    before?.id
-    ?? after?.id
-    ?? normalizeStaffReplayId(logEntry.resourceId)
-    ?? normalizeStaffReplayId(inputRecord?.id)
+  const requestIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!requestIdResult.ok) return false
+  const requestId = requestIdResult.id
   const liveRequest = requestId
     ? await findOneWithDecryption(
         replayEm,

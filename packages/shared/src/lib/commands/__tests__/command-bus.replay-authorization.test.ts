@@ -452,7 +452,7 @@ describe('CommandBus fail-closed replay authorization', () => {
   })
 
   describe('atomic undo and atomic redo enforcement ordering', () => {
-    it('runs atomic undo enforceCommandReplayAuthorization after beforeUndo interceptors and before authorizeReplay with replayEm', async () => {
+    it('runs atomic undo enforceCommandReplayAuthorization before beforeUndo interceptors and before authorizeReplay with replayEm', async () => {
       const commandId = 'test.atomic.undo.order'
       const order: string[] = []
       const em = buildTransactionalEm('atomic-undo-em')

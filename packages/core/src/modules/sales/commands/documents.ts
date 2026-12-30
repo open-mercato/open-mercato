@@ -4606,6 +4606,14 @@ async function evaluateDocumentUpdateNumberReplayAccess(
     readNonEmptyString(logEntry.organizationId);
 
   if (!tenantId || !organizationId) return false;
+  if (operation === "redo" && redoInput) {
+    const redoTenantId = readNonEmptyString(redoInput.tenantId);
+    const redoOrganizationId = readNonEmptyString(redoInput.organizationId);
+    const redoId = readNonEmptyString(redoInput.id);
+    if (redoTenantId && redoTenantId !== tenantId) return false;
+    if (redoOrganizationId && redoOrganizationId !== organizationId) return false;
+    if (redoId && documentId && redoId !== documentId) return false;
+  }
   try {
     ensureTenantScope(ctx, tenantId);
     ensureOrganizationScope(ctx, organizationId);
@@ -4714,6 +4722,15 @@ async function evaluateDocumentCreateNumberReplayAccess(
     readNonEmptyString(logEntry.organizationId);
 
   if (!tenantId || !organizationId) return false;
+  if (redoInput) {
+    const redoTenantId = readNonEmptyString(redoInput.tenantId);
+    const redoOrganizationId = readNonEmptyString(redoInput.organizationId);
+    const headerId = readNonEmptyString(header?.id) ?? readNonEmptyString(logEntry.resourceId);
+    const redoId = readNonEmptyString(redoInput.id);
+    if (redoTenantId && redoTenantId !== tenantId) return false;
+    if (redoOrganizationId && redoOrganizationId !== organizationId) return false;
+    if (redoId && headerId && redoId !== headerId) return false;
+  }
   try {
     ensureTenantScope(ctx, tenantId);
     ensureOrganizationScope(ctx, organizationId);

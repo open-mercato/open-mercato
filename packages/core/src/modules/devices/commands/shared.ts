@@ -183,7 +183,6 @@ async function hasDevicesAdminFeature(
   em: EntityManager,
   userId: string,
   scope: { tenantId: string; organizationId: string | null },
-  allowCachedFallback: boolean,
 ): Promise<boolean> {
   if (scope.organizationId === null) {
     if (typeof rbacService.resolveFeatureOrganizationAccessWithEntityManager === 'function') {
@@ -195,21 +194,10 @@ async function hasDevicesAdminFeature(
       )
       return access?.unrestricted === true
     }
-    if (allowCachedFallback && typeof rbacService.resolveFeatureOrganizationAccess === 'function') {
-      const access = await rbacService.resolveFeatureOrganizationAccess(
-        userId,
-        ['devices.admin'],
-        { tenantId: scope.tenantId },
-      )
-      return access?.unrestricted === true
-    }
     return false
   }
   if (typeof rbacService.userHasAllFeaturesWithEntityManager === 'function') {
     return rbacService.userHasAllFeaturesWithEntityManager(em, userId, ['devices.admin'], scope)
-  }
-  if (allowCachedFallback && typeof rbacService.userHasAllFeatures === 'function') {
-    return rbacService.userHasAllFeatures(userId, ['devices.admin'], scope)
   }
   return false
 }
@@ -305,10 +293,9 @@ async function verifyDeviceReplayAccess(
     ctx: CommandRuntimeContext
     logEntry: CommandUndoLogEntry
     em?: unknown
-    readOnly?: boolean
   },
 ): Promise<void> {
-  const { operation, input, ctx, logEntry, readOnly = false } = params
+  const { operation, input, ctx, logEntry } = params
   if (ctx.systemActor === true && !ctx.auth) return
   const auth = ctx.auth
   if (!auth?.tenantId || !auth.sub || auth.isApiKey) {
@@ -317,24 +304,9 @@ async function verifyDeviceReplayAccess(
   }
   if (logEntry.tenantId) ensureTenantScope(ctx, logEntry.tenantId)
 
-  let replayInput: ReturnType<(typeof deviceReplaySchemas)[DeviceReplayCommandKind]['parse']> | null = null
-  if (operation === 'redo') {
-    if (readOnly) {
-      const candidate = input ?? extractStoredDeviceRedoInput(logEntry)
-      if (candidate === null || candidate === undefined) {
-        const { translate } = await resolveTranslations()
-        throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
-      }
-      const parsed = deviceReplaySchemas[commandKind].safeParse(candidate)
-      if (!parsed.success) {
-        const { translate } = await resolveTranslations()
-        throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
-      }
-      replayInput = parsed.data
-    } else {
-      replayInput = deviceReplaySchemas[commandKind].parse(input)
-    }
-  }
+  const replayInput = operation === 'redo'
+    ? deviceReplaySchemas[commandKind].parse(input)
+    : null
   if (replayInput) {
     ensureTenantScope(ctx, replayInput.tenantId)
     if (replayInput.organizationId) ensureOrganizationScope(ctx, replayInput.organizationId)
@@ -407,7 +379,6 @@ async function verifyDeviceReplayAccess(
     em,
     auth.sub,
     { tenantId: auth.tenantId, organizationId: targetOrganizationId },
-    readOnly,
   )
   if (!hasAdmin) {
     const { translate } = await resolveTranslations()
@@ -435,6 +406,5 @@ export async function authorizeDeviceReplay(
     input,
     ctx,
     logEntry,
-    readOnly: false,
   })
 }

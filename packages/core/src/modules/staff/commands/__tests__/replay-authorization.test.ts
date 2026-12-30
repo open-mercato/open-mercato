@@ -331,12 +331,30 @@ describe('staff commands replay authorization', () => {
       })
       const logEntry: CommandUndoLogEntry = {
         commandId: 'staff.team-members.create',
+        actorUserId: USER_OWNER,
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         resourceId: MEMBER_OWNER,
         commandPayload: { undo: { after: selfSnapshot } },
       }
       await expectAuthorized({ commandId: 'staff.team-members.create', operation, logEntry, ...env })
+    })
+
+    it.each(['undo', 'redo'] as const)('denies self-only user from replaying a manager-authored minimal profile (%s)', async (operation) => {
+      const env = buildCtx({
+        userId: USER_OWNER,
+        featuresByUser: { [USER_OWNER]: ['staff.leave_requests.send'] },
+        fixture: { teamMembers: [{ ...selfSnapshot, availabilityRuleSetId: null }] },
+      })
+      const logEntry: CommandUndoLogEntry = {
+        commandId: 'staff.team-members.create',
+        actorUserId: USER_MANAGER,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceId: MEMBER_OWNER,
+        commandPayload: { undo: { after: selfSnapshot } },
+      }
+      await expectDenied({ commandId: 'staff.team-members.create', operation, logEntry, ...env })
     })
 
     it.each(['undo', 'redo'] as const)('requires management permission for historical self-profile custom fields (%s)', async (operation) => {
@@ -382,6 +400,7 @@ describe('staff commands replay authorization', () => {
       })
       const logEntry: CommandUndoLogEntry = {
         commandId: 'staff.team-members.create',
+        actorUserId: USER_OWNER,
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         resourceId: MEMBER_OWNER,
@@ -1355,6 +1374,7 @@ describe('staff commands replay authorization', () => {
 
       const teamMemberLog: CommandUndoLogEntry = {
         commandId: 'staff.team-members.create',
+        actorUserId: USER_OWNER,
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         resourceId: MEMBER_OWNER,
@@ -1595,6 +1615,140 @@ describe('staff commands replay authorization', () => {
             { id: 'direct-input' },
           ),
         ).toEqual({ id: 'direct-input' })
+      })
+    })
+
+    describe('redo target-ID mismatch fail-closed guards (M3)', () => {
+      const OTHER_RECORD_ID = '77777777-7777-4777-8777-777777777799'
+      const OTHER_TASK_ID = '88888888-8888-4888-8888-888888888899'
+      const OTHER_ENTRY_ID = '99999999-9999-4999-8999-999999999999'
+      const OTHER_COMMENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9'
+
+      it('denies staff.leave-requests.update redo when input.id disagrees with snapshot/log ID', async () => {
+        const leaveSnapshot = {
+          id: RECORD_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          memberId: MEMBER_OWNER,
+          startDate: '2026-06-01T00:00:00.000Z',
+          endDate: '2026-06-02T00:00:00.000Z',
+          timezone: 'UTC',
+          status: 'pending',
+        }
+        const env = buildCtx({
+          userId: USER_OWNER,
+          featuresByUser: { [USER_OWNER]: ['staff.leave_requests.send'] },
+          fixture: {
+            teamMembers: [{ id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }],
+            leaveRequests: [
+              { id: RECORD_ID, member: MEMBER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID },
+              { id: OTHER_RECORD_ID, member: MEMBER_OTHER, tenantId: TENANT_ID, organizationId: ORG_ID },
+            ],
+          },
+        })
+        const logEntry: CommandUndoLogEntry = {
+          commandId: 'staff.leave-requests.update',
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          resourceId: RECORD_ID,
+          commandPayload: { undo: { before: leaveSnapshot, after: leaveSnapshot } },
+        }
+        await expectDenied({
+          commandId: 'staff.leave-requests.update',
+          operation: 'redo',
+          logEntry,
+          input: { id: OTHER_RECORD_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+          ...env,
+        })
+      })
+
+      it('denies staff.timesheets.tags.{assign_task,assign_entry} redo when input target ID disagrees with payload/log ID', async () => {
+        const fixture: StoreFixture = {
+          teamMembers: [{ id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }],
+          projectMembers: [{ timeProjectId: PROJECT_A, staffMemberId: MEMBER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }],
+          timeTasks: [
+            { id: TASK_ID, timeProjectId: PROJECT_A, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+            { id: OTHER_TASK_ID, timeProjectId: PROJECT_B, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+          ],
+          timeEntries: [
+            { id: ENTRY_ID, staffMemberId: MEMBER_OWNER, timeProjectId: PROJECT_A, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+            { id: OTHER_ENTRY_ID, staffMemberId: MEMBER_OTHER, timeProjectId: PROJECT_B, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+          ],
+        }
+        const env = buildCtx({
+          userId: USER_OWNER,
+          featuresByUser: { [USER_OWNER]: ['staff.timesheets.tasks.manage'] },
+          fixture,
+        })
+
+        await expectDenied({
+          commandId: 'staff.timesheets.tags.assign_task',
+          operation: 'redo',
+          logEntry: {
+            commandId: 'staff.timesheets.tags.assign_task',
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            resourceId: TASK_ID,
+            commandPayload: { undo: { tenantId: TENANT_ID, organizationId: ORG_ID, targetId: TASK_ID, tagIds: [TAG_ID] } },
+          },
+          input: { tenantId: TENANT_ID, organizationId: ORG_ID, taskId: OTHER_TASK_ID, tagIds: [TAG_ID] },
+          ...env,
+        })
+
+        await expectDenied({
+          commandId: 'staff.timesheets.tags.assign_entry',
+          operation: 'redo',
+          logEntry: {
+            commandId: 'staff.timesheets.tags.assign_entry',
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            resourceId: ENTRY_ID,
+            commandPayload: { undo: { tenantId: TENANT_ID, organizationId: ORG_ID, targetId: ENTRY_ID, tagIds: [TAG_ID] } },
+          },
+          input: { tenantId: TENANT_ID, organizationId: ORG_ID, timeEntryId: OTHER_ENTRY_ID, tagIds: [TAG_ID] },
+          ...env,
+        })
+      })
+
+      it('denies staff.timesheets.task_comments.update redo when input.id disagrees with snapshot/log ID', async () => {
+        const commentSnapshot = {
+          id: COMMENT_ID,
+          taskId: TASK_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          authorKind: 'staff',
+          authorUserId: USER_OWNER,
+          body: 'Original',
+        }
+        const env = buildCtx({
+          userId: USER_OWNER,
+          featuresByUser: { [USER_OWNER]: ['staff.timesheets.tasks.manage'] },
+          fixture: {
+            teamMembers: [{ id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }],
+            projectMembers: [{ timeProjectId: PROJECT_A, staffMemberId: MEMBER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }],
+            timeTasks: [
+              { id: TASK_ID, timeProjectId: PROJECT_A, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+              { id: OTHER_TASK_ID, timeProjectId: PROJECT_B, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+            ],
+            taskComments: [
+              commentSnapshot,
+              { id: OTHER_COMMENT_ID, taskId: OTHER_TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID, authorKind: 'staff', authorUserId: USER_OTHER, body: 'Other' },
+            ],
+          },
+        })
+        await expectDenied({
+          commandId: 'staff.timesheets.task_comments.update',
+          operation: 'redo',
+          logEntry: {
+            commandId: 'staff.timesheets.task_comments.update',
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            resourceId: COMMENT_ID,
+            commandPayload: { undo: { before: commentSnapshot, after: commentSnapshot } },
+          },
+          input: { id: OTHER_COMMENT_ID, body: 'Tampered' },
+          ...env,
+        })
       })
     })
   })

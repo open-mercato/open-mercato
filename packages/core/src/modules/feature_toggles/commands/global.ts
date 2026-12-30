@@ -19,7 +19,7 @@ function assertGlobalToggleSuperAdmin(ctx: { auth?: { [key: string]: unknown } |
   // paths never set it and always carry a real `auth` actor, so an authenticated
   // but non-super-admin caller — the cross-tenant escalation vector (#2266) —
   // stays denied.
-  if (ctx.systemActor === true) return
+  if (ctx.systemActor === true && !ctx.auth) return
   if (ctx.auth?.isSuperAdmin !== true) {
     throw new CrudHttpError(403, { error: 'Global feature toggles can only be managed by a super administrator.' })
   }

@@ -365,6 +365,12 @@ async function evaluateDocumentAddressReplayAccess(params: {
   ) {
     return false
   }
+  if (operation === 'redo' && redoInput) {
+    const redoTenantId = readNonEmptyString(redoInput.tenantId)
+    const redoOrganizationId = readNonEmptyString(redoInput.organizationId)
+    if (redoTenantId && redoTenantId !== tenantId) return false
+    if (redoOrganizationId && redoOrganizationId !== organizationId) return false
+  }
   try {
     ensureTenantScope(ctx, tenantId)
     ensureOrganizationScope(ctx, organizationId)
@@ -377,6 +383,10 @@ async function evaluateDocumentAddressReplayAccess(params: {
     readNonEmptyString(after?.id) ??
     readNonEmptyString(redoInput?.id) ??
     readNonEmptyString(logEntry.resourceId)
+  if (operation === 'redo' && redoInput) {
+    const redoId = readNonEmptyString(redoInput.id)
+    if (redoId && addressId && redoId !== addressId) return false
+  }
   const liveRow = addressId
     ? await findOneWithDecryption(
         em,

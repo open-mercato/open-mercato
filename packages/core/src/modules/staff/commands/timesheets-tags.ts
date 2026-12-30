@@ -66,6 +66,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
   resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
@@ -1183,7 +1184,7 @@ async function evaluateTagAssignmentReplayAccess(params: {
   logEntry: CommandUndoLogEntry
   em?: unknown
 }): Promise<boolean> {
-  const { target, input, ctx, logEntry, em } = params
+  const { target, operation, input, ctx, logEntry, em } = params
   if (isStaffReplaySystemActor(ctx)) return true
   const userId = normalizeStaffReplayId(ctx.auth?.sub)
   if (!userId) return false
@@ -1198,13 +1199,13 @@ async function evaluateTagAssignmentReplayAccess(params: {
   )
   if (!scope) return false
 
-  const targetId =
-    payload?.targetId
-    ?? (target === 'task'
-      ? normalizeStaffReplayId(inputRecord?.taskId)
-      : normalizeStaffReplayId(inputRecord?.timeEntryId))
-    ?? normalizeStaffReplayId(logEntry.resourceId)
-  if (!targetId) return false
+  const targetIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: target === 'task' ? inputRecord?.taskId : inputRecord?.timeEntryId,
+    canonicalIds: [payload?.targetId, logEntry.resourceId],
+  })
+  if (!targetIdResult.ok || !targetIdResult.id) return false
+  const targetId = targetIdResult.id
 
   const replayEm = resolveStaffReplayEm(ctx, em)
   const access = await resolveStaffReplayProjectAccess(ctx, scope, replayEm)

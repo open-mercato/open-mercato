@@ -1502,6 +1502,7 @@ describe('auth command replay authorization', () => {
       expect(unrestrictedResult.allowed).toBe(true)
 
       // 4a. Global superadmin in the SAME tenant is allowed
+      const tenantBRoleLog = { ...roleLog, tenantId: tenantB }
       const sameTenantSuperHarness = makeHarness(
         { role: { id: roleId, name: 'Tenant B Role', tenantId: tenantB } },
         { actorSuperAdmin: true, actorTenantId: tenantB },
@@ -1516,7 +1517,7 @@ describe('auth command replay authorization', () => {
       const sameTenantSuperResult = await evaluateCommandReplayAuthorization({
         handler: updateRole,
         operation: 'undo',
-        logEntry: roleLog,
+        logEntry: tenantBRoleLog,
         ctx: sameTenantSuperHarness.ctx,
         em: sameTenantSuperHarness.em,
         rbacService: sameTenantSuperRbac,
@@ -1539,7 +1540,7 @@ describe('auth command replay authorization', () => {
         const crossTenantSuperResult = await evaluateCommandReplayAuthorization({
           handler: updateRole,
           operation: 'undo',
-          logEntry: roleLog,
+          logEntry: tenantBRoleLog,
           ctx: crossTenantSuperHarness.ctx,
           em: crossTenantSuperHarness.em,
           rbacService: crossTenantSuperRbac,
@@ -1547,6 +1548,54 @@ describe('auth command replay authorization', () => {
         expect(crossTenantSuperResult.allowed).toBe(false)
         expect(crossTenantSuperResult.reason).toBe('tenant_mismatch')
       }
+
+      // 4c. Cross-tenant role move redo (before=A, after=B, logEntry=B, liveRole restored to A) resolves tenantId=B
+      const crossTenantMoveRedoLog = {
+        id: 'log-role-move-redo',
+        commandId: 'auth.roles.update',
+        resourceId: roleId,
+        tenantId: tenantB,
+        organizationId: null,
+        commandPayload: {
+          __redoInput: { id: roleId, tenantId: tenantB },
+          undo: {
+            before: roleSnapshot({ name: 'Moved', tenantId: tenantA }),
+            after: roleSnapshot({ name: 'Moved', tenantId: tenantB }),
+          },
+        },
+      }
+      const moveRedoHarness = makeHarness(
+        { role: { id: roleId, name: 'Moved', tenantId: tenantA } },
+        { actorSuperAdmin: true, actorTenantId: tenantB },
+      )
+      const moveRedoScope = await resolveEffectiveReplayScope({
+        policy: updateRole.replayAuthorization,
+        operation: 'redo',
+        ctx: moveRedoHarness.ctx,
+        logEntry: crossTenantMoveRedoLog,
+        em: moveRedoHarness.em,
+      })
+      expect(moveRedoScope).toMatchObject({
+        tenantId: tenantB,
+        organizationId: null,
+        isTenantWide: true,
+      })
+      const moveRedoRbac = {
+        ...moveRedoHarness.rbacService,
+        resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
+          unrestricted: true,
+          filterOrganizationIds: (c: readonly { id: string }[]) => c.map((x) => x.id),
+        })),
+      }
+      const moveRedoResult = await evaluateCommandReplayAuthorization({
+        handler: updateRole,
+        operation: 'redo',
+        logEntry: crossTenantMoveRedoLog,
+        ctx: moveRedoHarness.ctx,
+        em: moveRedoHarness.em,
+        rbacService: moveRedoRbac,
+      })
+      expect(moveRedoResult.allowed).toBe(true)
     })
 
     it('denies non-superadmin with null actor tenantId when undoing hard-deleted auth.roles.delete', async () => {

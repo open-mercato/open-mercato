@@ -177,9 +177,7 @@ type CreateTodoInput = {
 const createTodoCommand: CommandHandler<CreateTodoInput, { todoId: string }> = {
   id: "example.todos.create",
   replayAuthorization: {
-    selfUndoFeatures: ["example.todos.create"],
-    undoFeatures: ["example.todos.delete"],
-    redoFeatures: ["example.todos.create"],
+    features: ["example.todos.manage"],
   },
   async execute(rawInput, ctx) {
     // Parse input with custom fields support
@@ -266,7 +264,7 @@ registerCommand(createTodoCommand);
 | `undoFeatures` / `redoFeatures` | Per-operation overrides (or standalone pair instead of `features`) when `undo` and `redo` require different ACL features. |
 | `requireSuperAdmin: true` | Requires live tenant-wide `isSuperAdmin === true` from RBAC; may be used alone or combined with feature requirements. |
 | `tenantWide: true` | Requires unrestricted tenant-wide access. Set it on every command that writes records belonging to the whole tenant, regardless of the organization stored on the log entry. |
-| `resolveScope` | Optional sync/async resolver `({ operation, ctx, logEntry, em }) => CommandReplayScope` to derive the target `tenantId`, `organizationId`, and scope flags (`tenantWide`, `includeDeletedOrganization`, `recordedParentOrganizationId`, `personalNullOrgSelfReplay`) from snapshots or the live record. |
+| `resolveScope` | Optional sync/async resolver `({ operation, ctx, logEntry, em }) => CommandReplayScope` to derive the target `tenantId`, `organizationId`, and scope flags (`tenantWide`, `includeDeletedOrganization`, `targetDeleted`, `recordedParentOrganizationId`, `personalNullOrgSelfReplay`) from snapshots or the live record. |
 | `{ deny: true }` | Unconditionally denies `undo`/`redo` for all authenticated actors (users, API keys, and superadmins). Only `ctx.systemActor === true && !ctx.auth` can replay. |
 | `{ custom: true }` | Delegates full replay authorization to `handler.authorizeReplay()` (fails closed with `403` at runtime if `authorizeReplay` is absent). Reserved for commands with no static base feature. |
 

@@ -1660,7 +1660,7 @@ async function authorizeUserReplay(
     {},
     { tenantId: null, organizationId: null },
   )
-  const rbacService = ctx.systemActor === true
+  const rbacService = ctx.systemActor === true && !ctx.auth
     ? null
     : ctx.container.resolve('rbacService') as RbacService
 

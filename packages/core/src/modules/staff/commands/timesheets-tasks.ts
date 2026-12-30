@@ -84,6 +84,7 @@ import {
   lockLiveProjectForWrite,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
   resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
@@ -543,11 +544,13 @@ async function evaluateTaskReplayAccess(params: {
   if (!scope) return false
 
   const replayEm = resolveStaffReplayEm(ctx, em)
-  const taskId =
-    before?.id
-    ?? after?.id
-    ?? normalizeStaffReplayId(logEntry.resourceId)
-    ?? normalizeStaffReplayId(inputRecord?.id)
+  const taskIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!taskIdResult.ok) return false
+  const taskId = taskIdResult.id
   const liveTask = taskId
     ? await replayEm.findOne(StaffTimeTask, {
         id: taskId,

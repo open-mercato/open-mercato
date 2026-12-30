@@ -964,6 +964,7 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
   it('preserves selectedOrganizationId: null when All organizations is selected even if feature check falls back to home org', async () => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { resolveFeatureCheckContext, resolveOrganizationScope } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+    const { ALL_ORGANIZATIONS_COOKIE_VALUE } = await import('@open-mercato/core/modules/directory/constants')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
       sub: 'user-multi-org',
       tenantId: 'tenant-1',
@@ -979,7 +980,15 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
       organizationId: 'org-home',
       scope: allOrgsScope,
     })
-    ;(resolveOrganizationScope as jest.Mock).mockResolvedValue(allOrgsScope)
+    ;(resolveOrganizationScope as jest.Mock).mockImplementation(async (args: { selectedId?: string | null }) => {
+      if (args.selectedId === ALL_ORGANIZATIONS_COOKIE_VALUE) return allOrgsScope
+      return {
+        selectedId: args.selectedId ?? 'org-home',
+        filterIds: [args.selectedId ?? 'org-home'],
+        allowedIds: ['org-home', 'org-other'],
+        tenantId: 'tenant-1',
+      }
+    })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockRbac.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
 
@@ -998,11 +1007,76 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
 
     const res = await POST(makeRequest({ undoToken: 'token-all-orgs' }))
     expect(res.status).toBe(200)
+    expect(resolveOrganizationScope).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedId: ALL_ORGANIZATIONS_COOKIE_VALUE,
+      }),
+    )
     expect(mockCommandBus.undo).toHaveBeenCalledWith(
       'token-all-orgs',
       expect.objectContaining({
         selectedOrganizationId: null,
         organizationIds: ['org-home', 'org-other'],
+      }),
+    )
+  })
+
+  it('allows unrestricted tenant admin under All organizations (allowedIds: null, selectedId: null) to undo action in another org', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { resolveFeatureCheckContext, resolveOrganizationScope } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+    const { ALL_ORGANIZATIONS_COOKIE_VALUE } = await import('@open-mercato/core/modules/directory/constants')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'tenant-admin',
+      tenantId: 'tenant-1',
+      orgId: 'org-home',
+    })
+    const unrestrictedAllOrgsScope = {
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: 'tenant-1',
+    }
+    ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
+      organizationId: 'org-home',
+      scope: unrestrictedAllOrgsScope,
+    })
+    ;(resolveOrganizationScope as jest.Mock).mockImplementation(async (args: { selectedId?: string | null }) => {
+      if (args.selectedId === ALL_ORGANIZATIONS_COOKIE_VALUE) return unrestrictedAllOrgsScope
+      return {
+        selectedId: args.selectedId ?? 'org-home',
+        filterIds: [args.selectedId ?? 'org-home'],
+        allowedIds: null,
+        tenantId: 'tenant-1',
+      }
+    })
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockRbac.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+
+    const target = {
+      id: 'log-admin-other-org',
+      commandId: 'auth.users.update',
+      actorUserId: 'other-user',
+      tenantId: 'tenant-1',
+      organizationId: 'org-other',
+      resourceKind: 'auth.user',
+      resourceId: 'user-99',
+      executionState: 'done',
+    }
+    mockLogs.findByUndoToken.mockResolvedValue(target)
+    mockLogs.latestUndoableForResource.mockResolvedValue(target)
+
+    const res = await POST(makeRequest({ undoToken: 'token-admin-all-orgs' }))
+    expect(res.status).toBe(200)
+    expect(resolveOrganizationScope).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedId: ALL_ORGANIZATIONS_COOKIE_VALUE,
+      }),
+    )
+    expect(mockCommandBus.undo).toHaveBeenCalledWith(
+      'token-admin-all-orgs',
+      expect.objectContaining({
+        selectedOrganizationId: null,
+        organizationIds: null,
       }),
     )
   })

@@ -34,6 +34,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
   resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
@@ -219,11 +220,13 @@ async function evaluateTaskAssignmentReplayAccess(params: {
   )
   if (!scope) return false
 
-  const taskId =
-    payload?.taskId
-    ?? normalizeStaffReplayId(logEntry.resourceId)
-    ?? normalizeStaffReplayId(inputRecord?.id)
-  if (!taskId) return false
+  const taskIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [payload?.taskId, logEntry.resourceId],
+  })
+  if (!taskIdResult.ok || !taskIdResult.id) return false
+  const taskId = taskIdResult.id
 
   const replayEm = resolveStaffReplayEm(ctx, em)
   const task = await replayEm.findOne(StaffTimeTask, {

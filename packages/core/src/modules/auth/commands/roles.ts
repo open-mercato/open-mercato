@@ -924,7 +924,7 @@ async function resolveRoleReplayScope(params: {
   logEntry: CommandUndoLogEntry
   em: unknown
 }): Promise<CommandReplayScope> {
-  const { ctx, logEntry, em } = params
+  const { operation, ctx, logEntry, em } = params
   const undoPayload = extractUndoPayload<RoleUndoPayload>(logEntry)
   const before = undoPayload?.before ?? null
   const after = undoPayload?.after ?? null
@@ -939,10 +939,20 @@ async function resolveRoleReplayScope(params: {
         { tenantId: null, organizationId: null },
       )
     : null
-  const targetTenantId = normalizeTenantId(liveRole?.tenantId)
-    ?? normalizeTenantId(after?.tenantId)
-    ?? normalizeTenantId(before?.tenantId)
-    ?? normalizeTenantId(logEntry.tenantId)
+  const liveTenantId = normalizeTenantId(liveRole?.tenantId)
+  const beforeTenantId = normalizeTenantId(before?.tenantId)
+  const afterTenantId = normalizeTenantId(after?.tenantId)
+  const logTenantId = normalizeTenantId(logEntry.tenantId)
+  const isCrossTenantRedoMove = operation === 'redo'
+    && beforeTenantId !== null
+    && afterTenantId !== null
+    && beforeTenantId !== afterTenantId
+    && liveTenantId === beforeTenantId
+    && logTenantId === afterTenantId
+  const targetTenantId = (isCrossTenantRedoMove ? afterTenantId : liveTenantId)
+    ?? afterTenantId
+    ?? beforeTenantId
+    ?? logTenantId
     ?? normalizeTenantId(ctx.auth?.tenantId)
     ?? null
   return {
@@ -977,7 +987,7 @@ async function authorizeRoleReplay(
     {},
     { tenantId: null, organizationId: null },
   )
-  const rbacService = ctx.systemActor === true
+  const rbacService = ctx.systemActor === true && !ctx.auth
     ? null
     : ctx.container.resolve('rbacService') as RbacService
   if (rbacService && currentRole) {

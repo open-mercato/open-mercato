@@ -269,6 +269,12 @@ async function evaluateNoteReplayAccess(params: {
   ) {
     return false
   }
+  if (operation === 'redo' && redoInput) {
+    const redoTenantId = readNonEmptyString(redoInput.tenantId)
+    const redoOrganizationId = readNonEmptyString(redoInput.organizationId)
+    if (redoTenantId && redoTenantId !== tenantId) return false
+    if (redoOrganizationId && redoOrganizationId !== organizationId) return false
+  }
   try {
     ensureTenantScope(ctx, tenantId)
     ensureOrganizationScope(ctx, organizationId)
@@ -281,6 +287,10 @@ async function evaluateNoteReplayAccess(params: {
     readNonEmptyString(after?.id) ??
     readNonEmptyString(redoInput?.id) ??
     readNonEmptyString(logEntry.resourceId)
+  if (operation === 'redo' && redoInput) {
+    const redoId = readNonEmptyString(redoInput.id)
+    if (redoId && noteId && redoId !== noteId) return false
+  }
   const liveNote = noteId
     ? await findOneWithDecryption(
         em,

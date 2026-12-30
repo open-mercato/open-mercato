@@ -276,7 +276,7 @@ function isVisibilityOnlyRedoInput(
   redoInput: Record<string, unknown> | null,
   expectedId: string,
 ): boolean {
-  if (!redoInput) return true
+  if (!redoInput) return false
   for (const [key, value] of Object.entries(redoInput)) {
     if (value === undefined) continue
     if (key !== 'id' && key !== 'visibility') return false

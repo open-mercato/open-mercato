@@ -122,7 +122,13 @@ export async function POST(req: Request) {
       })
     : false
 
-  const scopedOrgId = canRedoTenant ? organizationId ?? null : singleOrganizationId
+  const selectedOrganizationId = scope.selectedId !== undefined
+    ? scope.selectedId
+    : (organizationId ?? null)
+  const allOrganizationsSelected = selectedOrganizationId === null && Boolean(organizationId)
+  const scopedOrgId = canRedoTenant
+    ? selectedOrganizationId
+    : (allOrganizationsSelected ? null : singleOrganizationId)
   const log = await logs.findById(logId)
 
   if (!log || log.executionState !== 'undone') {
@@ -153,7 +159,7 @@ export async function POST(req: Request) {
     container,
     auth,
     organizationScope: scope,
-    selectedOrganizationId: scope.selectedId !== undefined ? scope.selectedId : (organizationId ?? null),
+    selectedOrganizationId,
     organizationIds: scope.filterIds ?? null,
     request: req,
   }
@@ -177,6 +183,7 @@ export async function POST(req: Request) {
             log,
             scope,
             organizationId: scopedOrgId,
+            allOrganizationsSelected,
             canReplayTenant: canRedoTenant,
             selfFeature: 'audit_logs.redo_self',
             tenantFeature: 'audit_logs.redo_tenant',
@@ -250,6 +257,7 @@ export async function POST(req: Request) {
       await authorizeAuditReplayWithEntityManager(transactionalEm, replayRbac, logEntry, {
         auth,
         organizationId,
+        selectedOrganizationId,
         selfFeature: 'audit_logs.redo_self',
         tenantFeature: 'audit_logs.redo_tenant',
         unavailableMessage: 'Redo target not available',

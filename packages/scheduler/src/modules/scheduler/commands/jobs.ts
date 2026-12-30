@@ -702,10 +702,22 @@ function createScheduleReplayScopeResolver(
       }
     }
 
-    const preferred = existing ?? primarySnapshot ?? before ?? after ?? redoInputScope
+    const distinctOrgIds = new Set<string>()
+    for (const source of sources) {
+      const normalized = normalizeNonEmptyOrganizationId(source.organizationId)
+      if (normalized) distinctOrgIds.add(normalized)
+    }
+    if (distinctOrgIds.size !== 1) {
+      return {
+        tenantId: resolvedTenantId,
+        organizationId: null,
+        tenantWide: true,
+      }
+    }
+    const [resolvedOrgId] = distinctOrgIds
     return {
       tenantId: resolvedTenantId,
-      organizationId: normalizeNonEmptyOrganizationId(preferred?.organizationId),
+      organizationId: resolvedOrgId,
       tenantWide: false,
     }
   }

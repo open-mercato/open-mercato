@@ -63,6 +63,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
   resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
@@ -316,7 +317,7 @@ async function evaluateTaskCommentReplayAccess(params: {
   logEntry: CommandUndoLogEntry
   em?: unknown
 }): Promise<TaskCommentReplayResult> {
-  const { input, ctx, logEntry, em } = params
+  const { operation, input, ctx, logEntry, em } = params
   if (isStaffReplaySystemActor(ctx)) return { allowed: true }
   const userId = normalizeStaffReplayId(ctx.auth?.sub)
   if (!userId) return { allowed: false, reason: 'forbidden' }
@@ -336,11 +337,13 @@ async function evaluateTaskCommentReplayAccess(params: {
   if (!scope) return { allowed: false, reason: 'forbidden' }
 
   const replayEm = resolveStaffReplayEm(ctx, em)
-  const commentId =
-    before?.id
-    ?? after?.id
-    ?? normalizeStaffReplayId(logEntry.resourceId)
-    ?? normalizeStaffReplayId(inputRecord?.id)
+  const commentIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!commentIdResult.ok) return { allowed: false, reason: 'forbidden' }
+  const commentId = commentIdResult.id
   const liveComment = commentId
     ? await replayEm.findOne(StaffTimeTaskComment, {
         id: commentId,

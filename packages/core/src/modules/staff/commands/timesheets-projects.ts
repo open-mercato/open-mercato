@@ -57,6 +57,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
   resolveStaffReplayInputRecord,
   resolveStaffReplayScope,
   scopeForDecryption,
@@ -624,11 +625,13 @@ async function authorizeUpdateTimeProjectReplay(params: {
   const hasManageProjects = await hasStaffReplayFeature(ctx, 'staff.timesheets.projects.manage', scope, replayEm)
   if (!hasManageProjects) return throwStaffReplayForbidden()
 
-  const projectId =
-    before?.id
-    ?? after?.id
-    ?? normalizeStaffReplayId(logEntry.resourceId)
-    ?? normalizeStaffReplayId(inputRecord?.id)
+  const projectIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!projectIdResult.ok) return throwStaffReplayForbidden()
+  const projectId = projectIdResult.id
   const liveProject = projectId
     ? await findOneWithDecryption(
         replayEm,

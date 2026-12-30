@@ -19,4 +19,4 @@ This record covers two contract behaviors of audit-log undo/redo:
 
 **Client and operator migration:** See the [upgrade note](../unreleased/2026-12-26-audit-replay-authorization.md) and [compatibility rationale](../../.ai/specs/2026-12-26-audit-replay-authorization.md#migration--backward-compatibility).
 
-**Core-team sign-off:** Waiver granted by @kmrosiek. The implementing PR carries the `security` label per `BACKWARD_COMPATIBILITY.md`.
+**Core-team sign-off:** Waiver granted by @kmrosiek ([PR #14782 waiver acknowledgment](https://github.com/open-mercato/open-mercato/pull/14782#issuecomment-8203129055)). The implementing PR carries the `security` label per `BACKWARD_COMPATIBILITY.md`.

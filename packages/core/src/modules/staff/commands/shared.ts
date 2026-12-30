@@ -1,4 +1,4 @@
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandReplayOperation, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { ReplayRbacService } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -212,6 +212,28 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyPlainRecord(value: unknown): value is Record<string, unknown> {
   return isPlainRecord(value) && Object.keys(value).length > 0
+}
+
+export function resolveConsistentStaffReplayId(params: {
+  operation: CommandReplayOperation
+  inputId: unknown
+  canonicalIds: readonly unknown[]
+}): { ok: true; id: string | null } | { ok: false; id: null } {
+  const normalizedInputId = normalizeStaffReplayId(params.inputId)
+  const normalizedCanonical = params.canonicalIds
+    .map((candidate) => normalizeStaffReplayId(candidate))
+    .filter((id): id is string => id !== null)
+  const canonicalId = normalizedCanonical[0] ?? null
+  if (normalizedCanonical.some((id) => id !== canonicalId)) {
+    return { ok: false, id: null }
+  }
+  if (params.operation === 'redo' && normalizedInputId) {
+    if (canonicalId && normalizedInputId !== canonicalId) {
+      return { ok: false, id: null }
+    }
+    return { ok: true, id: normalizedInputId }
+  }
+  return { ok: true, id: canonicalId ?? normalizedInputId }
 }
 
 export function resolveStaffReplayInputRecord(

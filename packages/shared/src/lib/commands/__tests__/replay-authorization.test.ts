@@ -1118,4 +1118,81 @@ describe('replay-authorization evaluator', () => {
       commandRegistry.unregister(legacyCommandId)
     }
   })
+
+  it('rejects cross-tenant logEntry before calling resolveScope even if resolveScope returns actor tenant or null', async () => {
+    const resolveScopeToActor = jest.fn(() => ({ tenantId: TENANT_ID, organizationId: ORG_A_ID }))
+    const resolveScopeToNull = jest.fn(() => ({ tenantId: null, organizationId: null, tenantWide: true }))
+    const rbac: ReplayRbacService = {
+      userHasAllFeatures: jest.fn(async () => true),
+      loadAcl: jest.fn(async () => ({ isSuperAdmin: true, features: ['*'], organizations: null })),
+    }
+    const ctx = makeContext({}, rbac)
+    const crossTenantLog = makeLog({ tenantId: OTHER_TENANT_ID, organizationId: ORG_A_ID })
+
+    const resActor = await evaluateCommandReplayAuthorization({
+      handler: { id: 'test.cross_tenant.actor', replayAuthorization: { features: ['test.manage'], resolveScope: resolveScopeToActor } },
+      operation: 'undo',
+      ctx,
+      logEntry: crossTenantLog,
+      rbacService: rbac,
+    })
+    expect(resActor).toEqual({ allowed: false, reason: 'tenant_mismatch' })
+    expect(resolveScopeToActor).not.toHaveBeenCalled()
+
+    const resNull = await evaluateCommandReplayAuthorization({
+      handler: { id: 'test.cross_tenant.null', replayAuthorization: { features: ['test.manage'], resolveScope: resolveScopeToNull } },
+      operation: 'redo',
+      ctx,
+      logEntry: crossTenantLog,
+      rbacService: rbac,
+    })
+    expect(resNull).toEqual({ allowed: false, reason: 'tenant_mismatch' })
+    expect(resolveScopeToNull).not.toHaveBeenCalled()
+  })
+
+  it('fails closed in includeDeletedOrganization parent fallback when *WithEntityManager exists and em is missing/null', async () => {
+    const resolveFeatureOrganizationAccess = jest.fn(async () => ({
+      unrestricted: true,
+      filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
+    }))
+    const resolveFeatureOrganizationAccessWithEntityManager = jest.fn(async () => ({
+      unrestricted: true,
+      filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
+    }))
+    const rbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn(async () => ({ isSuperAdmin: false, features: [], organizations: [] })),
+      resolveFeatureOrganizationAccess,
+      resolveFeatureOrganizationAccessWithEntityManager,
+    }
+    const handler: Pick<CommandHandler, 'id' | 'replayAuthorization'> = {
+      id: 'test.deleted_org.missing_em',
+      replayAuthorization: {
+        features: ['directory.organizations.manage'],
+        resolveScope: () => ({
+          tenantId: TENANT_ID,
+          organizationId: ORG_B_ID,
+          includeDeletedOrganization: true,
+          targetDeleted: true,
+          recordedParentOrganizationId: ORG_A_ID,
+        }),
+      },
+    }
+    const ctx = makeContext({}, rbac)
+    const logEntry = makeLog({ organizationId: null })
+
+    for (const missingEm of [undefined, null]) {
+      const result = await evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'undo',
+        ctx,
+        logEntry,
+        em: missingEm,
+        rbacService: rbac,
+      })
+      expect(result.allowed).toBe(false)
+      expect(result.reason).toBe('missing_features')
+    }
+    expect(resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+    expect(resolveFeatureOrganizationAccessWithEntityManager).not.toHaveBeenCalled()
+  })
 })
