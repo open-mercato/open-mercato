@@ -11,8 +11,41 @@
  */
 
 import { NextRequest } from 'next/server'
+<<<<<<< HEAD
 import { POST as generateDraft } from '../definitions/generate/route'
 
+=======
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import polishTranslations from '../../i18n/pl.json'
+import { POST as generateDraft } from '../definitions/generate/route'
+
+const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    child: function child() { return this },
+  }),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn().mockResolvedValue({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
+}))
+
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
 }))
@@ -128,16 +161,94 @@ describe('POST /api/workflows/definitions/generate', () => {
     expect(data.message).toBeUndefined()
   })
 
+<<<<<<< HEAD
   test('reports "failed" with the reason when the model call errors', async () => {
     setRunner(jest.fn().mockRejectedValue(new Error('rate limited')))
+=======
+  test('reports "failed" without provider details when the model call errors', async () => {
+    const marker = 'INTERNAL_MARKER_WF_INNER_13957_provider_url'
+    const providerError = new Error(`rate limited: ${marker}`)
+    setRunner(jest.fn().mockRejectedValue(providerError))
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
 
     const { response, data } = await run({ prompt: 'Approve refunds over 500' })
 
     expect(response.status).toBe(200)
     expect(data.ok).toBe(false)
     expect(data.reason).toBe('failed')
+<<<<<<< HEAD
     expect(data.message).toContain('rate limited')
+=======
+    expect(data.message).toBeUndefined()
+    expect(JSON.stringify(data)).not.toContain(marker)
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
     expect(data.definition).toBeUndefined()
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      'Workflow draft generation failed',
+      expect.objectContaining({ err: providerError, kind: 'failed' }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      providerError,
+      expect.objectContaining({ module: 'workflows', code: 'workflows.draft_generation_failed' }),
+    )
+  })
+
+  test('masks unexpected route errors with a translated 500 while logging and reporting', async () => {
+    const marker = 'INTERNAL_MARKER_WF_OUTER_13957_sql_host'
+    const unexpectedError = new Error(`database crashed: ${marker}`)
+    const {
+      resolveOrganizationScopeForRequest,
+    } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+    resolveOrganizationScopeForRequest.mockRejectedValueOnce(unexpectedError)
+
+    const { response, data } = await run({ prompt: 'Approve refunds over 500' })
+
+    expect(response.status).toBe(500)
+    expect(data).toEqual({ error: 'Failed to generate workflow draft' })
+    expect(JSON.stringify(data)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith('Error generating workflow definition draft', { err: unexpectedError })
+    expect(mockReportError).toHaveBeenCalledWith(
+      unexpectedError,
+      expect.objectContaining({ module: 'workflows', code: 'workflows.draft_route_failed' }),
+    )
+  })
+
+  test('preserves EncryptionUnavailableError 503 with Retry-After in outer catch', async () => {
+    const {
+      resolveOrganizationScopeForRequest,
+    } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+    resolveOrganizationScopeForRequest.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 12 }))
+
+    const { response, data } = await run({ prompt: 'Approve refunds over 500' })
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('12')
+    expect(data).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  test('reports translation recovery failures independently in outer catch while preserving masked 500', async () => {
+    const unexpectedError = new Error('outer failure')
+    const translationError = new Error('i18n catalog unavailable')
+    const {
+      resolveOrganizationScopeForRequest,
+    } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+    resolveOrganizationScopeForRequest.mockRejectedValueOnce(unexpectedError)
+    jest.mocked(resolveTranslations).mockRejectedValueOnce(translationError)
+
+    const { response, data } = await run({ prompt: 'Approve refunds over 500' })
+
+    expect(response.status).toBe(500)
+    expect(data).toEqual({ error: 'Failed to generate workflow draft' })
+    expect(mockReportError).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenNthCalledWith(1, unexpectedError, {
+      module: 'workflows',
+      code: 'workflows.draft_route_failed',
+    })
+    expect(mockReportError).toHaveBeenNthCalledWith(2, translationError, {
+      module: 'workflows',
+      code: 'workflows.draft_error_translation_failed',
+    })
   })
 
   test('refuses a response that is not a workflow instead of returning half of one', async () => {

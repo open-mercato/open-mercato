@@ -9,8 +9,14 @@ import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import type { EntityManager } from '@mikro-orm/postgresql'
+<<<<<<< HEAD
 import type { Kysely } from 'kysely'
 import { searchDebug, searchError } from '../../../../lib/debug'
+=======
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { reportSearchError, searchDebug, searchError, searchWarn } from '../../../../lib/debug'
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
 import {
   acquireReindexLock,
   clearReindexLock,
@@ -87,6 +93,66 @@ export async function POST(req: Request) {
   const entityId = typeof payload.entityId === 'string' ? payload.entityId : undefined
   // Use queue by default (requires queue workers to be running), can be disabled with useQueue: false
   const useQueue = payload.useQueue !== false
+<<<<<<< HEAD
+=======
+  const container = await createRequestContainer()
+  try {
+    const em = container.resolve<EntityManager>('em')
+    const scope = await resolveReindexOrganizationScope(container, em, req, auth, tenantId)
+    const forbidden = () => toJson({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    if (!scope.ok) {
+      return scope.status === 403 ? forbidden() : toJson({
+        error: t('search.api.errors.serviceUnavailable', 'Search service unavailable'),
+      }, { status: 503 })
+    }
+    const recreatingWholeIndex = action === 'recreate' && !entityId
+    if (recreatingWholeIndex && !scope.canRecreateTenantIndex) return forbidden()
+
+    const organizationIds = recreatingWholeIndex ? null : scope.organizationIds
+    const organizationId = action === 'reindex'
+      ? scope.organizationId
+      : organizationIds?.length === 1 ? organizationIds[0] : null
+    if (action === 'reindex' && organizationIds !== null && organizationId === null) return forbidden()
+
+    return await runReindex(container, { tenantId, organizationIds, organizationId, userId: auth.sub, action, entityId, useQueue, t })
+  } catch (error: unknown) {
+    if (isCrudHttpError(error)) {
+      return await crudHttpErrorResponse(error)
+    }
+    searchError('search.reindex', 'Failed', {
+      err: error,
+      tenantId,
+    })
+    reportSearchError('search.reindex', error, 'search.reindex_failed', { action })
+    return toJson(
+      { error: t('search.api.errors.reindexFailed', 'Reindex operation failed. Please try again or contact support.') },
+      { status: 500 },
+    )
+  } finally {
+    await container.dispose?.()
+  }
+}
+
+async function runReindex(container: AwilixContainer, {
+  tenantId,
+  organizationIds,
+  organizationId,
+  userId,
+  action,
+  entityId,
+  useQueue,
+  t,
+}: {
+  tenantId: string
+  organizationIds: string[] | null
+  organizationId: string | null
+  userId: string
+  action: ReindexAction
+  entityId: string | undefined
+  useQueue: boolean
+  t: Awaited<ReturnType<typeof resolveTranslations>>['t']
+}) {
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
   let keepLockForQueuedWorkers = false
 
   const container = await createRequestContainer()
@@ -309,6 +375,7 @@ export async function POST(req: Request) {
         }
       }
 
+<<<<<<< HEAD
       await ensureReindexProgressJob({
         em,
         progressService,
@@ -342,6 +409,63 @@ export async function POST(req: Request) {
 
       // Get updated stats from all strategies
       const stats = await collectStrategyStats(searchStrategies, tenantId)
+=======
+      const enabledEntitySet = new Set<string>(enabledEntities)
+      const genericReindexError = t('search.api.errors.reindexFailed', 'Reindex operation failed.')
+      for (const err of result.errors) {
+        const entityError = new Error(err.error)
+        const trustedEntityId = enabledEntitySet.has(err.entityId) ? err.entityId : undefined
+        searchError('search.reindex', 'Reindex entity failed', {
+          ...(trustedEntityId ? { entityId: trustedEntityId } : {}),
+          tenantId,
+          organizationId: orgId,
+          err: entityError,
+        })
+        reportSearchError('search.reindex', entityError, 'search.reindex_entity_failed', {
+          ...(trustedEntityId ? { entityId: trustedEntityId } : {}),
+          action,
+        })
+      }
+
+      keepLockForQueuedWorkers = await withinRun(async (transaction) => {
+        if (progressService && progressJobId) {
+          await progressService.updateProgress(progressJobId, { totalCount: result.recordsIndexed }, progressScope)
+        }
+        const jobsEnqueued = result.jobsEnqueued ?? 0
+        const lockCounts = useQueue && jobsEnqueued > 0
+          ? await setReindexLockTotal(transaction.getKysely(), tenantId, 'fulltext', result.recordsIndexed, organizationId, generation)
+          : null
+        if (useQueue && jobsEnqueued > 0 && !isReindexLockDrained(lockCounts)) return true
+
+        const progress = { em: transaction, progressService, type: 'fulltext' as const, tenantId, organizationId, progressJobId }
+        if (!result.success) {
+          await failReindexProgress({
+            ...progress,
+            errorMessage: genericReindexError,
+          })
+        } else {
+          await completeReindexProgress({
+            ...progress,
+            resultSummary: {
+              entitiesProcessed: result.entitiesProcessed,
+              recordsIndexed: result.recordsIndexed,
+              jobsEnqueued,
+              errors: result.errors.length,
+            },
+          })
+        }
+        return false
+      }) ?? false
+
+      // Get updated stats from all strategies
+      const stats = organizationIds === null ? await collectStrategyStats(searchStrategies, tenantId) : {}
+      const sanitizedErrors = result.errors.length > 0
+        ? result.errors.map((entry) => ({
+            entityId: entry.entityId,
+            error: genericReindexError,
+          }))
+        : undefined
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
 
       return toJson({
         ok: result.success,
@@ -352,7 +476,7 @@ export async function POST(req: Request) {
           entitiesProcessed: result.entitiesProcessed,
           recordsIndexed: result.recordsIndexed,
           jobsEnqueued: result.jobsEnqueued ?? 0,
-          errors: result.errors.length > 0 ? result.errors : undefined,
+          errors: sanitizedErrors,
         },
         stats,
       })
@@ -418,14 +542,38 @@ export async function POST(req: Request) {
       stats,
     })
   } catch (error: unknown) {
+    const genericReindexError = t('search.api.errors.reindexFailed', 'Reindex operation failed.')
+
+    if (isCrudHttpError(error)) {
+      try {
+        await withinRun((transaction) => failReindexProgress({
+          em: transaction,
+          progressService,
+          type: 'fulltext',
+          tenantId,
+          organizationId: organizationId,
+          progressJobId,
+          errorMessage: genericReindexError,
+        }))
+      } catch (cleanupError) {
+        searchWarn('search.reindex', 'Failed to mark reindex progress failed after HTTP error', {
+          err: cleanupError,
+          tenantId,
+        })
+        reportSearchError('search.reindex', cleanupError, 'search.reindex_progress_fail_failed', { action })
+      }
+      return await crudHttpErrorResponse(error)
+    }
+
     // Log full error details server-side only
     searchError('search.reindex', 'Failed', {
-      error: error instanceof Error ? error.message : error,
-      stack: error instanceof Error ? error.stack : undefined,
+      err: error,
       tenantId: tenantId,
     })
+    reportSearchError('search.reindex', error, 'search.reindex_failed', { action })
 
     // Record error to indexer error logs
+<<<<<<< HEAD
     await recordIndexerError(
       { em },
       {
@@ -447,6 +595,46 @@ export async function POST(req: Request) {
       organizationId: auth.orgId ?? null,
       errorMessage: error instanceof Error ? error.message : 'Fulltext reindex failed',
     })
+=======
+    try {
+      await recordIndexerError(
+        { em },
+        {
+          source: 'fulltext',
+          handler: 'api:search.reindex',
+          error,
+          entityType: entityId ?? null,
+          tenantId: tenantId,
+          organizationId: organizationId,
+          payload: { action, entityId, useQueue },
+        },
+      )
+    } catch (logError) {
+      searchWarn('search.reindex', 'Failed to persist indexer error log', {
+        err: logError,
+        tenantId,
+      })
+      reportSearchError('search.reindex', logError, 'search.reindex_error_log_failed', { action })
+    }
+
+    try {
+      await withinRun((transaction) => failReindexProgress({
+        em: transaction,
+        progressService,
+        type: 'fulltext',
+        tenantId,
+        organizationId: organizationId,
+        progressJobId,
+        errorMessage: genericReindexError,
+      }))
+    } catch (progressError) {
+      searchWarn('search.reindex', 'Failed to mark reindex progress as failed', {
+        err: progressError,
+        tenantId,
+      })
+      reportSearchError('search.reindex', progressError, 'search.reindex_progress_fail_failed', { action })
+    }
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
 
     // Return generic message to client - don't expose internal error details
     return toJson(
@@ -457,12 +645,24 @@ export async function POST(req: Request) {
     // Only clear lock immediately if NOT using queue mode
     // When using queue mode, workers update heartbeat and stale detection handles cleanup
     if (!keepLockForQueuedWorkers) {
+<<<<<<< HEAD
       await clearReindexLock(db, tenantId, 'fulltext', auth.orgId ?? null)
     }
 
     const disposable = container as unknown as { dispose?: () => Promise<void> }
     if (typeof disposable.dispose === 'function') {
       await disposable.dispose()
+=======
+      try {
+        await clearReindexLock(db, tenantId, 'fulltext', organizationId, generation)
+      } catch (lockError) {
+        searchWarn('search.reindex', 'Failed to clear reindex lock', {
+          err: lockError,
+          tenantId,
+        })
+        reportSearchError('search.reindex', lockError, 'search.reindex_lock_clear_failed', { action })
+      }
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
     }
   }
 }
