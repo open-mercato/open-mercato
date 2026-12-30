@@ -259,7 +259,7 @@ export default async function handler(
               deliveryId: createdDeliveryId,
               eventId,
               tenantId,
-              organizationId: organizationId ?? webhook.organizationId,
+              organizationId,
               err: cleanupError,
             })
             try {

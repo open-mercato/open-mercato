@@ -454,34 +454,42 @@ describe('webhooks outbound dispatch subscriber', () => {
     )
   })
 
-  it('checks integration state sequentially across distinct organizations before concurrent webhook dispatch (WHK-18)', async () => {
+  it('checks integration state before concurrent webhook dispatch for the scoped organization (WHK-18)', async () => {
     const { rootEm } = createDispatchEntityManagers()
     let activeChecks = 0
     let maxConcurrentChecks = 0
+    let integrationCheckCompleted = false
+    let deliveryStartedBeforeCheckCompleted = false
 
     ;(findWithDecryption as jest.Mock).mockResolvedValue([
       { id: 'w-1', organizationId: 'org-1', tenantId: 'tenant-1', subscribedEvents: ['catalog.product.created'] },
-      { id: 'w-2', organizationId: 'org-2', tenantId: 'tenant-1', subscribedEvents: ['catalog.product.created'] },
+      { id: 'w-2', organizationId: 'org-1', tenantId: 'tenant-1', subscribedEvents: ['catalog.product.created'] },
+      { id: 'w-other-org', organizationId: 'org-2', tenantId: 'tenant-1', subscribedEvents: ['catalog.product.created'] },
     ])
     ;(isWebhookIntegrationEnabled as jest.Mock).mockImplementation(async () => {
       activeChecks += 1
       maxConcurrentChecks = Math.max(maxConcurrentChecks, activeChecks)
       await new Promise((resolve) => setTimeout(resolve, 10))
       activeChecks -= 1
+      integrationCheckCompleted = true
       return true
     })
-    ;(createWebhookDelivery as jest.Mock).mockImplementation(async ({ webhook }) => ({
-      id: `d-${webhook.id}`,
-      tenantId: webhook.tenantId,
-      organizationId: webhook.organizationId,
-    }))
+    ;(createWebhookDelivery as jest.Mock).mockImplementation(async ({ webhook }) => {
+      if (!integrationCheckCompleted) deliveryStartedBeforeCheckCompleted = true
+      return {
+        id: `d-${webhook.id}`,
+        tenantId: webhook.tenantId,
+        organizationId: webhook.organizationId,
+      }
+    })
     ;(enqueueWebhookDelivery as jest.Mock).mockResolvedValue('job-ok')
 
     await handler(
-      { id: 'p-multi', tenantId: 'tenant-1' },
+      { id: 'p-multi', tenantId: 'tenant-1', organizationId: 'org-1' },
       {
         eventName: 'catalog.product.created',
         tenantId: 'tenant-1',
+        organizationId: 'org-1',
         resolve: <T,>(name: string): T => {
           if (name === 'em') return rootEm as T
           throw new Error(`Unexpected dependency: ${name}`)
@@ -489,9 +497,20 @@ describe('webhooks outbound dispatch subscriber', () => {
       },
     )
 
-    expect(isWebhookIntegrationEnabled).toHaveBeenCalledTimes(2)
+    expect(isWebhookIntegrationEnabled).toHaveBeenCalledTimes(1)
     expect(maxConcurrentChecks).toBe(1)
+    expect(deliveryStartedBeforeCheckCompleted).toBe(false)
     expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(2)
+    expect(enqueueWebhookDelivery).toHaveBeenCalledWith({
+      deliveryId: 'd-w-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })
+    expect(enqueueWebhookDelivery).toHaveBeenCalledWith({
+      deliveryId: 'd-w-2',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })
   })
 
   it('does not crash when the event bus provides only ctx.resolve', async () => {
