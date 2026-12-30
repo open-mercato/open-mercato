@@ -1290,6 +1290,7 @@
   "sales.documents.shipments.manualChargeRequired": "Geben Sie die Netto- und Bruttoversandkosten in der Dokumentwährung ein. Das Angebot des Versanddienstleisters wird nicht automatisch umgerechnet.",
   "sales.documents.shipments.manualChargeTaxClassInvalid": "Wählen Sie eine gültige Steuerklasse für diese Organisation aus.",
   "sales.documents.shipments.manualChargeTaxClassRequired": "Wählen Sie eine Steuerklasse aus, wenn Netto- und Bruttoversandkosten voneinander abweichen.",
+  "sales.documents.shipments.manualChargeTaxClassUnavailable": "Die ausgewählte Steuerklasse konnte nicht überprüft werden. Versuchen Sie es erneut oder wenden Sie sich an einen Administrator.",
   "sales.documents.shipments.noLines": "Keine Bestellpositionen verfügbar.",
   "sales.documents.shipments.notes": "Notizen",
   "sales.documents.shipments.number": "Sendungsnummer",

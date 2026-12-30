@@ -1290,6 +1290,7 @@
   "sales.documents.shipments.manualChargeRequired": "Enter net and gross shipping charges in the document currency. The carrier quote is not converted automatically.",
   "sales.documents.shipments.manualChargeTaxClassInvalid": "Select a valid tax class for this organization.",
   "sales.documents.shipments.manualChargeTaxClassRequired": "Select a tax class when net and gross shipping charges differ.",
+  "sales.documents.shipments.manualChargeTaxClassUnavailable": "Could not verify the selected tax class. Try again or contact an administrator.",
   "sales.documents.shipments.noLines": "No order lines available.",
   "sales.documents.shipments.notes": "Notes",
   "sales.documents.shipments.number": "Shipment number",

@@ -1290,6 +1290,7 @@
   "sales.documents.shipments.manualChargeRequired": "Wprowadź koszty wysyłki netto i brutto w walucie dokumentu. Oferta przewoźnika nie jest przeliczana automatycznie.",
   "sales.documents.shipments.manualChargeTaxClassInvalid": "Wybierz prawidłową klasę podatkową dla tej organizacji.",
   "sales.documents.shipments.manualChargeTaxClassRequired": "Wybierz klasę podatkową, gdy koszty wysyłki netto i brutto się różnią.",
+  "sales.documents.shipments.manualChargeTaxClassUnavailable": "Nie udało się zweryfikować wybranej klasy podatkowej. Spróbuj ponownie lub skontaktuj się z administratorem.",
   "sales.documents.shipments.noLines": "Brak dostępnych linii zamówienia.",
   "sales.documents.shipments.notes": "Notatki",
   "sales.documents.shipments.number": "Numer wysyłki",

@@ -1290,6 +1290,7 @@
   "sales.documents.shipments.manualChargeRequired": "Introduzca los gastos de envío netos y brutos en la moneda del documento. La cotización del transportista no se convierte automáticamente.",
   "sales.documents.shipments.manualChargeTaxClassInvalid": "Seleccione una clase impositiva válida para esta organización.",
   "sales.documents.shipments.manualChargeTaxClassRequired": "Seleccione una clase impositiva cuando los gastos de envío netos y brutos difieran.",
+  "sales.documents.shipments.manualChargeTaxClassUnavailable": "No se pudo verificar la clase impositiva seleccionada. Inténtelo de nuevo o contacte con un administrador.",
   "sales.documents.shipments.noLines": "No hay líneas de pedido disponibles.",
   "sales.documents.shipments.notes": "Notas",
   "sales.documents.shipments.number": "Número de envío",

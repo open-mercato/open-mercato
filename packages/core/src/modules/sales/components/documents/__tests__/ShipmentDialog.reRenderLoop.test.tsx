@@ -25,6 +25,11 @@ let capturedShipmentSubmit: ((values: Record<string, unknown>) => Promise<void>)
 let crudFormMountCount = 0
 
 const mockApiCall = jest.fn()
+const mockReportTelemetryError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: any[]) => mockReportTelemetryError(...args),
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: any[]) => mockApiCall(...args),
@@ -500,6 +505,179 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
       })
     })
     expect(createCrud).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports and marks only Tax class when tax-rate lookup fails or returns a blank rate', async () => {
+    const networkFailure = new Error('network down')
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.includes('tax-rates')) throw networkFailure
+      return {
+        ok: true,
+        result: {
+          items: url.startsWith('/api/sales/orders?')
+            ? [{ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN', shippingMethodSnapshot: null }]
+            : url.includes('shipping-methods')
+              ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }]
+              : url.includes('currencies/currencies')
+                ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }]
+                : [],
+        },
+      }
+    })
+    render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+
+    await act(async () => {
+      await expect(capturedShipmentSubmit?.({
+        shipmentNumber: 'S-TAX-ERR',
+        shippingMethodId: 'usd-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+        shippingChargeNet: { amount: '10', currencyCode: 'PLN' },
+        shippingChargeGross: { amount: '12.30', currencyCode: 'PLN' },
+        shippingChargeTaxRateId: 'tax-23',
+      })).rejects.toMatchObject({
+        message: 'Could not verify the selected tax class. Try again or contact an administrator.',
+        fieldErrors: {
+          shippingChargeTaxRateId: 'Could not verify the selected tax class. Try again or contact an administrator.',
+        },
+      })
+    })
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(networkFailure, {
+      module: 'sales',
+      code: 'sales.shipment_tax_rate_lookup_failed',
+    })
+
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: true,
+      result: {
+        items: url.includes('shipping-methods')
+          ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }]
+          : url.includes('tax-rates')
+            ? [{ id: 'tax-blank', name: 'Blank VAT', rate: '   ', organizationId: 'org-1', tenantId: 'tenant-1' }]
+            : url.includes('currencies/currencies')
+              ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }]
+              : [],
+      },
+    }))
+
+    await act(async () => {
+      await expect(capturedShipmentSubmit?.({
+        shipmentNumber: 'S-TAX-BLANK',
+        shippingMethodId: 'usd-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+        shippingChargeNet: { amount: '10', currencyCode: 'PLN' },
+        shippingChargeGross: { amount: '12.30', currencyCode: 'PLN' },
+        shippingChargeTaxRateId: 'tax-blank',
+      })).rejects.toMatchObject({
+        message: 'Select a valid tax class for this organization.',
+        fieldErrors: {
+          shippingChargeTaxRateId: 'Select a valid tax class for this organization.',
+        },
+      })
+    })
+    expect(createCrud).not.toHaveBeenCalled()
+  })
+
+  it('parses decimal-comma amounts, marks only missing net, sets aria-invalid on errors, and handles missing scope/currency', async () => {
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: true,
+      result: {
+        items: url.startsWith('/api/sales/orders?')
+          ? [{ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN', shippingMethodSnapshot: null }]
+          : url.includes('shipping-methods')
+            ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }]
+            : url.includes('tax-rates')
+              ? [{ id: 'tax-23', name: 'VAT', rate: '23', organizationId: 'org-1', tenantId: 'tenant-1' }]
+              : url.includes('currencies/currencies')
+                ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }]
+                : [],
+      },
+    }))
+    jest.mocked(createCrud).mockResolvedValue({ ok: true, result: { id: 'shipment-id' } } as Awaited<ReturnType<typeof createCrud>>)
+    const { rerender } = render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+
+    // aria-invalid toggles on AmountInput when error prop is present
+    const cleanRender = render(React.createElement(capturedChargeField!, { value: { amount: '10', currencyCode: 'PLN' }, setValue: jest.fn(), values: { shippingMethodId: 'usd-method', addShippingAdjustment: true } }))
+    expect(screen.getByRole('textbox', { name: 'Shipping charge (net, document currency)' })).not.toHaveAttribute('aria-invalid')
+    cleanRender.unmount()
+    const errorRender = render(React.createElement(capturedChargeField!, { value: { amount: '-1', currencyCode: 'PLN' }, setValue: jest.fn(), values: { shippingMethodId: 'usd-method', addShippingAdjustment: true }, error: 'Shipping charge cannot be negative.' }))
+    expect(screen.getByRole('textbox', { name: 'Shipping charge (net, document currency)' })).toHaveAttribute('aria-invalid', 'true')
+    errorRender.unmount()
+
+    // Net-only missing flags only shippingChargeNet
+    await act(async () => {
+      await expect(capturedShipmentSubmit?.({
+        shipmentNumber: 'S-NET-MISS',
+        shippingMethodId: 'usd-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+        shippingChargeNet: { amount: '', currencyCode: 'PLN' },
+        shippingChargeGross: { amount: '12.30', currencyCode: 'PLN' },
+      })).rejects.toMatchObject({
+        message: 'Enter the net shipping charge in PLN.',
+        fieldErrors: { shippingChargeNet: 'Enter the net shipping charge in PLN.' },
+      })
+    })
+
+    // Decimal comma over-precision flags only gross; valid decimal comma saves cleanly
+    await act(async () => {
+      await expect(capturedShipmentSubmit?.({
+        shipmentNumber: 'S-COMMA-ERR',
+        shippingMethodId: 'usd-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+        shippingChargeNet: { amount: '10,00', currencyCode: 'PLN' },
+        shippingChargeGross: { amount: '12,345', currencyCode: 'PLN' },
+        shippingChargeTaxRateId: 'tax-23',
+      })).rejects.toMatchObject({
+        message: 'Too many decimal places for PLN (max 2).',
+        fieldErrors: { shippingChargeGross: 'Too many decimal places for PLN (max 2).' },
+      })
+    })
+
+    await act(async () => {
+      await capturedShipmentSubmit?.({
+        shipmentNumber: 'S-COMMA-OK',
+        shippingMethodId: 'usd-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+        shippingChargeNet: { amount: '10,00', currencyCode: 'PLN' },
+        shippingChargeGross: { amount: '12,30', currencyCode: 'PLN' },
+        shippingChargeTaxRateId: 'tax-23',
+      })
+    })
+    expect(createCrud).toHaveBeenCalledTimes(2)
+
+    // Missing scope returns form-level error with no fieldErrors
+    rerender(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId={null} tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+    let scopeErr: (Error & { fieldErrors?: Record<string, string> }) | null = null
+    await act(async () => {
+      try {
+        await capturedShipmentSubmit?.({ shipmentNumber: 'S-SCOPE', shippingMethodId: 'usd-method', items: { 'line-1': 1 }, addShippingAdjustment: true })
+      } catch (err) {
+        scopeErr = err as Error & { fieldErrors?: Record<string, string> }
+      }
+    })
+    expect(scopeErr?.message).toBe('Organization and tenant are required to add a shipping adjustment.')
+    expect(scopeErr?.fieldErrors).toBeUndefined()
+
+    // Missing document currency returns form-level error with no fieldErrors (manual fields unrendered)
+    rerender(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode={null} organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+    let codeErr: (Error & { fieldErrors?: Record<string, string> }) | null = null
+    await act(async () => {
+      try {
+        await capturedShipmentSubmit?.({ shipmentNumber: 'S-CODE', shippingMethodId: 'usd-method', items: { 'line-1': 1 }, addShippingAdjustment: true })
+      } catch (err) {
+        codeErr = err as Error & { fieldErrors?: Record<string, string> }
+      }
+    })
+    expect(codeErr?.message).toContain('Enter net and gross shipping charges')
+    expect(codeErr?.fieldErrors).toBeUndefined()
   })
 
   it.each(['wrong-organization', 'denied', 'missing'] as const)('refuses manual shipping before writes when order precision is %s', async (failure) => {

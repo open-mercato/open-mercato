@@ -40,6 +40,7 @@ import { formatAddressString, type AddressFormatStrategy, type AddressValue } fr
 import { isActiveShipmentStatus } from '@open-mercato/core/modules/sales/lib/shipments/status'
 import { normalizeCustomFieldSubmitValue, extractCustomFieldValues } from './customFieldHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -1097,10 +1098,7 @@ export function ShipmentDialog({
         )
         const code = currencyCode?.trim().toUpperCase()
         if (!code) {
-          throw createCrudFormError(manualChargeRequiredMessage, {
-            shippingChargeNet: manualChargeRequiredMessage,
-            shippingChargeGross: manualChargeRequiredMessage,
-          })
+          throw createCrudFormError(manualChargeRequiredMessage)
         }
         if (!tenantId || !organizationId) {
           throw createCrudFormError(
@@ -1190,7 +1188,8 @@ export function ShipmentDialog({
           const container = { resolve: <T,>() => precisionService as T }
           net = await resolveMoney(container, scope, netParsed.data)
           gross = await resolveMoney(container, scope, grossParsed.data)
-        } catch {
+        } catch (err) {
+          reportTelemetryError(err, { module: 'sales', code: 'sales.shipment_currency_precision_failed' })
           const unavailableMessage = t(
             'sales.documents.shipments.manualChargePrecisionUnavailable',
             'Could not verify currency precision for {{currency}}. Try again or contact an administrator.',
@@ -1232,19 +1231,34 @@ export function ShipmentDialog({
           : ''
         if (taxRateId) {
           let selectedTax: Record<string, unknown> | null = null
+          let taxLookupFailed = false
           try {
             const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
               `/api/sales/tax-rates?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
             )
-            selectedTax = response.ok
-              ? response.result?.items?.find((item) => item.id === taxRateId) ?? null
-              : null
-          } catch {
-            selectedTax = null
+            if (!response.ok) {
+              taxLookupFailed = true
+            } else {
+              selectedTax = response.result?.items?.find((item) => item.id === taxRateId) ?? null
+            }
+          } catch (err) {
+            reportTelemetryError(err, { module: 'sales', code: 'sales.shipment_tax_rate_lookup_failed' })
+            taxLookupFailed = true
           }
-          const rate = selectedTax && (typeof selectedTax.rate === 'string' || typeof selectedTax.rate === 'number')
-            ? Number(selectedTax.rate)
-            : NaN
+          if (taxLookupFailed) {
+            const taxUnavailableMessage = t(
+              'sales.documents.shipments.manualChargeTaxClassUnavailable',
+              'Could not verify the selected tax class. Try again or contact an administrator.',
+            )
+            throw createCrudFormError(taxUnavailableMessage, { shippingChargeTaxRateId: taxUnavailableMessage })
+          }
+          const rawRate = selectedTax?.rate
+          const rate =
+            typeof rawRate === 'number'
+              ? rawRate
+              : typeof rawRate === 'string' && rawRate.trim().length > 0
+                ? Number(rawRate)
+                : NaN
           if (!selectedTax || selectedTax.organizationId !== organizationId || selectedTax.tenantId !== tenantId || !Number.isFinite(rate)) {
             const taxInvalidMessage = t(
               'sales.documents.shipments.manualChargeTaxClassInvalid',
