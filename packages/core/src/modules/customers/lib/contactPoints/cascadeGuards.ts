@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
@@ -31,8 +32,22 @@ async function guardCascade(
   }
   if (expected) headers.set(OPTIMISTIC_LOCK_HEADER_NAME, expected)
   const mutationPayload = { ...payload }
+  // The parent already holds a connection. Give guard services their own identity
+  // map on that transaction so concurrent cascades cannot exhaust the pool.
+  const guardEm = em.getTransactionContext?.() ? em.fork({ keepTransactionContext: true, useContext: false }) : null
+  const scope = guardEm ? ctx.container.createScope().register({ em: asValue(guardEm) }) : null
+  let afterCommit: (() => Promise<void>) | undefined
+  onTransactionLifetimeComplete(em, async outcome => {
+    try {
+      // The guard keeps its scoped services for afterSuccess, even across savepoints.
+      guardEm?.resetTransactionContext()
+      if (outcome === 'committed') await afterCommit?.()
+    } finally {
+      await scope?.dispose()
+    }
+  })
   const pass = await runRouteMutationGuards({
-    container: ctx.container,
+    container: scope ?? ctx.container,
     auth: {
       userId: ctx.auth.sub, tenantId: parent.tenantId, organizationId: parent.organizationId,
       organizationScope: ctx.organizationScope,
@@ -42,9 +57,7 @@ async function guardCascade(
   })
   if (!pass.ok) throw new CrudHttpError(pass.errorStatus, pass.errorBody)
   if (!isDeepStrictEqual(pass.modifiedPayload ?? mutationPayload, payload)) throw await contactPointTargetMismatch()
-  onTransactionLifetimeComplete(em, async outcome => {
-    if (outcome === 'committed') await pass.runAfterSuccess(id)
-  })
+  afterCommit = () => pass.runAfterSuccess(id)
 }
 
 export function contactPointGuards(em: EntityManager, ctx: CommandRuntimeContext, parent: Parent) {
