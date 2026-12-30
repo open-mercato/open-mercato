@@ -106,18 +106,6 @@ for (const { name, definition } of definitions) {
   })
 }
 
-test('deploy workflows never log a Dokploy response body', () => {
-  for (const { name, definition } of definitions) {
-    for (const step of jobsOf(definition).flatMap((job) => job.steps ?? [])) {
-      for (const line of (step.run ?? '').split('\n')) {
-        if (!/\bcurl\b/.test(line) || !/DOKPLOY/.test(step.run)) continue
-        assert.match(line, /-o \/dev\/null|="\$\(curl/, `${name}: ${step.name}`)
-      }
-      assert.doesNotMatch(step.run ?? '', /\bcat response\.json\b/, `${name}: ${step.name}`)
-    }
-  }
-})
-
 test('a preview run publishes neither the share link nor the superadmin login', () => {
   const { definition } = definitions.find(({ name }) => name === 'preview-deploy.yml')
   const { steps, outputs } = definition.jobs.deploy

@@ -1,7 +1,13 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { POST } from '@open-mercato/enterprise/modules/record_locks/api/acquire/route'
 import { resolveRecordLocksApiContext, resolveRequestIp } from '@open-mercato/enterprise/modules/record_locks/api/utils'
 
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(),
+}))
+
 jest.mock('@open-mercato/enterprise/modules/record_locks/api/utils', () => ({
+  ...jest.requireActual('@open-mercato/enterprise/modules/record_locks/api/utils'),
   resolveRecordLocksApiContext: jest.fn(),
   resolveRequestIp: jest.fn(() => '127.0.0.1'),
 }))
@@ -225,5 +231,81 @@ describe('record_locks acquire route', () => {
         organizationId: '30000000-0000-4000-8000-000000000001',
       },
     )
+  })
+
+  test('redacts lock PII via shared helper with findWithDecryption while keeping lockedByUserId', async () => {
+    const ownerId = '10000000-0000-4000-8000-000000000099'
+    jest.mocked(findWithDecryption).mockResolvedValue([
+      { id: ownerId, email: 'alice.smith@example.com' },
+    ] as never)
+    const acquire = jest.fn().mockResolvedValue({
+      ok: true,
+      enabled: true,
+      resourceEnabled: true,
+      strategy: 'optimistic',
+      allowForceUnlock: false,
+      heartbeatSeconds: 30,
+      acquired: true,
+      latestActionLogId: null,
+      lock: {
+        id: '50000000-0000-4000-8000-000000000001',
+        resourceKind: 'sales.quote',
+        resourceId: '40000000-0000-4000-8000-000000000001',
+        token: 'tok-1',
+        strategy: 'optimistic',
+        status: 'active',
+        lockedByUserId: ownerId,
+        lockedByName: 'Alice Smith',
+        lockedByEmail: 'alice.smith@example.com',
+        lockedByIp: '10.0.0.5',
+        baseActionLogId: null,
+        lockedAt: '2026-12-23T10:00:00.000Z',
+        lastHeartbeatAt: '2026-12-23T10:00:00.000Z',
+        expiresAt: '2026-12-23T10:05:00.000Z',
+        activeParticipantCount: 1,
+        participants: [{
+          userId: ownerId,
+          lockedByName: 'Alice Smith',
+          lockedByEmail: 'alice.smith@example.com',
+          lockedByIp: '10.0.0.5',
+          lockedAt: '2026-12-23T10:00:00.000Z',
+          lastHeartbeatAt: '2026-12-23T10:00:00.000Z',
+          expiresAt: '2026-12-23T10:05:00.000Z',
+        }],
+      },
+    })
+    ;(resolveRecordLocksApiContext as jest.Mock).mockResolvedValue(makeContext({
+      recordLockService: { acquire },
+    }))
+
+    const response = await POST(makeRequest({
+      resourceKind: 'sales.quote',
+      resourceId: '40000000-0000-4000-8000-000000000001',
+    }))
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        id: { $in: [ownerId] },
+        deletedAt: null,
+        tenantId: '20000000-0000-4000-8000-000000000001',
+        organizationId: '30000000-0000-4000-8000-000000000001',
+      }),
+      { fields: ['id', 'email'] },
+      {
+        tenantId: '20000000-0000-4000-8000-000000000001',
+        organizationId: '30000000-0000-4000-8000-000000000001',
+      },
+    )
+    expect(body.lock.lockedByUserId).toBe(ownerId)
+    expect(body.lock.lockedByIp).toBeNull()
+    expect(body.lock.lockedByName).toBeNull()
+    expect(body.lock.lockedByEmail).toBe('al**@exam**.com')
+    expect(body.lock.participants[0].lockedByIp).toBeUndefined()
+    expect(body.lock.participants[0].lockedByName).toBeUndefined()
+    expect(body.lock.participants[0].lockedByEmail).toBe('al**@exam**.com')
   })
 })
