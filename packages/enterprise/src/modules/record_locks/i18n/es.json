@@ -8,7 +8,7 @@
   "record_locks.banner.optimistic_notice": "Otro usuario está editando este registro. Puede haber conflictos al guardar.",
   "record_locks.banner.participants_notice": "Multiple users are currently on this record.",
   "record_locks.banner.same_user_session": "Este registro ya está abierto en otra sesión.",
-  "record_locks.banner.take_over": "Tomar control de la edicion",
+  "record_locks.banner.take_over": "Tomar control de la edición",
   "record_locks.banner.take_over_pending": "Tomando control...",
   "record_locks.conflict.accept_incoming": "Aceptar versión entrante",
   "record_locks.conflict.accept_incoming_failed": "No se pudo aceptar la versión entrante. Actualiza y vuelve a intentarlo.",

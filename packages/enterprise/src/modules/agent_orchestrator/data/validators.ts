@@ -381,6 +381,10 @@ export const runListQuerySchema = z
     createdBefore: z.string().datetime({ offset: true }).optional(),
     /** Only runs that belong to this workflow / process instance. */
     workflowInstanceId: z.string().uuid().optional(),
+    /** Only direct child runs delegated by this parent run (`agent_runs.parent_run_id`). */
+    parentRunId: z.string().uuid().optional(),
+    /** When true, return only top-level runs (`agent_runs.parent_run_id IS NULL`). */
+    topLevelOnly: optionalBooleanQueryParam,
     /** The door the run came through (`agent_runs.entry_point`, e.g. `run_api`, `workflow`, `tool`). */
     entryPoint: z.string().min(1).max(32).optional(),
     /** Caller-supplied correlation id (`agent_runs.correlation_id`). */
@@ -2467,6 +2471,8 @@ export const evalRunCreateSchema = z.object({
    * case run. HTTP caps apply and `providerOptions` is rejected.
    */
   callSettings: aiAgentHttpCallSettingsSchema.optional(),
+  /** Optional minimum pass score (0..1); runs finishing below it resolve to `outcome: 'failed'`. */
+  minPassScore: z.number().finite().min(0).max(1).nullable().optional(),
 }).superRefine((value, ctx) => {
   if (!value.snapshot && !value.evalCaseIds) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['evalCaseIds'], message: 'evalCaseIds is required without snapshot' })
