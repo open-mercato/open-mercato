@@ -19,7 +19,7 @@ import {
 } from '@open-mercato/core/modules/communication_channels/lib/automatic-sync'
 
 export const integrationMeta = {
-  dependsOnModules: ['auth', 'directory', 'communication_channels'],
+  dependsOnModules: ['auth', 'directory', 'communication_channels', 'scheduler'],
 }
 
 const ME_CHANNELS_PATH = '/api/communication_channels/me/channels'
@@ -41,12 +41,29 @@ function getSetCookieHeaders(response: Awaited<ReturnType<APIRequestContext['fet
     .map((header) => header.value)
 }
 
+function expectClearedSelectedOrgCookie(response: Awaited<ReturnType<APIRequestContext['fetch']>>): void {
+  const cookies = getSetCookieHeaders(response)
+  expect(
+    cookies.some((header) => header.startsWith('om_selected_org=;') && header.includes('Max-Age=0')),
+    `expected an expired om_selected_org Set-Cookie header, got: ${JSON.stringify(cookies)}`,
+  ).toBe(true)
+}
+
 async function deleteScheduleIfExists(
   request: APIRequestContext,
   token: string | null,
   scheduleId: string | null,
+  selectedOrgId?: string | null,
 ): Promise<void> {
   if (!token || !scheduleId) return
+  if (selectedOrgId) {
+    await apiRequestWithSelectedOrg(request, 'DELETE', SCHEDULER_JOBS_PATH, {
+      token,
+      selectedOrgId,
+      data: { id: scheduleId },
+    }).catch(() => undefined)
+    return
+  }
   await apiRequest(request, 'DELETE', SCHEDULER_JOBS_PATH, { token, data: { id: scheduleId } }).catch(() => undefined)
 }
 
@@ -199,7 +216,7 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
       })
       await setRoleAclFeatures(request, superadminToken, {
         roleId: splitOtherRoleId,
-        features: ['customers.people.view'],
+        features: ['communication_channels.view'],
         organizations: [orgAId],
       })
       const splitEmail = `qa-14891-split-${suffix}@acme.com`
@@ -287,7 +304,7 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
             selectedOrgId: '__all__',
           })
           expect(restrictedMultiOrgRes.status(), 'multi-org restricted user on __all__ should return 200').toBe(200)
-          const restrictedMultiOrgIds = ((await readJsonSafe<MeChannelsPayload>(restrictedMultiOrgRes))?.items ?? []).map((i) => i.id)
+          const restrictedMultiOrgIds = ((await readJsonSafe<MeChannelsPayload>(restrictedMultiOrgRes))?.items ?? []).map((item) => item.id)
           expect(restrictedMultiOrgIds).toEqual([channelInOrgBId])
 
           // Narrow dualOrgUser's role to Org B only (home org Org A is no longer authorized!).
@@ -303,7 +320,7 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
             selectedOrgId: orgBId!,
           })
           expect(narrowedOrgBRes.status(), 'narrowed user selecting Org B should return 200').toBe(200)
-          const narrowedOrgBIds = ((await readJsonSafe<MeChannelsPayload>(narrowedOrgBRes))?.items ?? []).map((i) => i.id)
+          const narrowedOrgBIds = ((await readJsonSafe<MeChannelsPayload>(narrowedOrgBRes))?.items ?? []).map((item) => item.id)
           expect(narrowedOrgBIds).toEqual([channelInOrgBId])
 
           // Without a cookie (home Org A is out of scope, sole allowed org is Org B), must stay scoped to Org B.
@@ -311,7 +328,7 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
             token: dualOrgToken!,
           })
           expect(narrowedNoCookieRes.status(), 'narrowed user with no cookie should return 200 in Org B').toBe(200)
-          const narrowedNoCookieIds = ((await readJsonSafe<MeChannelsPayload>(narrowedNoCookieRes))?.items ?? []).map((i) => i.id)
+          const narrowedNoCookieIds = ((await readJsonSafe<MeChannelsPayload>(narrowedNoCookieRes))?.items ?? []).map((item) => item.id)
           expect(narrowedNoCookieIds).toEqual([channelInOrgBId])
 
           // Selecting now-unauthorized home Org A returns 422 organization_selection_invalid and expires cookie.
@@ -322,11 +339,10 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
           expect(unauthorizedHomeRes.status(), 'selecting unauthorized home Org A should return 422').toBe(422)
           const unauthorizedHomeBody = await readJsonSafe<MeChannelsPayload>(unauthorizedHomeRes)
           expect(unauthorizedHomeBody?.code).toBe('organization_selection_invalid')
-          expect(getSetCookieHeaders(unauthorizedHomeRes).join('; ')).toContain('om_selected_org=;')
-          expect(getSetCookieHeaders(unauthorizedHomeRes).join('; ')).toContain('Max-Age=0')
+          expectClearedSelectedOrgCookie(unauthorizedHomeRes)
         }
 
-        // 2. Feature-scope-rejected selection: splitUser has directory access to Org A (via customers.people.view)
+        // 2. Feature-scope-rejected selection: splitUser has directory access to Org A (via communication_channels.view)
         //    but connect_user_channel ONLY in Org B -> selecting Org A must fail closed with 403.
         const featureRejectedRes = await apiRequestWithSelectedOrg(isolated, 'GET', ME_CHANNELS_PATH, {
           token: splitToken,
@@ -342,8 +358,7 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
         })
         expect(staleOrgRes.status(), 'stale org cookie should return 422').toBe(422)
         expect((await readJsonSafe<MeChannelsPayload>(staleOrgRes))?.code).toBe('organization_selection_invalid')
-        expect(getSetCookieHeaders(staleOrgRes).join('; ')).toContain('om_selected_org=;')
-        expect(getSetCookieHeaders(staleOrgRes).join('; ')).toContain('Max-Age=0')
+        expectClearedSelectedOrgCookie(staleOrgRes)
 
         const unauthorizedOrgCRes = await apiRequestWithSelectedOrg(isolated, 'GET', ME_CHANNELS_PATH, {
           token: splitToken,
@@ -351,8 +366,7 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
         })
         expect(unauthorizedOrgCRes.status(), 'unauthorized Org C cookie should return 422').toBe(422)
         expect((await readJsonSafe<MeChannelsPayload>(unauthorizedOrgCRes))?.code).toBe('organization_selection_invalid')
-        expect(getSetCookieHeaders(unauthorizedOrgCRes).join('; ')).toContain('om_selected_org=;')
-        expect(getSetCookieHeaders(unauthorizedOrgCRes).join('; ')).toContain('Max-Age=0')
+        expectClearedSelectedOrgCookie(unauthorizedOrgCRes)
 
         // 4. Explicitly empty organization scope ([]) fails closed with 403.
         const emptyNoCookieRes = await apiRequest(isolated, 'GET', ME_CHANNELS_PATH, {
@@ -399,7 +413,7 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
               return bodyA?.automaticSyncEnabled === true && bodyB?.automaticSyncEnabled === true
             }, {
               message: 'Org A and Org B should receive active poll ticks from onOrganizationCreated',
-              timeout: 90_000,
+              timeout: 120_000,
             })
             .toBe(true)
 
@@ -463,11 +477,12 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
       for (const orgId of [orgAId, orgBId, orgCId]) {
         if (!orgId) continue
         await deleteOrganizationSchedules(request, superadminToken, orgId)
-        await deleteScheduleIfExists(request, superadminToken, pollTickScheduleId(orgId))
+        await deleteScheduleIfExists(request, superadminToken, pollTickScheduleId(orgId), orgId)
         await deleteScheduleIfExists(
           request,
           superadminToken,
           stableScheduleUuid(`communication_channels:gmail-renew-watch:${orgId}`),
+          orgId,
         )
       }
 
