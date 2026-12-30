@@ -95,6 +95,7 @@ async function assertNoAssignedResources(
 
 const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput, { resourceTypeId: string }> = {
   id: 'resources.resourceTypes.create',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceTypeCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -231,6 +232,7 @@ const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput
 
 const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput, { resourceTypeId: string }> = {
   id: 'resources.resourceTypes.update',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(resourcesResourceTypeUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -249,8 +251,10 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
       undefined,
       { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
     )
-    if (!record) throw new CrudHttpError(404, { error: 'Resources resource type not found.' })
-    ensureTenantScope(ctx, record.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.resourceTypes.errors.notFound', 'Resource type not found.')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, record.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, record.organizationId)
 
     if (parsed.name !== undefined) record.name = parsed.name
@@ -374,6 +378,7 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
 
 const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeId: string }> = {
   id: 'resources.resourceTypes.delete',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Resource type id is required.' })
@@ -394,8 +399,10 @@ const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeI
       undefined,
       { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
     )
-    if (!record) throw new CrudHttpError(404, { error: 'Resources resource type not found.' })
-    ensureTenantScope(ctx, record.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.resourceTypes.errors.notFound', 'Resource type not found.')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, record.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, record.organizationId)
     await withAtomicFlush(em, [
       async () => {

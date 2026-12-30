@@ -17,6 +17,7 @@ import { POST as login } from '../api/login'
 import { POST as verifyMagicLink } from '../api/magic-link/verify'
 import { GET as getPortalProfile } from '../api/portal/profile'
 import { signAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { createPasswordHasher, setPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 
 const mockFindOneWithDecryption = jest.fn()
 const mockCookies = jest.fn()
@@ -113,6 +114,7 @@ const emMock = {
 const em = emMock as unknown as EntityManager
 const mockCreateSession = jest.fn()
 const mockUpdateLastLoginAt = jest.fn()
+const mockIncrementFailedAttempts = jest.fn(async () => undefined)
 const mockGetEffectiveFeatures = jest.fn(async () => ['portal.account.view'])
 
 function customerToken(): string {
@@ -158,6 +160,7 @@ beforeEach(() => {
     if (name === 'customerUserService') return {
       findByEmail: async () => user,
       findById: async () => user,
+      incrementFailedAttempts: mockIncrementFailedAttempts,
       resetFailedAttempts: async () => undefined,
       checkLockout: () => false,
       verifyPassword: async () => true,
@@ -273,20 +276,35 @@ describe('portal tenant suspension authentication (#7813)', () => {
   })
 
   it.each(unavailableTenants)('rejects password login for a %s tenant without authentication side effects', async (_state, tenant) => {
-    currentTenant = tenant
-    const request = new Request('http://localhost/api/customer_accounts/login', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: user.email, password: 'Secret123!', tenantId }),
-    })
+    setPasswordHasher(createPasswordHasher(undefined, {
+      bcrypt: {
+        compare: (...args) => mockBcryptCompare(...args),
+        hash: async () => 'password-hash',
+      },
+    }))
+    try {
+      currentTenant = tenant
+      const request = new Request('http://localhost/api/customer_accounts/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: user.email, password: 'Secret123!', tenantId }),
+      })
 
-    const response = await login(request)
+      const response = await login(request)
 
-    expect(response.status).toBe(401)
-    await expect(response.json()).resolves.toEqual({ ok: false, error: 'Invalid email or password' })
-    expect(mockBcryptCompare).toHaveBeenCalledTimes(1)
-    expect(mockCreateSession).not.toHaveBeenCalled()
-    expect(mockUpdateLastLoginAt).not.toHaveBeenCalled()
+      expect(response.status).toBe(401)
+      await expect(response.json()).resolves.toEqual({ ok: false, error: 'Invalid email or password' })
+      expect(mockBcryptCompare).toHaveBeenCalledTimes(1)
+      expect(mockIncrementFailedAttempts).toHaveBeenCalledTimes(1)
+      expect(mockIncrementFailedAttempts).toHaveBeenCalledWith(expect.objectContaining({
+        id: '00000000-0000-0000-0000-000000000000',
+      }))
+      expect(mockIncrementFailedAttempts).not.toHaveBeenCalledWith(expect.objectContaining({ id: userId }))
+      expect(mockCreateSession).not.toHaveBeenCalled()
+      expect(mockUpdateLastLoginAt).not.toHaveBeenCalled()
+    } finally {
+      setPasswordHasher(null)
+    }
   })
 
   it.each(unavailableTenants)('leaves a magic-link token unused for a %s tenant', async (_state, tenant) => {

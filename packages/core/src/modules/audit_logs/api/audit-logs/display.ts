@@ -9,7 +9,7 @@ import {
   ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY,
   canonicalizeActorSubject,
   resolveActionLogActorSubject,
-} from '../../lib/actorSubject'
+} from '@open-mercato/shared/lib/commands/actor-subject'
 import type { AccessLog } from '../../data/entities'
 
 type DisplayEntry = Pick<AccessLog, 'id' | 'actorUserId' | 'contextJson' | 'tenantId' | 'organizationId'>

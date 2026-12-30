@@ -152,9 +152,16 @@ async function loadTenantGroups(em: EntityManager, ctx: CommandRuntimeContext, t
 
 const reorderCustomerGroupsCommand: CommandHandler<CustomerGroupReorderInput, ReorderSnapshot | undefined> = {
   id: 'customer_groups.groups.reorder',
+  replayAuthorization: {
+    features: ['customer_groups.groups.manage'],
+    tenantWide: true,
+  },
   atomicWrite: true,
   atomicReplay: true,
-  authorizeReplay: ({ ctx }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.groups.manage'),
+  authorizeReplay: ({ ctx, logEntry }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.groups.manage', {
+    tenantId: logEntry.tenantId ?? ctx.auth?.tenantId ?? null,
+    tenantWide: true,
+  }),
   async execute(rawInput, ctx) {
     const parsed = customerGroupReorderSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)

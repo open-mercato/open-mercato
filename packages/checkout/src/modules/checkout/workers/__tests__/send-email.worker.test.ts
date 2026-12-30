@@ -162,12 +162,35 @@ describe('checkout send-email worker', () => {
     expect(sendEmail).not.toHaveBeenCalled()
   })
 
-  it('keeps success and error receipts outside the pre-payment send budget', async () => {
+  it('keeps success receipts outside the send budgets', async () => {
     consume.mockResolvedValue({ allowed: false })
     await runEmail('success')
-    await runEmail('error')
     expect(consume).not.toHaveBeenCalled()
+    expect(sendEmail).toHaveBeenCalledTimes(1)
+  })
+
+  it('suppresses error emails when their dedicated budget is exhausted', async () => {
+    consume.mockResolvedValueOnce({ allowed: false })
+    await runEmail('error')
+    expect(consume).toHaveBeenCalledWith(
+      expect.stringMatching(/^tenant-1:org-1:[a-f0-9]{64}$/),
+      expect.objectContaining({ keyPrefix: 'checkout-error-email-recipient' }),
+    )
+    expect(sendEmail).not.toHaveBeenCalled()
+  })
+
+  it('sends error emails when their budget is available and fails open when the limiter is unavailable', async () => {
+    consume.mockResolvedValue({ allowed: true })
+    await runEmail('error')
+    expect(sendEmail).toHaveBeenCalledTimes(1)
+
+    consume.mockResolvedValueOnce({ allowed: true, degraded: true })
+    await runEmail('error')
     expect(sendEmail).toHaveBeenCalledTimes(2)
+
+    consume.mockRejectedValueOnce(new Error('redis down'))
+    await runEmail('error')
+    expect(sendEmail).toHaveBeenCalledTimes(3)
   })
 
   it.each(['start', 'success', 'error'] as const)('uses tenant notification sender settings for %s emails', async (type) => {

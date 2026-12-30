@@ -121,8 +121,10 @@ export function destroyPgClientQuietly(client: unknown): void {
     // Best-effort socket teardown on timeout.
   }
   try {
-    const endFn = (client as { end?: () => Promise<void> } | null)?.end
-    void endFn?.().catch(() => undefined)
+    const clientWithEnd = client as { end?: () => Promise<void> } | null
+    if (typeof clientWithEnd?.end === 'function') {
+      void Promise.resolve(clientWithEnd.end()).catch(() => undefined)
+    }
   } catch {
     // Ignore double-close errors.
   }

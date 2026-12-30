@@ -269,13 +269,6 @@ function assertionIssues(agentId: string, assertion: EvalSetFileAssertion, index
       message: `scorer "${assertion.scorerKey}" is ${definition.kind}, not ${assertion.type}`,
     })
   }
-  if (definition.kind === 'llm_judge' && assertion.severity === 'gate') {
-    issues.push({
-      code: EVAL_SET_FILE_ISSUE.judgeGate,
-      path: `${path}.severity`,
-      message: 'llm_judge assertions must use severity "warn"',
-    })
-  }
   const parsed = parseScorerConfig(assertion.scorerKey, assertion.config ?? {})
   if (!parsed.ok) {
     for (const issue of parsed.issues) {

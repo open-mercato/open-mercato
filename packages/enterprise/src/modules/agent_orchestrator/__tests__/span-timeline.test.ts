@@ -118,6 +118,23 @@ describe('buildSpanTimeline', () => {
     expect(ticks[ticks.length - 1]).toBeLessThanOrEqual(timeline.startMs + timeline.totalMs + 1)
   })
 
+  it('projects wall-clock instants onto the compressed axis via ratioAtTime', () => {
+    const timeline = buildSpanTimeline(
+      [
+        { id: 'first', name: 'first', startedAt: at(0), durationMs: 100 },
+        { id: 'second', name: 'second', startedAt: at(300_000), durationMs: 200 },
+      ],
+      300_200,
+    )!
+    expect(timeline.compressedMs).toBeGreaterThan(0)
+    expect(timeline.ratioAtTime(timeline.startMs)).toBe(0)
+    expect(timeline.ratioAtTime(timeline.startMs + timeline.totalMs)).toBe(1)
+
+    const secondBar = timeline.bars.find((bar) => bar.id === 'second')!
+    expect(timeline.ratioAtTime(T0 + 300_000)).toBeCloseTo(secondBar.offsetRatio, 5)
+    expect(timeline.ratioAtTime(T0 + 300_200)).toBeCloseTo(secondBar.offsetRatio + secondBar.widthRatio, 5)
+  })
+
   it('survives spans with no duration', () => {
     const timeline = buildSpanTimeline(
       [
