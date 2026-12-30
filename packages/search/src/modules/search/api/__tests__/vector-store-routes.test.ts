@@ -25,6 +25,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     selectedId: 'org-1',
     filterIds: ['org-1'],
   })),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => 'org-1'),
 }))
 jest.mock('../../lib/reindex-scope', () => ({
   resolveReindexOrganizationScope: jest.fn(async () => ({ ok: true, organizationIds: null })),

@@ -16,6 +16,7 @@ import { ScheduledJob } from '../data/entities.js'
 import { emitSchedulerEvent } from '../events.js'
 import { resolveScheduleDatabaseContext, withSchedulerMaintenance } from './databaseContext.js'
 import { calculateNextRun } from './nextRunCalculator.js'
+import { isScheduleSourceModuleDisabled } from './sourceModuleAvailability.js'
 
 const logger = createLogger('scheduler').child({ component: 'postgres-trigger-store' })
 const STALE_CLAIM_BATCH_SIZE = 100
@@ -37,9 +38,11 @@ export type PostgresExecutionEnvelope = {
   scheduledAt: string
 }
 
+export type PostgresOccurrencePublishSchedule = Parameters<typeof resolveScheduleDatabaseContext>[0]
+
 export type PostgresOccurrencePublisher = (
   envelope: PostgresExecutionEnvelope,
-  options: { jobId: string },
+  options: { jobId: string; schedule?: PostgresOccurrencePublishSchedule },
 ) => Promise<string>
 
 function getSqlExecutor(em: EntityManager) {
@@ -62,6 +65,8 @@ type DueScheduleRow = {
   timezone: string | null
   trigger_revision: number | string
   next_run_at: Date | string
+  source_type?: 'user' | 'module' | null
+  source_module?: string | null
 }
 
 type ClaimedOccurrenceRow = {
@@ -81,6 +86,13 @@ type ClaimedOccurrenceRow = {
   live_scope_type: string | null
   live_tenant_id: string | null
   live_organization_id: string | null
+  live_source_type?: 'user' | 'module' | null
+  live_source_module?: string | null
+  live_created_by_user_id?: string | null
+  live_updated_by_user_id?: string | null
+  live_target_type?: 'queue' | 'command' | null
+  live_target_queue?: string | null
+  live_target_payload?: Record<string, unknown> | null
 }
 
 type OccurrenceHistoryRow = {
@@ -188,7 +200,7 @@ export async function reserveDueOccurrencesInEm(
     const dbNow = toDateOrNull(nowRows?.[0]?.db_now) ?? new Date()
 
     const dueRows = await conn.execute<DueScheduleRow[]>(
-      `select id, scope_type, tenant_id, organization_id, schedule_type, schedule_value, timezone, trigger_revision, next_run_at
+      `select id, scope_type, tenant_id, organization_id, schedule_type, schedule_value, timezone, trigger_revision, next_run_at, source_type, source_module
        from scheduled_jobs
        where is_enabled = true
          and deleted_at is null
@@ -204,15 +216,41 @@ export async function reserveDueOccurrencesInEm(
       const scheduledAt = toDateOrNull(row.next_run_at)
       if (!scheduledAt) {
         skippedCount += 1
+        await conn.execute('update scheduled_jobs set next_run_at = null where id = ?', [row.id])
         continue
       }
 
       const nextFutureRun = firstFutureSlot(row, scheduledAt, dbNow)
       if (!nextFutureRun) {
         skippedCount += 1
-        logger.warn('Skipping schedule reservation because next future run could not be calculated', {
+        // Quarantine uncalculatable rows by clearing next_run_at (without mutating updated_at)
+        // so poison rows cannot cause head-of-line starvation of healthy due schedules (SCH-06).
+        await conn.execute('update scheduled_jobs set next_run_at = null where id = ?', [row.id])
+        logger.warn('Cleared next_run_at for due schedule because next future run could not be calculated', {
           scheduleId: row.id,
           scheduleType: row.schedule_type,
+        })
+        try {
+          getTelemetryRuntime()?.reportError(
+            new Error('[internal] Failed to calculate next future run for due schedule; cleared next_run_at'),
+            {
+              module: 'scheduler',
+              code: 'scheduler.next_run_calculation_failed',
+              attributes: { scheduleId: row.id, scheduleType: row.schedule_type },
+            },
+          )
+        } catch {
+          // ignore telemetry errors
+        }
+        continue
+      }
+
+      if (isScheduleSourceModuleDisabled({ sourceType: row.source_type, sourceModule: row.source_module })) {
+        skippedCount += 1
+        await conn.execute('update scheduled_jobs set next_run_at = ? where id = ?', [nextFutureRun, row.id])
+        logger.debug('Skipping schedule reservation because source module is disabled', {
+          scheduleId: row.id,
+          sourceModule: row.source_module,
         })
         continue
       }
@@ -410,26 +448,28 @@ function createDefaultPublisher(emProvider?: () => EntityManager): {
   }
 
   return {
-    async publish(envelope, { jobId }) {
+    async publish(envelope, { jobId, schedule }) {
       const targetQueue = getProducer()
       if (isDatabaseRuntimeEnabled()) {
-        const databaseContext = await runMaintenanceEm(
-          emProvider,
-          'scheduler.postgres-publish-context',
-          async (em) => {
-            const scope = { tenantId: envelope.tenantId, organizationId: envelope.organizationId }
-            const schedule = await findOneWithDecryption(em as Parameters<typeof findOneWithDecryption>[0], ScheduledJob, {
-              id: envelope.scheduleId,
-              scopeType: envelope.scopeType,
-              ...scope,
-              deletedAt: null,
-            }, undefined, scope)
-            if (!schedule) {
-              throw new Error('[internal] Schedule disappeared before publication')
-            }
-            return resolveScheduleDatabaseContext(schedule)
-          },
-        )
+        const databaseContext = schedule
+          ? await resolveScheduleDatabaseContext(schedule)
+          : await runMaintenanceEm(
+            emProvider,
+            'scheduler.postgres-publish-context',
+            async (em) => {
+              const scope = { tenantId: envelope.tenantId, organizationId: envelope.organizationId }
+              const loaded = await findOneWithDecryption(em as Parameters<typeof findOneWithDecryption>[0], ScheduledJob, {
+                id: envelope.scheduleId,
+                scopeType: envelope.scopeType,
+                ...scope,
+                deletedAt: null,
+              }, undefined, scope)
+              if (!loaded) {
+                throw new Error('[internal] Schedule disappeared before publication')
+              }
+              return resolveScheduleDatabaseContext(loaded)
+            },
+          )
         return runWithFreshDatabaseExecutionContext(databaseContext, () =>
           targetQueue.enqueue(envelope, { jobId }),
         )
@@ -600,7 +640,14 @@ export async function publishPendingOccurrencesInEm(
          j.trigger_revision as live_trigger_revision,
          j.scope_type as live_scope_type,
          j.tenant_id as live_tenant_id,
-         j.organization_id as live_organization_id
+         j.organization_id as live_organization_id,
+         j.source_type as live_source_type,
+         j.source_module as live_source_module,
+         j.created_by_user_id as live_created_by_user_id,
+         j.updated_by_user_id as live_updated_by_user_id,
+         j.target_type as live_target_type,
+         j.target_queue as live_target_queue,
+         j.target_payload as live_target_payload
        from scheduled_job_occurrences o
        left join scheduled_jobs j on j.id = o.scheduled_job_id
        where o.id in (${placeholders})
@@ -685,9 +732,30 @@ export async function publishPendingOccurrencesInEm(
     )
     if (!attempt) continue
 
+    const publishSchedule: PostgresOccurrencePublishSchedule | undefined = occ.live_source_type && occ.live_target_type
+      ? {
+          id: occ.scheduled_job_id,
+          scopeType: occ.scope_type,
+          tenantId: occ.tenant_id ?? null,
+          organizationId: occ.organization_id ?? null,
+          sourceType: occ.live_source_type,
+          sourceModule: occ.live_source_module ?? null,
+          createdByUserId: occ.live_created_by_user_id ?? null,
+          updatedByUserId: occ.live_updated_by_user_id ?? null,
+          targetType: occ.live_target_type,
+          targetQueue: occ.live_target_queue ?? null,
+          targetPayload: occ.live_target_payload ?? null,
+        }
+      : undefined
+
     let queueJobId: string
     try {
-      queueJobId = await publisher(envelope, { jobId: buildOccurrenceQueueJobId(occ.id) })
+      queueJobId = await publisher(
+        envelope,
+        publishSchedule
+          ? { jobId: buildOccurrenceQueueJobId(occ.id), schedule: publishSchedule }
+          : { jobId: buildOccurrenceQueueJobId(occ.id) },
+      )
     } catch {
       failedCount += 1
       lastErrorCode = 'publish_failed'

@@ -9,13 +9,16 @@
 
 import type { AiAgentAcceptedMediaType } from '../ai-agent-definition'
 import type { AiChatRequestContext } from '../attachment-bridge-types'
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 const findOneWithDecryptionMock = jest.fn()
 const resolveAiToolScopeMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
-  findWithDecryption: async () => [],
+  findWithDecryption: jest.fn(async (em: unknown, entity: unknown, where: { id: { $in: string[] } }, ...rest: unknown[]) =>
+    Promise.all((where.id?.$in ?? []).map(id => findOneWithDecryptionMock(em, entity, { ...where, id }, ...rest)))),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
@@ -661,6 +664,28 @@ describe('resolveAttachmentParts — tenant / org scope enforcement', () => {
     })
     expect(errored).toEqual([])
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('applies the organization allowlist to one deduplicated batch and rechecks every returned row', async () => {
+    findOneWithDecryptionMock
+      .mockResolvedValueOnce(makeRow({ id: 'org-a-file', organizationId: 'org-A', mimeType: 'image/png' }))
+      .mockResolvedValueOnce(makeRow({ id: 'org-b-file', organizationId: 'org-B', mimeType: 'text/plain', content: 'allowed' }))
+
+    const parts = await resolveAttachmentParts({
+      attachmentIds: ['org-a-file', 'org-b-file', 'org-b-file'],
+      authContext: makeAuth({ organizationId: null, allowedOrganizationIds: ['org-B'] }),
+      container: makeContainer(),
+    })
+
+    const batches = jest.mocked(findWithDecryption).mock.calls.filter(([, entity]) => entity === Attachment)
+    expect(batches).toHaveLength(1)
+    expect(batches[0][2]).toEqual({
+      id: { $in: ['org-a-file', 'org-b-file'] },
+      tenantId: 'tenant-1',
+      organizationId: { $in: ['org-B'] },
+    })
+    expect(parts).toMatchObject([{ attachmentId: 'org-b-file', textContent: 'allowed' }])
+    expect(fsReadFileMock).not.toHaveBeenCalled()
   })
 
   it('honors pre-resolved allowedOrganizationIds without re-calling resolveAiToolScope', async () => {

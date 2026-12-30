@@ -7,20 +7,25 @@
  * reverting it back to the original code registry version.
  */
 
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { WorkflowDefinition, WorkflowInstance } from '../../../../data/entities'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { activeRunCount } from '../../../../lib/definition-write-safety'
+import { authorizeWorkflowDefinitionEdit, normalizeGrantedFeatures, syncWorkflowDefinitionPrincipal } from '../../../../lib/definition-grant'
+import { WorkflowDefinition } from '../../../../data/entities'
 import { serializeCodeWorkflowDefinition } from '../../serialize'
 import { workflowDefinitionResetResponseSchema, workflowErrorSchema } from '../../../openapi'
 import { getCodeWorkflow } from '../../../../lib/code-registry'
 import { invalidateTriggerCache } from '../../../../lib/event-trigger-service'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const logger = createLogger('workflows')
 
@@ -42,13 +47,14 @@ interface RouteContext {
  */
 export async function POST(
   request: NextRequest,
-  context: RouteContext
+  context: RouteContext & WorkflowRouteAuth
 ) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -56,7 +62,9 @@ export async function POST(
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
+
+    if (!tenantId || !organizationId) return NextResponse.json({ error: 'Organization required' }, { status: 400 })
 
     // Check edit permission
     const rbacService = container.resolve('rbacService')
@@ -77,12 +85,12 @@ export async function POST(
     }
 
     // Find existing definition
-    const definition = await em.findOne(WorkflowDefinition, {
+    const definition = await findOneWithDecryption(em, WorkflowDefinition, {
       id: params.id,
       tenantId,
       organizationId,
       deletedAt: null,
-    })
+    }, undefined, { tenantId, organizationId })
 
     if (!definition) {
       return NextResponse.json(
@@ -96,21 +104,6 @@ export async function POST(
       return NextResponse.json(
         { error: 'This workflow definition is not a code-based override and cannot be reset' },
         { status: 400 }
-      )
-    }
-
-    // Check if there are active workflow instances using this definition
-    const activeInstances = await em.count(WorkflowInstance, {
-      definitionId: definition.id,
-      status: { $in: ['RUNNING', 'WAITING'] },
-    })
-
-    if (activeInstances > 0) {
-      return NextResponse.json(
-        {
-          error: `Cannot reset workflow definition with ${activeInstances} active instance(s)`,
-        },
-        { status: 409 }
       )
     }
 
@@ -136,7 +129,6 @@ export async function POST(
     // Look up the original code definition before deleting
     const codeDef = getCodeWorkflow(definition.codeWorkflowId)
 
-    // Snapshot identifying fields before remove() detaches the entity
     const removedSnapshot = {
       id: String(definition.id),
       workflowId: definition.workflowId,
@@ -145,9 +137,29 @@ export async function POST(
       organizationId: definition.organizationId,
     }
 
-    // Hard-delete the DB override row
-    em.remove(definition)
-    await em.flush()
+    await em.transactional(async (tx: EntityManager) => {
+      const current = await findOneWithDecryption(tx, WorkflowDefinition, {
+        id: definition.id, tenantId, organizationId, deletedAt: null,
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId, organizationId })
+      if (!current || current.codeWorkflowId !== definition.codeWorkflowId) {
+        throw new CrudHttpError(409, { error: 'Workflow definition changed' })
+      }
+      const denial = await authorizeWorkflowDefinitionEdit(rbacService, {
+        userId: auth.sub, scope: { tenantId, organizationId }, current, requested: [], executionChanged: true,
+      })
+      if (denial) throw new CrudHttpError(denial.status, denial.body)
+      const activeInstances = await activeRunCount(tx, current)
+      if (activeInstances > 0) {
+        throw new CrudHttpError(409, { error: 'Cannot reset workflow definition with active instances' })
+      }
+      const previousFeatures = normalizeGrantedFeatures(current.grantedFeatures)
+      current.grantedFeatures = null
+      current.deletedAt = new Date()
+      current.updatedAt = current.deletedAt
+      current.updatedBy = auth.sub
+      await syncWorkflowDefinitionPrincipal(container, current, { previousFeatures, transactionalEm: tx })
+      await tx.flush()
+    })
 
     // Trigger ownership falls back to the code registry, so the cached snapshot
     // still holds the embedded triggers of a row that no longer exists (#4425).
@@ -180,6 +192,7 @@ export async function POST(
         )
       }
     } catch (eventError) {
+      reportErrorSafely(eventError, { module: 'workflows', code: 'workflows.api.definitions_by_id_reset_to_code.event_failed' })
       logger.error('Failed to emit workflows.definition.reset_to_code event', { err: eventError })
     }
 
@@ -199,6 +212,7 @@ export async function POST(
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error resetting workflow definition to code', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_reset_to_code.post' })
     return NextResponse.json(
       { error: 'Failed to reset workflow definition to code' },
       { status: 500 }

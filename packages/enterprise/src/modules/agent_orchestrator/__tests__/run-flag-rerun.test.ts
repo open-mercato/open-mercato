@@ -234,15 +234,18 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
     const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: USER, tenantId: TENANT, orgId: ORG })
     ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({ selectedId: ORG })
-    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(sourceRun)
+    const findOneWithDecryptionMock = findOneWithDecryption as jest.Mock
+    findOneWithDecryptionMock.mockReset()
+    findOneWithDecryptionMock
+      .mockResolvedValueOnce(sourceRun)
+      .mockResolvedValueOnce({ id: NEW_RUN_ID })
 
     let rerunIdDuringRun: string | undefined
     const run = jest.fn(async () => {
       rerunIdDuringRun = getRerunOfRunId()
       return { kind: 'research', data: { ok: true } }
     })
-    const findOne = jest.fn(async () => ({ id: NEW_RUN_ID }))
-    const em = { fork: () => ({ findOne, fork: () => ({ findOne }) }) }
+    const em = { fork: () => ({ fork: () => ({}) }) }
     ;(createRequestContainer as jest.Mock).mockResolvedValue({
       resolve: (token: string) => {
         if (token === 'agentRuntime') return { run }
@@ -250,18 +253,18 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
         return null
       },
     })
-    return { run, findOne, getRerunIdDuringRun: () => rerunIdDuringRun }
+    return { run, findOneWithDecryption: findOneWithDecryptionMock, getRerunIdDuringRun: () => rerunIdDuringRun }
   }
 
   it('re-runs the agent with the decrypted original input inside the rerun context and returns the new run id', async () => {
-    const { run, findOne, getRerunIdDuringRun } = await setup({
+    const { run, findOneWithDecryption, getRerunIdDuringRun } = await setup({
       id: RUN_ID,
       tenantId: TENANT,
       organizationId: ORG,
       agentId: 'deals.health_check',
       input: SOURCE_INPUT,
     })
-    const res = await rerunPost(makeRequest(), { params })
+    const res = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body).toEqual({ runId: NEW_RUN_ID })
@@ -271,24 +274,27 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
       expect.objectContaining({ tenantId: TENANT, organizationId: ORG, userId: USER }),
     )
     expect(getRerunIdDuringRun()).toBe(RUN_ID)
-    expect(findOne).toHaveBeenCalledWith(
+    expect(findOneWithDecryption).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
       AgentRun,
       expect.objectContaining({ rerunOfRunId: RUN_ID, tenantId: TENANT, organizationId: ORG }),
       expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+      { tenantId: TENANT, organizationId: ORG },
     )
   })
 
   it.each(['partition_missing', 'invalid_config'] as const)('maps typed storage %s to a redacted localized 503', async (reason) => {
-    const { run, findOne } = await setup({
+    const { run, findOneWithDecryption } = await setup({
       id: RUN_ID, tenantId: TENANT, organizationId: ORG, agentId: 'deals.health_check', input: SOURCE_INPUT,
     })
     run.mockRejectedValueOnce(new AttachmentStorageConfigurationError(reason))
-    const response = await rerunPost(makeRequest(), { params })
+    const response = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(response.status).toBe(503)
     expect(await response.json()).toEqual({
       error: 'Localized storage unavailable', code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID', reason,
     })
-    expect(findOne).not.toHaveBeenCalled()
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
   })
 
   it('answers 400 runtime_override_disabled when the agent refuses per-call settings', async () => {
@@ -303,14 +309,14 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
     error.name = 'AgentPolicyError'
     ;(error as Error & { code?: string }).code = 'runtime_override_disabled'
     run.mockRejectedValueOnce(error)
-    const res = await rerunPost(makeRequest(), { params })
+    const res = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(400)
     expect(await res.json()).toMatchObject({ code: 'runtime_override_disabled' })
   })
 
   it('404s an unknown or cross-org run without invoking the runtime', async () => {
     const { run } = await setup(null)
-    const res = await rerunPost(makeRequest(), { params })
+    const res = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(404)
     expect(run).not.toHaveBeenCalled()
   })

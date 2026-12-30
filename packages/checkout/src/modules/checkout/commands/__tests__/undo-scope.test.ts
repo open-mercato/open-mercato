@@ -138,7 +138,7 @@ describe('checkout undo/redo tenant scoping (#3831)', () => {
       const error = await runHandler(testCase, logEntryFor(testCase.key, ORG_ID, FOREIGN_TENANT_ID)).catch((err: unknown) => err)
 
       expect(error).toBeInstanceOf(CrudHttpError)
-      expect(error).toMatchObject({ status: 403 })
+      expect(error).toMatchObject({ status: 404 })
       expect(lookupMock(testCase)).not.toHaveBeenCalled()
       expect(mockSetCustomFieldsIfAny).not.toHaveBeenCalled()
       expect(mockEm.flush).not.toHaveBeenCalled()

@@ -160,8 +160,54 @@ export function createPostgresEventTransport(
     const pool = getPublisherPool()
     if (!pool) return
 
-    await publisherLifecycle?.ready()
-    await pool.query('SELECT pg_notify($1, $2)', [settings.channel, serializedEnvelope])
+    const publishWork = (async () => {
+      await publisherLifecycle?.ready()
+      await pool.query('SELECT pg_notify($1, $2)', [settings.channel, serializedEnvelope])
+    })()
+
+    const timeoutMs = typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : undefined
+    const signal = options?.signal
+    if (timeoutMs === undefined && !signal) {
+      await publishWork
+      return
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+    const racers: Array<Promise<void>> = [publishWork]
+
+    if (timeoutMs !== undefined) {
+      racers.push(new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new PostgresEventTransportError('timeout', '[internal] PostgreSQL event transport publish timed out.'))
+        }, timeoutMs)
+        if (typeof timer.unref === 'function') timer.unref()
+      }))
+    }
+
+    if (signal) {
+      racers.push(new Promise<never>((_resolve, reject) => {
+        if (signal.aborted) {
+          reject(new PostgresEventTransportError('timeout', '[internal] PostgreSQL event transport publish aborted.'))
+          return
+        }
+        onAbort = () => {
+          reject(new PostgresEventTransportError('timeout', '[internal] PostgreSQL event transport publish aborted.'))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }))
+    }
+
+    publishWork.catch(() => undefined)
+
+    try {
+      await Promise.race(racers)
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+    }
   }
 
   async function subscribe(options: {
@@ -293,6 +339,7 @@ export function createPostgresEventTransport(
         }
       })()
         .catch((error) => {
+          if (unsubscribed || closed) return
           logger.warn('Cross-process event bridge listener failed', { err: error })
           setState('unavailable', 'postgres_connect_failed')
           scheduleReconnect()
@@ -326,6 +373,10 @@ export function createPostgresEventTransport(
       options.signal?.removeEventListener('abort', onExternalAbort)
       clearReconnectTimer()
       activeSubscriptions.delete(record)
+      const inFlightConnect = connectPromise
+      if (inFlightConnect) {
+        await inFlightConnect.catch(() => undefined)
+      }
       await closeListenerClient()
     }
 
@@ -360,7 +411,10 @@ export function createPostgresEventTransport(
     }
     if (activeSubscriptions.size > 0) {
       const anyReady = Array.from(activeSubscriptions).some((sub) => sub.getState() === 'ready')
-      if (anyReady) return { state: 'ready' }
+      if (!anyReady) {
+        return { state: 'unavailable', reasonCode: 'subscription_unavailable' }
+      }
+      return { state: 'ready' }
     }
     const timeoutMs = Math.max(100, Math.min(options?.timeoutMs ?? settings.connectionTimeoutMillis, 15_000))
     let timer: ReturnType<typeof setTimeout> | undefined

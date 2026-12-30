@@ -30,6 +30,7 @@ import {
  */
 
 export interface GraphToDefinitionOptions {
+  activities?: WorkflowDefinition['definition']['activities']
   includePositions?: boolean
 }
 
@@ -137,22 +138,10 @@ export function graphToDefinition(
         allowedActions: node.data.allowedActions || ['complete', 'cancel'],
       }
 
-      // Add form schema if present
-      if ((node.data as any).formSchema || (node.data as any).userTaskConfig?.formSchema) {
-        step.userTaskConfig.formSchema = (node.data as any).formSchema || (node.data as any).userTaskConfig.formSchema
-      }
-
-      // Add advanced fields if present
-      if ((node.data as any).assignmentRule || (node.data as any).userTaskConfig?.assignmentRule) {
-        step.userTaskConfig.assignmentRule = (node.data as any).assignmentRule || (node.data as any).userTaskConfig.assignmentRule
-      }
-
-      if ((node.data as any).slaDuration || (node.data as any).userTaskConfig?.slaDuration) {
-        step.userTaskConfig.slaDuration = (node.data as any).slaDuration || (node.data as any).userTaskConfig.slaDuration
-      }
-
-      if ((node.data as any).escalationRules || (node.data as any).userTaskConfig?.escalationRules) {
-        step.userTaskConfig.escalationRules = (node.data as any).escalationRules || (node.data as any).userTaskConfig.escalationRules
+      const taskConfig = node.data.userTaskConfig ?? node.data
+      for (const key of ['formSchema', 'assignmentRule', 'slaDuration', 'escalationRules'] as const) {
+        const value = (taskConfig as Record<string, unknown>)[key]
+        if (value !== undefined) step.userTaskConfig[key] = value
       }
 
       for (const key of USER_TASK_INSPECTOR_KEYS) {
@@ -349,7 +338,7 @@ export function graphToDefinition(
   return {
     steps,
     transitions,
-    activities: [], // Global activities can be added later
+    activities: options.activities ?? [],
   }
 }
 
@@ -991,7 +980,8 @@ export interface ValidationError {
   edgeId?: string
 }
 
-export function validateWorkflowGraph(allNodes: Node[], edges: Edge[]): ValidationError[] {
+export function validateWorkflowGraph(allNodes: Node[], allEdges: Edge[]): ValidationError[] {
+  const edges = allEdges.filter((edge) => !isDataMappingEdge(edge))
   const errors: ValidationError[] = []
 
   // Annotations are documentation, not steps: a sticky note has no routes by

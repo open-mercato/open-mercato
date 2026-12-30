@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   CustomerUser,
@@ -89,7 +90,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
 
@@ -147,7 +148,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
     expect(user.email).toBe(`erased+${USER_ID}@erased.invalid`)
@@ -166,7 +167,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
     )
     expect(tx.nativeDelete).not.toHaveBeenCalled()
@@ -228,7 +229,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
     expect(tx.flush).toHaveBeenCalledTimes(1)

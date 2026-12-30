@@ -92,6 +92,23 @@ describe('WorkflowCommandPalette', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
+  it('chooses the exact Save command on Enter even when an earlier step is a fuzzy match', async () => {
+    const navigate = jest.fn()
+    const save = jest.fn()
+    renderWithProviders(
+      <WorkflowCommandPalette open onOpenChange={jest.fn()} commands={[
+        { id: 'navigate.step.approved', group: 'navigate', label: 'Go to step: Approved', description: 'END', disabled: false, run: navigate },
+        { id: 'run.save', group: 'run', label: 'Save', shortcut: 'Cmd+S', disabled: false, run: save },
+      ]} />,
+    )
+    const input = await screen.findByPlaceholderText('Search commands…')
+    fireEvent.change(input, { target: { value: 'Save' } })
+    await waitFor(() => expect(screen.getByText('Save').closest('[role=option]')).toHaveAttribute('aria-selected', 'true'))
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
   it('never dispatches a disabled command', async () => {
     renderWithProviders(<Harness />)
     await waitFor(() => expect(screen.getByText('Redo')).toBeInTheDocument())

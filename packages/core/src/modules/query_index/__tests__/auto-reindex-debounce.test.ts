@@ -135,4 +135,23 @@ describe('scheduleAutoReindex debounce', () => {
       environment.restore()
     }
   })
+
+  test('does not schedule a reindex for a default-excluded entity when env is unset', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: '',
+    })
+    try {
+      const emitEvent = jest.fn().mockResolvedValue(undefined)
+      buildEngine(emitEvent).scheduleAutoReindex('customers:customer_interaction', {
+        tenantId: 'debounce-default-excluded',
+        organizationId: 'organization-1',
+      })
+      await flushScheduledEvent()
+
+      expect(emitEvent).not.toHaveBeenCalled()
+    } finally {
+      environment.restore()
+    }
+  })
 })

@@ -11,6 +11,7 @@ import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 
 type EnvAllowlistConfig = {
@@ -20,6 +21,7 @@ type EnvAllowlistConfig = {
 }
 
 type TenantAllowlist = {
+  updatedAt?: string
   allowedProviders: string[] | null
   allowedModelsByProvider: Record<string, string[]>
 }
@@ -80,6 +82,7 @@ export function AiTenantAllowlistPageClient(): React.JSX.Element {
     allowedProviders: null,
     allowedModelsByProvider: {},
   })
+  const version = React.useRef<string | null>(null)
   const [dirty, setDirty] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [clearing, setClearing] = React.useState(false)
@@ -92,11 +95,12 @@ export function AiTenantAllowlistPageClient(): React.JSX.Element {
   })
 
   React.useEffect(() => {
-    if (settingsQuery.data) {
+    if (settingsQuery.data && !dirty) {
+      version.current = settingsQuery.data.tenantAllowlist?.updatedAt ?? null
       setEditState(snapshotToEditState(settingsQuery.data.tenantAllowlist))
       setDirty(false)
     }
-  }, [settingsQuery.data])
+  }, [settingsQuery.data, dirty])
 
   const pageHeader = (
     <div className="space-y-1">
@@ -194,7 +198,8 @@ export function AiTenantAllowlistPageClient(): React.JSX.Element {
       } else {
         const baseline = current === undefined ? allModelIds : current
         const list = baseline.filter((id) => id !== modelId)
-        allowedModelsByProvider[providerId] = list
+        if (list.length) allowedModelsByProvider[providerId] = list
+        else delete allowedModelsByProvider[providerId]
       }
       return { ...prev, allowedModelsByProvider }
     })
@@ -217,7 +222,7 @@ export function AiTenantAllowlistPageClient(): React.JSX.Element {
             {
               method: 'PUT',
               credentials: 'include',
-              headers: { 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json', ...buildUpsertOptimisticLockHeader(version.current) },
               body: JSON.stringify({
                 allowedProviders: editState.allowedProviders,
                 allowedModelsByProvider: editState.allowedModelsByProvider,
@@ -254,7 +259,7 @@ export function AiTenantAllowlistPageClient(): React.JSX.Element {
         operation: async () => {
           const { ok, status, result } = await apiCall<{ error?: string; cleared?: boolean }>(
             '/api/ai_assistant/settings/allowlist',
-            { method: 'DELETE', credentials: 'include' },
+            { method: 'DELETE', credentials: 'include', headers: buildUpsertOptimisticLockHeader(version.current) },
           )
           if (!ok) {
             throw new Error(

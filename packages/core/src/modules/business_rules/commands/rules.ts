@@ -16,33 +16,7 @@ async function loadRule(state: WriteContext, id: string, deleted = false) {
   }, lock, scope), t('business_rules.errors.notFound'))
 }
 
-async function restore(state: WriteContext, input: Record<string, unknown>) {
-  const { id } = deleteRecordSchema.parse(input)
-  const rule = await loadRule(state, id, true)
-  checkConfiguration(state, rule)
-  await validateRule(state, {}, rule)
-  rule.deletedAt = null
-  await state.em.persist(rule).flush()
-  return finishWrite(state, 'rule', 'created', rule)
-}
-
-async function create(state: WriteContext, input: Record<string, unknown>, restoreId?: string) {
-  if (restoreId) return restore(state, { id: restoreId })
-  const data = createBusinessRuleSchema.parse({ ...input, ...state.scope, createdBy: state.actor })
-  await validateRule(state, data)
-  const rule = state.em.create(BusinessRule, { ...data, conditionExpression: data.conditionExpression ?? null })
-  await state.em.persist(rule).flush()
-  return finishWrite(state, 'rule', 'created', rule)
-}
-
-async function update(state: WriteContext, input: Record<string, unknown>) {
-  const data = updateBusinessRuleSchema.parse(input)
-  const rule = await loadRule(state, data.id)
-  await validateRule(state, data, rule)
-  await checkVersion(state, 'rule', rule)
-  const before = previousFields(rule, data)
-  state.em.assign(rule, data)
-  rule.updatedBy = state.actor
+async function persistActiveRule(state: WriteContext, rule: BusinessRule) {
   try {
     await state.em.persist(rule).flush()
   } catch (error) {
@@ -54,6 +28,37 @@ async function update(state: WriteContext, input: Record<string, unknown>) {
     }
     throw error
   }
+}
+
+async function restore(state: WriteContext, input: Record<string, unknown>) {
+  const { id } = deleteRecordSchema.parse(input)
+  const rule = await loadRule(state, id, true)
+  checkConfiguration(state, rule)
+  await validateRule(state, {}, rule)
+  rule.deletedAt = null
+  rule.updatedBy = state.actor
+  await persistActiveRule(state, rule)
+  return finishWrite(state, 'rule', 'created', rule)
+}
+
+async function create(state: WriteContext, input: Record<string, unknown>, restoreId?: string) {
+  if (restoreId) return restore(state, { id: restoreId })
+  const data = createBusinessRuleSchema.parse({ ...input, ...state.scope, createdBy: state.actor })
+  await validateRule(state, data)
+  const rule = state.em.create(BusinessRule, { ...data, conditionExpression: data.conditionExpression ?? null })
+  await persistActiveRule(state, rule)
+  return finishWrite(state, 'rule', 'created', rule)
+}
+
+async function update(state: WriteContext, input: Record<string, unknown>) {
+  const data = updateBusinessRuleSchema.parse(input)
+  const rule = await loadRule(state, data.id)
+  await validateRule(state, data, rule)
+  await checkVersion(state, 'rule', rule)
+  const before = previousFields(rule, data)
+  state.em.assign(rule, data)
+  rule.updatedBy = state.actor
+  await persistActiveRule(state, rule)
   return finishWrite(state, 'rule', 'updated', rule, before)
 }
 

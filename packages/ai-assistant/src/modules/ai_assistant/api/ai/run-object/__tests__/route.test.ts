@@ -7,6 +7,7 @@ import {
 } from '../../../../lib/agent-registry'
 import { toolRegistry, registerMcpTool } from '../../../../lib/tool-registry'
 import { StoredAiBaseUrlNotAllowlistedError } from '../../../../lib/baseurl-allowlist'
+import * as chatAttachmentAccess from '../../../../lib/chat-attachment-access'
 
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
@@ -739,12 +740,21 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
       })
     })
 
+    it('rejects system messages supplied over HTTP before dispatch', async () => {
+      seedNativeAoAgent()
+      const dispatcher = makeDispatcher()
+      containerDispatcher = dispatcher
+      const response = await postAgent([{ role: 'system', content: 'be brief' }])
+      expect(response.status).toBe(400)
+      expect(dispatcher.runObject).not.toHaveBeenCalled()
+    })
+
     it('passes the messages array when more than one message is sent', async () => {
       seedNativeAoAgent()
       const dispatcher = makeDispatcher()
       containerDispatcher = dispatcher
       const messages = [
-        { role: 'system', content: 'be brief' },
+        { role: 'assistant', content: 'be brief' },
         { role: 'user', content: 'triage this' },
       ]
 
@@ -776,7 +786,7 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
     })
 
     it.each<[string, Record<string, unknown>]>([
-      ['attachmentIds', { attachmentIds: ['att-1'] }],
+      ['attachmentIds', { attachmentIds: ['8e38729a-1e07-4d9e-88ad-93d93fea3904'] }],
       ['pageContext', { pageContext: { pageId: 'page-1' } }],
       ['modelOverride', { modelOverride: 'openai/gpt-5-mini' }],
     ])('returns 422 dispatch_option_unsupported when %s is sent for a dispatched agent', async (_label, extra) => {
@@ -927,15 +937,45 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
       expect(response.status).toBe(404)
       expect(dispatcher.runObject).not.toHaveBeenCalled()
     })
+
+    it.each([
+      [403, 'agent_attachment_access_denied'],
+      [404, 'agent_attachment_not_found'],
+      [422, 'agent_attachment_model_unsupported'],
+      [503, 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID'],
+      [504, 'agent_attachment_access_timeout'],
+    ] as const)(
+      'maps dispatched agent_attachment_error (%i / %s) cleanly without disclosing internals',
+      async (httpStatus, detailCode) => {
+        seedNativeAoAgent()
+        const dispatcher = makeDispatcher()
+        dispatcher.runObject.mockRejectedValueOnce(
+          new AiAgentDispatchDeniedError('agent_attachment_error', AO_AGENT, '[internal] secret storagePath', {
+            httpStatus,
+            detailCode,
+          }),
+        )
+        containerDispatcher = dispatcher
+
+        const response = await postAgent()
+
+        expect(response.status).toBe(httpStatus)
+        const json = await response.json()
+        expect(json.code).toBe(detailCode)
+        expect(json.error).not.toContain('secret storagePath')
+      },
+    )
   })
 
   describe('organization allowlist resolution for org-less callers (#13997)', () => {
     it('passes resolved allowedOrganizationIds to runAiAgentObject for an org-less API key', async () => {
+      const attachmentIds = ['8e38729a-1e07-4d9e-88ad-93d93fea3904']
       seedAgentRegistryForTests([
         makeAgent({
           id: 'workflows.author',
           moduleId: 'workflows',
           executionMode: 'object',
+          acceptedMediaTypes: ['file'],
           requiredFeatures: ['workflows.definitions.create'],
           output: { schema: z.object({ ok: z.boolean() }) },
         }),
@@ -960,13 +1000,14 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
         where: { tenantId: 'tenant-1', organizationId: { $in: ['org-b'] } },
       })
 
+      const validate = jest.spyOn(chatAttachmentAccess, 'validateChatUploads').mockResolvedValueOnce(['text/plain'])
       const response = await POST(
         buildRequest({
           agent: 'workflows.author',
           messages: [{ role: 'user', content: 'Extract from attachment' }],
-          attachmentIds: ['att-org-a'],
+          attachmentIds,
         }) as any,
-      )
+      ).finally(() => validate.mockRestore())
 
       expect(response.status).toBe(200)
       expect(resolveAiToolScopeMock).toHaveBeenCalledWith(

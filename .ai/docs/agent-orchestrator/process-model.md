@@ -31,12 +31,12 @@ Spec: `.ai/specs/enterprise/agent-orchestrator/2026-09-06-business-process-workf
 
 | Runtime | When to use | Authoring |
 |---|---|---|
-| `native` (`in-process` alias) | Default for code AND file agents; in-process object mode, `delegate_agent` sub-agents | `defineAgent` in `ai-agents.ts`, or `agents/<id>/` files |
-| `opencode` | File agents with an `artifact` outcome; `OM_AGENT_FILE_AGENT_RUNTIME=opencode` (deprecated bridge). The file plane (`files`) is NOT supported on native: such agents run natively without it | File-defined `agents/<id>/` |
+| `native` (`in-process` alias) | Default for code AND file agents (`research` / `proposal`); in-process object mode, `delegate_agent` sub-agents | `defineAgent` in `ai-agents.ts`, or `agents/<id>/` files |
+| `external` | Third-party/external runtime adapters (e.g. ElevenLabs) | `defineAgent` with `runtime: 'external'` |
 
 ## Lifecycle: run → disposition → effector
 
 1. Caller (playground, `INVOKE_AGENT` workflow step, or trace adapter) invokes `agentRuntime.run()`; `persistence.ts` opens an `AgentRun` and resolves the caller ACL.
-2. Runtime executes (in-process object mode or OpenCode); `guardrailService` runs input/output checks; the typed `AgentResult` is validated against the agent's OUTCOME schema.
+2. Runtime executes (in-process native runner or external runtime adapter); `guardrailService` runs input/output checks; the typed `AgentResult` is validated against the agent's OUTCOME schema.
 3. For `proposal`, an `AgentProposal` is persisted; `DispositionService` gates it through the auto-approval POLICY (`lib/disposition/autoApprovalPolicy.ts`). **Confidence is evidence, not authorization** — the policy answers the tenant switch, the guardrail verdict, trace completeness, and the leading option's action risk (the SERVER-side tier from `WorkflowSafeCommandDefinition.risk` via `resolveServerActionRisk`, undeclared = `high`; the agent's self-reported `risk` can only raise it) BEFORE it looks at the model's own opinion, and the `auto_disposition_block` column records which gate held a threshold-clearing proposal (every value of it is rendered — map it through `autoDispositionBlockMessageKey`, never a literal comparison). The tenant switch and risk ceiling are edited at **Settings → Auto-approval** (`backend/settings/auto-approval/`, `PUT /api/agent_orchestrator/auto-approval/settings` through the undoable, optimistic-locked `agent_orchestrator.autoApprovalPolicy.update` command, stored as the `agent_orchestrator/auto_approval_policy` module config); an unset policy is `enabled` with ceiling `medium`. Trace completeness is `≥1 AgentSpan` for the run, so **a runner MUST persist its trace before returning** — the disposition reads it the instant `run()` resolves, and a run with no span holds every proposal it raises.
 4. On approval, the effector (`executeProposal.ts`) maps proposed actions → commands and runs them via the command bus; the workflow instance resumes via `proposal.ready`.

@@ -79,7 +79,7 @@ describe('Workflow Instances API', () => {
   const testTenantId = 'test-tenant-id'
   const testOrgId = 'test-org-id'
   const testUserId = 'test-user-id'
-  const testInstanceId = 'test-instance-id'
+  const testInstanceId = '12222222-2222-4222-8222-222222222220'
   const testDefinitionId = 'test-definition-id'
 
   beforeEach(() => {
@@ -100,18 +100,17 @@ describe('Workflow Instances API', () => {
       findAndCount: jest.fn(),
       count: jest.fn(),
       create: jest.fn(),
-      persist: jest.fn(function persist(this: any) { return this }),
-      flush: jest.fn(),
+      nativeUpdate: jest.fn().mockResolvedValue(1),
       persist: jest.fn(function persist(this: any) { return this }),
       flush: jest.fn(),
       refresh: jest.fn(),
-      nativeUpdate: jest.fn(async () => 1),
       transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(mockEm)),
     }
 
     mockContainer = {
       dispose: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn((name: string) => {
+        if (name === 'workflowExecutor') return workflowExecutor
         if (name === 'em') return mockEm
         if (name === 'authContext') return mockAuthContext
         if (name === 'rbacService') return mockRbacService
@@ -540,6 +539,7 @@ describe('Workflow Instances API', () => {
         const caller = createContainer()
         caller.register({
           em: asValue(em),
+          workflowExecutor: asValue(workflowExecutor),
           rbacService: asValue(mockRbacService),
           resource: asFunction(() => ({})).scoped().disposer(index === 0 ? requestDisposed : backgroundDisposed),
         })
@@ -953,6 +953,52 @@ describe('Workflow Instances API', () => {
       expect(data.details).toBeDefined()
     })
 
+    test('uses the injected executor error type for a refused start', async () => {
+      // The app container and route can be bundled separately.
+      class InjectedExecutionError extends Error {
+        readonly code = 'START_PRE_CONDITIONS_FAILED'
+        readonly details = {
+          workflowId: 'checkout',
+          errors: [{ ruleId: 'check-stock', code: 'RULE_NOT_FOUND', message: 'Rule missing' }],
+          validatedRules: [],
+          internal: 'not public',
+        }
+      }
+      const error = new InjectedExecutionError('Cannot start workflow')
+      mockContainer.resolve.mockReturnValueOnce({
+        WorkflowExecutionError: InjectedExecutionError,
+        startOrReuseWorkflow: jest.fn().mockRejectedValue(error),
+      })
+
+      const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout' }),
+      }))
+
+      expect(response.status).toBe(422)
+      expect(await response.json()).toEqual({
+        error: 'Cannot start workflow',
+        code: 'START_PRE_CONDITIONS_FAILED',
+        details: { workflowId: 'checkout', errors: error.details.errors, validatedRules: [] },
+      })
+    })
+
+    test('does not expose errors merely sharing an executor error name and code', async () => {
+      const error = Object.assign(new Error('Internal failure'), {
+        name: 'WorkflowExecutionError',
+        code: 'DEFINITION_NOT_FOUND',
+      })
+      jest.mocked(workflowExecutor.startOrReuseWorkflow).mockRejectedValueOnce(error)
+
+      const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout' }),
+      }))
+
+      expect(response.status).toBe(500)
+      expect(await response.json()).toEqual({ error: 'Failed to start workflow' })
+    })
+
     test('should handle workflow definition not found', async () => {
       const error = new workflowExecutor.WorkflowExecutionError(
         'Workflow definition not found',
@@ -1070,7 +1116,7 @@ describe('Workflow Instances API', () => {
           id: testInstanceId,
           tenantId: testTenantId,
           organizationId: { $in: [testOrgId] },
-        })
+        }), undefined
       )
     })
 
@@ -1094,7 +1140,7 @@ describe('Workflow Instances API', () => {
         expect.objectContaining({
           tenantId: testTenantId,
           organizationId: { $in: [testOrgId] },
-        })
+        }), undefined
       )
     })
 
@@ -1221,7 +1267,7 @@ describe('Workflow Instances API', () => {
 
       expect(response.status).toBe(400)
       expect(await response.json()).toEqual({
-        error: 'Cannot cancel workflow in COMPLETED status. Only RUNNING or PAUSED workflows can be cancelled.',
+        error: 'Cannot cancel workflow in COMPLETED status. Only RUNNING, PAUSED, WAITING_FOR_ACTIVITIES or FORKED workflows can be cancelled.',
       })
       expect(mockEm.refresh).not.toHaveBeenCalled()
     })
@@ -1291,7 +1337,7 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.retryCount).toBe(1)
       expect(mockInstance.errorMessage).toBeNull()
       expect(mockEm.flush).toHaveBeenCalled()
-      expect(workflowExecutor.executeWorkflow).toHaveBeenCalledWith(mockEm, mockContainer, testInstanceId)
+      expect(workflowExecutor.executeWorkflow).toHaveBeenCalledWith(mockEm, mockContainer, testInstanceId, { userId: testUserId })
     })
 
     test('should require retry permission', async () => {
@@ -1424,7 +1470,12 @@ describe('Workflow Instances API', () => {
         updatedAt: new Date(),
       }
 
-      mockEm.findOne.mockResolvedValue(mockInstance);
+      mockEm.findOne.mockResolvedValue(mockInstance)
+      mockEm.nativeUpdate.mockImplementation(async (_entity: unknown, where: { status: string }, update: object) => {
+        if (where.status !== mockInstance.status) return 0
+        Object.assign(mockInstance, update)
+        return 1
+      });
       (workflowExecutor.executeWorkflow as jest.Mock).mockRejectedValue(
         new workflowExecutor.WorkflowExecutionError('Retry execution failed', 'EXECUTION_ERROR'),
       )
@@ -1437,6 +1488,7 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.status).toBe('FAILED')
       expect(mockInstance.errorMessage).toBe(originalError)
       expect(mockInstance.errorDetails).toBe(originalDetails)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
       expect(mockEm.flush).toHaveBeenCalledTimes(1)
       expect(mockEm.nativeUpdate).toHaveBeenLastCalledWith(
         WorkflowInstance,
@@ -1514,6 +1566,32 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.status).toBe('RUNNING')
       expect(mockEm.flush).toHaveBeenCalledTimes(1)
       expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
+    })
+
+    test('a refreshed instance cannot redirect a failed retry rollback to a later attempt', async () => {
+      const instance = {
+        id: testInstanceId, tenantId: testTenantId, organizationId: testOrgId,
+        status: 'FAILED', retryCount: 0, waitVersion: 1, deletedAt: null,
+      }
+      mockEm.findOne.mockResolvedValue(instance)
+      mockEm.nativeUpdate.mockResolvedValueOnce(1).mockResolvedValueOnce(0)
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockImplementationOnce(async () => {
+        // The execution manager has observed the next caller's new invocation.
+        instance.retryCount = 2
+        throw new workflowExecutor.WorkflowExecutionError('First attempt failed', 'EXECUTION_ERROR')
+      })
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+
+      expect(response.status).toBe(400)
+      expect(mockEm.nativeUpdate).toHaveBeenLastCalledWith(
+        WorkflowInstance,
+        expect.objectContaining({ status: 'RUNNING', retryCount: 1 }),
+        expect.objectContaining({ status: 'FAILED' }),
+      )
+      expect(instance.status).toBe('RUNNING')
+      expect(instance.retryCount).toBe(2)
     })
 
     test('409s with the holder while a newer run holds the business key open', async () => {
@@ -1716,7 +1794,7 @@ describe('Workflow Instances API', () => {
         expect.objectContaining({
           tenantId: testTenantId,
           organizationId: { $in: [testOrgId] },
-        })
+        }), undefined
       )
 
       // Verify events query uses tenant context

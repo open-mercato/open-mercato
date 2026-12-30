@@ -43,6 +43,8 @@ import { Separator } from '@open-mercato/ui/primitives/separator'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
@@ -100,6 +102,11 @@ function decisionButtonVariant(style: UserTaskDecision['style']): 'default' | 'o
 }
 
 export default function UserTaskDetailPage({ params }: { params: { id: string } }) {
+  const scope = useOrganizationScopeVersion()
+  return <ScopedTask key={JSON.stringify([scope, params.id])} params={params} scope={scope} />
+}
+
+function ScopedTask({ params, scope }: { params: { id: string }; scope: ReturnType<typeof useOrganizationScopeVersion> }) {
   const router = useRouter()
   const t = useT()
   const locale = useLocale()
@@ -120,7 +127,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
   })
 
   const { data: task, isLoading, error } = useQuery({
-    queryKey: ['workflow-task', params.id],
+    queryKey: ['workflow-task', params.id, scope],
     queryFn: async () => {
       const result = await apiCall<{ data: UserTaskResponse }>(
         `/api/workflows/tasks/${params.id}`
@@ -183,7 +190,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
     const normalizedSchema = normalizeTaskFormSchema(task?.formSchema)
     if (!normalizedSchema?.required) return true
     for (const requiredField of normalizedSchema.required) {
-      if (!formData[requiredField] || formData[requiredField] === '') {
+      if (formData[requiredField] == null || formData[requiredField] === '') {
         const fieldSchema = normalizedSchema.properties?.[requiredField]
         const fieldLabel = fieldSchema?.title ?? requiredField
         flash(t('workflows.tasks.detail.validation.requiredField', { field: fieldLabel }), 'error')
@@ -203,7 +210,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
 
   const completeTask = React.useCallback(
     async (decisionId?: string) => {
-      if (!task) return
+      if (!task || (task.decisions?.length && !decisionId)) return
       if (!validateRequiredFields()) return
 
       setSubmitting(true)
@@ -326,7 +333,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
           setReassignOpen(false)
           flash(t('workflows.tasks.messages.reassigned'), 'success')
           refreshTask()
-        } else {
+        } else if (!surfaceRecordConflict({ status: result.status, body: result.result }, t, { onRefresh: refreshTask })) {
           const failure = result.result as { error?: string } | null
           flash(failure?.error || t('workflows.tasks.messages.reassignFailed'), 'error')
         }
@@ -504,7 +511,17 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                 onReassign={() => setReassignOpen(true)}
               />
             ) : null}
-            {reassignControl}
+            {canClaim && (
+            <Button type="button" disabled={submitting} onClick={() => void handleClaim()}>
+              {t('workflows.tasks.actions.claim')}
+            </Button>
+          )}
+          {canRelease && (
+            <Button type="button" variant="outline" disabled={submitting} onClick={() => void handleRelease()}>
+              {t('workflows.tasks.actions.unclaim')}
+            </Button>
+          )}
+          {reassignControl}
             {/*
               Same spot as the desktop column: a host task without an `href`
               is completed in the UI a host mounts here, so a viewport without
@@ -517,6 +534,8 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
             <MobileTaskForm
               task={task}
               formData={formData}
+            onValuesChange={setFormData}
+            invalidField={invalidField}
               comments={comments}
               submitting={submitting}
               isCompletable={canComplete}

@@ -20,6 +20,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { AiAgentDefinition } from './ai-agent-definition'
@@ -33,7 +34,13 @@ import {
 } from './pending-action-types'
 import { resolveEffectiveMutationPolicy } from './agent-policy'
 import { hasRequiredFeatures } from './auth'
-import { isToolExposed, resolveMcpExposureConfig, type McpExposureConfig } from './mcp-exposure'
+import {
+  isToolExposed,
+  resolveMcpExposureConfig,
+  type McpEffectivePolicyContext,
+  type McpExposureConfig,
+} from './mcp-exposure'
+import { resolveLiveToolMutationMode } from './mcp-tool-policies'
 import { resolveAttachmentAccessDeniedMessage, resolveToolFeaturesDeniedMessage } from './pending-action-messages'
 import type { AiAgentMutationPolicy } from './ai-agent-definition'
 import { matchesPreviewedValues, resolvePreviewFieldDiff } from './prepare-mutation'
@@ -239,14 +246,16 @@ export function checkToolWhitelist(
 
 /**
  * Raw-tool guard: the tool is still registered, still a mutation tool, and
- * still exposed by the app process's MCP exposure config.
+ * still exposed by the app process's MCP exposure config (and optional live
+ * tenant/organization per-tool policy).
  */
 export function checkRawToolExposure(
   tool: AiToolDefinition | null | undefined,
   action: AiPendingAction,
   exposureConfig: McpExposureConfig,
+  policy?: McpEffectivePolicyContext,
 ): PendingActionRecheckResult {
-  if (!tool || tool.isMutation !== true || !isToolExposed(tool, exposureConfig)) {
+  if (!tool || tool.isMutation !== true || !isToolExposed(tool, exposureConfig, policy)) {
     return {
       ok: false,
       status: 403,
@@ -315,16 +324,23 @@ export async function checkRawToolRequester(
   const apiKeyId = action.apiKeyId ?? null
   let principalId = action.createdByUserId
   let aclScope = { tenantId: action.tenantId, organizationId: action.organizationId ?? null }
+  if (action.createdByUserId && !action.createdByUserId.startsWith('api_key:')) {
+    if (!em) return requesterRevoked('The requester is unavailable.')
+    const user = await findOneWithDecryption(em, User, {
+      id: action.createdByUserId, tenantId: action.tenantId, deletedAt: null, isConfirmed: true,
+    }, { refresh: true }, aclScope)
+    if (!user || user.id !== action.createdByUserId) return requesterRevoked('The requester is unavailable.')
+  }
   if (apiKeyId) {
     if (!em) return requesterRevoked('API key validity check requires an EntityManager.')
     const apiKey = await findOneWithDecryption<ApiKey>(
       em,
       ApiKey,
-      { id: apiKeyId, deletedAt: null },
-      {},
+      { id: apiKeyId, tenantId: action.tenantId, organizationId: action.organizationId ?? null, deletedAt: null },
+      { refresh: true },
       { tenantId: action.tenantId, organizationId: action.organizationId ?? null },
     )
-    if (!apiKey || apiKey.deletedAt || (apiKey.tenantId ?? null) !== action.tenantId) {
+    if (!apiKey || apiKey.deletedAt || (apiKey.tenantId ?? null) !== action.tenantId || (apiKey.organizationId ?? null) !== (action.organizationId ?? null)) {
       return requesterRevoked('The API key that requested this action no longer exists.')
     }
     if (apiKey.expiresAt && new Date(apiKey.expiresAt).getTime() <= now.getTime()) {
@@ -735,6 +751,20 @@ export async function runPendingActionConfirmationRechecks(
   if (!toolFeaturesCheck.ok) return toolFeaturesCheck
 
   if ((action.channel ?? 'agent') !== 'agent') {
+    const exposureConfig = input.exposureConfig ?? resolveMcpExposureConfig(process.env, {})
+    const live = await resolveLiveToolMutationMode(ctx.container ?? ctx.em, tool!, {
+      tenantId: action.tenantId,
+      organizationId: action.organizationId ?? null,
+      envConfig: exposureConfig,
+    })
+    if (!live.ok || live.resolved?.effective === 'deny') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'tool_not_exposed',
+        message: `Tool "${action.toolName}" is no longer exposed as a mutation tool.`,
+      }
+    }
     const requesterCheck = await checkRawToolRequester(action, tool!, ctx, { now })
     if (!requesterCheck.ok) return requesterCheck
   }
@@ -748,7 +778,19 @@ async function runRawToolRechecks(
   const { action, tool, ctx, now } = input
   const exposureConfig = input.exposureConfig ?? resolveMcpExposureConfig(process.env, {})
 
-  const exposureCheck = checkRawToolExposure(tool, action, exposureConfig)
+  let livePolicy: McpEffectivePolicyContext | undefined
+  let effectiveExposureConfig = exposureConfig
+  if (tool && tool.isMutation === true) {
+    const live = await resolveLiveToolMutationMode(ctx.container ?? ctx.em, tool, {
+      tenantId: action.tenantId,
+      organizationId: action.organizationId ?? null,
+      envConfig: exposureConfig,
+    })
+    livePolicy = live.policy
+    effectiveExposureConfig = live.policy.envConfig
+  }
+
+  const exposureCheck = checkRawToolExposure(tool, action, effectiveExposureConfig, livePolicy)
   if (!exposureCheck.ok) return exposureCheck
 
   const approverCheck = checkApproverToolFeatures(tool!, ctx)

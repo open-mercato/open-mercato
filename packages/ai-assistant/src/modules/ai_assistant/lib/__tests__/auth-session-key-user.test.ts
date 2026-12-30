@@ -5,6 +5,10 @@ const findApiKeyBySecret = jest.fn()
 const isSessionBoundApiKey = jest.fn()
 const resolveVerifiedSessionKeyUserId = jest.fn()
 const loadAcl = jest.fn()
+const mockTenantActive = jest.fn()
+jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
+  isStaffTenantActive: (...args: unknown[]) => mockTenantActive(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   loadDictionary: async (locale: string) => (locale === 'pl' ? polishMessages : {}),
@@ -29,9 +33,16 @@ const container = {
 describe('authenticateMcpRequest key principal', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockTenantActive.mockResolvedValue(true)
     isSessionBoundApiKey.mockReturnValue(false)
     loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['ai_assistant.view'], organizations: null })
     findApiKeyBySecret.mockResolvedValue({ id: 'key-1', name: 'key', tenantId: 'tenant-1', organizationId: 'org-1' })
+  })
+
+  it('rejects a key when its tenant is inactive', async () => {
+    mockTenantActive.mockResolvedValueOnce(false)
+    expect(await authenticateMcpRequest('omk_key.secret', container)).toMatchObject({ success: false })
+    expect(loadAcl).not.toHaveBeenCalled()
   })
 
   it('returns the verified user of a session-bound key', async () => {

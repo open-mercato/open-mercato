@@ -5,7 +5,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { resolveNativeRunTimeoutMs, resolveOpenCodeRunTimeoutMs } from '../runtime/runTimeouts'
+import { resolveNativeRunTimeoutMs } from '../runtime/runTimeouts'
 import {
   AgentEvalAssertion,
   AgentEvalCase,
@@ -41,6 +41,7 @@ import {
   isAgentPrincipalMissingError,
 } from '../runtime/errors'
 import { resolveRunAsForAgent } from '../identity/resolveRunAsForAgent'
+import type { AgentInvoker } from '../runtime/persistence'
 import {
   buildEvalRunToolSummary,
   EVAL_CLI_SENTINEL_OPERATOR,
@@ -147,7 +148,7 @@ type AgentRuntimeLike = {
       onRunPersisted?: (runId: string) => void
       source?: 'runtime' | 'eval'
       runAs?: { agentUserId: string; onBehalfOfUserId?: string | null }
-      invoker?: { kind: 'user'; userId: string }
+      invoker?: AgentInvoker
       entryPoint?: 'eval'
       callSettings?: AiAgentCallSettings
     },
@@ -393,7 +394,6 @@ async function deterministicAssertionsFor(
   const assertions = await em.find(AgentEvalAssertion, {
     ...scope,
     type: 'deterministic',
-    enabled: true,
     deletedAt: null,
     appliesTo: { $in: [agentId, '*'] },
   })
@@ -494,7 +494,7 @@ const ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER = 3
  * (the run, its scoring and a margin) cannot be reached by a live worker.
  */
 export function resolveAbandonedCaseRunLimitMs(): number {
-  return ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER * Math.max(resolveNativeRunTimeoutMs(), resolveOpenCodeRunTimeoutMs())
+  return ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER * resolveNativeRunTimeoutMs()
 }
 
 type CaseRunEncryption = Pick<TenantDataEncryptionService, 'encryptEntityPayload'>
@@ -630,11 +630,15 @@ async function runCase(
         // bound through `runAs`, exactly as production does: writes are attributed to
         // the agent on behalf of the operator, and the tool ACL follows the agent's
         // mode (`caller` = the operator's grants, `intersect` = principal ∩ operator).
+        const apiKeyMatch = /^api_key:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(userId)
+        const triggerInvoker: AgentInvoker = apiKeyMatch
+          ? { kind: 'api_key', apiKeyId: apiKeyMatch[1], ownerUserId: null }
+          : { kind: 'user', userId }
         const resolvedRunAs = await resolveRunAsForAgent(
           container,
           {
             agentId: agentDefinitionId,
-            ctx: { ...scope, userId, invoker: { kind: 'user', userId } },
+            ctx: { ...scope, userId, invoker: triggerInvoker },
           },
           { em },
         )
@@ -644,6 +648,9 @@ async function runCase(
         // Any other operator, an API key included, keeps its own identity.
         const principalSelf = userId === EVAL_CLI_SENTINEL_OPERATOR ? resolvedRunAs : null
         const actingUserId = principalSelf?.agentUserId ?? userId
+        const runInvoker: AgentInvoker = principalSelf
+          ? { kind: 'user', userId: principalSelf.agentUserId }
+          : triggerInvoker
         const runAs = principalSelf
           ? { agentPrincipalId: principalSelf.agentPrincipalId, agentUserId: principalSelf.agentUserId, onBehalfOfUserId: null }
           : resolvedRunAs
@@ -659,11 +666,10 @@ async function runCase(
           // Tags THIS run and its proposal at creation, closing the window in which a
           // replay proposal would otherwise be broadcast and rendered as operator work.
           // Nested `delegate_agent` calls inherit `source: 'eval'` via
-          // `resolveActiveAgentRunContext` (in-process async context on the native
-          // path, or session store + parent `AgentRun` on the cross-process MCP path),
+          // `resolveActiveAgentRunContext` (in-process async run context),
           // so delegated sub-runs stay excluded from production metric rollups.
           source: 'eval',
-          invoker: { kind: 'user', userId: actingUserId },
+          invoker: runInvoker,
           entryPoint: 'eval',
           onRunPersisted: (runId: string) => {
             if (!topLevelRunId) topLevelRunId = runId
@@ -700,11 +706,7 @@ async function runCase(
         }
       }
 
-      const unsupportedRuntime =
-        toolBinding.kind !== 'live' &&
-        (await em.findOne(AgentRun, { id: topLevelRunId, ...scope }))?.runtime === 'opencode'
-
-      if (toolBinding.kind === 'record' && !unsupportedRuntime && (caseRun.trialIndex === 0 || caseModelFixtures)) {
+      if (toolBinding.kind === 'record' && (caseRun.trialIndex === 0 || caseModelFixtures)) {
         try {
           await options.toolFixtures?.store.save(toolRef, toolBinding.recorded)
         } catch (error) {
@@ -753,7 +755,7 @@ async function runCase(
         })
       }
 
-      return withTools(await finishCaseRun(em, caseRun, scored), unsupportedRuntime)
+      return withTools(await finishCaseRun(em, caseRun, scored), false)
     })
     return caseModelMode ? { ...result, modelMode: caseModelMode } : result
   } catch (error) {

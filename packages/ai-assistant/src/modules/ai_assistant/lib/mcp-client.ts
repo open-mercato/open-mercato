@@ -165,6 +165,9 @@ export class McpClient implements McpClientInterface {
 
       // Parse content from response
       const content = response.content
+      if (response.isError && (!Array.isArray(content) || content[0]?.type !== 'text')) {
+        return { success: false, error: 'Tool call failed' }
+      }
       if (!Array.isArray(content) || content.length === 0) {
         return { success: true, result: null }
       }
@@ -184,7 +187,7 @@ export class McpClient implements McpClientInterface {
 
           return { success: true, result: parsed }
         } catch {
-          // Not JSON, return as-is
+          if (response.isError) return { success: false, error: firstContent.text || 'Tool call failed' }
           return { success: true, result: firstContent.text }
         }
       }

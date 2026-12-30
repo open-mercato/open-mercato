@@ -2004,6 +2004,7 @@
   "customers.deals.timeline.columns.month": "월",
   "customers.deals.timeline.columns.quarter": "분기",
   "customers.deals.timeline.columns.week": "주",
+  "customers.deals.timeline.drawer.action.backToTimeline": "타임라인으로 돌아가기",
   "customers.deals.timeline.drawer.action.changeStage": "단계 변경",
   "customers.deals.timeline.drawer.action.markLost": "실패로 표시",
   "customers.deals.timeline.drawer.action.markWon": "성사로 표시",

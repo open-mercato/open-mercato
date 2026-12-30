@@ -10,6 +10,7 @@
   "query_index.errors.guardTargetChanged": "A mutation guard cannot change the purge target.",
   "query_index.errors.invalidEntityType": "Invalid entityType",
   "query_index.errors.missingEntityType": "Missing entityType",
+  "query_index.errors.organizationAccessDenied": "Organization access denied",
   "query_index.nav.queryIndexes": "Query Indexes",
   "query_index.table.actions.fulltextPurge": "Full-text search purge",
   "query_index.table.actions.fulltextReindex": "Full-text search reindex",

@@ -115,9 +115,17 @@ describe('webhooks data-exit GDPR return declaration', () => {
       'webhooks',
     ])
     expect(webhooksEncryptionMaps.map((entry) => entry.entityId).sort()).toEqual([
+      'webhooks:webhook_delivery_entity',
       'webhooks:webhook_entity',
       'webhooks:webhook_ingestion_entity',
     ])
+    const webhookEncryptionFields = webhooksEncryptionMaps
+      .find((entry) => entry.entityId === 'webhooks:webhook_entity')
+      ?.fields.map((entry) => entry.field)
+      .sort()
+    expect(webhookEncryptionFields).toEqual(['custom_headers', 'previous_secret', 'secret'])
+    const deliveryFields = webhooksEncryptionMaps.find((entry) => entry.entityId === 'webhooks:webhook_delivery_entity')
+    expect(deliveryFields?.fields.map(({ field }) => field).sort()).toEqual(['payload', 'response_body', 'response_headers'])
     expect(WEBHOOK_DELIVERIES_TABLE).toBe('webhook_deliveries')
     expect(DEFAULT_WEBHOOK_DELIVERIES_RETENTION_DAYS).toBe(30)
     expect(WEBHOOK_INGESTIONS_TABLE).toBe('webhook_ingestions')

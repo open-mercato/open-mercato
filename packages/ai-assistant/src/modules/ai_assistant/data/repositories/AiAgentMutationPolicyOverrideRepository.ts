@@ -1,3 +1,5 @@
+import { lockOverride, checkOverrideVersion } from './override-lock'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   findOneWithDecryption,
@@ -5,10 +7,13 @@ import {
 import { AiAgentMutationPolicyOverride } from '../entities'
 import type { AiAgentMutationPolicy } from '../../lib/ai-agent-definition'
 
+const resourceKind = 'ai_assistant.agent_mutation_policy_override'
+
 export interface AiAgentMutationPolicyOverrideContext {
   tenantId: string
   organizationId?: string | null
   userId?: string | null
+  expectedUpdatedAt?: string | null
 }
 
 export interface AiAgentMutationPolicyOverrideInput {
@@ -30,7 +35,7 @@ export interface AiAgentMutationPolicyOverrideInput {
  * rest of the module even though `mutation_policy` isn't encrypted today.
  */
 export class AiAgentMutationPolicyOverrideRepository {
-  constructor(private readonly em: EntityManager) {}
+  constructor(private readonly em: EntityManager, private readonly container?: AppContainer, private readonly request?: Request) {}
 
   async get(
     agentId: string,
@@ -63,6 +68,7 @@ export class AiAgentMutationPolicyOverrideRepository {
     }
     const normalized = normalizeNotes(input.notes)
     return this.em.transactional(async (tx) => {
+      await lockOverride(tx, resourceKind, ctx, input.agentId)
       const existing = await findOneWithDecryption<AiAgentMutationPolicyOverride>(
         tx as unknown as EntityManager,
         AiAgentMutationPolicyOverride,
@@ -71,14 +77,15 @@ export class AiAgentMutationPolicyOverrideRepository {
           organizationId: ctx.organizationId ?? null,
           agentId: input.agentId,
         } as any,
-        {},
+        { refresh: true },
         { tenantId: ctx.tenantId ?? null, organizationId: ctx.organizationId ?? null },
       )
+      await checkOverrideVersion(resourceKind, ctx, existing, this.container, this.request)
       if (existing) {
         existing.mutationPolicy = input.mutationPolicy
         existing.notes = normalized
         existing.createdByUserId = ctx.userId ?? existing.createdByUserId ?? null
-        existing.updatedAt = new Date()
+        existing.updatedAt = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1))
         await tx.persist(existing).flush()
         return existing
       }
@@ -101,6 +108,7 @@ export class AiAgentMutationPolicyOverrideRepository {
   ): Promise<boolean> {
     if (!agentId || !ctx?.tenantId) return false
     return this.em.transactional(async (tx) => {
+      await lockOverride(tx, resourceKind, ctx, agentId)
       const existing = await findOneWithDecryption<AiAgentMutationPolicyOverride>(
         tx as unknown as EntityManager,
         AiAgentMutationPolicyOverride,
@@ -109,9 +117,10 @@ export class AiAgentMutationPolicyOverrideRepository {
           organizationId: ctx.organizationId ?? null,
           agentId,
         } as any,
-        {},
+        { refresh: true },
         { tenantId: ctx.tenantId ?? null, organizationId: ctx.organizationId ?? null },
       )
+      await checkOverrideVersion(resourceKind, ctx, existing, this.container, this.request)
       if (!existing) return false
       await tx.remove(existing).flush()
       return true

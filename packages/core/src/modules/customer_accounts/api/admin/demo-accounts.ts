@@ -9,6 +9,7 @@ import { CustomerUser, CustomerUserRole } from '@open-mercato/core/modules/custo
 import { EXAMPLE_PORTAL_ACCOUNTS } from '@open-mercato/core/modules/customer_accounts/lib/exampleAccounts'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
 const FEATURE = 'customer_accounts.view'
@@ -35,9 +36,17 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }
 
+  if (!auth.tenantId) {
+    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+  }
+
   const container = await createRequestContainer()
+  const target = await resolveAdminTargetOrganization({ container, auth, request: req })
+  if (!target.ok) return target.response
+  const scope = { tenantId: auth.tenantId, organizationId: target.organizationId }
+
   const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, [FEATURE], { tenantId: auth.tenantId, organizationId: auth.orgId })
+  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, [FEATURE], scope)
   if (!hasAccess) {
     return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
   }
@@ -62,14 +71,14 @@ export async function GET(req: Request) {
     CustomerUser,
     {
       emailHash: { $in: Array.from(accountByHash.keys()) },
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       isActive: true,
       emailVerifiedAt: { $ne: null },
       deletedAt: null,
     } as any,
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
+    scope,
   )
 
   const loginableUsers: typeof seededUsers = []
@@ -88,7 +97,7 @@ export async function GET(req: Request) {
     CustomerUserRole,
     { user: { $in: loginableUsers.map((user) => user.id) } as any, deletedAt: null } as any,
     { populate: ['role'] },
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
+    scope,
   )
 
   const rolesByUserId = new Map<string, Array<{ id: string; name: string; slug: string }>>()
@@ -140,8 +149,10 @@ const getMethodDoc: OpenApiMethodDoc = {
     schema: z.object({ ok: z.literal(true), items: z.array(demoAccountSchema) }),
   }],
   errors: [
+    { status: 400, description: 'Organization scope required', schema: errorSchema },
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 

@@ -1,3 +1,4 @@
+import { lockOverride } from './override-lock'
 import {
   createCommandOptimisticLockGuardService,
   enforceCommandOptimisticLockWithGuards,
@@ -41,7 +42,7 @@ export interface AiAgentRuntimeOverrideLoopInput {
 }
 
 export interface AiAgentRuntimeOverrideInput extends AiAgentRuntimeOverrideLoopInput {
-  /** null means tenant-wide default (no agent pinning). */
+  /** null means org/tenant-scoped default (no agent pinning). */
   agentId?: string | null
   providerId?: string | null
   modelId?: string | null
@@ -59,19 +60,22 @@ export interface AiAgentRuntimeOverrideInput extends AiAgentRuntimeOverrideLoopI
 }
 
 /**
- * Repository for per-tenant AI runtime overrides (Phase 4a of spec
+ * Repository for org/tenant-scoped AI runtime overrides (Phase 4a of spec
  * `2026-04-27-ai-agents-provider-model-baseurl-overrides`).
  *
- * All reads MUST filter by `tenant_id` first. The three public methods follow
- * the same fail-safe pattern as sibling repositories: `getDefault` returns
- * null on missing tenant context; `upsertDefault` validates provider id at
- * write time; `clearDefault` soft-deletes via `deleted_at`.
+ * All reads MUST filter by `tenant_id` first. `getDefault` resolves with
+ * org → tenant fallback when `organizationId` is non-null: preferring
+ * org-scoped rows (`organization_id = ctx.organizationId`) over tenant-wide
+ * rows (`organization_id IS NULL`), and agent-specific rows over `agent_id IS
+ * NULL` within each scope. `getExact`, `upsertDefault`, and `clearDefault`
+ * remain strictly exact on `organization_id` so org edits never mutate or
+ * delete the tenant-wide row.
  *
- * Resolution precedence returned by `getDefault`:
- *   1. Agent-specific row (non-null `agent_id`) when `agentId` is provided.
- *   2. Tenant-wide row (`agent_id IS NULL`) for the same `(tenant_id, org_id)`.
- * Both rows are always scoped to the caller's `tenant_id` — cross-tenant
- * reads are impossible because every query filters `WHERE tenant_id = ?`.
+ * For model resolution, callers read per-agent rows (`getExact` with
+ * `agentId`) separately from default rows (`getDefault` with `agentId: null`)
+ * so `model-factory.ts` can place per-agent overrides above `agentDefaultModel`
+ * and org/tenant defaults below it. Every query filters `WHERE tenant_id = ?`,
+ * so cross-tenant reads are impossible.
  */
 export class AiAgentRuntimeOverrideRepository {
   constructor(
@@ -96,8 +100,17 @@ export class AiAgentRuntimeOverrideRepository {
   /**
    * Returns the most-specific active runtime override for the given context.
    *
-   * When `agentId` is provided, an agent-specific row takes precedence over a
-   * tenant-wide null-agent row. Returns null when neither exists.
+   * Resolution precedence (highest to lowest), always scoped to `ctx.tenantId`:
+   *   1. `(tenantId, organizationId, agentId)` — org + agent (when both set)
+   *   2. `(tenantId, organizationId, null)` — org default (when org set)
+   *   3. `(tenantId, null, agentId)` — tenant-wide + agent (when agent set)
+   *   4. `(tenantId, null, null)` — tenant-wide default
+   *
+   * When multiple active rows match, individual axes (`providerId`, `modelId`,
+   * `baseUrl`, `inputModeration`, and persisted `loop*` columns) inherit from
+   * lower-precedence rows onto a detached copy without mutating managed ORM
+   * entities, while never mixing `modelId`/`baseUrl` from a row pinned to a
+   * different `providerId`. Returns null when none exists.
    *
    * Never returns a row with `deleted_at IS NOT NULL`.
    */
@@ -109,26 +122,88 @@ export class AiAgentRuntimeOverrideRepository {
     if (!ctx?.tenantId) return null
 
     const orgFilter = ctx.organizationId ?? null
+    const agentFilter = ctx.agentId ?? null
 
-    // Try agent-specific first when caller provided an agentId.
-    if (ctx.agentId) {
-      const agentRow = await this.em.findOne(AiAgentRuntimeOverride, {
+    const findScopeRows = async (organizationId: string | null): Promise<AiAgentRuntimeOverride[]> => {
+      const found: AiAgentRuntimeOverride[] = []
+      if (agentFilter) {
+        const agentRow = await this.em.findOne(AiAgentRuntimeOverride, {
+          tenantId: ctx.tenantId,
+          organizationId,
+          agentId: agentFilter,
+          deletedAt: null,
+        } satisfies FilterQuery<AiAgentRuntimeOverride>)
+        if (agentRow) found.push(agentRow)
+      }
+      const defaultRow = await this.em.findOne(AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
-        organizationId: orgFilter,
-        agentId: ctx.agentId,
+        organizationId,
+        agentId: null,
         deletedAt: null,
       } satisfies FilterQuery<AiAgentRuntimeOverride>)
-      if (agentRow) return agentRow
+      if (defaultRow) found.push(defaultRow)
+      return found
     }
 
-    // Fall back to tenant-wide row (agentId = null).
-    const tenantRow = await this.em.findOne(AiAgentRuntimeOverride, {
-      tenantId: ctx.tenantId,
-      organizationId: orgFilter,
-      agentId: null,
-      deletedAt: null,
-    } satisfies FilterQuery<AiAgentRuntimeOverride>)
-    return tenantRow ?? null
+    const candidates: AiAgentRuntimeOverride[] = await findScopeRows(orgFilter)
+
+    // When scoped to an organization, fall back to tenant-wide (organizationId: null)
+    // rows if no org-scoped row exists or if any inheritable axis remains unset.
+    if (orgFilter !== null) {
+      const hasAllInheritableAxes =
+        candidates.some((row) => row.providerId != null) &&
+        candidates.some((row) => row.modelId != null) &&
+        candidates.some((row) => row.baseUrl != null) &&
+        candidates.some((row) => row.inputModeration != null) &&
+        candidates.some((row) => row.loopDisabled != null) &&
+        candidates.some((row) => row.loopMaxSteps != null) &&
+        candidates.some((row) => row.loopMaxToolCalls != null) &&
+        candidates.some((row) => row.loopMaxWallClockMs != null) &&
+        candidates.some((row) => row.loopMaxTokens != null) &&
+        candidates.some((row) => row.loopStopWhenJson != null) &&
+        candidates.some((row) => row.loopActiveToolsJson != null)
+      if (!hasAllInheritableAxes) {
+        const tenantFallbackRows = await findScopeRows(null)
+        candidates.push(...tenantFallbackRows)
+      }
+    }
+
+    if (candidates.length === 0) return null
+    if (candidates.length === 1) return candidates[0]
+
+    const primary = candidates[0]
+    const resolvedProviderId = candidates.find((row) => row.providerId != null)?.providerId ?? null
+    const compatibleRows = candidates.filter(
+      (row) =>
+        resolvedProviderId === null ||
+        row.providerId == null ||
+        row.providerId.toLowerCase() === resolvedProviderId.toLowerCase(),
+    )
+    const resolvedModelId = compatibleRows.find((row) => row.modelId != null)?.modelId ?? null
+    const resolvedBaseUrl = compatibleRows.find((row) => row.baseUrl != null)?.baseUrl ?? null
+
+    // Keep managed rows untouched when inheriting individual defaults.
+    return Object.assign(new AiAgentRuntimeOverride(), primary, {
+      providerId: resolvedProviderId,
+      modelId: resolvedModelId,
+      baseUrl: resolvedBaseUrl,
+      inputModeration: candidates.find((row) => row.inputModeration != null)?.inputModeration ?? null,
+      loopDisabled: candidates.find((row) => row.loopDisabled != null)?.loopDisabled ?? null,
+      loopMaxSteps: candidates.find((row) => row.loopMaxSteps != null)?.loopMaxSteps ?? null,
+      loopMaxToolCalls: candidates.find((row) => row.loopMaxToolCalls != null)?.loopMaxToolCalls ?? null,
+      loopMaxWallClockMs: candidates.find((row) => row.loopMaxWallClockMs != null)?.loopMaxWallClockMs ?? null,
+      loopMaxTokens: candidates.find((row) => row.loopMaxTokens != null)?.loopMaxTokens ?? null,
+      loopStopWhenJson: candidates.find((row) => row.loopStopWhenJson != null)?.loopStopWhenJson ?? null,
+      loopActiveToolsJson: candidates.find((row) => row.loopActiveToolsJson != null)?.loopActiveToolsJson ?? null,
+    })
+  }
+
+  async listForAgents(ctx: { tenantId: string; organizationId: string | null }, agentIds: string[]) {
+    if (!ctx.tenantId || !agentIds.length) return new Map<string, AiAgentRuntimeOverride>()
+    const rows = await this.em.find(AiAgentRuntimeOverride, {
+      tenantId: ctx.tenantId, organizationId: ctx.organizationId, agentId: { $in: agentIds }, deletedAt: null,
+    })
+    return new Map(rows.map(row => [row.agentId, row]))
   }
 
   async getExact(ctx: {
@@ -274,6 +349,7 @@ export class AiAgentRuntimeOverrideRepository {
     const hasAllowedOverrideModels = Object.prototype.hasOwnProperty.call(input, 'allowedOverrideModelsByProvider')
 
     return this.em.transactional(async (tx) => {
+      await lockOverride(tx, runtimeOverrideResource, ctx, agentIdFilter)
       const existing = await findOneWithDecryption(tx, AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
@@ -365,6 +441,7 @@ export class AiAgentRuntimeOverrideRepository {
     const agentIdFilter = ctx.agentId ?? null
 
     return this.em.transactional(async (tx) => {
+      await lockOverride(tx, runtimeOverrideResource, ctx, agentIdFilter)
       const existing = await findOneWithDecryption(tx, AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
@@ -382,6 +459,14 @@ export class AiAgentRuntimeOverrideRepository {
       }
       await this.enforceVersion(existing, ctx.expectedUpdatedAt)
       if (
+        existing.inputModeration != null ||
+        existing.loopDisabled != null ||
+        existing.loopMaxSteps != null ||
+        existing.loopMaxToolCalls != null ||
+        existing.loopMaxWallClockMs != null ||
+        existing.loopMaxTokens != null ||
+        existing.loopStopWhenJson != null ||
+        existing.loopActiveToolsJson != null ||
         existing.allowedOverrideProviders != null ||
         Object.keys(existing.allowedOverrideModelsByProvider ?? {}).length > 0
       ) {

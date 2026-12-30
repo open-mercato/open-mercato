@@ -1,3 +1,4 @@
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { validatePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
 import {
   AiAgentRun,
@@ -18,6 +19,11 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
 const PERSON_ID = '44444444-4444-4444-8444-444444444444'
 const ATT_ID = '55555555-5555-4555-8555-555555555555'
+
+const upload = Object.assign(new Attachment(), {
+  id: ATT_ID, entityId: 'ai-chat-draft', recordId: 'draft', tenantId: TENANT_ID, organizationId: ORG_ID,
+  storageMetadata: { __openMercatoUpload: { principalId: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID } },
+})
 
 describe('ai_assistant privacy', () => {
   it('validates privacy declaration', () => {
@@ -110,6 +116,7 @@ describe('ai_assistant privacy', () => {
 
     const em = {
       find: jest.fn(async (entity: unknown) => {
+        if (entity === Attachment) return [upload]
         if (entity === AiChatConversation) return [conv]
         if (entity === AiChatMessage) return [msg]
         if (entity === AiChatConversationParticipant) return [part]
@@ -122,6 +129,7 @@ describe('ai_assistant privacy', () => {
         return []
       }),
       nativeDelete: jest.fn(async () => 1),
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(em)),
     }
 
     const handler = createAiAssistantPrivacyHandler(em as never)
@@ -137,6 +145,31 @@ describe('ai_assistant privacy', () => {
     expect(result.deleted).toBe(9)
     expect(result.filesToDelete).toEqual([ATT_ID])
     expect(em.nativeDelete).toHaveBeenCalledTimes(9)
+    for (const call of em.nativeDelete.mock.calls as unknown[][]) {
+      expect(call[1]).toMatchObject({ tenantId: TENANT_ID, organizationId: ORG_ID })
+    }
+  })
+
+  it('keeps organization predicates on subject OR clauses and omits unrelated attachments from every operation', async () => {
+    const scoped = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const em = {
+      find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        expect(where).toMatchObject(scoped)
+        if (entity === AiChatConversation) return [{ ...scoped, id: USER_ID, conversationId: 'owned' }]
+        if (entity === AiChatMessage) {
+          expect(where.$or).toContainEqual({ organizationId: ORG_ID, conversationId: 'owned' })
+          return [{ ...scoped, id: PERSON_ID, createdByUserId: USER_ID, attachmentIds: [ATT_ID] }]
+        }
+        if (entity === Attachment) return [{ ...upload, storageMetadata: null }]
+        return []
+      }),
+    }
+    const handler = createAiAssistantPrivacyHandler(em as never)
+    const request = { scope: scoped, subject: { kind: 'auth:user' as const, id: USER_ID }, lookup: {} }
+    expect((await handler.countSubject!(request)).files).toBe(0)
+    expect((await handler.exportSubject!(request)).files).toBeUndefined()
+    const dryRun = await handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })
+    expect(dryRun.filesToDelete).toEqual([])
   })
 
   it('deletes pending actions targeting a customers:person subject', async () => {
@@ -155,6 +188,7 @@ describe('ai_assistant privacy', () => {
         return []
       }),
       nativeDelete: jest.fn(async () => 1),
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(em)),
     }
 
     const handler = createAiAssistantPrivacyHandler(em as never)
@@ -168,7 +202,7 @@ describe('ai_assistant privacy', () => {
     )
 
     expect(result.deleted).toBe(1)
-    expect(em.nativeDelete).toHaveBeenCalledWith(AiPendingAction, { id: { $in: [pending.id] } })
+    expect(em.nativeDelete).toHaveBeenCalledWith(AiPendingAction, { tenantId: TENANT_ID, organizationId: ORG_ID, id: { $in: [pending.id] } })
   })
 
   it('pruneExpired skips conversations with pending actions and deletes expired ones with attachments', async () => {
@@ -187,6 +221,8 @@ describe('ai_assistant privacy', () => {
     const msg = Object.assign(new AiChatMessage(), {
       id: '88888888-8888-4888-8888-888888888883',
       conversationId: 'conv-old-ok',
+      organizationId: ORG_ID,
+      createdByUserId: USER_ID,
       attachmentIds: [ATT_ID],
     })
     const part = Object.assign(new AiChatConversationParticipant(), {
@@ -196,6 +232,7 @@ describe('ai_assistant privacy', () => {
 
     const em = {
       find: jest.fn(async (entity: unknown) => {
+        if (entity === Attachment) return [upload]
         if (entity === AiChatConversation) return [oldAllowed, oldBlocked]
         if (entity === AiPendingAction) return [{ conversationId: 'conv-old-pending' }]
         if (entity === AiChatMessage) return [msg]
@@ -203,6 +240,7 @@ describe('ai_assistant privacy', () => {
         return []
       }),
       nativeDelete: jest.fn(async () => 1),
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(em)),
     }
     const deleteByIds = jest.fn(async () => undefined)
     const handler = createAiAssistantPrivacyHandler(em as never, { deleteByIds })
@@ -214,7 +252,10 @@ describe('ai_assistant privacy', () => {
     )
 
     expect(res).toEqual({ deleted: 3, anonymized: 0, done: true })
-    expect(em.nativeDelete).toHaveBeenCalledWith(AiChatConversation, { id: { $in: [oldAllowed.id] } })
-    expect(deleteByIds).toHaveBeenCalledWith({ tenantId: TENANT_ID }, [ATT_ID])
+    expect(em.nativeDelete).toHaveBeenCalledWith(AiChatConversation, { tenantId: TENANT_ID, id: { $in: [oldAllowed.id] } })
+    expect(deleteByIds).toHaveBeenCalledWith({ tenantId: TENANT_ID }, [ATT_ID], {
+      touchedRefs: [{ entityType: 'ai-chat-draft', recordId: 'draft', organizationId: ORG_ID }],
+      requirePrimaryOwnerInTouchedRefs: true,
+    })
   })
 })

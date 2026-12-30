@@ -1,3 +1,8 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
 import type { AwilixContainer } from 'awilix'
 import type { AiAgentDefinition } from '../../../../../../lib/ai-agent-definition'
 import {
@@ -179,6 +184,60 @@ describe('GET /api/ai_assistant/ai/agents/[agentId]/models', () => {
     expect(json.defaultModelId).toBe('qwen/qwen3.5-9b')
     expect(resolveModelMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        tenantOverride: {
+          providerId: 'lm-studio',
+          modelId: 'qwen/qwen3.5-9b',
+          baseURL: null,
+        },
+      }),
+    )
+  })
+
+  it('passes per-agent override and org/tenant default separately to resolveModel', async () => {
+    seedAgentRegistryForTests([
+      makeAgent({
+        id: 'catalog.assistant',
+        moduleId: 'catalog',
+        defaultProvider: 'openai',
+        defaultModel: 'gpt-4o',
+      }),
+    ])
+    getDefaultMock.mockResolvedValueOnce({
+      providerId: 'lm-studio',
+      modelId: 'qwen/qwen3.5-9b',
+      baseUrl: null,
+    })
+    getExactMock.mockResolvedValueOnce({
+      providerId: 'openai',
+      modelId: 'gpt-5-mini',
+      baseUrl: null,
+      allowedOverrideProviders: null,
+      allowedOverrideModelsByProvider: {},
+    })
+
+    const response = await GET(
+      new Request('http://localhost/api/ai_assistant/ai/agents/catalog.assistant/models') as any,
+      buildParams('catalog.assistant'),
+    )
+
+    expect(response.status).toBe(200)
+    expect(getDefaultMock).toHaveBeenCalledWith({
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      agentId: null,
+    })
+    expect(getExactMock).toHaveBeenCalledWith({
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      agentId: 'catalog.assistant',
+    })
+    expect(resolveModelMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentOverride: {
+          providerId: 'openai',
+          modelId: 'gpt-5-mini',
+          baseURL: null,
+        },
         tenantOverride: {
           providerId: 'lm-studio',
           modelId: 'qwen/qwen3.5-9b',
