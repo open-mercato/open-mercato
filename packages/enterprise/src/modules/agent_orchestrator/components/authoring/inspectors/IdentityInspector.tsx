@@ -75,10 +75,23 @@ export function IdentityInspector({
     },
   ]
 
+  const labelMissing = form.label.trim().length === 0
+  const slugMissing = mode === 'create' && form.slug.trim().length === 0
+
   return (
     <div className="space-y-4" data-testid="inspector-identity">
       <div className="space-y-1.5">
-        <Label htmlFor="agent-def-label">{t('agent_orchestrator.authoring.fields.label', 'Label')}</Label>
+        <div className="flex items-center gap-1">
+          <Label htmlFor="agent-def-label" className="gap-0.5">
+            <span>{t('agent_orchestrator.authoring.fields.label', 'Label')}</span>
+            <span aria-hidden="true" className="text-status-error-text">*</span>
+          </Label>
+          {labelMissing ? (
+            <span className="ml-auto text-xs font-medium text-status-error-text">
+              {t('agent_orchestrator.authoring.slots.required', 'Required')}
+            </span>
+          ) : null}
+        </div>
         <Input
           id="agent-def-label"
           maxLength={160}
@@ -91,7 +104,21 @@ export function IdentityInspector({
       </div>
 
       <div className="space-y-1.5">
-        <Label htmlFor="agent-def-slug">{t('agent_orchestrator.authoring.fields.slug', 'Slug (custom.<slug>)')}</Label>
+        <div className="flex items-center gap-1">
+          <Label htmlFor="agent-def-slug" className="gap-0.5">
+            <span>{t('agent_orchestrator.authoring.fields.slug', 'Slug (custom.<slug>)')}</span>
+            {mode === 'create' ? <span aria-hidden="true" className="text-status-error-text">*</span> : null}
+          </Label>
+          {slugInvalid ? (
+            <span className="ml-auto text-xs font-medium text-status-error-text">
+              {t('agent_orchestrator.authoring.identity.invalidSlugShort', 'Invalid format')}
+            </span>
+          ) : slugMissing ? (
+            <span className="ml-auto text-xs font-medium text-status-error-text">
+              {t('agent_orchestrator.authoring.slots.required', 'Required')}
+            </span>
+          ) : null}
+        </div>
         <Input
           id="agent-def-slug"
           maxLength={57}
@@ -99,7 +126,7 @@ export function IdentityInspector({
           disabled={disabled || mode === 'edit'}
           onChange={(e) => onChange('slug', e.target.value)}
           placeholder={t('agent_orchestrator.authoring.placeholders.slug', 'deal_health_reviewer')}
-          className="font-mono"
+          className={cn('font-mono', slugInvalid && 'border-status-error-border')}
         />
         <p className={cn('text-xs', slugInvalid ? 'text-status-error-text' : 'text-muted-foreground')}>
           {mode === 'create'

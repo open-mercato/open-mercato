@@ -148,7 +148,24 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
     ? Math.min(25, Math.max(1, Math.round(parsedSteps)))
     : 8
 
-  const identityOk = Boolean(form.label.trim()) && (effectiveMode === 'edit' || SLUG_REGEX.test(form.slug.trim()))
+  const labelMissing = !form.label.trim()
+  const slugTrimmed = form.slug.trim()
+  const slugMissing = effectiveMode === 'create' && !slugTrimmed
+  const slugInvalid = effectiveMode === 'create' && Boolean(slugTrimmed) && !SLUG_REGEX.test(slugTrimmed)
+  const identityOk = !labelMissing && !slugMissing && !slugInvalid
+  const identityMissingParts: string[] = []
+  if (labelMissing) identityMissingParts.push(t('agent_orchestrator.authoring.fields.label', 'Label').toLowerCase())
+  if (slugMissing) identityMissingParts.push('slug')
+  const identitySub = slugInvalid
+    ? t('agent_orchestrator.authoring.identity.invalidSlugShort', 'Invalid format')
+    : identityMissingParts.length > 0
+      ? t('agent_orchestrator.authoring.identity.missingFields', 'Missing: {fields}', {
+          fields: identityMissingParts.join(', '),
+        })
+      : form.resultKind === 'proposal'
+        ? t('agent_orchestrator.authoring.identity.resultKind.proposalTitle', 'Proposal')
+        : t('agent_orchestrator.authoring.identity.resultKind.researchTitle', 'Research')
+
   const instructionsOk = Boolean(form.instructions.trim()) && form.instructions.length <= 32_768
   const actionsScopeNeedsSelection =
     form.resultKind === 'proposal' && form.actionScopeMode === 'selected' && form.allowedActions.length === 0
@@ -160,9 +177,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
       id: 'identity',
       name: t('agent_orchestrator.authoring.slots.identity', 'Identity'),
       value: t(`agent_orchestrator.agents.list.agentType.${form.agentType}`, form.agentType),
-      sub: form.resultKind === 'proposal'
-        ? t('agent_orchestrator.authoring.identity.resultKind.proposalTitle', 'Proposal')
-        : t('agent_orchestrator.authoring.identity.resultKind.researchTitle', 'Research'),
+      sub: identitySub,
       configured: identityOk,
       error: !identityOk,
     },

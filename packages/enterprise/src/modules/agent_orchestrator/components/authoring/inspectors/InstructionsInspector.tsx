@@ -29,12 +29,22 @@ export function InstructionsInspector({
   const locale = useLocale()
   const err = fieldErrors.instructions?.[0] ?? null
 
+  const instructionsMissing = form.instructions.trim().length === 0
+
   return (
     <div className="space-y-4" data-testid="inspector-instructions">
       <div className="space-y-1.5">
-        <Label htmlFor="agent-def-instructions">
-          {t('agent_orchestrator.authoring.fields.systemInstructions', 'System instructions *')}
-        </Label>
+        <div className="flex items-center gap-1">
+          <Label htmlFor="agent-def-instructions" className="gap-0.5">
+            <span>{t('agent_orchestrator.authoring.fields.systemInstructionsLabel', 'System instructions')}</span>
+            <span aria-hidden="true" className="text-status-error-text">*</span>
+          </Label>
+          {instructionsMissing ? (
+            <span className="ml-auto text-xs font-medium text-status-error-text">
+              {t('agent_orchestrator.authoring.slots.required', 'Required')}
+            </span>
+          ) : null}
+        </div>
         <Textarea
           id="agent-def-instructions"
           value={form.instructions}
