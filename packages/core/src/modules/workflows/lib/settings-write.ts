@@ -34,6 +34,31 @@ export type WorkflowSettingsWriteScope = {
   organizationScope?: OrganizationScope | null
 }
 
+/**
+ * Legacy input shape preserved for backward compatibility. Callers that omit
+ * `organizationId` and `organizationScope` are bridged through
+ * `resolveWorkflowSettingsScope` against the incoming request.
+ */
+export type LegacyWorkflowSettingsWriteAuth = {
+  sub: string
+  tenantId: string
+  orgId?: string | null
+}
+
+export type WorkflowSettingsWriteAuth = WorkflowSettingsWriteScope | LegacyWorkflowSettingsWriteAuth
+
+function hasExplicitOrganizationId(
+  auth: WorkflowSettingsWriteAuth,
+): auth is WorkflowSettingsWriteScope {
+  return 'organizationId' in auth && auth.organizationId !== undefined
+}
+
+function hasExplicitOrganizationScope(
+  auth: WorkflowSettingsWriteAuth,
+): auth is WorkflowSettingsWriteAuth & { organizationScope: OrganizationScope } {
+  return 'organizationScope' in auth && auth.organizationScope != null
+}
+
 function normalizeScopeOrganizationId(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -215,17 +240,48 @@ export async function canWriteWorkflowSettings(
 export async function writeWorkflowSettings(
   container: AwilixContainer | null,
   request: Request,
-  auth: WorkflowSettingsWriteScope,
+  auth: WorkflowSettingsWriteAuth,
   features: readonly string[],
   key: string,
   payload: Record<string, unknown>,
   resolveValue: (payload: Record<string, unknown>, current: unknown) => unknown,
   respond: (value: unknown, version: SettingsVersion) => Record<string, unknown>,
 ) {
-  const tenantId = auth.tenantId
+  const authTenantId = typeof auth.tenantId === 'string' ? auth.tenantId.trim() : ''
   const resourceKind = 'workflows.' + key
   try {
     if (!container) return settingsUnavailable()
+    if (!authTenantId) return forbiddenSettingsResponse()
+
+    let tenantId: string
+    let organizationId: string | null
+    let organizationScope: OrganizationScope | null | undefined
+
+    if (hasExplicitOrganizationScope(auth)) {
+      const validated = await validateWorkflowSettingsScope(request, authTenantId, auth.organizationScope)
+      if ('response' in validated) return validated.response
+      tenantId = validated.tenantId
+      organizationId = validated.organizationId
+      organizationScope = validated.organizationScope
+    } else if (hasExplicitOrganizationId(auth)) {
+      tenantId = authTenantId
+      organizationId = normalizeScopeOrganizationId(auth.organizationId)
+      organizationScope = 'organizationScope' in auth ? auth.organizationScope : undefined
+    } else {
+      const legacyOrgId = 'orgId' in auth ? normalizeScopeOrganizationId(auth.orgId) : null
+      const legacyAuth: NonNullable<AuthContext> = {
+        ...(auth as Record<string, unknown>),
+        sub: auth.sub,
+        tenantId: authTenantId,
+        orgId: legacyOrgId,
+      }
+      const validated = await resolveWorkflowSettingsScope(container, legacyAuth, authTenantId, request)
+      if ('response' in validated) return validated.response
+      tenantId = validated.tenantId
+      organizationId = validated.organizationId
+      organizationScope = validated.organizationScope
+    }
+
     await requireTenantWideWriteAccess({ container, userId: auth.sub, tenantId, features })
     const service = container.resolve<ModuleConfigService>('moduleConfigService')
     if (!service) return settingsUnavailable()
@@ -235,8 +291,8 @@ export async function writeWorkflowSettings(
       auth: {
         tenantId,
         userId: auth.sub,
-        organizationId: auth.organizationId,
-        ...(auth.organizationScope !== undefined ? { organizationScope: auth.organizationScope } : {}),
+        organizationId,
+        ...(organizationScope !== undefined ? { organizationScope } : {}),
       },
       input: { resourceKind, resourceId: tenantId, operation: 'update', mutationPayload: payload },
     })
