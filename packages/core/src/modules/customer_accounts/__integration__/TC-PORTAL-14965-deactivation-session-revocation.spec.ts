@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { readJsonSafe as parseJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCustomerUserFixture,
@@ -37,6 +39,7 @@ type AdminUserUpdate = {
 test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions across reactivation', () => {
   test('all pre-deactivation portal sessions stay rejected after deactivate -> reactivate, while fresh login works', async ({
     request,
+    page,
   }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId } = getTokenContext(adminToken)
@@ -96,13 +99,25 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       expect(profileAfterRename.status(), 'session stays valid after non-deactivating update').toBe(200)
 
       // 3. Deactivate the portal user — must revoke all active sessions immediately
-      const deactivateRes = await apiRequest(request, 'PUT', `/api/customer_accounts/admin/users/${user.id}`, {
-        token: adminToken,
-        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: renameBody!.updatedAt! },
-        data: { isActive: false },
-      })
+      await page.setViewportSize({ width: 390, height: 844 })
+      await setAuthSessionCookies(page, adminToken, { locale: 'en' })
+      await page.goto(`/backend/customer_accounts/users/${user.id}`)
+      await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible()
+      const enterpriseNotice = page.getByRole('region', { name: 'Enterprise GDPR notice' })
+      if (await enterpriseNotice.isVisible()) {
+        await enterpriseNotice.getByRole('button', { name: 'Dismiss', exact: true }).click()
+      }
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+      await page.getByLabel('Active', { exact: true }).click()
+      const deactivateResponse = page.waitForResponse((response) => (
+        response.request().method() === 'PUT'
+        && new URL(response.url()).pathname === `/api/customer_accounts/admin/users/${user.id}`
+      ))
+      await page.getByRole('button', { name: 'Save Changes', exact: true }).click()
+      const deactivateRes = await deactivateResponse
       expect(deactivateRes.status(), 'admin deactivation should succeed').toBe(200)
-      const deactivateBody = await readJsonSafe<AdminUserUpdate>(deactivateRes)
+      await expect(page.getByText('No active sessions', { exact: true })).toBeVisible()
+      const deactivateBody = await parseJsonSafe<AdminUserUpdate>(await deactivateRes.text())
       expect(deactivateBody?.updatedAt).toBeTruthy()
 
       const detailDeactivatedRes = await apiRequest(request, 'GET', `/api/customer_accounts/admin/users/${user.id}`, {
