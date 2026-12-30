@@ -13,6 +13,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { DistributionService } from '../../../../services/distribution-service'
+import { publicDistributionSlugSchema } from '../../../../data/validators'
 import { mapDistributionError, serializeFormContext } from '../../../runtime-helpers'
 import { buildPublicRateLimitKey, enforcePublicRateLimit } from '../../rate-limit'
 
@@ -25,7 +26,7 @@ export async function GET(
   context: { params: { slug: string } | Promise<{ slug: string }> },
 ) {
   const params = await Promise.resolve(context.params)
-  const slug = String(params.slug)
+  const slug = typeof params.slug === 'string' ? params.slug : ''
 
   const limited = await enforcePublicRateLimit(
     req,
@@ -33,11 +34,16 @@ export async function GET(
   )
   if (limited) return limited
 
+  const parsedSlug = publicDistributionSlugSchema.safeParse(slug)
+  if (!parsedSlug.success) {
+    return NextResponse.json({ error: 'NOT_FOUND', message: 'Distribution not found.' }, { status: 404 })
+  }
+
   const container = await createRequestContainer()
   const service = container.resolve('formsDistributionService') as DistributionService
 
   try {
-    const { distribution } = await service.resolveBySlug(slug)
+    const { distribution } = await service.resolveBySlug(parsedSlug.data)
     const formContext = await service.getFormContext({ distribution })
     return NextResponse.json({
       distribution_id: distribution.id,
