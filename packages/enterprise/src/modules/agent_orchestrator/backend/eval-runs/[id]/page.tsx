@@ -45,7 +45,7 @@ import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-s
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
-import { formatCost, formatDateTime, formatDurationMs } from '../../../components/types'
+import { formatDateTime, formatDurationMs } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { compareRunsHref } from '../../../components/evalRegression'
 import { filenameFromDisposition, saveBlob } from '../../../components/downloadFile'
@@ -67,6 +67,7 @@ import {
   parseCaseRunStatus,
   readEvidenceMismatches,
   readJudgeTelemetry,
+  formatJudgeCost,
   residualEvidence,
   type EvalAssertionResultRow,
   type EvalCaseRunRow,
@@ -384,7 +385,7 @@ function JudgeTelemetryRow({ evidence }: { evidence: unknown }) {
   const locale = useLocale()
   const telemetry = readJudgeTelemetry(evidence)
   if (!telemetry) return null
-  const costLabel = formatCost(telemetry.costMicros, telemetry.costMinor, telemetry.currency, locale)
+  const costLabel = formatJudgeCost(telemetry.cost, locale)
   const durationLabel = formatDurationMs(telemetry.durationMs)
   const hasTokens = telemetry.inputTokens != null || telemetry.outputTokens != null
   const hasReasoning = telemetry.reasoningTokens != null && telemetry.reasoningTokens > 0

@@ -1,9 +1,10 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { generateObject } from 'ai'
+import { restoreMoney, snapshotMoney } from '@open-mercato/shared/lib/money'
 import type { AiModelFactoryInput, AiModelResolution } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import { withModelFactoryOverride } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory-context'
-import { createModelJudge, runLlmJudgeForRun, type JudgeFn, type JudgeTelemetry } from '../lib/eval/llmJudge'
+import { createModelJudge, runLlmJudgeForRun, serializeJudgeVerdict, type JudgeFn, type JudgeTelemetry } from '../lib/eval/llmJudge'
 import { judgeRubricSchema } from '../lib/eval/judgeRubric'
 import { recomputeRunCosts } from '../lib/pricing/recompute'
 import { AgentRun, AgentSpan, AgentEvalAssertion, AgentEvalResult } from '../data/entities'
@@ -167,9 +168,7 @@ describe('runLlmJudgeForRun', () => {
       outputTokens: 1500,
       reasoningTokens: 600,
       cachedInputTokens: 1500,
-      costMicros: 1688,
-      costMinor: 0,
-      currency: 'USD',
+      cost: restoreMoney({ amount: '0.001688', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
       pricingSource: 'builtin',
       durationMs: 420,
     }
@@ -255,9 +254,9 @@ describe('runLlmJudgeForRun', () => {
         durationMs: 420,
       },
       cost: {
-        costMicros: 1688,
-        costMinor: 0,
-        currency: 'USD',
+        amount: '0.001688',
+        currencyCode: 'USD',
+        currencyDecimalPlaces: 2,
         pricingSource: 'builtin',
       },
     })
@@ -404,6 +403,18 @@ describe('createModelJudge', () => {
     }
   })
 
+  function currencyContainer(em?: unknown, decimalPlaces = 2): AwilixContainer {
+    return {
+      resolve: (key: string) => {
+        if (key === 'em') return em ?? null
+        if (key === 'currencyPrecisionService') {
+          return { getCurrency: async () => ({ code: 'USD', decimalPlaces, symbol: '$' }) }
+        }
+        return null
+      },
+    } as unknown as AwilixContainer
+  }
+
   function buildRubric(overrides: { model?: string; includeInput?: boolean; maxInputChars?: number; samples?: number } = {}) {
     return judgeRubricSchema.parse({
       promptTemplate: 'Check helpfulness.',
@@ -439,9 +450,7 @@ describe('createModelJudge', () => {
         samples: 1,
         inputTokens: 0,
         outputTokens: 0,
-        costMicros: null,
-        costMinor: null,
-        currency: null,
+        cost: null,
         pricingSource: null,
       },
     })
@@ -546,7 +555,7 @@ describe('createModelJudge', () => {
       response: { modelId: 'gpt-4o-mini' },
     } as never)
 
-    const judge = createModelJudge({} as AwilixContainer)
+    const judge = createModelJudge(currencyContainer(), SCOPE)
     const verdict = await withModelFactoryOverride(
       (_input, resolveLive) => resolveLive(),
       () => judge({ rubric: buildRubric({ model: 'openai/gpt-4o-mini', samples: 3 }), runOutput: { answer: 'hi' } }),
@@ -567,9 +576,7 @@ describe('createModelJudge', () => {
       outputTokens: 1500,
       reasoningTokens: 600,
       cachedInputTokens: 1500,
-      costMicros: 1688,
-      costMinor: 0,
-      currency: 'USD',
+      cost: restoreMoney({ amount: '0.001688', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
       pricingSource: 'builtin',
     })
     expect(verdict.telemetry?.durationMs).toBeGreaterThanOrEqual(0)
@@ -603,7 +610,7 @@ describe('createModelJudge', () => {
       return hasTenantClause ? [overrideRow] : []
     })
     const fakeEm = { find: emFind, fork: () => fakeEm }
-    const container = { resolve: (key: string) => (key === 'em' ? fakeEm : null) } as unknown as AwilixContainer
+    const container = currencyContainer(fakeEm)
 
     const judge = createModelJudge(container, SCOPE)
     const verdict = await withModelFactoryOverride(
@@ -614,10 +621,55 @@ describe('createModelJudge', () => {
     // 1000 * $10/1M = 10_000 micros + 500 * $20/1M = 10_000 micros = 20_000 micros ($0.02 = 2 minor)
     expect(verdict.telemetry).toMatchObject({
       model: 'custom-tenant-judge',
-      costMicros: 20_000,
-      costMinor: 2,
-      currency: 'USD',
+      cost: restoreMoney({ amount: '0.02', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
       pricingSource: 'override',
     })
   })
+  it('keeps canonical money precision in trusted snapshots and API responses', () => {
+    const cost = restoreMoney({ amount: '90071992547409.931688', currencyCode: 'USD', currencyDecimalPlaces: 2 })
+    const verdict = {
+      passed: true,
+      score: 1,
+      feedback: 'ok',
+      telemetry: {
+        model: 'judge', samples: 1, inputTokens: 1, outputTokens: 1, durationMs: 1, cost,
+      },
+    }
+    expect(snapshotMoney(cost)).toEqual({
+      amount: '90071992547409.931688', currencyCode: 'USD', currencyDecimalPlaces: 2,
+    })
+    expect(serializeJudgeVerdict(verdict).telemetry?.cost).toEqual({
+      amount: '90071992547409.931688', currencyCode: 'USD',
+    })
+  })
+
+  it('keeps usage but omits monetary telemetry when the scoped currency cannot be resolved', async () => {
+    mockGenerateObject.mockResolvedValue({
+      object: { reasoning: 'ok', choice: 'PASS' },
+      usage: { inputTokens: 1000, outputTokens: 100 },
+      response: { modelId: 'gpt-4o-mini' },
+    } as never)
+    const judge = createModelJudge({ resolve: () => null } as unknown as AwilixContainer, SCOPE)
+    const verdict = await withModelFactoryOverride(
+      (_input, resolveLive) => resolveLive(),
+      () => judge({ rubric: buildRubric(), runOutput: { answer: 'hi' } }),
+    )
+    expect(verdict.telemetry).toMatchObject({ inputTokens: 1000, outputTokens: 100, cost: null })
+  })
+
+  it('uses the scoped currency precision instead of an ISO fallback', async () => {
+    mockGenerateObject.mockResolvedValue({
+      object: { reasoning: 'ok', choice: 'PASS' },
+      usage: { inputTokens: 1000, outputTokens: 100 },
+      response: { modelId: 'gpt-4o-mini' },
+    } as never)
+    const judge = createModelJudge(currencyContainer(undefined, 4), SCOPE)
+    const verdict = await withModelFactoryOverride(
+      (_input, resolveLive) => resolveLive(),
+      () => judge({ rubric: buildRubric(), runOutput: { answer: 'hi' } }),
+    )
+    expect(verdict.telemetry?.cost?.currency.decimalPlaces).toBe(4)
+    expect(serializeJudgeVerdict(verdict).telemetry?.cost?.currencyCode).toBe('USD')
+  })
+
 })

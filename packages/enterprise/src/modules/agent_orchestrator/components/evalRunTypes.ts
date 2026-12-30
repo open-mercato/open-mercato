@@ -1,4 +1,6 @@
 import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
+import { moneySnapshotSchema, type MoneySnapshot } from '@open-mercato/shared/lib/money'
+import { formatCurrency } from '@open-mercato/ui/utils/format'
 
 /**
  * View models and status mappings for the evaluation-run cockpit pages
@@ -99,9 +101,7 @@ export type JudgeEvidenceTelemetry = {
   reasoningTokens: number | null
   cachedInputTokens: number | null
   durationMs: number | null
-  costMicros: number | null
-  costMinor: number | null
-  currency: string | null
+  cost: MoneySnapshot | null
   pricingSource: string | null
 }
 
@@ -288,7 +288,8 @@ export function readJudgeTelemetry(evidence: unknown): JudgeEvidenceTelemetry | 
   if (!record) return null
   const usage = asRecord(record.usage)
   const cost = asRecord(record.cost)
-  if (!usage && !cost) return null
+  const parsedCost = moneySnapshotSchema.safeParse(cost)
+  if (!usage && !parsedCost.success) return null
   const telemetry: JudgeEvidenceTelemetry = {
     model: usage ? readString(usage, 'model') : null,
     provider: usage ? readString(usage, 'provider') : null,
@@ -298,9 +299,7 @@ export function readJudgeTelemetry(evidence: unknown): JudgeEvidenceTelemetry | 
     reasoningTokens: usage ? readNumber(usage, 'reasoningTokens') : null,
     cachedInputTokens: usage ? readNumber(usage, 'cachedInputTokens') : null,
     durationMs: usage ? readNumber(usage, 'durationMs') : null,
-    costMicros: cost ? readNumber(cost, 'costMicros') : null,
-    costMinor: cost ? readNumber(cost, 'costMinor') : null,
-    currency: cost ? readString(cost, 'currency') : null,
+    cost: parsedCost.success ? parsedCost.data : null,
     pricingSource: cost ? readString(cost, 'pricingSource') : null,
   }
   const hasAny =
@@ -308,9 +307,13 @@ export function readJudgeTelemetry(evidence: unknown): JudgeEvidenceTelemetry | 
     telemetry.inputTokens !== null ||
     telemetry.outputTokens !== null ||
     telemetry.durationMs !== null ||
-    telemetry.costMicros !== null ||
-    telemetry.costMinor !== null
+    telemetry.cost !== null
   return hasAny ? telemetry : null
+}
+
+export function formatJudgeCost(cost: MoneySnapshot | null, locale?: string): string | null {
+  if (!cost) return null
+  return formatCurrency(cost.amount, cost.currencyCode, locale, cost.currencyDecimalPlaces, { showAllDigits: true })
 }
 
 /** Evidence keys already rendered by dedicated UI blocks — not repeated as raw JSON. */

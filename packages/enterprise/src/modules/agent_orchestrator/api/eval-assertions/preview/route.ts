@@ -10,7 +10,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { AgentProposal, AgentRun, AgentSpan, AgentToolCall } from '../../../data/entities'
 import { loadRunGuardrailChecks, projectRunView } from '../../../lib/eval/projectRunView'
 import { getScorerDefinition, parseScorerConfig, runScorer } from '../../../lib/eval/registry'
-import { createModelJudge } from '../../../lib/eval/llmJudge'
+import { createModelJudge, serializeJudgeVerdict } from '../../../lib/eval/llmJudge'
 import { collectRubricRefs, ensureRubricLibrary, resolveJudgeRubric } from '../../../lib/eval/rubrics'
 import type { Json } from '../../../lib/eval/types'
 import { agentOrchestratorTag } from '../../openapi'
@@ -100,7 +100,7 @@ export async function POST(req: Request) {
         expected,
         ...(rubric.includeInput ? { runInput: run.input } : {}),
       })
-      return NextResponse.json({ ...verdict, scorerKey: input.scorerKey, runId: run.id })
+      return NextResponse.json({ ...serializeJudgeVerdict(verdict), scorerKey: input.scorerKey, runId: run.id })
     } catch (error) {
       // No provider configured, or the model refused: a preview failure is
       // informational, never a 500 that looks like a platform fault.
@@ -115,7 +115,7 @@ export async function POST(req: Request) {
   }
 
   const verdict = runScorer(input.scorerKey, runView, expected, input.config)
-  return NextResponse.json({ ...verdict, scorerKey: input.scorerKey, runId: run.id })
+  return NextResponse.json({ ...serializeJudgeVerdict(verdict), scorerKey: input.scorerKey, runId: run.id })
 }
 
 export const openApi: OpenApiRouteDoc = {

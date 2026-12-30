@@ -1,4 +1,4 @@
-import { mapEvalCase, readEvidenceMismatches, readJudgeTelemetry, residualEvidence } from '../components/evalRunTypes'
+import { formatJudgeCost, mapEvalCase, readEvidenceMismatches, readJudgeTelemetry, residualEvidence } from '../components/evalRunTypes'
 
 describe('eval run evidence view models', () => {
   it('reads the expected/actual diff a json_match result carries', () => {
@@ -80,9 +80,9 @@ describe('eval run evidence view models', () => {
         durationMs: 420,
       },
       cost: {
-        costMicros: 1688,
-        costMinor: 0,
-        currency: 'USD',
+        amount: '0.001688',
+        currencyCode: 'USD',
+        currencyDecimalPlaces: 2,
         pricingSource: 'builtin',
       },
     }
@@ -96,9 +96,7 @@ describe('eval run evidence view models', () => {
       reasoningTokens: 600,
       cachedInputTokens: 1500,
       durationMs: 420,
-      costMicros: 1688,
-      costMinor: 0,
-      currency: 'USD',
+      cost: { amount: '0.001688', currencyCode: 'USD', currencyDecimalPlaces: 2 },
       pricingSource: 'builtin',
     })
     expect(residualEvidence(evidence)).toEqual({ feedback: 'well grounded' })
@@ -115,4 +113,12 @@ describe('eval run evidence view models', () => {
       }),
     ).toBeNull()
   })
+  it('formats trusted sub-cent snapshots without a float round-trip', () => {
+    expect(formatJudgeCost({ amount: '0.001688', currencyCode: 'USD', currencyDecimalPlaces: 2 }, 'en-US')).toBe('$0.001688')
+    expect(formatJudgeCost({ amount: '90071992547409.931688', currencyCode: 'USD', currencyDecimalPlaces: 2 }, 'en-US'))
+      .toBe('$90,071,992,547,409.931688')
+    expect(formatJudgeCost(null, 'en-US')).toBeNull()
+    expect(readJudgeTelemetry({ cost: { amount: '1.00', currencyCode: 'USD' } })).toBeNull()
+  })
+
 })

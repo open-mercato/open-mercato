@@ -4,6 +4,17 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  createMoney,
+  CurrencyNotResolvedError,
+  divideMoney,
+  moneyInputSchema,
+  multiplyMoney,
+  resolveCurrency,
+  serializeMoney,
+  snapshotMoney,
+  type Money,
+} from '@open-mercato/shared/lib/money'
 import { createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import { AgentRun, AgentSpan, AgentEvalAssertion, AgentEvalResult } from '../../data/entities'
 import {
@@ -19,7 +30,7 @@ import { resolveEffectiveAssertions, type EvalCaseAssertionRef } from './asserti
 import { collectRubricRefs, ensureRubricLibrary, resolveJudgeRubric, type JudgeRubricResolution } from './rubrics'
 import { normalizeAiSdkUsage } from '../pricing/usageNormalizer'
 import { resolvePriceSchedule, resolveStaticPriceSchedule } from '../pricing/priceResolver'
-import { breakdownToMinor, computeCost, sumCostBreakdowns } from '../pricing/costCalculator'
+import { computeCost, sumCostBreakdowns } from '../pricing/costCalculator'
 import type { CostBreakdown, NormalizedUsage, PriceSchedule } from '../pricing/types'
 import { GEN_AI_ATTRIBUTES, GEN_AI_OPERATIONS, OM_EVAL_ATTRIBUTES, OM_LLM_ATTRIBUTES } from '../trace/genAiAttributes'
 
@@ -31,13 +42,11 @@ export const judgeTelemetrySchema = z.object({
   outputTokens: z.number().int().nonnegative(),
   reasoningTokens: z.number().int().nonnegative().optional(),
   cachedInputTokens: z.number().int().nonnegative().optional(),
-  costMicros: z.number().int().nonnegative().nullable(),
-  costMinor: z.number().int().nonnegative().nullable(),
-  currency: z.string().nullable(),
+  cost: moneyInputSchema.nullable(),
   pricingSource: z.string().nullable().optional(),
   durationMs: z.number().int().nonnegative(),
 })
-export type JudgeTelemetry = z.infer<typeof judgeTelemetrySchema>
+export type JudgeTelemetry = Omit<z.infer<typeof judgeTelemetrySchema>, 'cost'> & { cost: Money | null }
 
 export const judgeVerdictSchema = z.object({
   /** `null` means the judge skipped — excluded from aggregation, never a failure. */
@@ -46,7 +55,41 @@ export const judgeVerdictSchema = z.object({
   feedback: z.string().default(''),
   telemetry: judgeTelemetrySchema.optional(),
 })
-export type JudgeVerdict = z.infer<typeof judgeVerdictSchema>
+export type JudgeVerdict = Omit<z.infer<typeof judgeVerdictSchema>, 'telemetry'> & { telemetry?: JudgeTelemetry }
+
+export function serializeJudgeVerdict(verdict: JudgeVerdict): z.infer<typeof judgeVerdictSchema> {
+  const { telemetry, ...result } = verdict
+  if (!telemetry) return result
+  return {
+    ...result,
+    telemetry: {
+      ...telemetry,
+      cost: telemetry.cost ? serializeMoney(telemetry.cost) : null,
+    },
+  }
+}
+
+async function resolveJudgeCost(
+  container: AwilixContainer,
+  scope: { tenantId: string; organizationId: string } | undefined,
+  breakdown: CostBreakdown | null,
+): Promise<Money | null> {
+  if (!scope || !breakdown || !Number.isSafeInteger(breakdown.totalMicros)) return null
+  try {
+    const currency = await resolveCurrency(container, { code: breakdown.currency, ...scope })
+    return divideMoney(createMoney(String(breakdown.totalMicros), currency), '1000000', {
+      decimalPlaces: 6,
+      mode: 'halfEven',
+    })
+  } catch (error) {
+    if (!(error instanceof CurrencyNotResolvedError)) throw error
+    getTelemetryRuntime()?.reportError(new Error(error.name), {
+      module: 'agent_orchestrator',
+      code: 'llm_judge_currency_unresolved',
+    })
+    return null
+  }
+}
 
 /**
  * Scores one run output against one assertion rubric. Injectable so the worker is
@@ -178,9 +221,7 @@ export function createModelJudge(
       outputTokens,
       ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
       ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
-      costMicros: totalBreakdown ? totalBreakdown.totalMicros : null,
-      costMinor: totalBreakdown ? breakdownToMinor(totalBreakdown) : null,
-      currency: totalBreakdown ? totalBreakdown.currency : null,
+      cost: await resolveJudgeCost(container, scope, totalBreakdown),
       pricingSource: totalBreakdown ? totalBreakdown.source : null,
       durationMs,
     }
@@ -291,11 +332,11 @@ function buildJudgeEvidence(verdict: JudgeVerdict): Record<string, unknown> {
       ...(verdict.telemetry.cachedInputTokens != null ? { cachedInputTokens: verdict.telemetry.cachedInputTokens } : {}),
       durationMs: verdict.telemetry.durationMs,
     }
-    evidence.cost = {
-      costMicros: verdict.telemetry.costMicros,
-      costMinor: verdict.telemetry.costMinor,
-      currency: verdict.telemetry.currency,
-      ...(verdict.telemetry.pricingSource ? { pricingSource: verdict.telemetry.pricingSource } : {}),
+    if (verdict.telemetry.cost) {
+      evidence.cost = {
+        ...snapshotMoney(verdict.telemetry.cost),
+        ...(verdict.telemetry.pricingSource ? { pricingSource: verdict.telemetry.pricingSource } : {}),
+      }
     }
   }
   return evidence
@@ -329,11 +370,9 @@ function buildJudgeSpanAttributes(
   if (verdict.score != null) {
     attributes[GEN_AI_ATTRIBUTES.evaluationScoreValue] = verdict.score
   }
-  if (telemetry.costMicros != null) {
-    attributes[OM_LLM_ATTRIBUTES.costMicros] = telemetry.costMicros
-  }
-  if (telemetry.currency) {
-    attributes[OM_LLM_ATTRIBUTES.costCurrency] = telemetry.currency
+  if (telemetry.cost) {
+    attributes[OM_LLM_ATTRIBUTES.costMicros] = multiplyMoney(telemetry.cost, '1000000').amount.toNumber()
+    attributes[OM_LLM_ATTRIBUTES.costCurrency] = telemetry.cost.currency.code
   }
   if (telemetry.pricingSource) {
     attributes[OM_LLM_ATTRIBUTES.costPricingSource] = telemetry.pricingSource
