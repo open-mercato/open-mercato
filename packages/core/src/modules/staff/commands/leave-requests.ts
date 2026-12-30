@@ -110,7 +110,10 @@ function resolveLeaveDecisionTargetScope(ctx: CommandRuntimeContext): {
   isExplicitlyEmpty: boolean
 } {
   const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
-  if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
+  if (
+    isExplicitlyEmptyOrganizationScope(ctx.organizationScope)
+    || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0)
+  ) {
     return { tenantId, singleOrganizationId: null, visibleOrganizationIds: [], isExplicitlyEmpty: true }
   }
   const visibleOrganizationIds = Array.isArray(ctx.organizationScope?.filterIds)
@@ -311,15 +314,43 @@ function leaveRequestSeedFromSnapshot(snapshot: LeaveRequestSnapshot): Record<st
   }
 }
 
-function resolveMultiOrgLeaveRequestFilterIds(ctx: CommandRuntimeContext): readonly string[] | null {
-  if (ctx.auth?.isSuperAdmin === true || ctx.systemActor === true) return null
-  if (ctx.selectedOrganizationId || ctx.auth?.orgId) return null
-  const filterIds = Array.isArray(ctx.organizationScope?.filterIds)
-    ? ctx.organizationScope.filterIds
-    : Array.isArray(ctx.organizationIds)
-      ? ctx.organizationIds
-      : null
-  return filterIds && filterIds.length > 1 ? filterIds : null
+function resolveLeaveRequestMutationLookup(ctx: CommandRuntimeContext): {
+  scope: ReturnType<typeof explicitStaffCommandScope>
+  multiOrgFilterIds: readonly string[] | null
+} {
+  if (ctx.auth?.isSuperAdmin === true || ctx.systemActor === true) {
+    return { scope: commandActorScope(ctx), multiOrgFilterIds: null }
+  }
+  const { tenantId, singleOrganizationId, visibleOrganizationIds, isExplicitlyEmpty } =
+    resolveLeaveDecisionTargetScope(ctx)
+  if (isExplicitlyEmpty) {
+    return {
+      scope: { tenantId, organizationId: null, requireTenant: true, requireOrganization: true },
+      multiOrgFilterIds: [],
+    }
+  }
+  if (singleOrganizationId) {
+    return {
+      scope: { tenantId, organizationId: singleOrganizationId, requireTenant: true, requireOrganization: true },
+      multiOrgFilterIds: null,
+    }
+  }
+  if (visibleOrganizationIds && visibleOrganizationIds.length > 0) {
+    return {
+      scope: { tenantId, organizationId: null, requireTenant: true, requireOrganization: true },
+      multiOrgFilterIds: visibleOrganizationIds,
+    }
+  }
+  const organizationUnrestricted = tenantId !== null && ctx.organizationScope?.allowedIds === null
+  return {
+    scope: {
+      tenantId,
+      organizationId: null,
+      requireTenant: true,
+      requireOrganization: !organizationUnrestricted,
+    },
+    multiOrgFilterIds: null,
+  }
 }
 
 async function requireLeaveRequest(
@@ -328,6 +359,12 @@ async function requireLeaveRequest(
   scope: ReturnType<typeof explicitStaffCommandScope>,
   multiOrgFilterIds: readonly string[] | null = null,
 ): Promise<StaffLeaveRequest> {
+  if (multiOrgFilterIds && multiOrgFilterIds.length === 0) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, {
+      error: translate('staff.leaveRequests.errors.notFound', 'Leave request not found.'),
+    })
+  }
   const where = applyScopeToWhere<StaffLeaveRequest>({ id, deletedAt: null }, scope) as Record<string, unknown>
   if (scope.organizationId === null && multiOrgFilterIds && multiOrgFilterIds.length > 0) {
     where.organizationId = multiOrgFilterIds.length === 1 ? multiOrgFilterIds[0] : { $in: [...multiOrgFilterIds] }
@@ -628,8 +665,8 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
-    const request = await requireLeaveRequest(em, parsed.id, scope, resolveMultiOrgLeaveRequestFilterIds(ctx))
+    const { scope, multiOrgFilterIds } = resolveLeaveRequestMutationLookup(ctx)
+    const request = await requireLeaveRequest(em, parsed.id, scope, multiOrgFilterIds)
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
     await ensurePendingStatus(request)
@@ -749,7 +786,8 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestDecisionSchema.pick({ id: true }).parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx), resolveMultiOrgLeaveRequestFilterIds(ctx))
+    const { scope, multiOrgFilterIds } = resolveLeaveRequestMutationLookup(ctx)
+    const request = await requireLeaveRequest(em, parsed.id, scope, multiOrgFilterIds)
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
     await ensurePendingStatus(request)

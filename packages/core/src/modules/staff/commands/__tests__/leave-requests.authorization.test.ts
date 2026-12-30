@@ -271,6 +271,170 @@ describe('staff.leave-requests.update cross-organization member scoping (#13913)
       expect.objectContaining({ id: foreignMemberId, tenantId, organizationId: orgB, deletedAt: null }),
     )
   })
+
+  it('allows update and delete on a child-org leave request under parent+descendant selection', async () => {
+    const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+    await import('../leave-requests')
+    const updateCommand = commandRegistry.get('staff.leave-requests.update')
+    const deleteCommand = commandRegistry.get('staff.leave-requests.delete')
+    if (!updateCommand || !deleteCommand) throw new Error('Commands not registered')
+
+    const orgParent = '22222222-2222-4222-8222-222222222221'
+    const orgChild = '22222222-2222-4222-8222-222222222222'
+    const childMemberId = '55555555-5555-4555-8555-555555555555'
+    const parentDescendantCtx: CommandRuntimeContext = {
+      auth: { sub: actorId, tenantId, orgId: orgParent },
+      container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+      organizationScope: {
+        selectedId: orgParent,
+        filterIds: [orgParent, orgChild],
+        allowedIds: [orgParent, orgChild],
+        tenantId,
+      },
+      selectedOrganizationId: orgParent,
+      organizationIds: [orgParent, orgChild],
+    }
+
+    const childMember = { id: childMemberId, tenantId, organizationId: orgChild, deletedAt: null }
+    const emFindOne = jest.fn().mockResolvedValueOnce(childMember)
+    const multiEm = { ...em, findOne: emFindOne, fork: jest.fn().mockReturnThis() }
+    mockResolve.mockImplementation((token: string) => (token === 'em' ? multiEm : null))
+
+    const childRequestForUpdate = {
+      id: requestId,
+      tenantId,
+      organizationId: orgChild,
+      member: '66666666-6666-4666-8666-666666666666',
+      status: 'pending',
+      startDate: new Date('2026-01-10T00:00:00Z'),
+      endDate: new Date('2026-01-12T00:00:00Z'),
+      timezone: 'UTC',
+      note: null,
+    }
+    mockFindOne.mockResolvedValueOnce(childRequestForUpdate)
+
+    await expect(
+      updateCommand.execute({ id: requestId, memberId: childMemberId, note: 'Updated in child org' }, parentDescendantCtx),
+    ).resolves.toEqual({ requestId })
+    expect(mockFindOne).toHaveBeenLastCalledWith(
+      multiEm,
+      expect.anything(),
+      { id: requestId, tenantId, organizationId: { $in: [orgParent, orgChild] }, deletedAt: null },
+      undefined,
+      { tenantId, organizationId: null },
+    )
+    expect(emFindOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: childMemberId, tenantId, organizationId: orgChild, deletedAt: null }),
+    )
+
+    const childRequestForDelete = {
+      id: requestId,
+      tenantId,
+      organizationId: orgChild,
+      member: childMemberId,
+      status: 'pending',
+      startDate: new Date('2026-01-10T00:00:00Z'),
+      endDate: new Date('2026-01-12T00:00:00Z'),
+      timezone: 'UTC',
+      deletedAt: null as Date | null,
+    }
+    mockFindOne.mockResolvedValueOnce(childRequestForDelete)
+
+    await expect(deleteCommand.execute({ id: requestId }, parentDescendantCtx)).resolves.toEqual({ requestId })
+    expect(mockFindOne).toHaveBeenLastCalledWith(
+      multiEm,
+      expect.anything(),
+      { id: requestId, tenantId, organizationId: { $in: [orgParent, orgChild] }, deletedAt: null },
+      undefined,
+      { tenantId, organizationId: null },
+    )
+    expect(childRequestForDelete.deletedAt).toBeInstanceOf(Date)
+  })
+
+  it('allows direct All-organizations update and delete on org B when auth.orgId is org A', async () => {
+    const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+    await import('../leave-requests')
+    const updateCommand = commandRegistry.get('staff.leave-requests.update')
+    const deleteCommand = commandRegistry.get('staff.leave-requests.delete')
+    if (!updateCommand || !deleteCommand) throw new Error('Commands not registered')
+
+    const orgA = '22222222-2222-4222-8222-222222222221'
+    const orgB = '22222222-2222-4222-8222-222222222222'
+    const allOrgsWithHomeOrgCtx: CommandRuntimeContext = {
+      auth: { sub: actorId, tenantId, orgId: orgA },
+      container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+      organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+
+    const orgBRequestForUpdate = {
+      id: requestId,
+      tenantId,
+      organizationId: orgB,
+      member: '66666666-6666-4666-8666-666666666666',
+      status: 'pending',
+      startDate: new Date('2026-01-10T00:00:00Z'),
+      endDate: new Date('2026-01-12T00:00:00Z'),
+      timezone: 'UTC',
+      note: null,
+    }
+    mockFindOne.mockResolvedValueOnce(orgBRequestForUpdate)
+
+    await expect(updateCommand.execute({ id: requestId, note: 'Cross-org update' }, allOrgsWithHomeOrgCtx)).resolves.toEqual({ requestId })
+    expect(mockFindOne).toHaveBeenLastCalledWith(
+      em,
+      expect.anything(),
+      { id: requestId, tenantId, deletedAt: null },
+      undefined,
+      { tenantId, organizationId: null },
+    )
+
+    const orgBRequestForDelete = {
+      id: requestId,
+      tenantId,
+      organizationId: orgB,
+      member: '66666666-6666-4666-8666-666666666666',
+      status: 'pending',
+      startDate: new Date('2026-01-10T00:00:00Z'),
+      endDate: new Date('2026-01-12T00:00:00Z'),
+      timezone: 'UTC',
+      deletedAt: null as Date | null,
+    }
+    mockFindOne.mockResolvedValueOnce(orgBRequestForDelete)
+
+    await expect(deleteCommand.execute({ id: requestId }, allOrgsWithHomeOrgCtx)).resolves.toEqual({ requestId })
+    expect(mockFindOne).toHaveBeenLastCalledWith(
+      em,
+      expect.anything(),
+      { id: requestId, tenantId, deletedAt: null },
+      undefined,
+      { tenantId, organizationId: null },
+    )
+    expect(orgBRequestForDelete.deletedAt).toBeInstanceOf(Date)
+  })
+
+  it('fails closed before DB lookup on update and delete when organizationIds is explicitly empty even with stale selectedOrganizationId', async () => {
+    const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+    await import('../leave-requests')
+    const updateCommand = commandRegistry.get('staff.leave-requests.update')
+    const deleteCommand = commandRegistry.get('staff.leave-requests.delete')
+    if (!updateCommand || !deleteCommand) throw new Error('Commands not registered')
+
+    const emptyCtx: CommandRuntimeContext = {
+      auth: { sub: actorId, tenantId, orgId: organizationId },
+      container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+      organizationScope: null,
+      selectedOrganizationId: organizationId,
+      organizationIds: [],
+    }
+
+    await expect(updateCommand.execute({ id: requestId, note: 'Should fail' }, emptyCtx)).rejects.toMatchObject({ status: 404 })
+    await expect(deleteCommand.execute({ id: requestId }, emptyCtx)).rejects.toMatchObject({ status: 404 })
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
+  })
 })
 
 describe('staff.leave-requests decision commands under All organizations (#13913)', () => {

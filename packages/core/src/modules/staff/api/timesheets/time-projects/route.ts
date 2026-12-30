@@ -321,18 +321,25 @@ function resolveCtxScope(ctx: CrudCtx): {
   if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
     return { tenantId, singleOrganizationId: null, visibleOrganizationIds: [] }
   }
+  const scopeFilterIds = Array.isArray(ctx.organizationIds)
+    ? ctx.organizationIds
+    : Array.isArray(ctx.organizationScope?.filterIds)
+      ? ctx.organizationScope.filterIds
+      : null
+  if (scopeFilterIds && scopeFilterIds.length === 0) {
+    return { tenantId, singleOrganizationId: null, visibleOrganizationIds: [] }
+  }
+  if (scopeFilterIds && scopeFilterIds.length > 1) {
+    return { tenantId, singleOrganizationId: null, visibleOrganizationIds: scopeFilterIds }
+  }
   const singleOrganizationId =
     ctx.selectedOrganizationId
     ?? ctx.organizationScope?.selectedId
-    ?? (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1 ? ctx.organizationIds[0] : null)
+    ?? (scopeFilterIds && scopeFilterIds.length === 1 ? scopeFilterIds[0] : null)
     ?? (!ctx.organizationScope && !ctx.organizationIds ? ctx.auth?.orgId ?? null : null)
   const visibleOrganizationIds = singleOrganizationId
     ? [singleOrganizationId]
-    : Array.isArray(ctx.organizationIds)
-      ? ctx.organizationIds
-      : Array.isArray(ctx.organizationScope?.filterIds)
-        ? ctx.organizationScope.filterIds
-        : null
+    : scopeFilterIds
   return { tenantId, singleOrganizationId, visibleOrganizationIds }
 }
 
@@ -733,7 +740,12 @@ const crud = makeCrudRoute({
         )
         const { tenantId, singleOrganizationId, visibleOrganizationIds } = resolveCtxScope(ctx)
         let targetOrganizationId = singleOrganizationId
-        if (!targetOrganizationId && tenantId && input.id) {
+        if (
+          !targetOrganizationId
+          && tenantId
+          && input.id
+          && (!Array.isArray(visibleOrganizationIds) || visibleOrganizationIds.length > 0)
+        ) {
           const em = ctx.container.resolve('em') as EntityManager
           const existing = await findOneWithDecryption(
             em,
@@ -823,15 +835,18 @@ async function resolveProjectAccessDenial(req: Request): Promise<{ denial: Respo
     const tenantId = orgScope?.tenantId ?? auth.tenantId ?? null
     if (!tenantId) return unresolved
 
-    const singleOrganizationId = orgScope
-      ? (orgScope.selectedId
-        ?? (Array.isArray(orgScope.filterIds) && orgScope.filterIds.length === 1 ? orgScope.filterIds[0] : null))
-      : (auth.orgId ?? null)
+    const scopeFilterIds = Array.isArray(orgScope?.filterIds) ? orgScope.filterIds : null
+    if (scopeFilterIds && scopeFilterIds.length === 0) {
+      return { denial: await buildAccessDenialResponse(), scope: null }
+    }
+    const singleOrganizationId = scopeFilterIds && scopeFilterIds.length > 1
+      ? null
+      : orgScope
+        ? (orgScope.selectedId ?? (scopeFilterIds && scopeFilterIds.length === 1 ? scopeFilterIds[0] : null))
+        : (auth.orgId ?? null)
     const visibleOrganizationIds = singleOrganizationId
       ? [singleOrganizationId]
-      : Array.isArray(orgScope?.filterIds)
-        ? orgScope.filterIds
-        : null
+      : scopeFilterIds
 
     const scope = orgScope?.tenantId && orgScope.selectedId && orgScope.selectionRejected !== true
       ? { tenantId: orgScope.tenantId, organizationId: orgScope.selectedId }
