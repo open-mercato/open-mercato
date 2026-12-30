@@ -3,7 +3,6 @@ const mockReportError = jest.fn()
 
 jest.mock('../../events', () => ({ emitAssistedSellingEvent: (...args: unknown[]) => mockEmit(...args) }))
 jest.mock('../../lib/settings', () => ({ resolveEffectiveAssistedSellingSettings: jest.fn() }))
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: () => ({ reportError: mockReportError }) }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({ translate: (key: string, fallback?: string) => fallback ?? key })),
 }))
@@ -14,6 +13,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import { z } from 'zod'
+import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -143,11 +143,18 @@ function storedProposal(extra: Record<string, unknown> = {}) {
   })
 }
 
+let unregisterTelemetry: () => void
+
 beforeEach(() => {
   mockEmit.mockClear()
-  mockReportError.mockClear()
+  mockReportError.mockReset()
+  unregisterTelemetry = registerTelemetryRuntime({ reportError: mockReportError } as unknown as TelemetryRuntime)
   resolveSettingsMock.mockReset()
   resolveSettingsMock.mockResolvedValue(settings('rep'))
+})
+
+afterEach(() => {
+  unregisterTelemetry()
 })
 
 describe('assisted_selling.proposal.author', () => {
@@ -396,6 +403,36 @@ describe('assisted_selling.proposal.author', () => {
     const error = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })).catch((err: unknown) => err)
 
     expect(error).toBe(failure)
+    expect(mockReportError).toHaveBeenCalledWith(expect.anything(), { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
+  })
+
+  it('preserves the original write failure when compensation and the telemetry reporter both fail', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices({ reject: () => { throw new Error('cart down') } })
+    const failure = new Error('connection lost')
+    store.failNextFlush(failure)
+    mockReportError.mockImplementation(() => { throw new Error('telemetry sink down') })
+
+    const error = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })).catch((err: unknown) => err)
+
+    expect(error).toBe(failure)
+    expect(store.rows(AssistedSellingProposal)).toEqual([])
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(0)
+    expect(mockReportError).toHaveBeenCalledWith(expect.anything(), { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
+  })
+
+  it('replays the idempotency winner when redundant-cart rejection and telemetry both fail', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices({ reject: () => { throw new Error('cart down') } })
+    const winner = storedProposal()
+    store.failNextFlush(idempotencyViolation())
+    store.afterNextRollback(() => store.rows(AssistedSellingProposal).push(winner))
+    mockReportError.mockImplementation(() => { throw new Error('telemetry sink down') })
+
+    const result = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(result).toEqual({ ...(winner.responseSnapshot as Record<string, unknown>), replayed: true })
+    expect(store.rows(AssistedSellingProposal)).toEqual([winner])
     expect(mockReportError).toHaveBeenCalledWith(expect.anything(), { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
   })
 
@@ -881,6 +918,28 @@ describe('assisted_selling.proposal.reauthor', () => {
     expect(mockEmit.mock.calls.filter((call) => call[0] === 'assisted_selling.proposal.withdrawn').map((call) => (call[1] as { proposalId: string }).proposalId)).toEqual([
       successors(store)[0].id,
     ])
+  })
+
+  it('withdraws an unlinked successor and reconciles its count when cart rejection and telemetry both fail', async () => {
+    const store = seeded()
+    const deps = makeServices({
+      reject: (request) => {
+        if (request.proposalCartId === NEW_CART_ID) throw new Error('cart down')
+        return { proposalCartId: request.proposalCartId, status: 'abandoned', alreadyResolved: false }
+      },
+    })
+    store.beforeNextNativeUpdate(() => Object.assign(oldRow(store), { status: 'superseded', supersededByProposalId: 'c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3' }))
+    mockReportError.mockImplementation(() => { throw new Error('telemetry sink down') })
+
+    const error = await rejection(reauthorProposalCommand.execute(reauthorInput, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status: 409, body: { code: 'proposal_already_superseded' } })
+    expect(successors(store)).toEqual([expect.objectContaining({ status: 'withdrawn' })])
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
+    expect(mockEmit.mock.calls.filter((call) => call[0] === 'assisted_selling.proposal.withdrawn').map((call) => (call[1] as { proposalId: string }).proposalId)).toEqual([
+      successors(store)[0].id,
+    ])
+    expect(mockReportError).toHaveBeenCalledWith(expect.anything(), { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
   })
 
   it('discards its successor and rethrows when the link itself fails', async () => {

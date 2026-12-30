@@ -9,7 +9,7 @@ import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimi
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AssistedSellingMessage, AssistedSellingProposal, AssistedSellingThread } from '../data/entities'
 import { emitAssistedSellingEvent } from '../events'
 import { assortmentScopeUnavailable, resolveTargetBuyerContext, type AssistedSellingTargetBuyer } from '../lib/buyerResolution'
@@ -174,7 +174,7 @@ export async function rejectProposalCartBestEffort(ctx: CommandRuntimeContext, s
     await rejectProposalCart(ctx, scope, proposalCartId)
   } catch (error) {
     logger.error('could not reject an orphaned proposal cart', { proposalCartId, err: error })
-    getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
+    reportTelemetryError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
   }
 }
 
@@ -482,7 +482,7 @@ async function reconcileFailedAuthoring(
       proposalCartId: created.proposalCartId,
       err: lookupError,
     })
-    getTelemetryRuntime()?.reportError(lookupError, { module: 'assisted_selling', code: 'assisted_selling.proposal_write_outcome_unknown' })
+    reportTelemetryError(lookupError, { module: 'assisted_selling', code: 'assisted_selling.proposal_write_outcome_unknown' })
     throw error
   }
   if (durable && durable.proposalCartId === created.proposalCartId) {
@@ -771,7 +771,7 @@ async function discardUnlinkedSuccessor(
     if (claimedAt) await emitProposalWithdrawn(ref)
   } catch (error) {
     logger.error('could not withdraw an unlinked successor proposal', { proposalId: successor.proposalId, err: error })
-    getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_successor_discard_failed' })
+    reportTelemetryError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_successor_discard_failed' })
   }
 }
 
@@ -792,7 +792,7 @@ async function withdrawRejectedOldProposal(ctx: CommandRuntimeContext, oldPropos
     if (claimedAt) await emitProposalWithdrawn(oldProposal)
   } catch (error) {
     logger.error('could not withdraw a rejected proposal after a failed re-author', { proposalId: oldProposal.id, err: error })
-    getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_withdraw_compensation_failed' })
+    reportTelemetryError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_withdraw_compensation_failed' })
   }
 }
 
