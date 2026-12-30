@@ -16,6 +16,7 @@ import { resolveAuthorizedFormsScope } from '../../../../authorized-scope'
 import type { AttachmentService } from '../../../../../services/attachment-service'
 import { resolveAccessAuditActorId, type AccessAuditLogger } from '../../../../../services/access-audit-logger'
 import { buildAttachmentDownloadResponse, mapAttachmentError } from '../../../../attachment-helpers'
+import { resolveTrustedFormsClientIp } from '../../../../runtime-helpers'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['forms.view'] },
@@ -55,7 +56,7 @@ export async function GET(
       submissionId,
       accessedBy: resolveAccessAuditActorId(auth),
       accessPurpose: 'export',
-      ip: req.headers.get('x-forwarded-for') ?? null,
+      ip: resolveTrustedFormsClientIp(req, { container }),
       ua: req.headers.get('user-agent') ?? null,
     })
     return buildAttachmentDownloadResponse(result)

@@ -403,6 +403,7 @@ export function registerBuiltinActivityTypes(): void {
     execute: async (config, ctx, deps) =>
       (await loadExecutor()).executeCallApi(deps.em, config, ctx, deps.container, deps.signal, {
         timeoutMs: deps.timeoutMs,
+        activityId: deps.activityId,
       }),
     async: { capable: false, reason: 'mintsPerRequestKey' },
     outputContract: resolveCallApiOutputContract,
