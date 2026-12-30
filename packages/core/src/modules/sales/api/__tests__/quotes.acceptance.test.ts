@@ -827,7 +827,7 @@ describe('quote send + accept flow', () => {
       expect(quote2.status).toBe('draft')
     })
 
-    test('does not charge externalEmailBudget when the quote is canceled or missing an email', async () => {
+    test('does not charge externalEmailBudget when the quote is canceled, missing an email, or unsendable recurring', async () => {
       const quote = arrangeBudgetQuote()
       quote.status = 'canceled'
       const canceledRes = await sendQuote(makeRequest({ quoteId: quote.id, validForDays: 14 }))
@@ -839,6 +839,19 @@ describe('quote send + accept flow', () => {
       quote.customerSnapshot = { customer: { primaryEmail: '' } }
       const noEmailRes = await sendQuote(makeRequest({ quoteId: quote.id, validForDays: 14 }))
       expect(noEmailRes.status).toBe(400)
+      expect(mockReserveExternalEmailBudget).not.toHaveBeenCalled()
+
+      quote.metadata = { customerEmail: 'buyer@example.com' }
+      mockEm.findOne.mockImplementation(async (cls: unknown, where: { id?: string }) => {
+        if (cls === SalesQuote) return where?.id === quote.id ? quote : null
+        if (cls === SalesQuoteRecurrence) {
+          return { frequency: 'monthly', startsOn: '2099-10-01', anchorDay: null, periodCount: 3 }
+        }
+        return null
+      })
+      mockEm.count = jest.fn().mockResolvedValue(0)
+      const recurringNoLinesRes = await sendQuote(makeRequest({ quoteId: quote.id, validForDays: 14 }))
+      expect(recurringNoLinesRes.status).toBe(422)
       expect(mockReserveExternalEmailBudget).not.toHaveBeenCalled()
     })
   })

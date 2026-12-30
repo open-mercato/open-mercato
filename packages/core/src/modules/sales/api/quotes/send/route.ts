@@ -331,6 +331,12 @@ export async function POST(req: Request) {
     }
     const initialCc = resolveCcRecipients(input.cc, initialEmail)
     const initialRecipients = [initialEmail, ...initialCc]
+    const initialScope = { tenantId: initialQuote.tenantId, organizationId: initialQuote.organizationId }
+    const initialRecurrence = await loadQuoteRecurrenceSnapshot(em, initialQuote)
+    if (initialRecurrence) {
+      const initialLineCount = await em.count(SalesQuoteLine, { quote: initialQuote.id, ...initialScope, deletedAt: null })
+      await assertRecurringQuoteConvertible(initialRecurrence, initialLineCount)
+    }
 
     // Reserve budget outside `em.transactional` so `withAdvisoryXactLock` never holds a
     // second pooled connection while this route holds a `sales_quotes` row lock.
