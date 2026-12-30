@@ -468,5 +468,56 @@ describe('/api/directory/legal-entity route', () => {
       expect(res.status).toBe(403)
       expect(legalEntityService.resolve).not.toHaveBeenCalled()
     })
+
+    it('fails closed when rbacService cannot be resolved instead of trusting token isSuperAdmin flag', async () => {
+      const forgedSuperadmin = {
+        auth: { sub: 'u-forged-no-rbac', tenantId, orgId: homeOrgId, isSuperAdmin: true },
+      }
+      mockCreateRequestContainer.mockResolvedValueOnce({
+        resolve: (key: string) => {
+          if (key === 'legalEntityService') return legalEntityService
+          throw new Error(`Missing registration: ${key}`)
+        },
+      })
+
+      const res = await GET(
+        new Request('http://localhost/api/directory/legal-entity?scope=instance'),
+        forgedSuperadmin,
+      )
+      expect(res.status).toBe(403)
+      expect(legalEntityService.resolve).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 without clearing cookie when derived selectedId is outside allowedIds or filterIds', async () => {
+      const outsideOrgId = '55555555-5555-4555-8555-555555555555'
+      scopeOverride = {
+        tenantId,
+        selectedId: outsideOrgId,
+        filterIds: [homeOrgId],
+        allowedIds: [homeOrgId],
+      }
+
+      const getRes = await GET(new Request('http://localhost/api/directory/legal-entity'), tenantContext)
+      expect(getRes.status).toBe(403)
+      expect(getRes.headers.get('set-cookie')).toBeNull()
+      expect(rbacService.loadAcl).toHaveBeenCalledWith('u1', {
+        tenantId,
+        organizationId: null,
+      })
+
+      const putRes = await PUT(
+        new Request('http://localhost/api/directory/legal-entity', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name: 'Blocked Outside Scope' }),
+        }),
+        tenantContext,
+      )
+      expect(putRes.status).toBe(403)
+      expect(putRes.headers.get('set-cookie')).toBeNull()
+      expect(legalEntityService.resolve).not.toHaveBeenCalled()
+      expect(legalEntityService.save).not.toHaveBeenCalled()
+      expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+    })
   })
 })

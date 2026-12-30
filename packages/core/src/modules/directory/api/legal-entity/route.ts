@@ -110,12 +110,13 @@ async function resolveScopeAccess(req: Request, auth: AuthContext, requestedScop
       ? scopeOrganizationId
       : null
 
-  let actorIsSuperAdmin = Boolean(auth.isSuperAdmin)
+  let actorIsSuperAdmin = false
   let rbacService: RbacServiceLike | null = null
   try {
     rbacService = container.resolve<RbacServiceLike>('rbacService')
-  } catch {
-    // Keep token flag when RBAC service is unavailable in minimal unit containers.
+  } catch (err) {
+    logger.warn('Failed to resolve RBAC service for legal entity scope access check', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'directory', code: 'directory.legal_entity.rbac_resolve_failed' })
     rbacService = null
   }
   if (rbacService?.loadAcl) {
@@ -382,6 +383,9 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Read legal entity identity for the caller scope',
       description: 'Returns the exact-scope data-controller identity without inheriting instance rows into tenant contexts.',
+      query: z.object({
+        scope: z.enum(['tenant', 'instance']).optional(),
+      }),
       responses: [
         { status: 200, description: 'Legal entity configuration', schema: legalEntityResponseSchema },
       ],
