@@ -87,6 +87,11 @@ export type FileAgentDescriptor = {
    * `requiredFeatures`. Absent when the agent declares none.
    */
   requiredFeatures?: string[]
+  /**
+   * Opt-in native input attachment media-type classes from AGENT.md
+   * `acceptedMediaTypes` (`image | pdf | file`). Absent when undeclared.
+   */
+  acceptedMediaTypes?: ('image' | 'pdf' | 'file')[]
   maxSteps?: number
   provider?: string
   model?: string

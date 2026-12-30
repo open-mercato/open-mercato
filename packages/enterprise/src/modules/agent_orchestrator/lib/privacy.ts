@@ -21,6 +21,7 @@ import type {
 import {
   AgentContextBundle,
   AgentCorrection,
+  AgentDefinition,
   AgentDelegationGrant,
   AgentEvalCase,
   AgentEvalCaseRun,
@@ -408,6 +409,7 @@ export function createAgentOrchestratorPrivacyHandler(
             agentId: run.agentId,
             status: run.status,
             input: run.input ?? null,
+            inputAttachments: run.inputAttachments ?? null,
             output: run.output ?? null,
             createdAt: toIso(run.createdAt),
             completedAt: toIso(run.completedAt),
@@ -774,6 +776,110 @@ export function createAgentDelegationsPrivacyHandler(em: EntityManager): Privacy
         return opts.execution.withReceipt('erase', mutate)
       }
       if (deletedRefs.length === 0) return result
+      return em.fork().transactional(mutate)
+    },
+  }
+}
+
+export function createAgentDefinitionsPrivacyHandler(em: EntityManager): PrivacyHandler {
+  const loadRows = async (request: PrivacyRequest): Promise<AgentDefinition[]> => {
+    if (!request.subject || request.subject.kind !== 'auth:user' || !request.scope.tenantId) {
+      return []
+    }
+    const userId = request.subject.id
+    return findWithDecryption(
+      em,
+      AgentDefinition,
+      {
+        ...scopeWhere(request.scope),
+        $or: [{ createdByUserId: userId }, { publishedByUserId: userId }],
+      },
+      { orderBy: { createdAt: 'asc' } },
+      { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId },
+    )
+  }
+
+  return {
+    async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
+      const rows = await loadRows(request)
+      return {
+        sections: rows.length > 0 ? [{ key: 'agent_definitions', records: rows.length }] : [],
+        files: 0,
+      }
+    },
+
+    async exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult> {
+      const rows = await loadRows(request)
+      if (rows.length === 0) return { sections: [] }
+      return {
+        sections: [
+          {
+            key: 'agent_definitions',
+            records: rows.map((row) => ({
+              id: row.id,
+              agentId: row.agentId,
+              slug: row.slug,
+              version: row.version,
+              lifecycle: row.lifecycle,
+              label: row.label,
+              createdByUserId: row.createdByUserId ?? null,
+              publishedByUserId: row.publishedByUserId ?? null,
+              publishedAt: toIso(row.publishedAt),
+              createdAt: toIso(row.createdAt),
+              updatedAt: toIso(row.updatedAt),
+            })),
+          },
+        ],
+      }
+    },
+
+    async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
+      const rows = await loadRows(request)
+      if (rows.length === 0 || !request.subject) {
+        return emptyEraseResult()
+      }
+
+      const userId = request.subject.id
+      const anonymizedRefs: PrivacyRecordRef[] = rows.map((row) => ({
+        entityType: 'agent_orchestrator:agent_definition',
+        recordId: row.id,
+        organizationId: row.organizationId ?? null,
+      }))
+      const tableBreakdown: PrivacyEraseTableBreakdown[] = [
+        { table: 'agent_definitions', action: 'anonymize', count: rows.length },
+      ]
+
+      const result: PrivacyEraseResult = {
+        deleted: 0,
+        anonymized: anonymizedRefs.length,
+        retained: [],
+        touched: anonymizedRefs,
+        deletedRefs: [],
+        anonymizedRefs,
+        filesToDelete: [],
+        blockers: [],
+        tableBreakdown,
+      }
+      if (opts.dryRun) return result
+
+      const mutate = async (tx: EntityManager): Promise<PrivacyEraseResult> => {
+        const ids = rows.map((row) => row.id)
+        await tx.nativeUpdate(
+          AgentDefinition,
+          { ...scopeWhere(request.scope), id: { $in: ids }, createdByUserId: userId },
+          { createdByUserId: null },
+        )
+        await tx.nativeUpdate(
+          AgentDefinition,
+          { ...scopeWhere(request.scope), id: { $in: ids }, publishedByUserId: userId },
+          { publishedByUserId: null },
+        )
+        return result
+      }
+
+      if (opts.execution?.withReceipt) {
+        return opts.execution.withReceipt('erase', mutate)
+      }
       return em.fork().transactional(mutate)
     },
   }

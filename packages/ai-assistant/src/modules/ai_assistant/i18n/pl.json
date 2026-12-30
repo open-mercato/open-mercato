@@ -841,7 +841,7 @@
   "ai_assistant.settings.connecting": "Łączenie...",
   "ai_assistant.settings.connectionsTitle": "Połączenia",
   "ai_assistant.settings.currentOverride": "Bieżące nadpisanie:",
-  "ai_assistant.settings.defaultOverrideDescription": "Ustaw domyślnego dostawcę i model dla dzierżawcy. Agenci z nadpisaniem per-agent lub określonym defaultModel będą mieć pierwszeństwo.",
+  "ai_assistant.settings.defaultOverrideDescription": "Ustaw domyślnego dostawcę i model dla tego zakresu (bieżącej organizacji lub dzierżawcy). Agenci z nadpisaniem per-agent lub jawnie określonym domyślnym dostawcą/modelem mają pierwszeństwo.",
   "ai_assistant.settings.defaultOverrideTitle": "Domyślne nadpisanie modelu",
   "ai_assistant.settings.developerToolsTitle": "Narzędzia deweloperskie",
   "ai_assistant.settings.disconnected": "Rozłączony",

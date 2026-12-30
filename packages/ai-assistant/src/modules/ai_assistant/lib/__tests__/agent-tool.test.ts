@@ -300,6 +300,18 @@ describe('defineAgentTool', () => {
     expect(error).toMatchObject({ code: 'AGENT_POLICY_DENIED', denyCode: 'agent_invoke_denied' })
   })
 
+  it('maps a dispatched agent_attachment_error to AGENT_POLICY_DENIED', async () => {
+    const dispatcher = buildDispatcher()
+    dispatcher.runObject.mockRejectedValue(
+      new AiAgentDispatchDeniedError('agent_attachment_error', AGENT_ID, '[internal] bad file', {
+        httpStatus: 422,
+        detailCode: 'agent_attachment_not_accepted',
+      }),
+    )
+    const error = await buildTool().handler({ input: 'x' }, buildContext({}, dispatcher)).catch((caught) => caught)
+    expect(error).toMatchObject({ code: 'AGENT_POLICY_DENIED', denyCode: 'agent_attachment_error' })
+  })
+
   it('uses the ai-assistant engine when the dispatcher does not own the agent', async () => {
     seedAgent()
     const dispatcher = buildDispatcher({ owns: () => false })
