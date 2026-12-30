@@ -960,4 +960,50 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
       expect.objectContaining({ tenantId: null, organizationId: null }),
     )
   })
+
+  it('preserves selectedOrganizationId: null when All organizations is selected even if feature check falls back to home org', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { resolveFeatureCheckContext, resolveOrganizationScope } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-multi-org',
+      tenantId: 'tenant-1',
+      orgId: 'org-home',
+    })
+    const allOrgsScope = {
+      selectedId: null,
+      filterIds: ['org-home', 'org-other'],
+      allowedIds: ['org-home', 'org-other'],
+      tenantId: 'tenant-1',
+    }
+    ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
+      organizationId: 'org-home',
+      scope: allOrgsScope,
+    })
+    ;(resolveOrganizationScope as jest.Mock).mockResolvedValue(allOrgsScope)
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockRbac.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+
+    const target = {
+      id: 'log-org-other',
+      commandId: 'auth.users.update',
+      actorUserId: 'user-multi-org',
+      tenantId: 'tenant-1',
+      organizationId: 'org-other',
+      resourceKind: 'auth.user',
+      resourceId: 'user-99',
+      executionState: 'done',
+    }
+    mockLogs.findByUndoToken.mockResolvedValue(target)
+    mockLogs.latestUndoableForResource.mockResolvedValue(target)
+
+    const res = await POST(makeRequest({ undoToken: 'token-all-orgs' }))
+    expect(res.status).toBe(200)
+    expect(mockCommandBus.undo).toHaveBeenCalledWith(
+      'token-all-orgs',
+      expect.objectContaining({
+        selectedOrganizationId: null,
+        organizationIds: ['org-home', 'org-other'],
+      }),
+    )
+  })
 })

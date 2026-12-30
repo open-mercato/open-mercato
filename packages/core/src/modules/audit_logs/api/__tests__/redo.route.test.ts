@@ -987,4 +987,54 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
       organizationId: null,
     })
   })
+
+  it('preserves selectedOrganizationId: null when All organizations is selected even if feature check falls back to home org', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { resolveFeatureCheckContext, resolveOrganizationScope } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-multi-org',
+      tenantId: 'tenant-1',
+      orgId: 'org-home',
+    })
+    const allOrgsScope = {
+      selectedId: null,
+      filterIds: ['org-home', 'org-other'],
+      allowedIds: ['org-home', 'org-other'],
+      tenantId: 'tenant-1',
+    }
+    ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
+      organizationId: 'org-home',
+      scope: allOrgsScope,
+    })
+    ;(resolveOrganizationScope as jest.Mock).mockResolvedValue(allOrgsScope)
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockRbac.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+
+    const log = {
+      id: 'log-org-other-undone',
+      commandId: 'auth.users.update',
+      actorUserId: 'user-multi-org',
+      tenantId: 'tenant-1',
+      organizationId: 'org-other',
+      resourceKind: 'auth.user',
+      resourceId: 'user-99',
+      executionState: 'undone',
+      commandPayload: { __redoInput: { id: 'user-99', name: 'Updated' } },
+      contextJson: null,
+    }
+    mockLogs.findById.mockResolvedValue(log)
+    mockLogs.latestUndoneForActor.mockResolvedValue(log)
+
+    const res = await POST(makeRequest({ logId: 'log-org-other-undone' }))
+    expect(res.status).toBe(200)
+    expect(mockCommandBus.execute).toHaveBeenCalledWith(
+      'auth.users.update',
+      expect.objectContaining({
+        ctx: expect.objectContaining({
+          selectedOrganizationId: null,
+          organizationIds: ['org-home', 'org-other'],
+        }),
+      }),
+    )
+  })
 })

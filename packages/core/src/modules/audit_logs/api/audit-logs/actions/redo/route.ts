@@ -153,7 +153,7 @@ export async function POST(req: Request) {
     container,
     auth,
     organizationScope: scope,
-    selectedOrganizationId: scope.selectedId ?? organizationId ?? null,
+    selectedOrganizationId: scope.selectedId !== undefined ? scope.selectedId : (organizationId ?? null),
     organizationIds: scope.filterIds ?? null,
     request: req,
   }
