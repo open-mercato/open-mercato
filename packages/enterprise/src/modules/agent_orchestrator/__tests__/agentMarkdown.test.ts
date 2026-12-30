@@ -143,6 +143,68 @@ describe('parseAgentMarkdown', () => {
     })
   })
 
+  it('preserves quoted # characters inside stopSequences while stripping trailing YAML comments', () => {
+    const inlineDoubleQuoted = [
+      '---',
+      'id: a.hash_inline',
+      'label: Hash inline',
+      'description: Stop sequences with #.',
+      'modelSettings:',
+      '  stopSequences: ["Ticket #123", "Ref #456"] # stop at ticket markers',
+      '  reasoningEffort: low # keep latency low',
+      '---',
+      'body',
+    ].join('\n')
+    expect(parseAgentMarkdown(inlineDoubleQuoted)!.modelSettings).toEqual({
+      stopSequences: ['Ticket #123', 'Ref #456'],
+      reasoningEffort: 'low',
+    })
+
+    const inlineSingleQuoted = [
+      '---',
+      'id: a.hash_single',
+      'label: Hash single',
+      'description: Single-quoted stop sequences with #.',
+      'modelSettings:',
+      '  stopSequences: [\'Ticket #123\', \'DONE\'] # trailing comment',
+      '---',
+      'body',
+    ].join('\n')
+    expect(parseAgentMarkdown(inlineSingleQuoted)!.modelSettings).toEqual({
+      stopSequences: ['Ticket #123', 'DONE'],
+    })
+
+    const blockListWithHash = [
+      '---',
+      'id: a.hash_block',
+      'label: Hash block',
+      'description: Block stop sequences with #.',
+      'modelSettings:',
+      '  stopSequences:',
+      '    - "Ticket #123" # trailing comment',
+      '    - \'Ref #456\' # another comment',
+      '---',
+      'body',
+    ].join('\n')
+    expect(parseAgentMarkdown(blockListWithHash)!.modelSettings).toEqual({
+      stopSequences: ['Ticket #123', 'Ref #456'],
+    })
+
+    const inlineObjectWithHash = [
+      '---',
+      'id: a.hash_obj',
+      'label: Hash obj',
+      'description: Inline object with quoted #.',
+      'modelSettings: { temperature: 0.2, stopSequences: ["Ticket #123"] } # inline comment',
+      '---',
+      'body',
+    ].join('\n')
+    expect(parseAgentMarkdown(inlineObjectWithHash)!.modelSettings).toEqual({
+      temperature: 0.2,
+      stopSequences: ['Ticket #123'],
+    })
+  })
+
   it('omits modelSettings when empty', () => {
     const raw = ['---', 'id: a.empty', 'label: A', 'description: d', 'modelSettings: {}', '---', 'body'].join('\n')
     expect(parseAgentMarkdown(raw)!.modelSettings).toBeUndefined()

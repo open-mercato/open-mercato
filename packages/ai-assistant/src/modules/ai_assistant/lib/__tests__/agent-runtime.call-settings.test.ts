@@ -255,6 +255,31 @@ describe('agent runtime call settings forwarding', () => {
     })
   })
 
+  it('object: clamps least-supported Google Gemini reasoningEffort tiers at the provider boundary', async () => {
+    mockProviderId = 'google'
+    mockDefaultModel = 'gemini-3.1-pro-preview'
+    const pro31 = await runObject(
+      makeAgent({ executionMode: 'object', modelSettings: { reasoningEffort: 'none' } }),
+    )
+    expect(pickSettings(pro31)).toEqual({
+      providerOptions: { google: { thinkingConfig: { thinkingLevel: 'low' } } },
+    })
+
+    mockDefaultModel = 'gemini-2.5-pro'
+    const pro25 = await runObject(
+      makeAgent({ executionMode: 'object', modelSettings: { reasoningEffort: 'none' } }),
+    )
+    expect(pickSettings(pro25)).toEqual({
+      providerOptions: { google: { thinkingConfig: { thinkingBudget: 128 } } },
+    })
+
+    mockDefaultModel = 'gemini-2.0-flash'
+    const flash20 = await runObject(
+      makeAgent({ executionMode: 'object', modelSettings: { temperature: 0.2, reasoningEffort: 'medium' } }),
+    )
+    expect(pickSettings(flash20)).toEqual({ temperature: 0.2 })
+  })
+
   it('object: ignores reasoningEffort gracefully for unknown/local providers like ollama', async () => {
     mockProviderId = 'ollama'
     mockDefaultModel = 'llama3.3'

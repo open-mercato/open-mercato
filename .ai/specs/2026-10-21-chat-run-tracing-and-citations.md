@@ -169,9 +169,11 @@ Three specs need to pass settings into, and observe, the model calls that `runAi
 
 ```ts
 // lib/agent-call-contract.ts (new), types exported from '@open-mercato/ai-assistant'
+export type AiAgentReasoningEffort = 'none' | 'low' | 'medium' | 'high'
 export type AiAgentCallSettings = {                // names follow the AI SDK 7 CallSettings
   temperature?: number; topP?: number; topK?: number; maxOutputTokens?: number; seed?: number
   stopSequences?: string[]; presencePenalty?: number; frequencyPenalty?: number
+  reasoningEffort?: AiAgentReasoningEffort
   providerOptions?: Record<string, unknown>
 }
 export type AiAgentRunChannel = 'chat' | 'playground' | 'run-object' | 'mcp' | 'tools-api' | 'internal'
@@ -196,7 +198,19 @@ export type AiAgentCallObserver = {
 //   runId?: string
 ```
 
-- **Names.** `modelSettings` is the declaration on an agent definition (OSS `defineAiAgent`, and AO `defineAgent`, which forwards it to `defineAiAgent`); `callSettings` is the call-time input and the name of what the observer reports as sent. Precedence: `callSettings` > `modelSettings` > provider default. No other names (`params`, `evalOverrides` at the ai-assistant boundary) are used.
+- **Names & precedence.** `modelSettings` is the declaration on an agent definition (OSS `defineAiAgent`, AO `defineAgent`, UI-defined agents, and `AGENT.md` frontmatter / `GOVERNANCE.json`, all forwarded to `defineAiAgent`); `callSettings` is the call-time input (HTTP routes, workflow `INVOKE_AGENT`, Eval CLI/API) and the name of what the observer reports as sent. Precedence: `callSettings` > `GOVERNANCE.json` `modelSettings` > `AGENT.md` / definition `modelSettings` > provider default, merged key by key. Within a single resolved call, explicit caller `providerOptions` always win over `reasoningEffort`-derived provider options (explicit Anthropic `thinking` suppresses derived `effort` on adaptive models; explicit Azure `providerOptions.azure.reasoningEffort` suppresses derived `openai.reasoningEffort`). No other names (`params`, `evalOverrides` at the ai-assistant boundary) are used.
+- **HTTP / authoring boundary.** `aiAgentHttpCallSettingsSchema` (mirrored by workflow `INVOKE_AGENT`, UI-defined agent definitions, `AGENT.md` frontmatter, and Eval HTTP/CLI inputs) accepts the capped scalar fields plus `reasoningEffort: 'none' | 'low' | 'medium' | 'high'` and strictly rejects raw `providerOptions`.
+- **Provider-agnostic `reasoningEffort` translation and unsupported-tier fallbacks.** `toSdkCallSettings` strips top-level `reasoningEffort` and translates it via `resolveReasoningEffortProviderOptions(reasoningEffort, { providerId, modelId })`, constrained to what the target model supports:
+  - **OpenAI / Azure** (`@ai-sdk/openai`, `@ai-sdk/azure`): `{ openai: { reasoningEffort } }`.
+  - **Anthropic** (`@ai-sdk/anthropic`): `'none'` → `{ anthropic: { thinking: { type: 'disabled' } } }`; adaptive Claude 4.6+ models (`claude-sonnet-4-6`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`) → `{ anthropic: { thinking: { type: 'adaptive' }, effort } }`; budget-based Claude models / unspecified model → `{ anthropic: { thinking: { type: 'enabled', budgetTokens } } }` (`low: 1024`, `medium: 4096`, `high: 16384`), preserving caller `maxOutputTokens` because `@ai-sdk/anthropic` adds `budgetTokens` internally.
+  - **Google** (`@ai-sdk/google`):
+    - Gemini 3+ Flash / Flash-Lite / unspecified model → `{ google: { thinkingConfig: { thinkingLevel } } }` (`'none' → 'minimal'`, `'low'`, `'medium'`, `'high'`).
+    - Gemini 3.1+ Pro (e.g. `gemini-3.1-pro-preview`, supports `low | medium | high`) → clamps unsupported `'none'` up to `'low'`.
+    - Gemini 3.0 Pro (e.g. `gemini-3-pro-preview`, supports `low | high`) → clamps `'none' → 'low'` and maps `'medium' → 'high'`.
+    - Gemini 2.5 Pro (`gemini-2.5-pro*`, requires nonzero budget `>= 128`) → `thinkingBudget` with `'none'` clamped up to `128`, `'low': 1024`, `'medium': 4096`, `'high': 16384`.
+    - Gemini 2.5 Flash / Flash-Lite (`gemini-2.5-flash*`) → `thinkingBudget` (`'none': 0`, `'low': 1024`, `'medium': 4096`, `'high': 16384`).
+    - Pre-2.5 non-thinking Gemini models (`gemini-1.*`, `gemini-2.0-*`) → graceful no-op (no `thinkingConfig` emitted).
+  - **Unknown / local providers** (e.g. Ollama, Groq, OpenRouter) → graceful no-op (no `providerOptions` added, never throws).
 - **Observer owner and wiring.** `observe` is invoked by ai-assistant from AI SDK 7's `generateText` call-level hooks (`onLanguageModelCallStart` / `onLanguageModelCallEnd`) on every object- and text-mode branch, after `prepareStep` has merged, inside try/catch (a throwing observer is logged and ignored). Branches whose call-level hooks are not exposed (`generateObject`, `streamObject`, a caller-supplied `generateObject`) synthesize `onModelCallStart` from `system` / `messages` / schema with `stepNumber = 0`. The OSS run recorder (§2) is itself an observer consumer (it fills `model_params` from `onModelCallStart.callSettings`); AO's native runner is the second consumer (observability spec). One model call → one observer event → one trace record.
 - **Persist flag.** `trace.persist === false` suppresses the OSS recorder for that call; AO passes `trace: { persist: false }` because it persists its own run.
 - **Prompt override metadata** comes from the internal `resolveSystemPromptWithOverrideMeta` (§3); `composeSystemPrompt` keeps its string-returning signature.
@@ -660,3 +674,6 @@ Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/ui-par
 
 ### 2026-11-13
 - Deviation recorded (Phase 4, wave 5): the AO citation re-export shim was dropped. No AO citation registry existed to move (`agent_orchestrator/components/citationResolvers.ts` and `registerCitationResolver` were absent when Phase 4 started; see `.ai/runs/2026-10-28-agent-platform-wave-5/research-observability-chat.md`), so the registry is new code in `packages/ui/src/ai/citations/registry.ts` and there is no old import path to keep. The BC row for AO import paths, the AO shim in Phase 4 step 2, the `citationResolvers.ts` row of the file manifest and the compliance row "AO citation path … re-exported" are void.
+
+### 2026-12-30
+- Extended §6 (`Model-call contract`) with provider-agnostic `reasoningEffort` (`'none' | 'low' | 'medium' | 'high'`) on `AiAgentCallSettings` and `aiAgentHttpCallSettingsSchema`, capability-constrained provider translation (`resolveReasoningEffortProviderOptions` / `toSdkCallSettings`, including Gemini 3.1+ Pro `'none' → 'low'`, Gemini 3.0 Pro `'none' → 'low'` / `'medium' → 'high'`, Gemini 2.5 Pro `'none' → 128`, and pre-2.5/unknown-provider no-op fallbacks), precedence (`callSettings` > `GOVERNANCE.json` > `AGENT.md` `modelSettings` > provider default; explicit `providerOptions` wins over derived options), `AGENT.md` `modelSettings` frontmatter parity, and `mercato agent_orchestrator eval` `--max-output-tokens` / `--reasoning-effort` CLI flags (#14896).

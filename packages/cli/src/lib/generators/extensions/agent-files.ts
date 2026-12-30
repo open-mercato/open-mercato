@@ -179,14 +179,18 @@ function stripQuotes(value: string): string {
   return value.trim().replace(/^['"]/, '').replace(/['"]$/, '').trim()
 }
 
+function isQuoteStartBoundary(prev: string | undefined): boolean {
+  return prev === undefined || /\s/.test(prev) || prev === '[' || prev === '{' || prev === ',' || prev === ':'
+}
+
 function stripInlineComment(value: string): string {
   const trimmed = value.trim()
   if (!trimmed) return ''
-  const quote = trimmed[0]
-  if (quote === '\'' || quote === '"') {
-    let escaped = false
-    for (let i = 1; i < trimmed.length; i += 1) {
-      const ch = trimmed[i]
+  let quote: '\'' | '"' | null = null
+  let escaped = false
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]
+    if (quote) {
       if (escaped) {
         escaped = false
         continue
@@ -195,12 +199,24 @@ function stripInlineComment(value: string): string {
         escaped = true
         continue
       }
-      if (ch === quote) return trimmed.slice(0, i + 1)
+      if (quote === '\'' && ch === '\'' && trimmed[i + 1] === '\'') {
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+      }
+      continue
     }
-    return trimmed
+    if ((ch === '"' || ch === '\'') && isQuoteStartBoundary(trimmed[i - 1])) {
+      quote = ch
+      continue
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(trimmed[i - 1]))) {
+      return trimmed.slice(0, i).trimEnd()
+    }
   }
-  const commentIndex = trimmed.search(/\s+#/)
-  return commentIndex >= 0 ? trimmed.slice(0, commentIndex).trim() : trimmed
+  return trimmed
 }
 
 function parseInlineList(rawValue: string): string[] {
@@ -228,11 +244,17 @@ function splitTopLevelComma(inner: string): string[] {
     }
     if (quote) {
       current += ch
-      if (quote === '"' && ch === '\\') escaped = true
-      else if (ch === quote) quote = null
+      if (quote === '"' && ch === '\\') {
+        escaped = true
+      } else if (quote === '\'' && ch === '\'' && inner[i + 1] === '\'') {
+        current += inner[i + 1]
+        i += 1
+      } else if (ch === quote) {
+        quote = null
+      }
       continue
     }
-    if (ch === '"' || ch === '\'') {
+    if ((ch === '"' || ch === '\'') && isQuoteStartBoundary(inner[i - 1])) {
       quote = ch
       current += ch
       continue

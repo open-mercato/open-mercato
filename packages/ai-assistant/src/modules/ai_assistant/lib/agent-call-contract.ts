@@ -146,6 +146,9 @@ export const ANTHROPIC_REASONING_BUDGET_TOKENS = {
   high: 16_384,
 } as const satisfies Record<Exclude<AiAgentReasoningEffort, 'none'>, number>
 
+/** Minimum non-zero thinking budget accepted by `gemini-2.5-pro` (cannot disable thinking with `0`). */
+export const GOOGLE_GEMINI25_PRO_MIN_THINKING_BUDGET = 128
+
 /** Token budgets mapped to `@ai-sdk/google` `thinkingConfig.thinkingBudget` for Gemini 2.5 models. */
 export const GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS = {
   none: 0,
@@ -167,14 +170,89 @@ function isAnthropicAdaptiveThinkingModel(modelId: string): boolean {
   )
 }
 
+function normalizeGoogleModelId(modelId: string): string {
+  return modelId.trim().toLowerCase().replace(/^models\//, '')
+}
+
+function isGoogleNonThinkingModel(modelId: string): boolean {
+  if (!modelId) return false
+  return /(?:^|\/)gemini-(?:1(?:\.|-|$)|2\.0(?:\.|-|$))/.test(modelId)
+}
+
 function isGoogleGemini25Model(modelId: string): boolean {
   if (!modelId) return false
-  return /gemini-2(?:\.|-|$)/i.test(modelId)
+  return /(?:^|\/)gemini-2\.5(?:\.|-|$)/.test(modelId)
+}
+
+function isGoogleGemini25ProModel(modelId: string): boolean {
+  return /(?:^|\/)gemini-2\.5-pro(?:\.|-|$)/.test(modelId)
+}
+
+function isGoogleGemini30ProModel(modelId: string): boolean {
+  return /(?:^|\/)gemini-3(?:\.0)?-pro(?:\.|-|$)/.test(modelId)
+}
+
+function isGoogleGeminiProWithoutMinimalModel(modelId: string): boolean {
+  return (
+    /(?:^|\/)gemini-3\.\d+-pro(?:\.|-|$)/.test(modelId) ||
+    /(?:^|\/)gemini-pro(?:-latest)?$/.test(modelId)
+  )
+}
+
+function resolveGoogleReasoningEffortProviderOptions(
+  reasoningEffort: AiAgentReasoningEffort,
+  rawModelId: string,
+): Record<string, unknown> | undefined {
+  const modelId = normalizeGoogleModelId(rawModelId)
+
+  if (isGoogleNonThinkingModel(modelId)) {
+    return undefined
+  }
+
+  if (isGoogleGemini25Model(modelId)) {
+    const thinkingBudget =
+      reasoningEffort === 'none' && isGoogleGemini25ProModel(modelId)
+        ? GOOGLE_GEMINI25_PRO_MIN_THINKING_BUDGET
+        : GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS[reasoningEffort]
+    return {
+      google: {
+        thinkingConfig: { thinkingBudget },
+      },
+    }
+  }
+
+  if (isGoogleGemini30ProModel(modelId)) {
+    // Gemini 3.0 Pro supports `low` and `high` only (`none` clamps up to `low`; `medium` maps to `high`).
+    const thinkingLevel = reasoningEffort === 'none' || reasoningEffort === 'low' ? 'low' : 'high'
+    return {
+      google: {
+        thinkingConfig: { thinkingLevel },
+      },
+    }
+  }
+
+  if (isGoogleGeminiProWithoutMinimalModel(modelId)) {
+    // Gemini 3.1+ Pro supports `low`, `medium`, `high` (`none` clamps up to the least-supported `low`).
+    const thinkingLevel = reasoningEffort === 'none' ? 'low' : reasoningEffort
+    return {
+      google: {
+        thinkingConfig: { thinkingLevel },
+      },
+    }
+  }
+
+  // Gemini 3+ Flash / Flash-Lite / Gemini 4+ / unspecified model support `minimal`, `low`, `medium`, `high`.
+  const thinkingLevel = reasoningEffort === 'none' ? 'minimal' : reasoningEffort
+  return {
+    google: {
+      thinkingConfig: { thinkingLevel },
+    },
+  }
 }
 
 /**
  * Translates the provider-agnostic `reasoningEffort` enum into provider-specific
- * Vercel AI SDK `providerOptions`.
+ * Vercel AI SDK `providerOptions`, constrained to the selected model's supported tiers.
  *
  * - **OpenAI / Azure** (`@ai-sdk/openai`, `@ai-sdk/azure`): `{ openai: { reasoningEffort } }`
  * - **Anthropic** (`@ai-sdk/anthropic`):
@@ -182,8 +260,12 @@ function isGoogleGemini25Model(modelId: string): boolean {
  *   - adaptive Claude 4.6+ models → `{ anthropic: { thinking: { type: 'adaptive' }, effort } }`
  *   - budget-based Claude models / unspecified model → `{ anthropic: { thinking: { type: 'enabled', budgetTokens } } }`
  * - **Google** (`@ai-sdk/google`):
- *   - Gemini 2.5 → `{ google: { thinkingConfig: { thinkingBudget } } }`
- *   - Gemini 3+ / unspecified model → `{ google: { thinkingConfig: { thinkingLevel } } }` (`'none'` → `'minimal'`)
+ *   - Gemini 2.5 Pro → `thinkingBudget` with `'none'` clamped to the minimum supported nonzero budget (`128`)
+ *   - Gemini 2.5 Flash / Flash-Lite → `thinkingBudget` (`0`, `1024`, `4096`, `16384`)
+ *   - Gemini 3.0 Pro → `thinkingLevel` constrained to `'low'` / `'high'` (`'none'` → `'low'`, `'medium'` → `'high'`)
+ *   - Gemini 3.1+ Pro → `thinkingLevel` constrained to `'low'` / `'medium'` / `'high'` (`'none'` → `'low'`)
+ *   - Gemini 3+ Flash / Flash-Lite / unspecified model → `thinkingLevel` (`'none'` → `'minimal'`, `'low'`, `'medium'`, `'high'`)
+ *   - Pre-2.5 non-thinking models (`gemini-1.*`, `gemini-2.0-*`) → `undefined` (graceful no-op)
  * - **Unknown / local providers** (e.g. Ollama, Groq, OpenRouter): returns `undefined` (graceful no-op).
  */
 export function resolveReasoningEffortProviderOptions(
@@ -222,21 +304,7 @@ export function resolveReasoningEffortProviderOptions(
   }
 
   if (providerId === 'google') {
-    if (isGoogleGemini25Model(modelId)) {
-      return {
-        google: {
-          thinkingConfig: {
-            thinkingBudget: GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS[reasoningEffort],
-          },
-        },
-      }
-    }
-    const thinkingLevel = reasoningEffort === 'none' ? 'minimal' : reasoningEffort
-    return {
-      google: {
-        thinkingConfig: { thinkingLevel },
-      },
-    }
+    return resolveGoogleReasoningEffortProviderOptions(reasoningEffort, modelId)
   }
 
   return undefined

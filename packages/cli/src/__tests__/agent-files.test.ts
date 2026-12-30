@@ -264,7 +264,7 @@ describe('agent-files generator (Phase 4 sub-agents)', () => {
         '  temperature: 0.2',
         '  maxOutputTokens: 4096',
         '  reasoningEffort: medium',
-        '  stopSequences: ["END, NOW", "DONE"]',
+        '  stopSequences: ["Ticket #123", "END, NOW", "DONE"] # trailing YAML comment',
         '---',
         'Assess deal.',
       ].join('\n'),
@@ -277,7 +277,29 @@ describe('agent-files generator (Phase 4 sub-agents)', () => {
 
     const manifest = fs.readFileSync(repo.manifestPath, 'utf8')
     expect(manifest).toContain(
-      'modelSettings: {"temperature":0.2,"maxOutputTokens":4096,"stopSequences":["END, NOW","DONE"],"reasoningEffort":"medium"}',
+      'modelSettings: {"temperature":0.2,"maxOutputTokens":4096,"stopSequences":["Ticket #123","END, NOW","DONE"],"reasoningEffort":"medium"}',
+    )
+
+    const singleQuotedRepo = makeRepo()
+    created.push(singleQuotedRepo.root)
+    writeAgent(path.join(singleQuotedRepo.appBase, 'agents', 'single_quoted_hash'), {
+      claude: [
+        '---',
+        'id: deals.hash_single',
+        'label: Single quoted hash',
+        'description: Uses single-quoted stop sequence with # and trailing comment.',
+        'modelSettings:',
+        "  stopSequences: ['Ticket #123', 'Ref #456'] # trailing YAML comment",
+        '---',
+        'Assess deal.',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+    const singleQuotedExt = createAgentFilesExtension()
+    singleQuotedExt.scanModule(makeCtx(singleQuotedRepo, 'agent_examples'))
+    singleQuotedExt.generateOutput()
+    expect(fs.readFileSync(singleQuotedRepo.manifestPath, 'utf8')).toContain(
+      'modelSettings: {"stopSequences":["Ticket #123","Ref #456"]}',
     )
 
     const badRepo = makeRepo()

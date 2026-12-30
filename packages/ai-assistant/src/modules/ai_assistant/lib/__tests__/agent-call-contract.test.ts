@@ -1,5 +1,6 @@
 import {
   ANTHROPIC_REASONING_BUDGET_TOKENS,
+  GOOGLE_GEMINI25_PRO_MIN_THINKING_BUDGET,
   GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS,
   aiAgentCallSettingsSchema,
   aiAgentHttpCallSettingsSchema,
@@ -288,20 +289,73 @@ describe('resolveReasoningEffortProviderOptions and toSdkCallSettings translatio
     },
   )
 
-  it('maps Google Gemini 3+ to thinkingConfig.thinkingLevel and Gemini 2.5 to thinkingConfig.thinkingBudget', () => {
+  it('constrains Google Gemini thinkingConfig to each model family capability including least-supported tiers', () => {
+    // Gemini 3+ Flash / Flash-Lite support minimal, low, medium, high
     expect(
       resolveReasoningEffortProviderOptions('none', { providerId: 'google', modelId: 'gemini-3-flash-preview' }),
     ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'minimal' } } })
     expect(
-      resolveReasoningEffortProviderOptions('high', { providerId: 'google', modelId: 'gemini-3.1-pro-preview' }),
+      resolveReasoningEffortProviderOptions('medium', { providerId: 'google', modelId: 'gemini-3.1-flash-lite-preview' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'medium' } } })
+
+    // Repo-listed gemini-3.1-pro-preview supports low, medium, high (no minimal): `none` clamps up to `low`
+    expect(
+      resolveReasoningEffortProviderOptions('none', { providerId: 'google', modelId: 'gemini-3.1-pro-preview' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'low' } } })
+    expect(
+      resolveReasoningEffortProviderOptions('none', { providerId: 'google', modelId: 'models/gemini-3.1-pro-preview' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'low' } } })
+    for (const effort of ['low', 'medium', 'high'] as const) {
+      expect(
+        resolveReasoningEffortProviderOptions(effort, { providerId: 'google', modelId: 'gemini-3.1-pro-preview' }),
+      ).toEqual({ google: { thinkingConfig: { thinkingLevel: effort } } })
+    }
+
+    // Gemini 3.0 Pro supports low and high only: `none` -> `low`, `medium` -> `high`
+    expect(
+      resolveReasoningEffortProviderOptions('none', { providerId: 'google', modelId: 'gemini-3-pro-preview' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'low' } } })
+    expect(
+      resolveReasoningEffortProviderOptions('low', { providerId: 'google', modelId: 'gemini-3-pro-preview' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'low' } } })
+    expect(
+      resolveReasoningEffortProviderOptions('medium', { providerId: 'google', modelId: 'gemini-3-pro-preview' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'high' } } })
+    expect(
+      resolveReasoningEffortProviderOptions('high', { providerId: 'google', modelId: 'gemini-3-pro-preview' }),
     ).toEqual({ google: { thinkingConfig: { thinkingLevel: 'high' } } })
 
-    for (const effort of ['none', 'low', 'medium', 'high'] as const) {
+    // Gemini 2.5 Pro requires a nonzero budget (>= 128): `none` clamps up to 128
+    expect(
+      resolveReasoningEffortProviderOptions('none', { providerId: 'google', modelId: 'gemini-2.5-pro' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingBudget: GOOGLE_GEMINI25_PRO_MIN_THINKING_BUDGET } } })
+    expect(
+      resolveReasoningEffortProviderOptions('none', { providerId: 'google', modelId: 'models/gemini-2.5-pro-preview-05-06' }),
+    ).toEqual({ google: { thinkingConfig: { thinkingBudget: GOOGLE_GEMINI25_PRO_MIN_THINKING_BUDGET } } })
+    for (const effort of ['low', 'medium', 'high'] as const) {
       expect(
         resolveReasoningEffortProviderOptions(effort, { providerId: 'google', modelId: 'gemini-2.5-pro' }),
       ).toEqual({
         google: { thinkingConfig: { thinkingBudget: GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS[effort] } },
       })
+    }
+
+    // Gemini 2.5 Flash / Flash-Lite support disabling thinking with budget 0
+    for (const modelId of ['gemini-2.5-flash', 'gemini-2.5-flash-lite']) {
+      for (const effort of ['none', 'low', 'medium', 'high'] as const) {
+        expect(
+          resolveReasoningEffortProviderOptions(effort, { providerId: 'google', modelId }),
+        ).toEqual({
+          google: { thinkingConfig: { thinkingBudget: GOOGLE_GEMINI25_REASONING_BUDGET_TOKENS[effort] } },
+        })
+      }
+    }
+
+    // Pre-2.5 non-thinking Gemini models gracefully no-op
+    for (const modelId of ['gemini-2.0-flash', 'gemini-1.5-pro', 'gemini-1.5-flash']) {
+      expect(
+        resolveReasoningEffortProviderOptions('medium', { providerId: 'google', modelId }),
+      ).toBeUndefined()
     }
   })
 
