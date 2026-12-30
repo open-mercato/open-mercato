@@ -88,7 +88,11 @@ const createInput = {
 }
 
 function undoLogEntry(id: string): CommandUndoLogEntry {
-  return { commandPayload: { undo: { id, tenantId: TENANT } } } as unknown as CommandUndoLogEntry
+  return {
+    tenantId: TENANT,
+    organizationId: ORG_A,
+    commandPayload: { undo: { id, tenantId: TENANT, organizationId: ORG_A } },
+  } as unknown as CommandUndoLogEntry
 }
 
 describe('price override commands: tenant-wide authority', () => {
