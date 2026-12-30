@@ -95,8 +95,9 @@ export async function sendCustomerSignupVerificationEmail(
 export async function sendCustomerExistingAccountEmail(
   input: CustomerExistingAccountEmailInput,
 ): Promise<void> {
-  const locale = resolveSignupEmailLocale(input.locale)
-  const translate = createFallbackTranslator(await loadDictionary(locale))
+  // Always render in the instance default locale so an unauthenticated caller
+  // cannot pick the language delivered to an existing account owner's inbox.
+  const translate = createFallbackTranslator(await loadDictionary(defaultLocale))
 
   let loginUrl: string
   try {

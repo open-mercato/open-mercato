@@ -48,6 +48,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => ({
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 import handle, { metadata } from '@open-mercato/core/modules/customer_accounts/workers/signupEmailDelivery'
@@ -144,7 +145,7 @@ describe('customer_accounts:signup-email-delivery worker (#14973)', () => {
 
     await handle(makeJob({ kind: 'verification', userId, tenantId, organizationId, locale: 'en' }), ctx)
 
-    expect(mockCreateEmailVerification).toHaveBeenCalledWith(userId, tenantId, createdAt)
+    expect(mockCreateEmailVerification).toHaveBeenCalledWith(userId, tenantId, createdAt, undefined, { replaceUnused: true })
     expect(mockUrlForCustomerOrg).toHaveBeenCalledWith(
       organizationId,
       '/verify?token=raw-verification-token',
@@ -178,7 +179,7 @@ describe('customer_accounts:signup-email-delivery worker (#14973)', () => {
     }))
   })
 
-  it('delivers existing-account notice without minting any verification token', async () => {
+  it('delivers existing-account notice in default locale without minting any verification token', async () => {
     mockFindOneWithDecryption.mockResolvedValueOnce({
       id: userId,
       tenantId,
@@ -189,7 +190,7 @@ describe('customer_accounts:signup-email-delivery worker (#14973)', () => {
       createdAt: new Date(0),
     })
 
-    await handle(makeJob({ kind: 'existing-account', userId, tenantId, organizationId, locale: 'en' }), ctx)
+    await handle(makeJob({ kind: 'existing-account', userId, tenantId, organizationId, locale: 'pl' }), ctx)
 
     expect(mockCreateEmailVerification).not.toHaveBeenCalled()
     expect(mockUrlForCustomerOrg).toHaveBeenCalledWith(
@@ -199,6 +200,7 @@ describe('customer_accounts:signup-email-delivery worker (#14973)', () => {
     )
     expect(mockSendEmail).toHaveBeenCalledWith(expect.objectContaining({
       to: 'existing@example.com',
+      subject: 'You already have a portal account',
       tenantId,
       organizationId,
       react: expect.objectContaining({
@@ -225,7 +227,7 @@ describe('customer_accounts:signup-email-delivery worker (#14973)', () => {
     }))
   })
 
-  it('skips verification delivery when the user is missing, already verified, inactive, expired, or scope-mismatched', async () => {
+  it('skips verification delivery when the user is missing, already verified, inactive, expired, logged in, revoked, or scope-mismatched', async () => {
     mockFindOneWithDecryption.mockResolvedValueOnce(null)
     await handle(makeJob({ kind: 'verification', userId, tenantId, organizationId, locale: 'en' }), ctx)
 
@@ -241,6 +243,16 @@ describe('customer_accounts:signup-email-delivery worker (#14973)', () => {
 
     mockFindOneWithDecryption.mockResolvedValueOnce({
       id: userId, tenantId, organizationId, email: 'a@example.com', isActive: true, emailVerifiedAt: null, createdAt: new Date(0),
+    })
+    await handle(makeJob({ kind: 'verification', userId, tenantId, organizationId, locale: 'en' }), ctx)
+
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: userId, tenantId, organizationId, email: 'a@example.com', isActive: true, emailVerifiedAt: null, lastLoginAt: new Date(), createdAt: new Date(),
+    })
+    await handle(makeJob({ kind: 'verification', userId, tenantId, organizationId, locale: 'en' }), ctx)
+
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: userId, tenantId, organizationId, email: 'a@example.com', isActive: true, emailVerifiedAt: null, sessionsRevokedAt: new Date(), createdAt: new Date(),
     })
     await handle(makeJob({ kind: 'verification', userId, tenantId, organizationId, locale: 'en' }), ctx)
 

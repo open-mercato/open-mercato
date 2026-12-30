@@ -119,6 +119,7 @@ jest.mock('@open-mercato/telemetry', () => ({
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
@@ -270,6 +271,7 @@ describe('POST /api/customer_accounts/signup', () => {
       },
       {
         persistent: true,
+        skipPersistentSubscribersInline: true,
         tenantId,
         organizationId,
       },

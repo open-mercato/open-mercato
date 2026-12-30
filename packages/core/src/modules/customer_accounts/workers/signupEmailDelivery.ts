@@ -4,7 +4,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import type { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { signupExpiryCutoff } from '@open-mercato/core/modules/customer_accounts/lib/pendingSignup'
@@ -71,16 +71,21 @@ export default async function handle(
         tenantId,
         organizationId: user.organizationId,
         email: user.email,
-        locale,
       })
       return
     }
 
-    if (!user.isActive || user.emailVerifiedAt) return
+    if (!user.isActive || user.emailVerifiedAt || user.lastLoginAt || user.sessionsRevokedAt) return
     if (user.createdAt <= signupExpiryCutoff(new Date())) return
 
     const customerTokenService = container.resolve<CustomerTokenService>('customerTokenService')
-    const verificationToken = await customerTokenService.createEmailVerification(user.id, tenantId, user.createdAt)
+    const verificationToken = await customerTokenService.createEmailVerification(
+      user.id,
+      tenantId,
+      user.createdAt,
+      undefined,
+      { replaceUnused: true },
+    )
 
     await sendCustomerSignupVerificationEmail({
       container,
@@ -102,7 +107,7 @@ export default async function handle(
       kind === 'existing-account' ? 'Existing-account email delivery failed' : 'Verification email delivery failed',
       { userId, kind, encryptionUnavailable, err: error },
     )
-    getTelemetryRuntime()?.reportError(error, { module: 'customer_accounts', code })
+    reportTelemetryError(error, { module: 'customer_accounts', code })
     // Rethrow so the queue retries delivery.
     throw error
   }

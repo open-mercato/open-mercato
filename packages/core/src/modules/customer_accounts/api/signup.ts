@@ -30,7 +30,7 @@ import {
   TenantResolutionError,
 } from '@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 import { pendingSignup, signupExpiryCutoff } from '../lib/pendingSignup'
 import { provisionDefaultCustomerRoles } from '../lib/defaultCustomerRoles'
@@ -130,7 +130,7 @@ export async function POST(req: Request) {
             locale,
           }).catch((error) => {
             logger.error('Existing-account email enqueue failed', { err: error })
-            getTelemetryRuntime()?.reportError(error, {
+            reportTelemetryError(error, {
               module: 'customer_accounts',
               code: 'customer_accounts.signup_existing_account_email_enqueue_failed',
             })
@@ -203,12 +203,18 @@ export async function POST(req: Request) {
           locale,
         }).catch((error) => {
           logger.error('Verification email enqueue failed', { err: error })
-          getTelemetryRuntime()?.reportError(error, {
+          reportTelemetryError(error, {
             module: 'customer_accounts',
             code: 'customer_accounts.signup_verification_email_enqueue_failed',
           })
         })
 
+        const userCreatedEventOptions = {
+          persistent: true,
+          skipPersistentSubscribersInline: true,
+          tenantId,
+          organizationId,
+        }
         await emitCustomerAccountsEvent(
           'customer_accounts.user.created',
           {
@@ -218,14 +224,10 @@ export async function POST(req: Request) {
             organizationId,
             emailVerified: false,
           },
-          {
-            persistent: true,
-            tenantId,
-            organizationId,
-          },
+          userCreatedEventOptions,
         ).catch((error) => {
           logger.error('Signup user.created event failed', { err: error })
-          getTelemetryRuntime()?.reportError(error, {
+          reportTelemetryError(error, {
             module: 'customer_accounts',
             code: 'customer_accounts.signup_user_created_event_failed',
           })

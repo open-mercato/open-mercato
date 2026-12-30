@@ -153,6 +153,22 @@ function createInMemorySignupStore() {
     async nativeUpdate() {
       return 0
     },
+    async nativeDelete(
+      entityCtor: unknown,
+      where: { user?: string; purpose?: string; usedAt?: null; id?: { $ne?: string } },
+    ) {
+      if (entityCtor !== CustomerUserEmailVerification) return 0
+      let deleted = 0
+      for (const [id, record] of verifications) {
+        if (where.user && record.userId !== where.user) continue
+        if (where.purpose && record.purpose !== where.purpose) continue
+        if (where.usedAt === null && record.usedAt !== null) continue
+        if (where.id?.$ne && id === where.id.$ne) continue
+        verifications.delete(id)
+        deleted += 1
+      }
+      return deleted
+    },
     getKysely() {
       return {
         updateTable(tableName: string) {
@@ -325,10 +341,12 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
     captureTraceContext: () => ({}),
     continueTrace: (_carrier: unknown, _name: string, fn: () => unknown) => fn(),
   }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/signup'
 import signupEmailDeliveryHandler from '@open-mercato/core/modules/customer_accounts/workers/signupEmailDelivery'
+import searchReindexCreatedHandler, { metadata as searchReindexCreatedMeta } from '@open-mercato/core/modules/customer_accounts/subscribers/search-reindex-created'
 
 function postSignup(email: string) {
   return POST(new Request('https://portal.example.test/api/customer_accounts/signup', {
@@ -353,7 +371,8 @@ describe('customer_accounts signup: blocked-transport & persistent-event boundar
     )
   })
 
-  afterAll(() => {
+  afterAll(async () => {
+    await signupQueue.close()
     process.env = { ...originalEnv }
     fs.rmSync(tmpDir, { recursive: true, force: true })
     fs.rmSync(eventsTmpDir, { recursive: true, force: true })
@@ -366,15 +385,21 @@ describe('customer_accounts signup: blocked-transport & persistent-event boundar
     await signupQueue.clear()
   })
 
-  it('answers 202 without hanging when sendEmail never finishes — for known, new, and concurrent duplicate requests', async () => {
+  it('answers 202 without hanging when sendEmail never finishes — even with OM_EVENTS_SINGLE_DELIVERY=false', async () => {
+    process.env.OM_EVENTS_SINGLE_DELIVERY = 'false'
     const heldTransport = createDeferred<void>()
     const persistentSubscriberSpy = jest.fn(async () => {
       await heldTransport.promise
     })
+    const reindexSpy = jest.fn(async (...args: Parameters<typeof searchReindexCreatedHandler>) => searchReindexCreatedHandler(...args))
     const bus = createEventBus({ resolve: mockContainer.resolve as never, queueStrategy: 'local' })
     bus.on('customer_accounts.user.created', persistentSubscriberSpy, {
       persistent: true,
       id: 'test:slow-signup-subscriber',
+    })
+    bus.on(searchReindexCreatedMeta.event, reindexSpy as never, {
+      persistent: searchReindexCreatedMeta.persistent,
+      id: searchReindexCreatedMeta.id,
     })
     setGlobalEventBus(bus)
 
@@ -409,9 +434,10 @@ describe('customer_accounts signup: blocked-transport & persistent-event boundar
     expect(await firstRace.json()).toEqual({ ok: true })
     expect(await secondRace.json()).toEqual({ ok: true })
 
-    // Neither outbound email transport nor persistent subscribers ran inline during the requests.
+    // Neither outbound email transport, persistent subscribers, nor search-reindex-created ran inline.
     expect(mockSendEmail).not.toHaveBeenCalled()
     expect(persistentSubscriberSpy).not.toHaveBeenCalled()
+    expect(reindexSpy).not.toHaveBeenCalled()
 
     // Every one of the 4 requests queued exactly one job, with zero plaintext email or raw token on disk.
     const counts = await signupQueue.getJobCounts()
@@ -505,18 +531,24 @@ describe('customer_accounts signup: blocked-transport & persistent-event boundar
       expect.objectContaining({ code: 'customer_accounts.signup_verification_email_failed' }),
     )
 
-    await new Promise((resolve) => setTimeout(resolve, 1200))
     mockSendEmail.mockResolvedValue(undefined)
-
-    const retryAttempt = await signupQueue.process(
-      (job, ctx) => signupEmailDeliveryHandler(job, { ...ctx, resolve: mockContainer.resolve as never }),
-      { limit: 1 },
-    )
+    let retryAttempt = { processed: 0, failed: 0 }
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      retryAttempt = await signupQueue.process(
+        (job, ctx) => signupEmailDeliveryHandler(job, { ...ctx, resolve: mockContainer.resolve as never }),
+        { limit: 1 },
+      )
+      if (retryAttempt.processed > 0 || retryAttempt.failed > 0) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
     expect(retryAttempt.processed).toBe(1)
     expect(retryAttempt.failed).toBe(0)
     expect(createVerificationSpy).toHaveBeenCalledTimes(2)
 
+    const staleFirstToken = await createVerificationSpy.mock.results[0]!.value
     const retryToken = await createVerificationSpy.mock.results[1]!.value
+    expect(await tokenService.verifyEmailToken(staleFirstToken, 'email_verification', tenantId)).toBeNull()
     const redeemed = await tokenService.verifyEmailToken(retryToken, 'email_verification', tenantId)
     expect(redeemed).toMatchObject({ tenantId, organizationId })
   }, 15_000)
