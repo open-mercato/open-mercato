@@ -1468,7 +1468,7 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
             maxSaltLength: 16, maxOutputLength: 64, maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
         } } : {}),
       },
-      { loadArgon2: async () => argon2 },
+      { loadArgon2: async () => argon2, bcrypt: { hash: bcryptHash, compare: bcryptCompare } },
     ))
     return argon2
   }
@@ -1555,6 +1555,55 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
     expect(response.status).toBe(503)
     expect(response.headers.get('retry-after')).toBe('1')
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('answers a saturated default bcrypt queue with 503 and Retry-After for both existing and unknown accounts', async () => {
+    const releases: Array<() => void> = []
+    setPasswordHasher(createPasswordHasher(
+      {
+        algorithm: 'bcrypt',
+        bcryptCost: 4,
+        argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 },
+        argon2Limits: { maxConcurrency: 1, maxQueue: 0 },
+      },
+      {
+        bcrypt: {
+          hash: async () => storedHash,
+          compare: () => new Promise<boolean>((resolve) => {
+            releases.push(() => resolve(false))
+          }),
+        },
+      },
+    ))
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([activeUser()])
+    const active = POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'active@example.com', password: 'secret' }),
+    }))
+    for (let attempt = 0; attempt < 20 && releases.length === 0; attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    expect(releases).toHaveLength(1)
+
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([activeUser()])
+    const overflowExisting = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'existing@example.com', password: 'secret' }),
+    }))
+    expect(overflowExisting.status).toBe(503)
+    expect(overflowExisting.headers.get('retry-after')).toBe('1')
+
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([])
+    const overflowUnknown = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'missing@example.com', password: 'secret' }),
+    }))
+    expect(overflowUnknown.status).toBe(503)
+    expect(overflowUnknown.headers.get('retry-after')).toBe('1')
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+
+    releases.splice(0).forEach((release) => release())
+    expect((await active).status).toBe(401)
   })
 })
 

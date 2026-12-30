@@ -19,6 +19,17 @@ export type AgentRunStatus = 'running' | 'waiting_external' | 'ok' | 'error' | '
 export const AGENT_RUN_RUNNING_STATUS = 'running' satisfies AgentRunStatus
 export const AGENT_RUN_WAITING_EXTERNAL_STATUS = 'waiting_external' satisfies AgentRunStatus
 
+/** Provenance entry stamped on `agent_runs.input_attachments` (encrypted at rest; plain FK id, no ORM relation). */
+export type PersistedRunInputAttachment = {
+  attachmentId: string
+  as?: string | null
+  fileName: string
+  mimeType: string
+  fileSize: number
+  sha256: string
+  delivery: 'bytes' | 'text'
+}
+
 /** Statuses of a run that has not settled yet: still executing, or parked on an external runtime. */
 export const AGENT_RUN_ACTIVE_STATUSES = [AGENT_RUN_RUNNING_STATUS, AGENT_RUN_WAITING_EXTERNAL_STATUS] as const
 
@@ -112,6 +123,7 @@ export class AgentRun {
   [OptionalProps]?:
     | 'source'
     | 'status'
+    | 'inputAttachments'
     | 'output'
     | 'resultKind'
     | 'agentType'
@@ -420,6 +432,10 @@ export class AgentRun {
 
   @Property({ name: 'input', type: 'jsonb' })
   input!: unknown
+
+  /** Encrypted attachment provenance for runs invoked with `__files` (FK ids only; never raw bytes or text). */
+  @Property({ name: 'input_attachments', type: 'jsonb', nullable: true })
+  inputAttachments?: PersistedRunInputAttachment[] | null
 
   @Property({ name: 'output', type: 'jsonb', nullable: true })
   output?: unknown | null

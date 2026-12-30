@@ -3,12 +3,15 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerUserRole, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { adminUpdateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runAdminMutation } from '@open-mercato/core/modules/customer_accounts/lib/adminMutation'
-import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import {
+  authorizeAdminUserRequest,
+  findAuthorizedAdminCustomerUser,
+  resolveAuthorizedAdminCustomerUser,
+} from '@open-mercato/core/modules/customer_accounts/lib/adminUserRequestScope'
 
 export const metadata = {}
 
@@ -25,15 +28,9 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const lookup = await findAdminScopedCustomerUser({
+  const lookup = await resolveAuthorizedAdminCustomerUser({
     container,
     auth,
     request: req,
@@ -106,11 +103,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const authorization = await authorizeAdminUserRequest({
+    container,
+    auth,
+    request: req,
+    requiredFeatures: ['customer_accounts.manage'],
+  })
+  if (!authorization.ok) return authorization.response
 
   let body: unknown
   try {
@@ -126,14 +125,12 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const lookup = await findAdminScopedCustomerUser({
-    container,
+  const lookup = await findAuthorizedAdminCustomerUser({
+    authorized: authorization.authorized,
     auth,
-    request: req,
     em,
     userId: params.id,
     requiredFeatures: ['customer_accounts.manage'],
-    mutation: true,
   })
   if (!lookup.ok) return lookup.response
 
@@ -151,22 +148,15 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const lookup = await findAdminScopedCustomerUser({
+  const lookup = await resolveAuthorizedAdminCustomerUser({
     container,
     auth,
     request: req,
     em,
     userId: params.id,
     requiredFeatures: ['customer_accounts.manage'],
-    mutation: true,
     includePendingDeletionCleanup: true,
   })
   if (!lookup.ok) return lookup.response
@@ -197,7 +187,7 @@ const userDetailSchema = z.object({
 })
 
 const successSchema = z.object({ ok: z.literal(true) })
-const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
+const errorSchema = z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() })
 
 const getMethodDoc: OpenApiMethodDoc = {
   summary: 'Get customer user detail (admin)',
@@ -212,6 +202,7 @@ const getMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 
@@ -226,6 +217,7 @@ const putMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 
@@ -238,6 +230,7 @@ const deleteMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 
