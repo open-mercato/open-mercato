@@ -45,8 +45,10 @@ test('TC-WMS-15000: newly created, updated, deleted, and undone WMS locations st
   const stamp = randomUUID().slice(0, 8).toUpperCase()
   const initialCode = `SHELF-${stamp}`
   const updatedCode = `BIN-${stamp}`
+  const createUndoCode = `UNDO-${stamp}`
   let warehouseId: string | null = null
   let locationId: string | null = null
+  let createUndoLocationId: string | null = null
 
   try {
     const whRes = await apiRequest(request, 'POST', WAREHOUSES_PATH, {
@@ -147,6 +149,13 @@ test('TC-WMS-15000: newly created, updated, deleted, and undone WMS locations st
         },
       })
       expect(reUpdateRes.status(), 'PUT /api/wms/locations should re-apply updatedCode before delete').toBe(200)
+
+      await expect
+        .poll(
+          async () => (await searchLocations(request, token, { search: updatedCode })).map((item) => item.id),
+          { timeout: 10_000, message: 'Search should find the re-updated code before testing delete removal' },
+        )
+        .toContain(locationId)
     }
 
     // 4. Delete the location and verify search no longer returns it
@@ -172,8 +181,47 @@ test('TC-WMS-15000: newly created, updated, deleted, and undone WMS locations st
           { timeout: 10_000, message: 'Restored location should be searchable again after delete undo' },
         )
         .toContain(locationId)
+
+      // 6. Create a second location, verify it is searchable, then undo create and verify it disappears from search
+      const create2Res = await apiRequest(request, 'POST', LOCATIONS_PATH, {
+        token,
+        data: {
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          warehouseId,
+          code: createUndoCode,
+          type: 'bin',
+          isActive: true,
+        },
+      })
+      expect(create2Res.status(), 'POST /api/wms/locations should create the create-undo fixture location').toBe(201)
+      createUndoLocationId = expectId(
+        (await readJsonSafe<{ id?: string }>(create2Res))?.id,
+        'Second location creation should return an id',
+      )
+
+      await expect
+        .poll(
+          async () => (await searchLocations(request, token, { search: createUndoCode })).map((item) => item.id),
+          { timeout: 10_000, message: 'Second location should be searchable immediately after creation' },
+        )
+        .toContain(createUndoLocationId)
+
+      const create2Op = expectOperation(create2Res, 'wms.locations.create')
+      const undoCreateRes = await undoByToken(request, token, create2Op.undoToken)
+      expect(undoCreateRes.status(), 'Undo of wms.locations.create should soft-delete the location').toBe(200)
+
+      await expect
+        .poll(
+          async () => (await searchLocations(request, token, { search: createUndoCode })).map((item) => item.id),
+          { timeout: 10_000, message: 'Undone newly created location should be removed from search results' },
+        )
+        .not.toContain(createUndoLocationId)
     }
   } finally {
+    if (createUndoLocationId) {
+      await deleteGeneralEntityIfExists(request, token, LOCATIONS_PATH, createUndoLocationId)
+    }
     if (locationId) {
       await deleteGeneralEntityIfExists(request, token, LOCATIONS_PATH, locationId)
     }

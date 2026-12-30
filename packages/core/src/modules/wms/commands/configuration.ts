@@ -1969,8 +1969,6 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
           ensureTenantScope(ctx, record.tenantId)
           ensureOrganizationScope(ctx, record.organizationId)
           if (record.deletedAt) {
-            record.deletedAt = new Date()
-            deletedLocation = record
             return
           }
           const warehouseId = getLocationWarehouseId(record)

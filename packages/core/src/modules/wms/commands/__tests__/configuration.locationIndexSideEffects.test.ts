@@ -18,10 +18,18 @@ jest.mock('../../events', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: (emInstance: { findOne: (...args: unknown[]) => unknown }, entity: unknown, filters: unknown) =>
-    emInstance.findOne(entity, filters),
-  findWithDecryption: (emInstance: { find: (...args: unknown[]) => unknown }, entity: unknown, filters: unknown) =>
-    emInstance.find(entity, filters),
+  findOneWithDecryption: (
+    emInstance: { findOne: (...args: unknown[]) => unknown },
+    entity: unknown,
+    filters: unknown,
+    options?: unknown,
+  ) => emInstance.findOne(entity, filters, options),
+  findWithDecryption: (
+    emInstance: { find: (...args: unknown[]) => unknown },
+    entity: unknown,
+    filters: unknown,
+    options?: unknown,
+  ) => emInstance.find(entity, filters, options),
 }))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -98,6 +106,8 @@ function locationSnapshot(overrides: Partial<Record<string, unknown>> = {}) {
 function createLocationHarness(options: {
   location?: LocationRecord | null
   hasStock?: boolean
+  disappearBeforeLock?: boolean
+  duplicateCode?: string
 } = {}) {
   const records = new Map<string, LocationRecord>()
   if (options.location !== null) {
@@ -107,7 +117,7 @@ function createLocationHarness(options: {
   const indexChanges: IndexChange[] = []
 
   const em = {
-    findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>) => {
+    findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>, findOptions?: { lockMode?: unknown }) => {
       if (entity === InventoryBalance) {
         return options.hasStock ? { id: 'balance-1' } : null
       }
@@ -119,6 +129,9 @@ function createLocationHarness(options: {
       }
       if (entity === WarehouseLocation) {
         if (typeof filters.code === 'string' && typeof filters.warehouse === 'string') {
+          if (options.duplicateCode && filters.code === options.duplicateCode) {
+            return { id: '99999999-9999-4999-8999-999999999998', code: filters.code }
+          }
           for (const rec of records.values()) {
             if (rec.code === filters.code && rec.warehouse.id === filters.warehouse && !(filters.deletedAt === null && rec.deletedAt !== null)) {
               return rec
@@ -130,6 +143,9 @@ function createLocationHarness(options: {
           return null
         }
         if (typeof filters.id === 'string') {
+          if (options.disappearBeforeLock && findOptions?.lockMode) {
+            return null
+          }
           const rec = records.get(filters.id) ?? null
           if (!rec) return null
           if (filters.deletedAt === null && rec.deletedAt !== null) return null
@@ -266,7 +282,29 @@ describe('WMS location commands — CRUD query-index side effects (#15000)', () 
     expect(harness.indexChanges).toEqual([])
   })
 
-  it('undo of create emits a deleted query-index side effect', async () => {
+  it('delete does not emit an index side effect when the location disappears before lock', async () => {
+    const handler = commandRegistry.get('wms.locations.delete')!
+    const harness = createLocationHarness({ disappearBeforeLock: true })
+
+    await expect(
+      handler.execute({ id: LOCATION_ID } as never, harness.ctx as never),
+    ).resolves.toEqual({ locationId: LOCATION_ID })
+
+    expect(harness.indexChanges).toEqual([])
+  })
+
+  it('update does not emit an index side effect when rejected due to duplicate code', async () => {
+    const handler = commandRegistry.get('wms.locations.update')!
+    const harness = createLocationHarness({ duplicateCode: 'DUP-01' })
+
+    await expect(
+      handler.execute({ id: LOCATION_ID, code: 'DUP-01' } as never, harness.ctx as never),
+    ).rejects.toMatchObject({ status: 409 })
+
+    expect(harness.indexChanges).toEqual([])
+  })
+
+  it('undo of create emits a deleted query-index side effect after commit', async () => {
     const handler = commandRegistry.get('wms.locations.create')!
     const harness = createLocationHarness()
 
@@ -283,23 +321,37 @@ describe('WMS location commands — CRUD query-index side effects (#15000)', () 
       identifiers: { id: LOCATION_ID, organizationId: ORG, tenantId: TENANT },
       indexerEntityType: E.wms.warehouse_location,
     })
+    expect(harness.em.commit.mock.invocationCallOrder[0])
+      .toBeLessThan(harness.dataEngine.markOrmEntityChange.mock.invocationCallOrder[0])
   })
 
-  it('undo of create does not emit a side effect when the record no longer exists', async () => {
+  it('undo of create does not emit a side effect when the record is already soft-deleted or missing', async () => {
     const handler = commandRegistry.get('wms.locations.create')!
-    const harness = createLocationHarness({ location: null })
 
+    const alreadyDeletedAt = new Date('2026-04-20T00:00:00.000Z')
+    const alreadyDeletedHarness = createLocationHarness({
+      location: locationRecord({ deletedAt: alreadyDeletedAt }),
+    })
     await handler.undo!({
       input: {},
       logEntry: { commandPayload: { undo: { after: locationSnapshot() } } } as never,
-      ctx: harness.ctx as never,
+      ctx: alreadyDeletedHarness.ctx as never,
+      undoToken: 'undo-loc-create-already-deleted',
+    } as never)
+    expect(alreadyDeletedHarness.records.get(LOCATION_ID)?.deletedAt).toBe(alreadyDeletedAt)
+    expect(alreadyDeletedHarness.indexChanges).toEqual([])
+
+    const missingHarness = createLocationHarness({ location: null })
+    await handler.undo!({
+      input: {},
+      logEntry: { commandPayload: { undo: { after: locationSnapshot() } } } as never,
+      ctx: missingHarness.ctx as never,
       undoToken: 'undo-loc-create-missing',
     } as never)
-
-    expect(harness.indexChanges).toEqual([])
+    expect(missingHarness.indexChanges).toEqual([])
   })
 
-  it('undo of update emits an updated query-index side effect', async () => {
+  it('undo of update emits an updated query-index side effect after commit', async () => {
     const handler = commandRegistry.get('wms.locations.update')!
     const harness = createLocationHarness({ location: locationRecord({ code: 'SHELF-9988' }) })
 
@@ -324,9 +376,11 @@ describe('WMS location commands — CRUD query-index side effects (#15000)', () 
       identifiers: { id: LOCATION_ID, organizationId: ORG, tenantId: TENANT },
       indexerEntityType: E.wms.warehouse_location,
     })
+    expect(harness.em.commit.mock.invocationCallOrder[0])
+      .toBeLessThan(harness.dataEngine.markOrmEntityChange.mock.invocationCallOrder[0])
   })
 
-  it('undo of delete emits a created query-index side effect for both soft-deleted and hard-deleted records', async () => {
+  it('undo of delete emits a created query-index side effect after commit for both soft-deleted and hard-deleted records', async () => {
     const handler = commandRegistry.get('wms.locations.delete')!
 
     const softDeletedHarness = createLocationHarness({
@@ -346,6 +400,8 @@ describe('WMS location commands — CRUD query-index side effects (#15000)', () 
       identifiers: { id: LOCATION_ID, organizationId: ORG, tenantId: TENANT },
       indexerEntityType: E.wms.warehouse_location,
     })
+    expect(softDeletedHarness.em.commit.mock.invocationCallOrder[0])
+      .toBeLessThan(softDeletedHarness.dataEngine.markOrmEntityChange.mock.invocationCallOrder[0])
 
     const hardDeletedHarness = createLocationHarness({ location: null })
     await handler.undo!({
@@ -362,5 +418,7 @@ describe('WMS location commands — CRUD query-index side effects (#15000)', () 
       identifiers: { id: LOCATION_ID, organizationId: ORG, tenantId: TENANT },
       indexerEntityType: E.wms.warehouse_location,
     })
+    expect(hardDeletedHarness.em.commit.mock.invocationCallOrder[0])
+      .toBeLessThan(hardDeletedHarness.dataEngine.markOrmEntityChange.mock.invocationCallOrder[0])
   })
 })
