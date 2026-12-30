@@ -88,6 +88,7 @@ async function assertNoAssignedResources(
 
 const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput, { resourceTypeId: string }> = {
   id: 'resources.resourceTypes.create',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceTypeCreateSchema, rawInput)
     await ensureResourceScope(ctx, parsed)
@@ -231,6 +232,7 @@ const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput
 
 const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput, { resourceTypeId: string }> = {
   id: 'resources.resourceTypes.update',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(resourcesResourceTypeUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -377,6 +379,7 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
 
 const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeId: string }> = {
   id: 'resources.resourceTypes.delete',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(input, ctx) {
     const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager)

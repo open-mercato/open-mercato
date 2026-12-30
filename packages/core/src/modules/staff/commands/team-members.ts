@@ -1,7 +1,13 @@
 import { LockMode, FlushMode } from '@mikro-orm/core'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { actionLogBelongsToAuth } from '@open-mercato/shared/lib/commands/actor-subject'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -30,11 +36,18 @@ import {
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
+  hasStaffReplayFeature,
+  isStaffReplaySystemActor,
+  normalizeStaffReplayId,
+  resolveStaffReplayEm,
+  resolveStaffReplayInputRecord,
+  resolveStaffReplayScope,
   scopeForDecryption,
   scopedStaffSnapshotWhere,
   staffSnapshotDecryptionScope,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
+  throwStaffReplayForbidden,
   type StaffSnapshotScope,
 } from './shared'
 import { E } from '#generated/entities.ids.generated'
@@ -206,8 +219,109 @@ async function ensureAvailabilityRuleSetExists(
   }
 }
 
+function isTeamMemberSnapshot(value: unknown): value is TeamMemberSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return typeof record.id === 'string' && typeof record.tenantId === 'string' && typeof record.organizationId === 'string'
+}
+
+function isSelfProfileSnapshotAllowed(snapshot: TeamMemberSnapshot, userId: string): boolean {
+  return (
+    snapshot.userId === userId
+    && (snapshot.teamId ?? null) === null
+    && (!Array.isArray(snapshot.roleIds) || snapshot.roleIds.length === 0)
+    && (!Array.isArray(snapshot.tags) || snapshot.tags.length === 0)
+    && snapshot.isActive === true
+  )
+}
+
+function isSelfProfileEntityAllowed(member: StaffTeamMember, userId: string): boolean {
+  return (
+    (member.userId ?? null) === userId
+    && (member.teamId ?? null) === null
+    && (!Array.isArray(member.roleIds) || member.roleIds.length === 0)
+    && (!Array.isArray(member.tags) || member.tags.length === 0)
+    && (member.availabilityRuleSetId ?? null) === null
+    && member.isActive !== false
+  )
+}
+
+function isSelfProfileInputAllowed(input: unknown, userId: string): boolean {
+  if (!input || typeof input !== 'object') return true
+  const record = input as Partial<StaffTeamMemberCreateInput>
+  if (record.userId !== undefined && record.userId !== userId) return false
+  if (record.teamId !== undefined && record.teamId !== null) return false
+  if (Array.isArray(record.roleIds) && record.roleIds.length > 0) return false
+  if (Array.isArray(record.tags) && record.tags.length > 0) return false
+  if (record.availabilityRuleSetId !== undefined && record.availabilityRuleSetId !== null) return false
+  if (record.isActive === false) return false
+  return true
+}
+
+async function evaluateTeamMemberCreateReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em } = params
+  if (isStaffReplaySystemActor(ctx)) return true
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return false
+
+  const payload = extractUndoPayload<TeamMemberUndoPayload>(logEntry)
+  const afterSnapshot = payload?.after
+    ?? (isTeamMemberSnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input) as Partial<StaffTeamMemberCreateInput> | null
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    afterSnapshot?.tenantId ?? logEntry.tenantId ?? inputRecord?.tenantId ?? ctx.auth?.tenantId,
+    afterSnapshot?.organizationId ?? logEntry.organizationId ?? inputRecord?.organizationId,
+  )
+  if (!scope) return false
+
+  const replayEm = resolveStaffReplayEm(ctx, em)
+  if (await hasStaffReplayFeature(ctx, 'staff.manage_team', scope, replayEm)) {
+    return true
+  }
+
+  if (ctx.auth?.isApiKey === true) return false
+  if (!ctx.auth || !actionLogBelongsToAuth(logEntry, ctx.auth)) return false
+  if (!(await hasStaffReplayFeature(ctx, 'staff.leave_requests.send', scope, replayEm))) {
+    return false
+  }
+  if (payload?.customAfter && Object.keys(payload.customAfter).length > 0) return false
+
+  const targetId = afterSnapshot?.id ?? normalizeStaffReplayId(logEntry.resourceId)
+  const liveMember = targetId
+    ? await findOneWithDecryption(
+        replayEm,
+        StaffTeamMember,
+        { id: targetId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        undefined,
+        scope,
+      )
+    : null
+
+  if (!afterSnapshot && !liveMember) return false
+  if (afterSnapshot && !isSelfProfileSnapshotAllowed(afterSnapshot, userId)) return false
+  if (liveMember && !isSelfProfileEntityAllowed(liveMember, userId)) return false
+  if (operation === 'redo' && !isSelfProfileInputAllowed(inputRecord ?? input, userId)) return false
+  return true
+}
+
+
 const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateCommandInput, { memberId: string }> = {
   id: 'staff.team-members.create',
+  replayAuthorization: {
+    features: [['staff.manage_team'], ['staff.leave_requests.send']],
+  },
+  authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
+    const allowed = await evaluateTeamMemberCreateReplayAccess({ operation, input, ctx, logEntry })
+    if (!allowed) await throwStaffReplayForbidden()
+  },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamMemberCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -364,6 +478,7 @@ const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateCommandInput,
 
 const updateTeamMemberCommand: CommandHandler<StaffTeamMemberUpdateInput, { memberId: string; updatedAt: string | null }> = {
   id: 'staff.team-members.update',
+  replayAuthorization: { features: ['staff.manage_team'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(staffTeamMemberUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -537,6 +652,7 @@ const updateTeamMemberCommand: CommandHandler<StaffTeamMemberUpdateInput, { memb
 
 const deleteTeamMemberCommand: CommandHandler<{ id?: string }, { memberId: string }> = {
   id: 'staff.team-members.delete',
+  replayAuthorization: { features: ['staff.manage_team'] },
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Member id is required.' })

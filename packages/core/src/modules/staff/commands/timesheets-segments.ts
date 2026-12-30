@@ -119,6 +119,7 @@ async function hasOtherRunningTimer(trx: EntityManager, scope: StaffTimerLockSco
 
 export const saveTimeEntrySegment: CommandHandler<SegmentInput, StaffTimeEntrySegment> = {
   id: 'staff.timesheets.time_entry_segments.save',
+  replayAuthorization: { features: ['staff.timesheets.manage_own'] },
   async execute(raw, ctx) {
     const input = inputSchema.parse(raw)
     const { tenantId, organizationId, timeEntryId } = input

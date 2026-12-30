@@ -1,3 +1,4 @@
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { commandOrganizationId } from '../lib/organization'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -5,9 +6,14 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -70,109 +76,180 @@ async function createEventLinkReplayForbiddenError() {
   return forbidden(message)
 }
 
-function asEventLinkSnapshot(value: unknown): Partial<EventLinkSnapshot> | null {
-  if (!value || typeof value !== 'object') return null
-  const candidate = value as Partial<EventLinkSnapshot>
-  if (typeof candidate.id !== 'string' && typeof candidate.connectionId !== 'string') return null
-  return candidate
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof explicitEm === 'object') return explicitEm as EntityManager
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  try {
+    const resolved = tryResolve<EntityManager>(ctx.container, 'em')
+    if (!resolved || typeof resolved !== 'object') return null
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
+  } catch (error) {
+    reportTelemetryError(error, { module: 'calendar_sync', code: 'calendar_sync.replay_em_unavailable' })
+    return null
+  }
 }
 
-async function authorizeEventLinkReplay({
-  operation,
-  input,
-  ctx,
-  logEntry,
-}: CommandReplayAuthorizationArgs<EventLinkUpdateCommandInput>): Promise<void> {
-  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
-  const actorTenantId = normalizeUserId(ctx.auth?.tenantId)
-  if (!actorUserId || !actorTenantId) {
-    throw await createEventLinkReplayForbiddenError()
-  }
-  const logTenantId = normalizeUserId(logEntry.tenantId)
-  if (logTenantId && logTenantId !== actorTenantId) {
-    throw await createEventLinkReplayForbiddenError()
-  }
+function readRedoInput(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): Partial<EventLinkUpdateCommandInput> | null {
+  if (operation !== 'redo') return null
+  const candidate = input ?? (
+    logEntry.commandPayload && typeof logEntry.commandPayload === 'object' && !Array.isArray(logEntry.commandPayload)
+      ? (logEntry.commandPayload as Record<string, unknown>).__redoInput
+      : null
+  )
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null
+  const rec = candidate as Record<string, unknown>
+  const parsed = calendarEventLinkUpdateSchema.safeParse(rec)
+  if (!parsed.success) return null
+  const interactionId = typeof rec.interactionId === 'string' && rec.interactionId.trim().length > 0
+    ? rec.interactionId.trim()
+    : undefined
+  return { ...parsed.data, ...(interactionId ? { interactionId } : {}) }
+}
 
-  const ownerIds = new Set<string>()
+function resolveConsistentId(values: readonly (string | null | undefined)[]): { ok: true; value: string | null } | { ok: false } {
+  let resolved: string | null = null
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    if (resolved !== null && resolved !== trimmed) return { ok: false }
+    resolved = trimmed
+  }
+  return { ok: true, value: resolved }
+}
+
+async function evaluateEventLinkReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
+  if (!actorUserId) return false
   const logActorId = normalizeUserId(logEntry.actorUserId)
-  if (logActorId) ownerIds.add(logActorId)
+  if (logActorId && logActorId !== actorUserId) return false
+  const em = resolveReplayEm(ctx, explicitEm)
+  if (!em) return false
 
   const payload = extractUndoPayload<EventLinkUndoPayload>(logEntry)
-  const before = asEventLinkSnapshot(payload?.before ?? logEntry.snapshotBefore)
-  const after = asEventLinkSnapshot(payload?.after ?? logEntry.snapshotAfter)
+  const before = payload?.before ?? (logEntry.snapshotBefore as EventLinkSnapshot | null | undefined) ?? null
+  const after = payload?.after ?? (logEntry.snapshotAfter as Partial<EventLinkSnapshot> | null | undefined) ?? null
+  const redoInput = readRedoInput(operation, input, logEntry)
+  if (operation === 'redo' && !redoInput) return false
 
-  const connectionIds = new Set<string>()
-  for (const snapshot of [before, after]) {
-    if (!snapshot) continue
-    const snapshotTenantId = normalizeUserId(snapshot.tenantId)
-    if (snapshotTenantId && snapshotTenantId !== actorTenantId) {
-      throw await createEventLinkReplayForbiddenError()
-    }
-    if (typeof snapshot.connectionId === 'string' && snapshot.connectionId.trim().length > 0) {
-      connectionIds.add(snapshot.connectionId.trim())
-    }
+  const tenantIdRes = resolveConsistentId([
+    after?.tenantId,
+    before?.tenantId,
+    logEntry.tenantId,
+  ])
+  const orgIdRes = resolveConsistentId([
+    after?.organizationId,
+    before?.organizationId,
+    logEntry.organizationId,
+  ])
+  if (!tenantIdRes.ok || !tenantIdRes.value || !orgIdRes.ok || !orgIdRes.value) {
+    return false
   }
 
-  if (operation === 'redo' && input && typeof input === 'object') {
-    const raw = input as Partial<EventLinkUpdateCommandInput>
-    if (typeof raw.connectionId === 'string' && raw.connectionId.trim().length > 0) {
-      connectionIds.add(raw.connectionId.trim())
-    }
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' ? ctx.auth.tenantId.trim() : ''
+  if (!actorTenantId || actorTenantId !== tenantIdRes.value) return false
+  if (
+    ctx.organizationScope
+    && (ctx.organizationScope.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope))
+  ) {
+    return false
   }
 
-  for (const ownerId of ownerIds) {
-    if (ownerId !== actorUserId) {
-      throw await createEventLinkReplayForbiddenError()
+  try {
+    ensureTenantScope(ctx, tenantIdRes.value)
+    ensureOrganizationScope(ctx, orgIdRes.value)
+    if (operation === 'redo' && commandOrganizationId(ctx) !== orgIdRes.value) {
+      return false
     }
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
 
-  const tenantId = after?.tenantId ?? before?.tenantId ?? logEntry.tenantId ?? ctx.auth!.tenantId!
-  const organizationId = after?.organizationId ?? before?.organizationId ?? logEntry.organizationId ?? null
-  const linkId = after?.id ?? before?.id ?? (typeof logEntry.resourceId === 'string' ? logEntry.resourceId : null)
-
-  // Isolated read context when authorizeReplay runs outside an ambient transaction.
-  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-
-  const verifiedConnectionIds = new Set<string>()
+  const linkId = after?.id ?? before?.id ?? (typeof logEntry.resourceId === 'string' && logEntry.resourceId.trim().length > 0 ? logEntry.resourceId.trim() : null)
+  let liveLinkConnectionId: string | null = null
+  let liveLinkInteractionId: string | null = null
+  let liveLinkOwnerVerified = false
   if (linkId) {
     const liveLink = await em.findOne(
       CalendarEventLink,
-      { id: linkId, tenantId, ...(organizationId !== null ? { organizationId } : {}) },
+      { id: linkId, tenantId: tenantIdRes.value, organizationId: orgIdRes.value },
       { populate: ['connection'] },
     )
-    if (liveLink?.connection) {
-      if (liveLink.connection.userId !== undefined) {
-        const linkOwnerId = normalizeUserId(liveLink.connection.userId)
-        if (!linkOwnerId || linkOwnerId !== actorUserId) {
-          throw await createEventLinkReplayForbiddenError()
+    if (liveLink) {
+      if (liveLink.interactionId) liveLinkInteractionId = liveLink.interactionId
+      if (liveLink.connection) {
+        if (liveLink.connection.id) liveLinkConnectionId = liveLink.connection.id
+        if (liveLink.connection.userId !== undefined) {
+          if (normalizeUserId(liveLink.connection.userId) !== actorUserId) return false
+          const connectionTenantMatches = !liveLink.connection.tenantId || liveLink.connection.tenantId === tenantIdRes.value
+          const connectionOrgMatches = !liveLink.connection.organizationId || liveLink.connection.organizationId === orgIdRes.value
+          if (
+            liveLink.deletedAt == null
+            && liveLink.connection.deletedAt == null
+            && connectionTenantMatches
+            && connectionOrgMatches
+          ) {
+            liveLinkOwnerVerified = true
+          }
         }
-        ownerIds.add(linkOwnerId)
-        if (liveLink.connection.id) verifiedConnectionIds.add(liveLink.connection.id)
-      } else if (liveLink.connection.id) {
-        connectionIds.add(liveLink.connection.id)
       }
     }
   }
 
-  const unverifiedConnectionIds = Array.from(connectionIds).filter((id) => !verifiedConnectionIds.has(id))
-  if (unverifiedConnectionIds.length > 0) {
-    const connections = await em.find(CalendarConnection, {
-      id: { $in: unverifiedConnectionIds },
-      tenantId,
-      ...(organizationId !== null ? { organizationId } : {}),
-    })
-    for (const conn of connections) {
-      const connOwnerId = normalizeUserId(conn.userId)
-      if (!connOwnerId || connOwnerId !== actorUserId) {
-        throw await createEventLinkReplayForbiddenError()
-      }
-      ownerIds.add(connOwnerId)
-    }
-  }
+  const interactionIdRes = resolveConsistentId([
+    redoInput?.interactionId,
+    after?.interactionId,
+    before?.interactionId,
+    liveLinkInteractionId,
+  ])
+  if (!interactionIdRes.ok) return false
 
-  if (ownerIds.size === 0) {
-    throw await createEventLinkReplayForbiddenError()
+  const connectionIdRes = resolveConsistentId([
+    redoInput?.connectionId,
+    after?.connectionId,
+    before?.connectionId,
+    liveLinkConnectionId,
+  ])
+  if (!connectionIdRes.ok || !connectionIdRes.value) return false
+
+  const conn = await em.findOne(CalendarConnection, {
+    id: connectionIdRes.value,
+    tenantId: tenantIdRes.value,
+    organizationId: orgIdRes.value,
+    deletedAt: null,
+  })
+  if (conn) {
+    if (conn.tenantId && conn.tenantId !== tenantIdRes.value) return false
+    if (conn.organizationId && conn.organizationId !== orgIdRes.value) return false
+    return normalizeUserId(conn.userId) === actorUserId
   }
+  if (operation === 'redo') return false
+  return liveLinkOwnerVerified
+}
+
+const authorizeEventLinkReplay = async (
+  args: CommandReplayAuthorizationArgs<EventLinkUpdateCommandInput>,
+): Promise<void> => {
+  const allowed = await evaluateEventLinkReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw await createEventLinkReplayForbiddenError()
 }
 
 const updateEventLinkCommand: CommandHandler<
@@ -188,6 +265,10 @@ const updateEventLinkCommand: CommandHandler<
   }
 > = {
   id: 'calendar_sync.event_link.update',
+  replayAuthorization: {
+    features: ['calendar_sync.connect', 'customers.interactions.manage'],
+  },
+  authorizeReplay: authorizeEventLinkReplay,
   async prepare(rawInput, ctx) {
     const tenantId = ctx.auth?.tenantId
     const organizationId = commandOrganizationId(ctx)
@@ -517,7 +598,6 @@ const updateEventLinkCommand: CommandHandler<
       },
     }
   },
-  authorizeReplay: authorizeEventLinkReplay,
   async undo({ logEntry, ctx }) {
     const payload = extractUndoPayload<EventLinkUndoPayload>(logEntry)
     const after = payload?.after

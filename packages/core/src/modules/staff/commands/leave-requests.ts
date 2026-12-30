@@ -1,6 +1,11 @@
 import { randomUUID } from 'crypto'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -36,14 +41,23 @@ import {
   ensureTenantScope,
   explicitStaffCommandScope,
   extractUndoPayload,
+  hasStaffReplayFeature,
+  isStaffReplaySystemActor,
+  normalizeStaffReplayId,
   requireTeamMember,
+  resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
+  resolveStaffReplayInputRecord,
+  resolveStaffReplayScope,
   scopeForDecryption,
   scopedStaffSnapshotWhere,
   staffSnapshotDecryptionScope,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
+  throwStaffReplayForbidden,
   type StaffSnapshotScope,
 } from './shared'
+import { getOwnStaffMemberIds } from '../lib/staffMemberResolver'
 import { E } from '#generated/entities.ids.generated'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import { buildFeatureNotificationFromType, buildNotificationFromType } from '../../notifications/lib/notificationBuilder'
@@ -401,8 +415,116 @@ async function invalidateAvailabilityCache(params: {
   }
 }
 
+function isLeaveRequestSnapshot(value: unknown): value is LeaveRequestSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string'
+    && typeof record.tenantId === 'string'
+    && typeof record.organizationId === 'string'
+    && typeof record.memberId === 'string'
+  )
+}
+
+async function evaluateLeaveRequestReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em } = params
+  if (isStaffReplaySystemActor(ctx)) return true
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return false
+
+  const payload = extractUndoPayload<LeaveRequestUndoPayload>(logEntry)
+  const before = payload?.before
+    ?? (isLeaveRequestSnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null)
+  const after = payload?.after
+    ?? (isLeaveRequestSnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    before?.tenantId ?? after?.tenantId ?? logEntry.tenantId ?? inputRecord?.tenantId ?? ctx.auth?.tenantId,
+    before?.organizationId ?? after?.organizationId ?? logEntry.organizationId ?? inputRecord?.organizationId,
+  )
+  if (!scope) return false
+
+  if (ctx.auth?.isApiKey === true) return false
+  const replayEm = resolveStaffReplayEm(ctx, em)
+  if (await hasStaffReplayFeature(ctx, 'staff.leave_requests.manage', scope, replayEm)) {
+    return true
+  }
+
+  const canSend =
+    (await hasStaffReplayFeature(ctx, 'staff.leave_requests.send', scope, replayEm))
+    || (await hasStaffReplayFeature(ctx, 'staff.my_leave_requests.send', scope, replayEm))
+  if (!canSend) return false
+
+  const ownMemberIds = await getOwnStaffMemberIds(replayEm, userId, scope.tenantId, scope.organizationId)
+  if (ownMemberIds.length === 0) return false
+
+  const requestIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!requestIdResult.ok) return false
+  const requestId = requestIdResult.id
+  const liveRequest = requestId
+    ? await findOneWithDecryption(
+        replayEm,
+        StaffLeaveRequest,
+        { id: requestId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        undefined,
+        scope,
+      )
+    : null
+
+  const memberIds = new Set<string>()
+  const liveMemberId = liveRequest
+    ? (typeof liveRequest.member === 'string' ? liveRequest.member : liveRequest.member?.id ?? null)
+    : null
+  if (liveMemberId) memberIds.add(liveMemberId)
+  if (before?.memberId) memberIds.add(before.memberId)
+  if (after?.memberId) memberIds.add(after.memberId)
+  if (operation === 'redo') {
+    const inputMemberId = normalizeStaffReplayId(inputRecord?.memberId)
+    if (inputMemberId) memberIds.add(inputMemberId)
+  }
+
+  if (memberIds.size === 0) return false
+  for (const memberId of memberIds) {
+    if (!ownMemberIds.includes(memberId)) return false
+  }
+  return true
+}
+
+
+const leaveRequestReplayAuthorization = {
+  features: [
+    ['staff.leave_requests.manage'],
+    ['staff.leave_requests.send'],
+    ['staff.my_leave_requests.send'],
+  ] as const,
+}
+
+const authorizeLeaveRequestReplay = async (params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+}): Promise<void> => {
+  const allowed = await evaluateLeaveRequestReplayAccess(params)
+  if (!allowed) await throwStaffReplayForbidden('staff.leaveRequests.errors.forbidden', 'Forbidden')
+}
+
 const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { requestId: string }> = {
   id: 'staff.leave-requests.create',
+  replayAuthorization: leaveRequestReplayAuthorization,
+  authorizeReplay: authorizeLeaveRequestReplay,
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestCreateSchema.parse(rawInput)
     warnOnUnresolvableTimeZone(parsed.timezone, 'staff.leave-requests.create')
@@ -556,6 +678,8 @@ const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { 
 
 const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { requestId: string }> = {
   id: 'staff.leave-requests.update',
+  replayAuthorization: leaveRequestReplayAuthorization,
+  authorizeReplay: authorizeLeaveRequestReplay,
   async prepare(rawInput, ctx) {
     const parsed = staffLeaveRequestUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -673,6 +797,8 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
 
 const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: string }> = {
   id: 'staff.leave-requests.delete',
+  replayAuthorization: leaveRequestReplayAuthorization,
+  authorizeReplay: authorizeLeaveRequestReplay,
   async prepare(rawInput, ctx) {
     const { id } = staffLeaveRequestDecisionSchema.pick({ id: true }).parse(rawInput)
     const snapshot = await loadLeaveRequestSnapshot(ctx.container.resolve<EntityManager>('em'), id, staffSnapshotScopeFromContext(ctx))
@@ -757,6 +883,7 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
 
 const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, { requestId: string; ruleIds: string[] }> = {
   id: 'staff.leave-requests.accept',
+  replayAuthorization: { features: ['staff.leave_requests.manage'] },
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
     let createdRuleIds: string[] = []
@@ -957,6 +1084,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
 
 const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, { requestId: string }> = {
   id: 'staff.leave-requests.reject',
+  replayAuthorization: { features: ['staff.leave_requests.manage'] },
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
     const request = await mutatePendingLeave(ctx, parsed.id, 'reject', (record) => {

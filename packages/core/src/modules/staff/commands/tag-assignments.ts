@@ -94,6 +94,7 @@ async function changeTag(
 
 const assignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInput, { memberId: string }> = {
   id: 'staff.team-members.tags.assign',
+  replayAuthorization: { features: ['staff.manage_team'] },
   execute: (input, ctx) => changeTag(ctx, input, true, 'execute'),
   buildLog: async ({ input }) => {
     const { translate } = await resolveTranslations()
@@ -131,6 +132,7 @@ const assignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInp
 
 const unassignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInput, { memberId: string }> = {
   id: 'staff.team-members.tags.unassign',
+  replayAuthorization: { features: ['staff.manage_team'] },
   execute: (input, ctx) => changeTag(ctx, input, false, 'execute'),
   buildLog: async ({ input }) => {
     const { translate } = await resolveTranslations()

@@ -290,6 +290,7 @@ async function assertResourceTypeRestorable(
 
 const createResourceCommand: CommandHandler<ResourcesResourceCreateInput, { resourceId: string }> = {
   id: 'resources.resources.create',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceCreateSchema, rawInput)
     await ensureResourceScope(ctx, parsed)
@@ -517,6 +518,7 @@ const createResourceCommand: CommandHandler<ResourcesResourceCreateInput, { reso
 
 const updateResourceCommand: CommandHandler<ResourcesResourceUpdateInput, { resourceId: string; updatedAt: string }> = {
   id: 'resources.resources.update',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(resourcesResourceUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -730,6 +732,7 @@ const updateResourceCommand: CommandHandler<ResourcesResourceUpdateInput, { reso
 
 const deleteResourceCommand: CommandHandler<{ id?: string }, { resourceId: string }> = {
   id: 'resources.resources.delete',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(input, ctx) {
     const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager)

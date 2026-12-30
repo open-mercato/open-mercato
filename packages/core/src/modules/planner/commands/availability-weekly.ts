@@ -2,7 +2,13 @@ import {
   type AvailabilityRuleSnapshot, beginReplacement, emitRuleChanges, findSubjectRules,
   toAvailabilityRuleSnapshot, touchRuleSet, undoReplacement,
 } from './ruleChanges'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
@@ -13,8 +19,9 @@ import {
   type PlannerAvailabilityWeeklyReplaceInput,
 } from '../data/validators'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { badRequest } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { PlannerAvailabilitySubjectType } from '../data/entities'
+import { assertAvailabilityWriteAccess } from '../api/access'
 import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
 
 const AVAILABILITY_RULE_RESOURCE_KIND = 'planner.availability.rule'
@@ -43,8 +50,197 @@ async function loadWeeklySnapshots(
     .map(toAvailabilityRuleSnapshot)
 }
 
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function extractStoredWeeklyRedoInputs(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): Record<string, unknown>[] {
+  const results: Record<string, unknown>[] = []
+  const direct = asPlainRecord(input)
+  const fromDirect = direct && '__redoInput' in direct ? asPlainRecord(direct.__redoInput) : null
+  const payload = asPlainRecord(logEntry.commandPayload)
+  const fromPayload = payload && '__redoInput' in payload ? asPlainRecord(payload.__redoInput) : null
+  if (operation === 'redo') {
+    const liveDirect = fromDirect ?? direct
+    if (liveDirect) results.push(liveDirect)
+    if (fromPayload && fromPayload !== liveDirect) results.push(fromPayload)
+    return results
+  }
+  if (fromDirect) {
+    results.push(fromDirect)
+  } else if (fromPayload) {
+    results.push(fromPayload)
+  }
+  return results
+}
+
+async function authorizeWeeklyAvailabilityReplay(params: {
+  operation: CommandReplayOperation
+  input: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<void> {
+  const { operation, input, ctx, logEntry, em } = params
+  if (ctx.systemActor === true && !ctx.auth) return
+  const { translate } = await resolveTranslations()
+  if (!ctx.auth?.sub) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+
+  const payload = extractUndoPayload<WeeklyUndoPayload>(logEntry)
+  const before = Array.isArray(payload?.before)
+    ? payload.before
+    : Array.isArray(logEntry.snapshotBefore)
+      ? (logEntry.snapshotBefore as AvailabilityRuleSnapshot[])
+      : []
+  const after = Array.isArray(payload?.after)
+    ? payload.after
+    : Array.isArray(logEntry.snapshotAfter)
+      ? (logEntry.snapshotAfter as AvailabilityRuleSnapshot[])
+      : []
+  const redoInputs = extractStoredWeeklyRedoInputs(operation, input, logEntry)
+  const allSnapshots = [...before, ...after]
+
+  const tenantIds = new Set<string>()
+  const organizationIds = new Set<string>()
+  for (const snapshot of allSnapshots) {
+    const tId = readNonEmptyString(snapshot.tenantId)
+    const oId = readNonEmptyString(snapshot.organizationId)
+    if (tId) tenantIds.add(tId)
+    if (oId) organizationIds.add(oId)
+  }
+  for (const redoInput of redoInputs) {
+    const inputTenantId = readNonEmptyString(redoInput.tenantId)
+    const inputOrgId = readNonEmptyString(redoInput.organizationId)
+    if (inputTenantId) tenantIds.add(inputTenantId)
+    if (inputOrgId) organizationIds.add(inputOrgId)
+  }
+  const logTenantId = readNonEmptyString(logEntry.tenantId)
+  const logOrgId = readNonEmptyString(logEntry.organizationId)
+  if (logTenantId) tenantIds.add(logTenantId)
+  if (logOrgId) organizationIds.add(logOrgId)
+
+  if (tenantIds.size === 0 || organizationIds.size === 0) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+  for (const tenantId of tenantIds) ensureTenantScope(ctx, tenantId)
+  for (const organizationId of organizationIds) ensureOrganizationScope(ctx, organizationId)
+
+  const defaultTenantId = Array.from(tenantIds)[0]
+  const defaultOrgId = Array.from(organizationIds)[0]
+  const subjects = new Map<string, { subjectType: string; subjectId: string; tenantId: string; organizationId: string }>()
+  for (const snapshot of allSnapshots) {
+    const subjectType = readNonEmptyString(snapshot.subjectType)
+    const subjectId = readNonEmptyString(snapshot.subjectId)
+    if (!subjectType || !subjectId) continue
+    const subjectTenantId = readNonEmptyString(snapshot.tenantId) ?? defaultTenantId
+    const subjectOrgId = readNonEmptyString(snapshot.organizationId) ?? defaultOrgId
+    subjects.set(`${subjectTenantId}:${subjectOrgId}:${subjectType}:${subjectId}`, {
+      subjectType,
+      subjectId,
+      tenantId: subjectTenantId,
+      organizationId: subjectOrgId,
+    })
+  }
+  for (const redoInput of redoInputs) {
+    const inputSubjectType = readNonEmptyString(redoInput.subjectType)
+    const inputSubjectId = readNonEmptyString(redoInput.subjectId)
+    if (inputSubjectType && inputSubjectId) {
+      const subjectTenantId = readNonEmptyString(redoInput.tenantId) ?? defaultTenantId
+      const subjectOrgId = readNonEmptyString(redoInput.organizationId) ?? defaultOrgId
+      subjects.set(`${subjectTenantId}:${subjectOrgId}:${inputSubjectType}:${inputSubjectId}`, {
+        subjectType: inputSubjectType,
+        subjectId: inputSubjectId,
+        tenantId: subjectTenantId,
+        organizationId: subjectOrgId,
+      })
+    }
+  }
+  if (subjects.size === 0) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+
+  const snapshotIds = Array.from(
+    new Set(
+      allSnapshots
+        .map((snapshot) => readNonEmptyString(snapshot.id))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  )
+  let liveRecords: PlannerAvailabilityRule[] = []
+  if (snapshotIds.length > 0) {
+    const resolvedEm = (em && typeof (em as Partial<EntityManager>).find === 'function')
+      ? (em as EntityManager)
+      : (ctx.transactionalEm ?? (() => {
+          try {
+            const candidate = ctx.container.resolve('em') as EntityManager | undefined
+            return candidate && typeof candidate.find === 'function' ? candidate : null
+          } catch {
+            return null
+          }
+        })())
+    if (!resolvedEm) {
+      throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+    }
+    liveRecords = await resolvedEm.find(PlannerAvailabilityRule, {
+      id: { $in: snapshotIds },
+      tenantId: { $in: Array.from(tenantIds) },
+      organizationId: { $in: Array.from(organizationIds) },
+    })
+    for (const rule of liveRecords) {
+      if (rule.tenantId) ensureTenantScope(ctx, rule.tenantId)
+      if (rule.organizationId) ensureOrganizationScope(ctx, rule.organizationId)
+      const subjectType = readNonEmptyString(rule.subjectType)
+      const subjectId = readNonEmptyString(rule.subjectId)
+      if (subjectType && subjectId) {
+        const subjectTenantId = readNonEmptyString(rule.tenantId) ?? defaultTenantId
+        const subjectOrgId = readNonEmptyString(rule.organizationId) ?? defaultOrgId
+        subjects.set(`${subjectTenantId}:${subjectOrgId}:${subjectType}:${subjectId}`, {
+          subjectType,
+          subjectId,
+          tenantId: subjectTenantId,
+          organizationId: subjectOrgId,
+        })
+      }
+    }
+  }
+
+  const requiresUnavailability = allSnapshots.some((snapshot) => snapshot.kind === 'unavailability')
+    || liveRecords.some((rule) => rule.kind === 'unavailability')
+  for (const subject of subjects.values()) {
+    await assertAvailabilityWriteAccess(
+      ctx,
+      {
+        subjectType: subject.subjectType,
+        subjectId: subject.subjectId,
+        requiresUnavailability,
+        organizationId: subject.organizationId,
+      },
+      translate,
+    )
+  }
+}
+
+
 const replaceWeeklyAvailabilityCommand: CommandHandler<PlannerAvailabilityWeeklyReplaceInput, { ok: true }> = {
   id: 'planner.availability.weekly.replace',
+  replayAuthorization: {
+    custom: true,
+  },
+  authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityWeeklyReplaceInput>) =>
+    authorizeWeeklyAvailabilityReplay(params),
   async prepare(input, ctx) {
     const parsed = plannerAvailabilityWeeklyReplaceSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)

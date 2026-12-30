@@ -28,7 +28,12 @@
 import { LockMode } from '@mikro-orm/core'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -60,12 +65,21 @@ import {
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
+  isStaffReplaySystemActor,
+  normalizeStaffReplayId,
+  resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
+  resolveStaffReplayInputRecord,
+  resolveStaffReplayProjectAccess,
+  resolveStaffReplayScope,
   scopedStaffSnapshotWhere,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
+  throwStaffReplayForbidden,
   type StaffCommandScope,
   type StaffSnapshotScope,
 } from './shared'
+import { assertProjectAccess } from '../lib/time-tracking/access'
 
 export const staffTimeTagCommandIds = {
   create: 'staff.timesheets.tags.create',
@@ -442,6 +456,7 @@ export async function replaceTaskTags(
 
 const createTagCommand: CommandHandler<StaffTimeTagCreateInput, { tagId: string }> = {
   id: staffTimeTagCommandIds.create,
+  replayAuthorization: { features: ['staff.timesheets.tasks.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTagCreateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -568,6 +583,7 @@ const createTagCommand: CommandHandler<StaffTimeTagCreateInput, { tagId: string 
 
 const updateTagCommand: CommandHandler<StaffTimeTagUpdateInput, { tagId: string }> = {
   id: staffTimeTagCommandIds.update,
+  replayAuthorization: { features: ['staff.timesheets.tasks.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTagUpdateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -690,6 +706,7 @@ type DeleteTagResult = {
 
 const deleteTagCommand: CommandHandler<{ id?: string }, DeleteTagResult> = {
   id: staffTimeTagCommandIds.delete,
+  replayAuthorization: { features: ['staff.timesheets.tasks.manage'] },
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}
@@ -1195,8 +1212,104 @@ function toEntryCommandInput(parsed: StaffTimeEntryTagAssignmentInput): Assignme
   }
 }
 
+async function evaluateTagAssignmentReplayAccess(params: {
+  target: 'task' | 'time_entry'
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { target, operation, input, ctx, logEntry, em } = params
+  if (isStaffReplaySystemActor(ctx)) return true
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return false
+
+  const payload = extractUndoPayload<AssignmentUndoPayload>(logEntry)
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    payload?.tenantId ?? inputRecord?.tenantId ?? logEntry.tenantId ?? ctx.auth?.tenantId,
+    payload?.organizationId ?? inputRecord?.organizationId ?? logEntry.organizationId,
+  )
+  if (!scope) return false
+
+  const targetIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: target === 'task' ? inputRecord?.taskId : inputRecord?.timeEntryId,
+    canonicalIds: [payload?.targetId, logEntry.resourceId],
+  })
+  if (!targetIdResult.ok || !targetIdResult.id) return false
+  const targetId = targetIdResult.id
+
+  const replayEm = resolveStaffReplayEm(ctx, em)
+  const access = await resolveStaffReplayProjectAccess(ctx, scope, replayEm)
+
+  if (target === 'task') {
+    const task = await replayEm.findOne(StaffTimeTask, {
+      id: targetId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    if (!task) return false
+    return assertProjectAccess(access, task.timeProjectId)
+  }
+
+  const entry = await findOneWithDecryption(
+    replayEm,
+    StaffTimeEntry,
+    {
+      id: targetId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    },
+    undefined,
+    scope,
+  )
+  if (!entry) return false
+  if (access.canManageAll) return true
+  if (entry.timeProjectId) {
+    return access.projectIds.includes(entry.timeProjectId)
+  }
+  const ownMemberIds = access.staffMemberIds ?? (access.staffMemberId ? [access.staffMemberId] : [])
+  return ownMemberIds.includes(entry.staffMemberId)
+}
+
+
+
+const taskTagAssignmentReplayAuthorization = {
+  features: ['staff.timesheets.tasks.manage'] as const,
+}
+
+const entryTagAssignmentReplayAuthorization = {
+  features: ['staff.timesheets.tasks.manage'] as const,
+}
+
+const authorizeTaskTagAssignmentReplay = async (params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+}): Promise<void> => {
+  const allowed = await evaluateTagAssignmentReplayAccess({ target: 'task', ...params })
+  if (!allowed) await throwStaffReplayForbidden()
+}
+
+const authorizeEntryTagAssignmentReplay = async (params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+}): Promise<void> => {
+  const allowed = await evaluateTagAssignmentReplayAccess({ target: 'time_entry', ...params })
+  if (!allowed) await throwStaffReplayForbidden()
+}
+
 const assignTaskTagsCommand: CommandHandler<StaffTimeTaskTagAssignmentInput, AssignmentResult> = {
   id: staffTimeTagCommandIds.assignTask,
+  replayAuthorization: taskTagAssignmentReplayAuthorization,
+  authorizeReplay: authorizeTaskTagAssignmentReplay,
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskTagAssignmentSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -1240,6 +1353,8 @@ const assignTaskTagsCommand: CommandHandler<StaffTimeTaskTagAssignmentInput, Ass
 
 const unassignTaskTagsCommand: CommandHandler<StaffTimeTaskTagAssignmentInput, UnassignmentResult> = {
   id: staffTimeTagCommandIds.unassignTask,
+  replayAuthorization: taskTagAssignmentReplayAuthorization,
+  authorizeReplay: authorizeTaskTagAssignmentReplay,
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskTagAssignmentSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -1284,6 +1399,8 @@ const unassignTaskTagsCommand: CommandHandler<StaffTimeTaskTagAssignmentInput, U
 
 const assignEntryTagsCommand: CommandHandler<StaffTimeEntryTagAssignmentInput, AssignmentResult> = {
   id: staffTimeTagCommandIds.assignEntry,
+  replayAuthorization: entryTagAssignmentReplayAuthorization,
+  authorizeReplay: authorizeEntryTagAssignmentReplay,
   async prepare(rawInput, ctx) {
     const parsed = staffTimeEntryTagAssignmentSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -1327,6 +1444,8 @@ const assignEntryTagsCommand: CommandHandler<StaffTimeEntryTagAssignmentInput, A
 
 const unassignEntryTagsCommand: CommandHandler<StaffTimeEntryTagAssignmentInput, UnassignmentResult> = {
   id: staffTimeTagCommandIds.unassignEntry,
+  replayAuthorization: entryTagAssignmentReplayAuthorization,
+  authorizeReplay: authorizeEntryTagAssignmentReplay,
   async prepare(rawInput, ctx) {
     const parsed = staffTimeEntryTagAssignmentSchema.safeParse(rawInput)
     if (!parsed.success) return {}

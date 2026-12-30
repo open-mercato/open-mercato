@@ -269,6 +269,7 @@ async function restoreBoard(
 
 const createTaskStatusCommand: CommandHandler<StaffTimeTaskStatusCreateInput, { taskStatusId: string }> = {
   id: staffTimeTaskStatusCommandIds.create,
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskStatusCreateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -404,6 +405,7 @@ const createTaskStatusCommand: CommandHandler<StaffTimeTaskStatusCreateInput, { 
 
 const updateTaskStatusCommand: CommandHandler<StaffTimeTaskStatusUpdateInput, { taskStatusId: string }> = {
   id: staffTimeTaskStatusCommandIds.update,
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskStatusUpdateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -579,6 +581,7 @@ const updateTaskStatusCommand: CommandHandler<StaffTimeTaskStatusUpdateInput, { 
 
 const deleteTaskStatusCommand: CommandHandler<{ id?: string }, { taskStatusId: string }> = {
   id: staffTimeTaskStatusCommandIds.delete,
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}
@@ -761,6 +764,7 @@ const reorderTaskStatusesCommand: CommandHandler<
   { timeProjectId: string; updatedIds: string[]; compacted: boolean }
 > = {
   id: staffTimeTaskStatusCommandIds.reorder,
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = reorderTaskStatusCommandSchema.safeParse(rawInput)
     if (!parsed.success) return {}

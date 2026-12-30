@@ -1,6 +1,9 @@
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandReplayOperation, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { ReplayRbacService } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
@@ -8,6 +11,12 @@ import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { StaffTeamMember, StaffTimeProject } from '../data/entities'
+import {
+  MANAGE_PROJECTS_FEATURE,
+  resolveProjectAccess,
+  type ProjectAccess,
+} from '../lib/time-tracking/access'
+import { resolveAssignmentGraceDaysFromContainer } from '../lib/time-tracking/projectAssignment'
 
 export { ensureOrganizationScope, ensureTenantScope, extractUndoPayload }
 
@@ -208,4 +217,179 @@ export async function lockLiveProjectForWrite(
     applyScopeToWhere<StaffTimeProject>({ id: timeProjectId, deletedAt: null }, scope),
     { lockMode: LockMode.PESSIMISTIC_READ },
   )
+}
+
+export type StaffReplayScope = {
+  tenantId: string
+  organizationId: string
+}
+
+export function isStaffReplaySystemActor(ctx: CommandRuntimeContext): boolean {
+  return ctx.systemActor === true && !ctx.auth
+}
+
+export function normalizeStaffReplayId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+function isNonEmptyPlainRecord(value: unknown): value is Record<string, unknown> {
+  return isPlainRecord(value) && Object.keys(value).length > 0
+}
+
+export function resolveConsistentStaffReplayId(params: {
+  operation: CommandReplayOperation
+  inputId: unknown
+  canonicalIds: readonly unknown[]
+}): { ok: true; id: string | null } | { ok: false; id: null } {
+  const normalizedInputId = normalizeStaffReplayId(params.inputId)
+  const normalizedCanonical = params.canonicalIds
+    .map((candidate) => normalizeStaffReplayId(candidate))
+    .filter((id): id is string => id !== null)
+  const canonicalId = normalizedCanonical[0] ?? null
+  if (normalizedCanonical.some((id) => id !== canonicalId)) {
+    return { ok: false, id: null }
+  }
+  if (params.operation === 'redo' && normalizedInputId) {
+    if (canonicalId && normalizedInputId !== canonicalId) {
+      return { ok: false, id: null }
+    }
+    return { ok: true, id: normalizedInputId }
+  }
+  return { ok: true, id: canonicalId ?? normalizedInputId }
+}
+
+export function resolveStaffReplayInputRecord(
+  logEntry: { commandPayload?: unknown } | null | undefined,
+  input?: unknown,
+): Record<string, unknown> | null {
+  if (isNonEmptyPlainRecord(input)) {
+    if ('__redoInput' in input) {
+      if (isNonEmptyPlainRecord(input.__redoInput)) {
+        return input.__redoInput
+      }
+    } else {
+      const keys = Object.keys(input)
+      const isPureUndoEnvelope = keys.length === 1 && keys[0] === 'undo'
+      if (!isPureUndoEnvelope) {
+        return input
+      }
+    }
+  }
+  const commandPayload = logEntry?.commandPayload
+  if (isPlainRecord(commandPayload) && isNonEmptyPlainRecord(commandPayload.__redoInput)) {
+    return commandPayload.__redoInput
+  }
+  return null
+}
+
+export function resolveStaffReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager {
+  if (
+    explicitEm
+    && typeof explicitEm === 'object'
+    && typeof (explicitEm as Partial<EntityManager>).findOne === 'function'
+  ) {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  const resolved = ctx.container.resolve('em') as EntityManager
+  return typeof resolved.fork === 'function' ? resolved.fork() : resolved
+}
+
+export async function throwStaffReplayForbidden(
+  key = 'staff.errors.forbidden',
+  fallback = 'Forbidden',
+): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(403, { error: translate(key, fallback) })
+}
+
+export function resolveStaffReplayScope(
+  ctx: CommandRuntimeContext,
+  tenantId: unknown,
+  organizationId: unknown,
+): StaffReplayScope | null {
+  const normalizedTenantId = normalizeStaffReplayId(tenantId)
+  const normalizedOrganizationId = normalizeStaffReplayId(organizationId)
+  if (!normalizedTenantId || !normalizedOrganizationId) return null
+  try {
+    ensureTenantScope(ctx, normalizedTenantId)
+    ensureOrganizationScope(ctx, normalizedOrganizationId)
+  } catch {
+    return null
+  }
+  return {
+    tenantId: normalizedTenantId,
+    organizationId: normalizedOrganizationId,
+  }
+}
+
+export async function hasStaffReplayFeature(
+  ctx: CommandRuntimeContext,
+  feature: string,
+  scope: StaffReplayScope,
+  em?: EntityManager,
+): Promise<boolean> {
+  if (isStaffReplaySystemActor(ctx)) return true
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return false
+  let rbac: ReplayRbacService | undefined
+  try {
+    rbac = ctx.container.resolve('rbacService') as ReplayRbacService | undefined
+  } catch {
+    return false
+  }
+  if (!rbac || typeof rbac !== 'object') return false
+  try {
+    if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function' && em) {
+      return (await rbac.userHasAllFeaturesWithEntityManager(em, userId, [feature], scope)) === true
+    }
+    if (typeof rbac.userHasAllFeatures === 'function') {
+      return (await rbac.userHasAllFeatures(userId, [feature], scope)) === true
+    }
+    return false
+  } catch (err) {
+    try {
+      createLogger('staff').warn('Failed to evaluate staff replay feature check', {
+        feature,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'staff',
+        code: 'staff.replay_feature_check_failed',
+        attributes: { feature },
+      })
+    } catch {
+      // Never allow logging/telemetry failures to weaken the fail-closed denial
+    }
+    return false
+  }
+}
+
+export async function resolveStaffReplayProjectAccess(
+  ctx: CommandRuntimeContext,
+  scope: StaffReplayScope,
+  em: EntityManager,
+): Promise<ProjectAccess> {
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) {
+    return { canManageAll: false, projectIds: [], staffMemberId: null }
+  }
+  const canManageAll = await hasStaffReplayFeature(ctx, MANAGE_PROJECTS_FEATURE, scope, em)
+  const assignmentGraceDays = await resolveAssignmentGraceDaysFromContainer(ctx.container, scope.tenantId)
+  return resolveProjectAccess({
+    em,
+    userId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    canManageAll,
+    assignmentGraceDays,
+  })
 }

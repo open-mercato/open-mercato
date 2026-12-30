@@ -95,6 +95,7 @@ function assignmentLog(input: AssignmentInput, assignmentId: string | null, acti
 
 const assignResourceTagCommand: CommandHandler<AssignmentInput, { assignmentId: string }> = {
   id: 'resources.resourceTags.assign',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async execute(rawInput, ctx) {
     return addAssignment(ctx, resourcesResourceTagAssignmentSchema.parse(rawInput), 'create')
   },
@@ -115,6 +116,7 @@ const assignResourceTagCommand: CommandHandler<AssignmentInput, { assignmentId: 
 
 const unassignResourceTagCommand: CommandHandler<AssignmentInput, { assignmentId: string | null }> = {
   id: 'resources.resourceTags.unassign',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async execute(rawInput, ctx) {
     return removeAssignment(ctx, resourcesResourceTagAssignmentSchema.parse(rawInput), false)
   },

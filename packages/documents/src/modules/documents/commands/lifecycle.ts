@@ -260,13 +260,12 @@ function readRedoInput(logEntry: { commandPayload?: unknown }): DocumentLifecycl
   return documentLifecycleCommandSchema.parse(raw)
 }
 
-function buildLifecycleCommand(transition: LifecycleTransition): CommandHandler<
-  DocumentLifecycleCommandInput,
-  DocumentLifecycleCommandResult
+function buildLifecycleCommand(transition: LifecycleTransition): Omit<
+  CommandHandler<DocumentLifecycleCommandInput, DocumentLifecycleCommandResult>,
+  'id' | 'replayAuthorization'
 > {
   const inverseTransition: LifecycleTransition = transition === 'archive' ? 'unarchive' : 'archive'
   return {
-    id: `documents.document.${transition}`,
     async execute(rawInput, ctx) {
       return executeLifecycleTransition(rawInput, ctx, transition)
     },
@@ -326,8 +325,22 @@ function buildLifecycleCommand(transition: LifecycleTransition): CommandHandler<
   }
 }
 
-export const archiveDocumentCommand = buildLifecycleCommand('archive')
-export const unarchiveDocumentCommand = buildLifecycleCommand('unarchive')
+export const archiveDocumentCommand: CommandHandler<
+  DocumentLifecycleCommandInput,
+  DocumentLifecycleCommandResult
+> = {
+  id: 'documents.document.archive',
+  replayAuthorization: { features: ['documents.edit'] },
+  ...buildLifecycleCommand('archive'),
+}
+export const unarchiveDocumentCommand: CommandHandler<
+  DocumentLifecycleCommandInput,
+  DocumentLifecycleCommandResult
+> = {
+  id: 'documents.document.unarchive',
+  replayAuthorization: { features: ['documents.edit'] },
+  ...buildLifecycleCommand('unarchive'),
+}
 
 registerCommand(archiveDocumentCommand)
 registerCommand(unarchiveDocumentCommand)

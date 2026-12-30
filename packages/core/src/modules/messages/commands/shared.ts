@@ -1,14 +1,24 @@
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type {
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
+import type { ReplayRbacService } from '@open-mercato/shared/lib/commands/replay-authorization'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { conflict } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Message, MessageExternalParticipant, MessageObject, MessageRecipient, type MessageActionData, type MessageStatus, type RecipientStatus } from '../data/entities'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../lib/messageSourceEntityTypes'
 import { isAttachmentsModuleAvailable } from '../lib/optionalModules'
+import { isTechnicalSenderMessage, type TechnicalSenderMessageLike } from '../lib/technicalSender'
 import {
   deleteMessageAttachmentRows,
   enqueueMessageAttachmentSectionCleanup,
@@ -430,5 +440,197 @@ export function buildCommandLogBase(
     resourceId,
     tenantId: snapshot.tenantId,
     organizationId: snapshot.organizationId,
+  }
+}
+
+export function normalizeMessageOwnerId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+export function resolveMessageReplayActorUserId(ctx: CommandRuntimeContext): string | null {
+  if (!ctx.auth || ctx.auth.isApiKey === true) return null
+  if (typeof ctx.auth.sub !== 'string') return null
+  const trimmed = ctx.auth.sub.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+export function resolveMessageReplayEm(
+  ctx: CommandRuntimeContext,
+  explicitEm?: unknown,
+): EntityManager | null {
+  if (explicitEm && typeof explicitEm === 'object') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  try {
+    const resolved = tryResolve<EntityManager>(ctx.container, 'em')
+    if (!resolved || typeof resolved !== 'object') return null
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
+  } catch (error) {
+    reportTelemetryError(error, { module: 'messages', code: 'messages.replay_em_unavailable' })
+    return null
+  }
+}
+
+export function asMessageRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+export function readOptionalString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+export function readNullableOrgField(rec: Record<string, unknown> | null): string | null | undefined {
+  if (!rec || !('organizationId' in rec) || rec.organizationId === undefined) return undefined
+  if (rec.organizationId === null) return null
+  return readOptionalString(rec.organizationId)
+}
+
+export function readRedoInputFromLogEntry(
+  logEntry: CommandUndoLogEntry | null | undefined,
+): Record<string, unknown> | null {
+  const payload = asMessageRecord(logEntry?.commandPayload)
+  if (!payload) return null
+  return asMessageRecord(payload.__redoInput)
+}
+
+export function resolveMessageRedoInput(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): Record<string, unknown> | null {
+  if (operation !== 'redo') return null
+  return asMessageRecord(input) ?? readRedoInputFromLogEntry(logEntry)
+}
+
+export function resolveConsistentId(
+  values: readonly (string | null | undefined)[],
+): { ok: true; value: string | null } | { ok: false } {
+  let resolved: string | null = null
+  for (const raw of values) {
+    const normalized = readOptionalString(raw)
+    if (!normalized) continue
+    if (resolved !== null && resolved !== normalized) return { ok: false }
+    resolved = normalized
+  }
+  return { ok: true, value: resolved }
+}
+
+export function resolveConsistentOrganizationId(
+  values: readonly (string | null | undefined)[],
+): { ok: true; value: string | null } | { ok: false } {
+  let seen = false
+  let resolved: string | null = null
+  for (const raw of values) {
+    if (raw === undefined) continue
+    const normalized = raw === null ? null : readOptionalString(raw)
+    if (seen && resolved !== normalized) return { ok: false }
+    seen = true
+    resolved = normalized
+  }
+  return { ok: true, value: resolved }
+}
+
+export function ensureMessageReplayScope(
+  ctx: CommandRuntimeContext,
+  tenantId: string | null,
+  organizationId: string | null,
+): boolean {
+  if (!tenantId) return false
+  try {
+    ensureTenantScope(ctx, tenantId)
+  } catch {
+    return false
+  }
+  if (organizationId !== null) {
+    try {
+      ensureOrganizationScope(ctx, organizationId)
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (ctx.auth?.isSuperAdmin === true) return true
+  if (ctx.organizationScope) {
+    return ctx.organizationScope.allowedIds === null
+  }
+  const currentOrg = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  return currentOrg === null
+}
+
+export async function hasLiveMessagesEmailFeature(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  userId: string,
+  scope: { tenantId: string; organizationId: string | null },
+): Promise<boolean> {
+  if (!userId || !scope.tenantId) return false
+  try {
+    const rbac = tryResolve<ReplayRbacService>(ctx.container, 'rbacService')
+    if (!rbac || typeof rbac !== 'object') return false
+    if (scope.organizationId === null) {
+      if (typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function') {
+        const access = await rbac.resolveFeatureOrganizationAccessWithEntityManager(
+          em,
+          userId,
+          ['messages.email'],
+          { tenantId: scope.tenantId },
+        )
+        return access?.unrestricted === true
+      }
+      if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+        const access = await rbac.resolveFeatureOrganizationAccess(
+          userId,
+          ['messages.email'],
+          { tenantId: scope.tenantId },
+        )
+        return access?.unrestricted === true
+      }
+    }
+    if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function') {
+      return await rbac.userHasAllFeaturesWithEntityManager(em, userId, ['messages.email'], scope)
+    }
+    if (typeof rbac.userHasAllFeatures === 'function') {
+      return await rbac.userHasAllFeatures(userId, ['messages.email'], scope)
+    }
+    return false
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'messages',
+      code: 'messages.replay_email_feature_check_failed',
+    })
+    return false
+  }
+}
+
+export async function isMessageSenderOwnerForReplay(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string | null },
+  message: TechnicalSenderMessageLike,
+  actorUserId: string,
+): Promise<boolean> {
+  const normalizedActorId = normalizeMessageOwnerId(actorUserId)
+  if (!normalizedActorId || normalizeMessageOwnerId(message.senderUserId) !== normalizedActorId) return false
+  if (await isTechnicalSenderMessage(ctx.container, em, scope, message)) return false
+  return true
+}
+
+export async function messageReplayForbidden(): Promise<CrudHttpError> {
+  const fallback = 'Access denied'
+  try {
+    const { translate } = await resolveTranslations()
+    return forbidden(translate('messages.errors.accessDenied', fallback))
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'messages',
+      code: 'messages.replay_error_translation_failed',
+    })
+    return forbidden(fallback)
   }
 }

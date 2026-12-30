@@ -116,6 +116,7 @@ async function flushActivity(
 
 const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput, { activityId: string; authorUserId: string | null }> = {
   id: 'resources.resource-activities.create',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceActivityCreateSchema, rawInput)
     await ensureResourceScope(ctx, parsed)
@@ -271,6 +272,7 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
 
 const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput, { activityId: string }> = {
   id: 'resources.resource-activities.update',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(rawInput, ctx) {
     const parsed = resourcesResourceActivityUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -406,6 +408,7 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
 
 const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { activityId: string }> = {
   id: 'resources.resource-activities.delete',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(input, ctx) {
     const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager)

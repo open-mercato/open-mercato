@@ -291,6 +291,9 @@ function assertScopeMatchesActor(ctx: CommandRuntimeContext, scope: { tenantId: 
 export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, ImportEvalSetCommandResult> = {
   id: IMPORT_EVAL_SET_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.eval.manage'],
+  },
   async execute(rawInput, ctx) {
     const input = importEvalSetCommandSchema.parse(rawInput)
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId }

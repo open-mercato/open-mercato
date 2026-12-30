@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -10,6 +15,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { StaffTeamMember, StaffTimeTask, StaffTimeTaskStatus } from '../data/entities'
 import {
   isActiveProjectAssigner,
+  loadActiveProjectMembers,
   resolveAssignmentGraceDaysFromContainer,
 } from '../lib/time-tracking/projectAssignment'
 import {
@@ -24,7 +30,18 @@ import {
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
+  hasStaffReplayFeature,
+  isStaffReplaySystemActor,
+  normalizeStaffReplayId,
+  resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
+  resolveStaffReplayInputRecord,
+  resolveStaffReplayProjectAccess,
+  resolveStaffReplayScope,
+  throwStaffReplayForbidden,
 } from './shared'
+import { assertProjectAccess } from '../lib/time-tracking/access'
+import { getOwnStaffMemberIds } from '../lib/staffMemberResolver'
 
 export const staffTimeTaskAssignmentCommandIds = {
   claim: 'staff.timesheets.tasks.claim',
@@ -180,8 +197,93 @@ async function restoreAssignee(
   emitTaskAssigneeChanged(task, payload.nextAssigneeStaffMemberId, 'manual', ctx.auth?.sub ?? null)
 }
 
+async function evaluateTaskAssignmentReplayAccess(params: {
+  action: 'claim' | 'release'
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { action, operation, input, ctx, logEntry, em } = params
+  if (isStaffReplaySystemActor(ctx)) return true
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return false
+
+  const payload = extractUndoPayload<AssignmentUndoPayload>(logEntry)
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    payload?.tenantId ?? logEntry.tenantId ?? ctx.auth?.tenantId,
+    payload?.organizationId ?? logEntry.organizationId,
+  )
+  if (!scope) return false
+
+  const taskIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [payload?.taskId, logEntry.resourceId],
+  })
+  if (!taskIdResult.ok || !taskIdResult.id) return false
+  const taskId = taskIdResult.id
+
+  const replayEm = resolveStaffReplayEm(ctx, em)
+  const task = await replayEm.findOne(StaffTimeTask, {
+    id: taskId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  if (!task) return false
+
+  const projectAccess = await resolveStaffReplayProjectAccess(ctx, scope, replayEm)
+  if (!assertProjectAccess(projectAccess, task.timeProjectId)) {
+    return false
+  }
+
+  if (operation === 'undo' && await hasStaffReplayFeature(ctx, 'staff.timesheets.tasks.manage', scope, replayEm)) {
+    return true
+  }
+
+  const ownMemberIds = await getOwnStaffMemberIds(replayEm, userId, scope.tenantId, scope.organizationId)
+  if (ownMemberIds.length === 0) return false
+
+  if (action === 'claim') {
+    if (operation === 'undo') {
+      const claimedAssigneeId = normalizeStaffReplayId(payload?.nextAssigneeStaffMemberId)
+      return claimedAssigneeId !== null && ownMemberIds.includes(claimedAssigneeId)
+    }
+    const graceDays = await resolveAssignmentGraceDaysFromContainer(ctx.container, scope.tenantId)
+    const ownMemberIdSet = new Set(ownMemberIds)
+    const assigners = await loadActiveProjectMembers(replayEm, scope, task.timeProjectId, {
+      graceDays,
+      assignersOnly: true,
+    })
+    return assigners.some((member) => ownMemberIdSet.has(member.staffMemberId))
+  }
+
+  // release: undo and redo both require caller to be the released/current assignee.
+  const releasedAssigneeId = normalizeStaffReplayId(payload?.previousAssigneeStaffMemberId)
+  if (!releasedAssigneeId || !ownMemberIds.includes(releasedAssigneeId)) {
+    return false
+  }
+  if (operation === 'redo' && task.assigneeStaffMemberId && !ownMemberIds.includes(task.assigneeStaffMemberId)) {
+    return false
+  }
+  return true
+}
+
+
+
 const claimTaskCommand: CommandHandler<StaffTimeTaskAssignmentInput, StaffTimeTaskAssignmentResult> = {
   id: staffTimeTaskAssignmentCommandIds.claim,
+  replayAuthorization: {
+    features: ['staff.timesheets.tasks.view'],
+  },
+  authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
+    const allowed = await evaluateTaskAssignmentReplayAccess({ action: 'claim', operation, input, ctx, logEntry })
+    if (!allowed) await throwStaffReplayForbidden()
+  },
   async execute(rawInput, ctx) {
     const parsed = assignmentInputSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
@@ -259,6 +361,13 @@ const claimTaskCommand: CommandHandler<StaffTimeTaskAssignmentInput, StaffTimeTa
 
 const releaseTaskCommand: CommandHandler<StaffTimeTaskAssignmentInput, StaffTimeTaskAssignmentResult & { previousAssigneeStaffMemberId: string | null }> = {
   id: staffTimeTaskAssignmentCommandIds.release,
+  replayAuthorization: {
+    features: ['staff.timesheets.tasks.view'],
+  },
+  authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
+    const allowed = await evaluateTaskAssignmentReplayAccess({ action: 'release', operation, input, ctx, logEntry })
+    if (!allowed) await throwStaffReplayForbidden()
+  },
   async execute(rawInput, ctx) {
     const parsed = assignmentInputSchema.parse(rawInput)
     const { translate } = await resolveTranslations()

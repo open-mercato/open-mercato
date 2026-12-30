@@ -107,6 +107,7 @@ async function setVisibility(input: MyProjectVisibilityInput, ctx: CommandRuntim
 
 const updateMyProjectVisibility: CommandHandler<MyProjectVisibilityInput, MyProjectVisibilityResult> = {
   id: myProjectVisibilityCommandId,
+  replayAuthorization: { features: ['staff.timesheets.manage_own'] },
   execute: (input, ctx) => setVisibility(input, ctx),
   async buildLog({ result }) {
     if (result.previous === result.showInGrid) return null

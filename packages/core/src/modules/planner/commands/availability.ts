@@ -1,6 +1,12 @@
 import { checkedScope, emitRuleChanges, toAvailabilityRuleSnapshot, type AvailabilityRuleSnapshot } from './ruleChanges'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -12,6 +18,7 @@ import {
   type PlannerAvailabilityRuleCreateInput,
   type PlannerAvailabilityRuleUpdateInput,
 } from '../data/validators'
+import { assertAvailabilityWriteAccess } from '../api/access'
 import { warnOnUnresolvableTimeZone } from '../lib/availabilityTimezone'
 import {
   applyScopeToWhere,
@@ -79,8 +86,272 @@ async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: 
   return record
 }
 
+type AvailabilityRuleReplayKind = 'create' | 'update' | 'delete'
+
+type AvailabilityReplaySubject = {
+  subjectType: string
+  subjectId: string
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function isNonEmptyPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0)
+}
+
+function extractStoredRedoInputs(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): Record<string, unknown>[] {
+  const results: Record<string, unknown>[] = []
+  const direct = asPlainRecord(input)
+  const fromDirect = direct && '__redoInput' in direct
+    ? (isNonEmptyPlainRecord(direct.__redoInput) ? direct.__redoInput : null)
+    : null
+  const isPureUndoEnvelope = direct !== null
+    && !('__redoInput' in direct)
+    && Object.keys(direct).length === 1
+    && Object.keys(direct)[0] === 'undo'
+  const liveDirect = fromDirect ?? (
+    direct && !('__redoInput' in direct) && !isPureUndoEnvelope && Object.keys(direct).length > 0
+      ? direct
+      : null
+  )
+  const payload = asPlainRecord(logEntry.commandPayload)
+  const fromPayload = payload && '__redoInput' in payload && isNonEmptyPlainRecord(payload.__redoInput)
+    ? payload.__redoInput
+    : null
+  if (operation === 'redo') {
+    if (liveDirect) results.push(liveDirect)
+    if (fromPayload && fromPayload !== liveDirect) results.push(fromPayload)
+    return results
+  }
+  if (fromDirect) {
+    results.push(fromDirect)
+  } else if (fromPayload) {
+    results.push(fromPayload)
+  }
+  return results
+}
+
+function resolveOptionalPlannerEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof (explicitEm as Partial<EntityManager>).findOne === 'function') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  try {
+    const resolved = ctx.container.resolve('em') as EntityManager | undefined
+    return resolved && typeof resolved.findOne === 'function' ? resolved : null
+  } catch {
+    return null
+  }
+}
+
+function toAvailabilityRuleSnapshotCandidate(value: unknown): AvailabilityRuleSnapshot | null {
+  const record = asPlainRecord(value)
+  if (!record) return null
+  const id = readNonEmptyString(record.id)
+  const subjectType = readNonEmptyString(record.subjectType)
+  const subjectId = readNonEmptyString(record.subjectId)
+  if (!id && !subjectType && !subjectId) return null
+  return record as unknown as AvailabilityRuleSnapshot
+}
+
+async function authorizeAvailabilityRuleReplay(
+  commandKind: AvailabilityRuleReplayKind,
+  params: {
+    operation: CommandReplayOperation
+    input: unknown
+    ctx: CommandRuntimeContext
+    logEntry: CommandUndoLogEntry
+    em?: unknown
+  },
+): Promise<void> {
+  const { operation, input, ctx, logEntry, em } = params
+  if (ctx.systemActor === true && !ctx.auth) return
+  const { translate } = await resolveTranslations()
+  if (!ctx.auth?.sub) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+
+  const payload = extractUndoPayload<AvailabilityRuleUndoPayload>(logEntry)
+  const before = payload?.before ?? toAvailabilityRuleSnapshotCandidate(logEntry.snapshotBefore)
+  const after = payload?.after ?? toAvailabilityRuleSnapshotCandidate(logEntry.snapshotAfter)
+  const redoInputs = operation === 'redo' ? extractStoredRedoInputs(operation, input, logEntry) : []
+  const firstRedoInputId = redoInputs
+    .map((candidate) => readNonEmptyString(candidate.id))
+    .find((id): id is string => Boolean(id)) ?? null
+  const firstRedoTenantId = redoInputs
+    .map((candidate) => readNonEmptyString(candidate.tenantId))
+    .find((id): id is string => Boolean(id)) ?? null
+  const firstRedoOrgId = redoInputs
+    .map((candidate) => readNonEmptyString(candidate.organizationId))
+    .find((id): id is string => Boolean(id)) ?? null
+
+  const ruleId = readNonEmptyString(after?.id)
+    ?? readNonEmptyString(before?.id)
+    ?? readNonEmptyString(logEntry.resourceId)
+    ?? firstRedoInputId
+
+  if (operation === 'redo' && commandKind !== 'create') {
+    const canonicalRuleIds = [
+      readNonEmptyString(after?.id),
+      readNonEmptyString(before?.id),
+      readNonEmptyString(logEntry.resourceId),
+    ].filter((id): id is string => Boolean(id))
+    const seenRedoIds = new Set<string>()
+    for (const redoInput of redoInputs) {
+      const redoInputId = readNonEmptyString(redoInput.id)
+      if (!redoInputId) continue
+      seenRedoIds.add(redoInputId)
+      if (canonicalRuleIds.some((candidateId) => candidateId !== redoInputId)) {
+        throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+      }
+    }
+    if (seenRedoIds.size > 1) {
+      throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+    }
+  }
+
+  const tenantIds = new Set<string>()
+  const organizationIds = new Set<string>()
+  for (const candidate of [
+    before?.tenantId,
+    after?.tenantId,
+    ...redoInputs.map((redoInput) => readNonEmptyString(redoInput.tenantId)),
+    logEntry.tenantId,
+  ]) {
+    const normalized = readNonEmptyString(candidate)
+    if (normalized) tenantIds.add(normalized)
+  }
+  for (const candidate of [
+    before?.organizationId,
+    after?.organizationId,
+    ...redoInputs.map((redoInput) => readNonEmptyString(redoInput.organizationId)),
+    logEntry.organizationId,
+  ]) {
+    const normalized = readNonEmptyString(candidate)
+    if (normalized) organizationIds.add(normalized)
+  }
+
+  if (tenantIds.size === 0 || organizationIds.size === 0) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+  for (const tenantId of tenantIds) ensureTenantScope(ctx, tenantId)
+  for (const organizationId of organizationIds) ensureOrganizationScope(ctx, organizationId)
+
+  const scopedTenantId = readNonEmptyString(operation === 'undo' ? before?.tenantId ?? after?.tenantId : after?.tenantId ?? before?.tenantId)
+    ?? firstRedoTenantId
+    ?? readNonEmptyString(logEntry.tenantId)
+  const scopedOrgId = readNonEmptyString(operation === 'undo' ? before?.organizationId ?? after?.organizationId : after?.organizationId ?? before?.organizationId)
+    ?? firstRedoOrgId
+    ?? readNonEmptyString(logEntry.organizationId)
+
+  const resolvedEm = resolveOptionalPlannerEm(ctx, em)
+  if (ruleId && !resolvedEm) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+  const liveRecord = resolvedEm && ruleId && scopedTenantId && scopedOrgId
+    ? await resolvedEm.findOne(PlannerAvailabilityRule, {
+        id: ruleId,
+        tenantId: scopedTenantId,
+        organizationId: scopedOrgId,
+      })
+    : null
+
+  if (liveRecord?.tenantId) ensureTenantScope(ctx, liveRecord.tenantId)
+  if (liveRecord?.organizationId) ensureOrganizationScope(ctx, liveRecord.organizationId)
+
+  const targetOrganizationId = readNonEmptyString(liveRecord?.organizationId) ?? scopedOrgId
+
+  const requiresUnavailability = [
+    liveRecord?.kind,
+    before?.kind,
+    after?.kind,
+    ...redoInputs.map((redoInput) => readNonEmptyString(redoInput.kind)),
+  ].includes('unavailability')
+
+  // Verify write access on the primary subject and forbid non-canManageAll replay
+  // whenever any observed subject (live record, before/after snapshots, redo input)
+  // differs from the actor's own member subject (prevents self-only actors from
+  // undoing or overwriting a rule that was reassigned to another member).
+  const candidates: AvailabilityReplaySubject[] = []
+  const pushSubject = (subjectTypeRaw: unknown, subjectIdRaw: unknown) => {
+    const subjectType = readNonEmptyString(subjectTypeRaw)
+    const subjectId = readNonEmptyString(subjectIdRaw)
+    if (subjectType && subjectId) candidates.push({ subjectType, subjectId })
+  }
+  pushSubject(liveRecord?.subjectType, liveRecord?.subjectId)
+  if (commandKind === 'create') {
+    pushSubject(after?.subjectType, after?.subjectId)
+    pushSubject(before?.subjectType, before?.subjectId)
+  } else {
+    pushSubject(before?.subjectType, before?.subjectId)
+    pushSubject(after?.subjectType, after?.subjectId)
+  }
+  for (const redoInput of redoInputs) {
+    if (redoInput.subjectType !== undefined || redoInput.subjectId !== undefined) {
+      const fallback = candidates[0]
+      pushSubject(
+        redoInput.subjectType ?? fallback?.subjectType,
+        redoInput.subjectId ?? fallback?.subjectId,
+      )
+    }
+  }
+
+  const primary = candidates[0]
+  if (!primary) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+
+  const access = await assertAvailabilityWriteAccess(
+    ctx,
+    {
+      subjectType: primary.subjectType,
+      subjectId: primary.subjectId,
+      requiresUnavailability,
+      organizationId: targetOrganizationId,
+    },
+    translate,
+  )
+
+  if (!access.canManageAll) {
+    for (const candidate of candidates) {
+      if (candidate.subjectType !== primary.subjectType || candidate.subjectId !== primary.subjectId) {
+        throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+      }
+    }
+    for (const redoInput of redoInputs) {
+      const explicitSubjectType = readNonEmptyString(redoInput.subjectType)
+      const explicitSubjectId = readNonEmptyString(redoInput.subjectId)
+      if (explicitSubjectType && explicitSubjectType !== primary.subjectType) {
+        throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+      }
+      if (explicitSubjectId && explicitSubjectId !== primary.subjectId) {
+        throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+      }
+    }
+  }
+}
+
+
 const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreateInput, { ruleId: string }> = {
   id: 'planner.availability.create',
+  replayAuthorization: {
+    custom: true,
+  },
+  authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityRuleCreateInput>) =>
+    authorizeAvailabilityRuleReplay('create', params),
   async execute(input, ctx) {
     const parsed = plannerAvailabilityRuleCreateSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -141,14 +412,24 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const ruleId = logEntry?.resourceId ?? null
+    const payload = extractUndoPayload<AvailabilityRuleUndoPayload>(logEntry)
+    const after = payload?.after ?? toAvailabilityRuleSnapshotCandidate(logEntry?.snapshotAfter)
+    const ruleId = after?.id ?? logEntry?.resourceId ?? null
     if (!ruleId) return
+    const tenantId = after?.tenantId ?? logEntry?.tenantId ?? null
+    const organizationId = after?.organizationId ?? logEntry?.organizationId ?? null
+    if (tenantId) ensureTenantScope(ctx, tenantId)
+    if (organizationId) ensureOrganizationScope(ctx, organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const after = extractUndoPayload<AvailabilityRuleUndoPayload>(logEntry)?.after
-    const scope = after ? checkedScope(ctx, after) : scopeForDecryption(commandActorScope(ctx))
-    const where = after ? { id: ruleId, tenantId: after.tenantId, organizationId: after.organizationId }
-      : applyScopeToWhere<PlannerAvailabilityRule>({ id: ruleId }, commandActorScope(ctx))
-    const record = await findOneWithDecryption(em, PlannerAvailabilityRule, where, undefined, scope)
+    const actorScope = commandActorScope(ctx)
+    const scope = {
+      ...actorScope,
+      tenantId: tenantId ?? actorScope.tenantId,
+      organizationId: organizationId ?? actorScope.organizationId,
+      organizationIds: organizationId ? undefined : actorScope.organizationIds,
+    }
+    const where = applyScopeToWhere<PlannerAvailabilityRule>({ id: ruleId }, scope)
+    const record = await findOneWithDecryption(em, PlannerAvailabilityRule, where, undefined, scopeForDecryption(scope))
     if (record) {
       checkedScope(ctx, record)
       record.deletedAt = new Date()
@@ -159,8 +440,8 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
   redo: async ({ logEntry, ctx }) => {
     const after = resolveRedoSnapshot<AvailabilityRuleSnapshot>(logEntry)
     if (!after) throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for availability rule create' })
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
     checkedScope(ctx, after)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await restoreAvailabilityRuleFromSnapshot(em, { ...after, deletedAt: null })
     await em.flush()
     await emitRuleChanges(ctx, { created: [record] }, false)
@@ -170,6 +451,11 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
 
 const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdateInput, { ruleId: string }> = {
   id: 'planner.availability.update',
+  replayAuthorization: {
+    custom: true,
+  },
+  authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityRuleUpdateInput>) =>
+    authorizeAvailabilityRuleReplay('update', params),
   async prepare(input, ctx) {
     const parsed = plannerAvailabilityRuleUpdateSchema.parse(input)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -245,8 +531,8 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
     const payload = extractUndoPayload<AvailabilityRuleUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
     checkedScope(ctx, before)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await restoreAvailabilityRuleFromSnapshot(em, before)
     await em.flush()
     await emitRuleChanges(ctx, { updated: [record] }, true)
@@ -255,6 +541,11 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
 
 const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: string }> = {
   id: 'planner.availability.delete',
+  replayAuthorization: {
+    custom: true,
+  },
+  authorizeReplay: (params: CommandReplayAuthorizationArgs<{ id?: string }>) =>
+    authorizeAvailabilityRuleReplay('delete', params),
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}
@@ -299,8 +590,8 @@ const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: s
     const payload = extractUndoPayload<AvailabilityRuleUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
     checkedScope(ctx, before)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await restoreAvailabilityRuleFromSnapshot(em, { ...before, deletedAt: null })
     await em.flush()
     await emitRuleChanges(ctx, { created: [record] }, true)
