@@ -21,7 +21,7 @@ function assertGlobalToggleSuperAdmin(ctx: { auth?: { [key: string]: unknown } |
   // paths never set it and always carry a real `auth` actor, so an authenticated
   // but non-super-admin caller — the cross-tenant escalation vector (#2266) —
   // stays denied.
-  if (ctx.systemActor === true) return
+  if (ctx.systemActor === true && !ctx.auth) return
   if (ctx.auth?.isSuperAdmin !== true) {
     throw new CrudHttpError(403, { error: 'Global feature toggles can only be managed by a super administrator.' })
   }
@@ -97,6 +97,11 @@ async function loadOverrideSnapshots(em: EntityManager, toggleId: string): Promi
 
 const createToggleCommand: CommandHandler<ToggleCreateInput, { toggleId: string }> = {
   id: 'feature_toggles.global.create',
+  replayAuthorization: {
+    requireSuperAdmin: true,
+    features: ['feature_toggles.global.manage'],
+    tenantWide: true,
+  },
   authorizeReplay: ({ ctx }) => assertGlobalToggleSuperAdmin(ctx),
   async execute(rawInput, ctx) {
     assertGlobalToggleSuperAdmin(ctx)
@@ -238,6 +243,11 @@ async function restoreToggle(ctx: CommandRuntimeContext, snapshot: ToggleSnapsho
 
 const updateToggleCommand: CommandHandler<ToggleUpdateInput, { toggleId: string }> = {
   id: 'feature_toggles.global.update',
+  replayAuthorization: {
+    requireSuperAdmin: true,
+    features: ['feature_toggles.global.manage'],
+    tenantWide: true,
+  },
   authorizeReplay: ({ ctx }) => assertGlobalToggleSuperAdmin(ctx),
   async prepare(rawInput, ctx) {
     const parsed = toggleUpdateSchema.parse(rawInput)
@@ -349,6 +359,11 @@ const updateToggleCommand: CommandHandler<ToggleUpdateInput, { toggleId: string 
 const deleteToggleCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { toggleId: string }> =
 {
   id: 'feature_toggles.global.delete',
+  replayAuthorization: {
+    requireSuperAdmin: true,
+    features: ['feature_toggles.global.manage'],
+    tenantWide: true,
+  },
   authorizeReplay: ({ ctx }) => assertGlobalToggleSuperAdmin(ctx),
   async prepare(input, ctx) {
     const id = requireId(input, 'Feature toggle id required')

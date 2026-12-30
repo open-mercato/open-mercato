@@ -1,5 +1,6 @@
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandReplayAuthorizationArgs } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { FeatureToggle } from '../data/entities'
@@ -11,7 +12,7 @@ import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { FeatureTogglesService } from '../lib/feature-flag-check'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { badRequest, conflict, CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, conflict, CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   enforceCommandOptimisticLockWithGuards,
@@ -120,8 +121,48 @@ async function validateOverride(toggle: FeatureToggle, value: unknown) {
   throw badRequest(translate('feature_toggles.errors.invalidValue'))
 }
 
+function verifyOverrideReplayTenantScope(
+  args: Pick<CommandReplayAuthorizationArgs<unknown>, 'operation' | 'input' | 'ctx' | 'logEntry'>,
+): string {
+  const { operation, input, ctx, logEntry } = args
+  const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)
+  const beforeTenant = typeof payload?.before?.tenantId === 'string' && payload.before.tenantId.trim().length > 0
+    ? payload.before.tenantId.trim()
+    : null
+  const afterTenant = typeof payload?.after?.tenantId === 'string' && payload.after.tenantId.trim().length > 0
+    ? payload.after.tenantId.trim()
+    : null
+  const logTenant = typeof logEntry.tenantId === 'string' && logEntry.tenantId.trim().length > 0
+    ? logEntry.tenantId.trim()
+    : null
+  const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : null
+  const inputTenant = operation === 'redo' && typeof inputRecord?.tenantId === 'string' && inputRecord.tenantId.trim().length > 0
+    ? inputRecord.tenantId.trim()
+    : null
+
+  const candidates = [logTenant, beforeTenant, afterTenant, inputTenant].filter(
+    (value): value is string => value !== null,
+  )
+  if (candidates.length === 0) throw forbidden('Forbidden')
+  const canonicalTenant = candidates[0]
+  if (candidates.some((value) => value !== canonicalTenant)) {
+    throw forbidden('Forbidden')
+  }
+  ensureTenantScope(ctx, canonicalTenant)
+  return canonicalTenant
+}
+
 const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInput, ChangeOverrideStateResult> = {
   id: 'feature_toggles.overrides.changeState',
+  replayAuthorization: {
+    features: ['feature_toggles.manage'],
+    tenantWide: true,
+  },
+  authorizeReplay: async (args) => {
+    verifyOverrideReplayTenantScope(args)
+  },
   async prepare(rawInput, ctx) {
     const input = processedChangeOverrideStateSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -131,12 +172,13 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
   },
   async execute(rawInput, ctx) {
     const input = processedChangeOverrideStateSchema.parse(rawInput)
+    ensureTenantScope(ctx, input.tenantId)
     await requireTenantWideWriteAccess({
       container: ctx.container,
       userId: ctx.auth?.sub,
-      tenantId: ctx.auth?.tenantId ?? input.tenantId,
+      tenantId: input.tenantId,
       features: ['feature_toggles.manage'],
-      systemActor: ctx.systemActor === true,
+      systemActor: ctx.systemActor === true && !ctx.auth,
     })
     const manager = ctx.container.resolve('em') as EntityManager
     const expected = readOptimisticLockExpected(ctx.request ?? null)
@@ -216,6 +258,7 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
     const after = payload?.after
 
     if (!before) return
+    verifyOverrideReplayTenantScope({ operation: 'undo', input: undefined, ctx, logEntry })
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
@@ -261,8 +304,23 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
   },
   redo: async ({ input: rawInput, logEntry, ctx }) => {
     const input = processedChangeOverrideStateSchema.parse(rawInput)
+    ensureTenantScope(ctx, input.tenantId)
     const before = extractUndoPayload<OverrideUndoPayload>(logEntry)?.before
+    if (logEntry.tenantId && logEntry.tenantId !== input.tenantId) {
+      throw forbidden('Forbidden')
+    }
+    if (before?.tenantId && before.tenantId !== input.tenantId) {
+      throw forbidden('Forbidden')
+    }
     if (!input.isOverride || before?.id !== null) return changeOverrideStateCommand.execute(input, ctx)
+
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: input.tenantId,
+      features: ['feature_toggles.manage'],
+      systemActor: ctx.systemActor === true && !ctx.auth,
+    })
 
     const after = resolveRedoSnapshot<OverrideSnapshot>(logEntry)
     if (!after?.id || after.toggleId !== input.toggleId || after.tenantId !== input.tenantId) {

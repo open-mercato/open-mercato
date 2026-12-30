@@ -42,7 +42,7 @@ import {
   ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY,
   actionLogBelongsToSubject,
   canonicalizeActorSubject,
-} from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+} from '@open-mercato/shared/lib/commands/actor-subject'
 import {
   type ActionLogPruneClassification,
   isEncryptedActionLogEnvelope,

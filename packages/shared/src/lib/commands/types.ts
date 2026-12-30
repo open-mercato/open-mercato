@@ -5,6 +5,7 @@ import { randomUUID } from 'crypto'
 import type { AuthContext } from '../auth/server'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { TransactionLifetime } from './transaction-lifetime'
+import type { ResolvedReplayScope } from './replay-authorization'
 
 /**
  * Bulk-import / backfill deferral flags. When a command runs under a context that
@@ -107,7 +108,7 @@ export type CommandRuntimeContext = {
     operation: CommandReplayOperation
     logEntry: CommandUndoLogEntry
     transactionalEm: EntityManager
-  }) => Promise<void> | void
+  }) => Promise<{ resolvedScope?: ResolvedReplayScope } | void> | { resolvedScope?: ResolvedReplayScope } | void
   /**
    * On-behalf-of attribution for non-human principals (Agent Identity &
    * On-Behalf-Of, Wave 4 P2). When an agent runs on behalf of a human, the
@@ -263,6 +264,107 @@ export type CommandLogBuilderArgs<TInput, TResult> = {
 
 export type CommandReplayOperation = 'undo' | 'redo'
 
+/**
+ * Acceptable feature grant sets:
+ * - `readonly string[]` — caller MUST hold ALL listed features (AND).
+ * - `readonly (readonly string[])[]` — caller MUST hold ALL features in AT LEAST ONE inner set (OR of ANDs).
+ */
+export type CommandReplayFeatureRequirement =
+  | readonly string[]
+  | readonly (readonly string[])[]
+
+export interface CommandReplayScope {
+  readonly tenantId: string | null
+  readonly organizationId: string | null
+  /** Force tenant-wide unrestricted check regardless of `logEntry.organizationId`. */
+  readonly tenantWide?: boolean
+  /**
+   * Signal soft-deleted-capable organization-target handling (`directory.organizations.*`):
+   * passed through to `loadAclWithEntityManager` in `CommandBus`, and triggers the unified
+   * deleted/out-of-selection org rule across audit preflight and transaction guard.
+   */
+  readonly includeDeletedOrganization?: boolean
+  /**
+   * Optional recorded parent organization ID for `includeDeletedOrganization` targets
+   * (e.g. `before?.parentId ?? after?.parentId` on `directory.organizations.*`) so org-restricted
+   * managers can validate soft-deleted targets via recorded parent alongside direct/ancestor grants.
+   */
+  readonly recordedParentOrganizationId?: string | null
+  /**
+   * Optional indicator for `includeDeletedOrganization` targets specifying whether the target
+   * organization is currently soft-deleted or absent (`true`) vs live (`false`). Declarative
+   * replay authorization only falls back to `recordedParentOrganizationId` when `targetDeleted === true`.
+   */
+  readonly targetDeleted?: boolean
+  /**
+   * Exempt an org-restricted owner's self-replay of an `organization_id = null` personal record
+   * that direct routes explicitly allow (specifically `communication_channels` calendar channels
+   * where `channelType === 'calendar' && channel.userId === ctx.auth.sub`). Ignored when
+   * `tenantWide` is true or `!actionLogBelongsToAuth(logEntry, ctx.auth)`.
+   */
+  readonly personalNullOrgSelfReplay?: boolean
+}
+
+export type CommandReplayScopeResolver = (params: {
+  operation: CommandReplayOperation
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em: unknown
+}) => CommandReplayScope | Promise<CommandReplayScope>
+
+interface CommandReplayAuthorizationBase {
+  /** Require unrestricted tenant-wide access, regardless of `logEntry.organizationId`. */
+  readonly tenantWide?: boolean
+  /** Optional custom target-scope resolver (sync or async; may inspect live row via `em` and snapshots). */
+  readonly resolveScope?: CommandReplayScopeResolver
+}
+
+export type CommandReplayAuthorization =
+  | (CommandReplayAuthorizationBase & {
+      /** Features required for both `undo` and `redo`. */
+      readonly features: CommandReplayFeatureRequirement
+      /** Optional override when undoing own log entry (`actionLogBelongsToAuth(logEntry, ctx.auth)`). */
+      readonly selfUndoFeatures?: CommandReplayFeatureRequirement
+      /** Optional override for `undo` (or non-self `undo` when `selfUndoFeatures` is also set). */
+      readonly undoFeatures?: CommandReplayFeatureRequirement
+      /** Optional override for `redo`. */
+      readonly redoFeatures?: CommandReplayFeatureRequirement
+      /** Additionally require canonical `isSuperAdmin === true` from live `tenantWide: true` ACL. */
+      readonly requireSuperAdmin?: boolean
+    })
+  | (CommandReplayAuthorizationBase & {
+      /** Distinct feature requirements for `undo` and `redo` (e.g. split create/delete). */
+      readonly features?: undefined
+      readonly selfUndoFeatures?: CommandReplayFeatureRequirement
+      readonly undoFeatures: CommandReplayFeatureRequirement
+      readonly redoFeatures: CommandReplayFeatureRequirement
+      readonly requireSuperAdmin?: boolean
+    })
+  | (CommandReplayAuthorizationBase & {
+      /** Superadmin-only replay (no feature check when feature keys are omitted). */
+      readonly requireSuperAdmin: true
+      readonly features?: CommandReplayFeatureRequirement
+      readonly selfUndoFeatures?: CommandReplayFeatureRequirement
+      readonly undoFeatures?: CommandReplayFeatureRequirement
+      readonly redoFeatures?: CommandReplayFeatureRequirement
+    })
+  | {
+      /**
+       * Unconditionally deny replay for all authenticated actors (users and API keys,
+       * including superadmins). Trusted `ctx.systemActor === true && !ctx.auth` still bypasses.
+       */
+      readonly deny: true
+    }
+  | {
+      /**
+       * Handler implements full domain replay authorization inside `authorizeReplay()`.
+       * `CommandBus` verifies `typeof handler.authorizeReplay === 'function'` at runtime
+       * (403 if absent). Strictly reserved for commands with no static base feature
+       * (`auth.users.update`, `planner.availability.*`).
+       */
+      readonly custom: true
+    }
+
 export type CommandReplayAuthorizationArgs<TInput> = {
   operation: CommandReplayOperation
   input: TInput
@@ -273,6 +375,11 @@ export type CommandReplayAuthorizationArgs<TInput> = {
 export interface CommandHandler<TInput = unknown, TResult = unknown> {
   readonly id: string
   readonly isUndoable?: boolean
+  /**
+   * Declarative replay authorization policy enforced centrally by `CommandBus`
+   * on every `undo` and `redo` in fail-closed mode.
+   */
+  readonly replayAuthorization?: CommandReplayAuthorization
   /**
    * Opts replay into the command bus's transaction-bound lifecycle. The source
    * action-log transition, handler mutation, and any new replay log share one

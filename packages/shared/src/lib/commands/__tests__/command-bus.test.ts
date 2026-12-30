@@ -82,6 +82,7 @@ describe('CommandBus', () => {
     const markUndone = jest.fn(async () => undefined)
     registerCommand({
       id: 'test.command.undo-guarded',
+      replayAuthorization: { custom: true },
       execute: jest.fn(),
       authorizeReplay,
       undo,
@@ -128,6 +129,7 @@ describe('CommandBus', () => {
     const log = jest.fn(async () => ({ id: 'unexpected-log' }))
     registerCommand({
       id: 'test.command.redo-guarded',
+      replayAuthorization: { custom: true },
       prepare,
       execute,
       authorizeReplay,
@@ -919,6 +921,13 @@ describe('CommandBus', () => {
         actionLogService: asValue({
           log: jest.fn(async () => ({ id: 'log-1' })),
         }),
+        rbacService: asValue({
+          userHasAllFeatures: jest.fn(async () => true),
+          resolveFeatureOrganizationAccess: jest.fn(async () => ({
+            unrestricted: true,
+            filterOrganizationIds: () => [],
+          })),
+        }),
         ...extra,
       })
       return {
@@ -1127,6 +1136,7 @@ describe('CommandBus', () => {
 
       registerCommand({
         id: 'test.telemetry.redo',
+        replayAuthorization: { features: ['test.telemetry.manage'] },
         execute: jest.fn(async () => ({ redone: true })),
       })
 
@@ -1170,6 +1180,7 @@ describe('CommandBus', () => {
       const undoFn = jest.fn(async () => undefined)
       registerCommand({
         id: 'test.telemetry.undoable',
+        replayAuthorization: { features: ['test.telemetry.manage'] },
         execute: jest.fn(async () => ({ ok: true })),
         undo: undoFn,
       })
@@ -1345,6 +1356,7 @@ describe('CommandBus', () => {
       registerCommand({
         id: 'test.telemetry.ambient',
         atomicReplay: true,
+        replayAuthorization: { features: ['test.telemetry.manage'] },
         execute: jest.fn(async (input, ctx) => {
           await ctx.beforeTransactionalWrite?.(em, input)
           return { id: 'amb-1' }
@@ -1450,6 +1462,7 @@ describe('CommandBus', () => {
       registerCommand({
         id: 'test.telemetry.atomic-redo-joined',
         atomicReplay: true,
+        replayAuthorization: { features: ['test.telemetry.manage'] },
         execute: jest.fn(async () => ({ id: 'redo-1' })),
         undo: jest.fn(async () => undefined),
       })
@@ -1841,6 +1854,7 @@ describe('CommandBus', () => {
       const handlerErr = new Error('disabled failure')
       registerCommand({
         id: 'test.telemetry.disabled-fast-path',
+        replayAuthorization: { features: ['test.telemetry.manage'] },
         execute: jest.fn(async (input: { fail?: boolean }) => {
           if (input?.fail) throw handlerErr
           return { ok: true }
@@ -1886,6 +1900,7 @@ describe('CommandBus', () => {
       registerCommand({
         id: 'test.telemetry.lost-lifetime',
         atomicReplay: true,
+        replayAuthorization: { features: ['test.telemetry.manage'] },
         execute: jest.fn(async (_input, ctx) => {
           if (ctx.transactionLifetime) {
             await completeTransactionLifetime(em, ctx.transactionLifetime, 'rolled_back')
