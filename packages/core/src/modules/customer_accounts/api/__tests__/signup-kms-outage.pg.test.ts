@@ -25,6 +25,7 @@ let mockRequestContainer: (() => RequestContainer) | null = null
 let mockTenantId = ''
 let mockOrganizationId = ''
 const mockSendEmail = jest.fn(async () => undefined)
+const mockEnqueueCustomerSignupEmail = jest.fn(async () => 'job-1')
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => {
@@ -33,12 +34,16 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   },
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  detectLocale: async () => 'en',
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? '',
   }),
 }))
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
   sendEmail: () => mockSendEmail(),
+}))
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/signupEmailQueue', () => ({
+  enqueueCustomerSignupEmail: (...args: unknown[]) => mockEnqueueCustomerSignupEmail(...args),
 }))
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => ({
   checkAuthRateLimit: jest.fn(async () => ({ error: null, compoundKey: null })),
@@ -214,11 +219,13 @@ describeWithPostgres('customer signup during a tenant key outage (D34, D45)', ()
     expect(existingResult.body).toEqual({ ok: false, error: 'An error occurred. Please try again.' })
     expect(existingResult.body).not.toHaveProperty('code')
     expect(await countUsers()).toBe(before)
+    expect(mockEnqueueCustomerSignupEmail).not.toHaveBeenCalled()
     expect(mockSendEmail).not.toHaveBeenCalled()
   })
 
   it('accepts both e-mails and writes the new account once the key is back', async () => {
     keyAvailable = true
+    mockEnqueueCustomerSignupEmail.mockClear()
     const before = await countUsers()
 
     const existing = await POST(signupRequest(EXISTING_EMAIL))
@@ -226,6 +233,9 @@ describeWithPostgres('customer signup during a tenant key outage (D34, D45)', ()
 
     expect(existing.status).toBe(202)
     expect(created.status).toBe(202)
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledTimes(2)
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledWith(expect.objectContaining({ kind: 'existing-account', tenantId: mockTenantId }))
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledWith(expect.objectContaining({ kind: 'verification', tenantId: mockTenantId }))
     expect(await countUsers()).toBe(before + 1)
     const rows = await orm.em.getConnection().execute('select email from customer_users where tenant_id = ?', [mockTenantId])
     expect(rows.map((row) => String(row.email))).not.toContain(NEW_EMAIL)

@@ -12,6 +12,7 @@ import {
 import { createCompanyFixture, createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { MAGIC_LINK_DELIVERY_QUEUE, PASSWORD_RESET_DELIVERY_QUEUE } from '../lib/authLinkQueue'
+import { CUSTOMER_SIGNUP_EMAIL_QUEUE } from '../lib/signupEmailQueue'
 
 /**
  * TC-CACC-AUTH-LINK-001: password-reset and magic-link tokens are delivered by email (#5959)
@@ -91,6 +92,7 @@ test.describe('TC-CACC-AUTH-LINK-001: portal auth links are delivered and redeem
       }
 
       await drainIntegrationQueue('events')
+      await drainIntegrationQueue(CUSTOMER_SIGNUP_EMAIL_QUEUE)
       expect(await readCustomer()).toMatchObject({ emailVerifiedAt: null, personEntityId: null, customerEntityId: null })
 
       const token = await waitForLinkToken(email, '/verify')

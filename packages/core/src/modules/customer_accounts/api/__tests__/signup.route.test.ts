@@ -1,12 +1,14 @@
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/signup'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
 const mockCheckAuthRateLimit = jest.fn()
 const mockResolveTranslations = jest.fn()
+const mockDetectLocale = jest.fn()
 const mockRunDatabaseContext = jest.fn((_context: unknown, callback: () => unknown) => callback())
 const mockSendEmail = jest.fn()
+const mockEnqueueCustomerSignupEmail = jest.fn()
 const mockFindByEmail = jest.fn()
 const mockCreateUser = jest.fn()
 const mockCreateEmailVerification = jest.fn()
@@ -56,6 +58,10 @@ jest.mock('../../lib/defaultCustomerRoles', () => ({
   provisionDefaultCustomerRoles: (...args: unknown[]) => mockProvisionDefaults(...args),
 }))
 
+jest.mock('../../lib/signupEmailQueue', () => ({
+  enqueueCustomerSignupEmail: (...args: unknown[]) => mockEnqueueCustomerSignupEmail(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const logger = {
     error: (...args: unknown[]) => mockLoggerError(...args),
@@ -103,10 +109,16 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => mockResolveTranslations()),
+  detectLocale: jest.fn(async () => mockDetectLocale()),
 }))
 
 jest.mock('@open-mercato/telemetry', () => ({
   reportError: (...args: unknown[]) => mockReportError(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
@@ -117,18 +129,9 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: jest.fn((...args: unknown[]) => mockEmitCustomerAccountsEvent(...args)),
 }))
 
-jest.mock('@open-mercato/core/modules/customer_accounts/emails/CustomerSignupVerificationEmail', () => ({
-  __esModule: true,
-  default: jest.fn(() => '<verification-email />'),
-}))
-
-jest.mock('@open-mercato/core/modules/customer_accounts/emails/CustomerExistingAccountEmail', () => ({
-  __esModule: true,
-  default: jest.fn(() => '<existing-account-email />'),
-}))
-
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const existingOrganizationId = '22222222-2222-4222-8222-222222222223'
 const existingUserId = '33333333-3333-4333-8333-333333333333'
 const newUserId = '44444444-4444-4444-8444-444444444444'
 const defaultRoleId = '55555555-5555-4555-8555-555555555555'
@@ -148,7 +151,9 @@ describe('POST /api/customer_accounts/signup', () => {
     mockResolveTranslations.mockReturnValue({
       translate: (_key: string, fallback: string) => fallback,
     })
+    mockDetectLocale.mockResolvedValue('en')
     mockSendEmail.mockResolvedValue(undefined)
+    mockEnqueueCustomerSignupEmail.mockResolvedValue('job-1')
     mockFindByEmail.mockResolvedValue(null)
     mockCreateEmailVerification.mockResolvedValue('verification-token')
     mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
@@ -163,6 +168,7 @@ describe('POST /api/customer_accounts/signup', () => {
       id: newUserId,
       email: 'new@example.com',
       displayName: 'New User',
+      organizationId,
       passwordHash: null,
       createdAt: new Date(),
     })
@@ -171,13 +177,14 @@ describe('POST /api/customer_accounts/signup', () => {
   })
 
   test.each(['bcrypt', 'argon2id'] as const)(
-    'returns 202 for an existing email and equalizes timing with the configured %s hasher',
+    'returns 202 for an existing email, queues existing-account mail with existing.organizationId, and equalizes timing with %s',
     async (algorithm) => {
       mockPasswordHasher.algorithm = algorithm
       mockFindByEmail.mockResolvedValueOnce({
         id: existingUserId,
         email: 'existing@example.com',
         displayName: 'Existing User',
+        organizationId: existingOrganizationId,
       })
 
       const res = await POST(makeRequest({
@@ -194,14 +201,22 @@ describe('POST /api/customer_accounts/signup', () => {
       expect(mockCreateUser).not.toHaveBeenCalled()
       expect(mockCreateEmailVerification).not.toHaveBeenCalled()
       expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
-      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+      expect(mockSendEmail).not.toHaveBeenCalled()
+      expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledTimes(1)
+      expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledWith({
+        kind: 'existing-account',
+        userId: existingUserId,
+        tenantId,
+        organizationId: existingOrganizationId,
+        locale: 'en',
+      })
       expect(mockEqualizeTiming).toHaveBeenCalledTimes(1)
       expect(mockEqualizeTiming).toHaveBeenCalledWith('Secret12345!')
       expect(mockPasswordHash).not.toHaveBeenCalled()
     },
   )
 
-  test('returns 202 for a new email and creates the account flow', async () => {
+  test('returns 202 for a new email, queues verification mail, and emits persistent user.created event', async () => {
     mockFindOneRole.mockResolvedValueOnce({
       id: defaultRoleId,
       isDefault: true,
@@ -233,19 +248,181 @@ describe('POST /api/customer_accounts/signup', () => {
       role: expect.objectContaining({ id: defaultRoleId }),
     }))
     expect(mockProvisionDefaults).not.toHaveBeenCalled()
-    expect(mockCreateEmailVerification).toHaveBeenCalledWith(newUserId, tenantId, expect.any(Date), mockEm)
+    expect(mockCreateEmailVerification).not.toHaveBeenCalled()
     expect(mockPersist).toHaveBeenCalledWith(expect.objectContaining({ id: newUserId, passwordHash: null }))
-    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith('customer_accounts.user.created', {
-      id: newUserId,
-      email: 'new@example.com',
+    expect(mockSendEmail).not.toHaveBeenCalled()
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledTimes(1)
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledWith({
+      kind: 'verification',
+      userId: newUserId,
       tenantId,
       organizationId,
-      emailVerified: false,
+      locale: 'en',
     })
-    expect(mockSendEmail).toHaveBeenCalledTimes(1)
+    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.user.created',
+      {
+        id: newUserId,
+        email: 'new@example.com',
+        tenantId,
+        organizationId,
+        emailVerified: false,
+      },
+      {
+        persistent: true,
+        tenantId,
+        organizationId,
+      },
+    )
     expect(mockEqualizeTiming).toHaveBeenCalledTimes(1)
     expect(mockPasswordHash).not.toHaveBeenCalled()
   })
+
+  test('queues existing-account email when a concurrent signup loses on the unique constraint (#14973)', async () => {
+    mockFindByEmail
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: existingUserId,
+        email: 'race@example.com',
+        displayName: 'Winner User',
+        organizationId: existingOrganizationId,
+      })
+    mockFlush.mockRejectedValueOnce(new UniqueConstraintViolationException(new Error('duplicate key')))
+
+    const res = await POST(makeRequest({
+      email: 'race@example.com',
+      displayName: 'Loser User',
+      tenantId,
+      organizationId,
+    }))
+    const body = await res.json()
+
+    expect(res.status).toBe(202)
+    expect(body).toEqual({ ok: true })
+    expect(mockSendEmail).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledTimes(1)
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledWith({
+      kind: 'existing-account',
+      userId: existingUserId,
+      tenantId,
+      organizationId: existingOrganizationId,
+      locale: 'en',
+    })
+  })
+
+  test('answers 202 without hanging when sendEmail never settles for known, new, and race-loser requests (#14973)', async () => {
+    mockSendEmail.mockImplementation(() => new Promise(() => undefined))
+
+    mockFindByEmail.mockResolvedValueOnce({
+      id: existingUserId,
+      email: 'existing@example.com',
+      organizationId: existingOrganizationId,
+    })
+    const knownRes = await POST(makeRequest({
+      email: 'existing@example.com',
+      displayName: 'Known Probe',
+      tenantId,
+      organizationId,
+    }))
+    expect(knownRes.status).toBe(202)
+    expect(await knownRes.json()).toEqual({ ok: true })
+
+    mockFindByEmail.mockResolvedValueOnce(null)
+    const freshRes = await POST(makeRequest({
+      email: 'new@example.com',
+      displayName: 'New User',
+      tenantId,
+      organizationId,
+    }))
+    expect(freshRes.status).toBe(202)
+    expect(await freshRes.json()).toEqual({ ok: true })
+
+    mockFindByEmail
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: newUserId,
+        email: 'race@example.com',
+        organizationId,
+      })
+    mockFlush.mockRejectedValueOnce(new UniqueConstraintViolationException(new Error('duplicate key')))
+    const loserRes = await POST(makeRequest({
+      email: 'race@example.com',
+      displayName: 'Concurrent Loser',
+      tenantId,
+      organizationId,
+    }))
+    expect(loserRes.status).toBe(202)
+    expect(await loserRes.json()).toEqual({ ok: true })
+
+    expect(mockSendEmail).not.toHaveBeenCalled()
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledTimes(3)
+  })
+
+  test('captures the request locale for both existing and new account queued mail', async () => {
+    mockDetectLocale.mockResolvedValue('pl')
+    mockFindByEmail.mockResolvedValueOnce({
+      id: existingUserId,
+      email: 'existing@example.com',
+      organizationId: existingOrganizationId,
+    })
+
+    await POST(makeRequest({ email: 'existing@example.com', displayName: 'Existing', tenantId, organizationId }))
+    await POST(makeRequest({ email: 'new@example.com', displayName: 'New', tenantId, organizationId }))
+
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      kind: 'existing-account',
+      locale: 'pl',
+    }))
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      kind: 'verification',
+      locale: 'pl',
+    }))
+  })
+
+  test('reports telemetry and still returns 202 when email enqueue or event emission fails', async () => {
+    const queueFailure = new Error('queue unavailable')
+    mockEnqueueCustomerSignupEmail.mockRejectedValueOnce(queueFailure)
+    mockFindByEmail.mockResolvedValueOnce({
+      id: existingUserId,
+      email: 'existing@example.com',
+      organizationId: existingOrganizationId,
+    })
+
+    const existingRes = await POST(makeRequest({
+      email: 'existing@example.com',
+      displayName: 'Existing',
+      tenantId,
+      organizationId,
+    }))
+    expect(existingRes.status).toBe(202)
+    expect(mockReportError).toHaveBeenCalledWith(queueFailure, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.signup_existing_account_email_enqueue_failed',
+    })
+
+    const verificationQueueFailure = new Error('verification queue unavailable')
+    const eventFailure = new Error('event bus unavailable')
+    mockEnqueueCustomerSignupEmail.mockRejectedValueOnce(verificationQueueFailure)
+    mockEmitCustomerAccountsEvent.mockRejectedValueOnce(eventFailure)
+
+    const freshRes = await POST(makeRequest({
+      email: 'new@example.com',
+      displayName: 'New',
+      tenantId,
+      organizationId,
+    }))
+    expect(freshRes.status).toBe(202)
+    expect(mockReportError).toHaveBeenCalledWith(verificationQueueFailure, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.signup_verification_email_enqueue_failed',
+    })
+    expect(mockReportError).toHaveBeenCalledWith(eventFailure, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.signup_user_created_event_failed',
+    })
+  })
+
   test('provisions and assigns the organization default when signup arrives before setup', async () => {
     const role = { id: defaultRoleId, isDefault: true, organizationId }
     mockFindOneRole.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(role)
@@ -290,7 +467,7 @@ describe('POST /api/customer_accounts/signup', () => {
     expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
   })
 
-  test('keeps the verified tenant continuation alive until signup subscribers finish', async () => {
+  test('keeps the verified tenant continuation alive until persistent user.created enqueue finishes', async () => {
     let releaseEvent: () => void = () => undefined
     let eventStarted: () => void = () => undefined
     const started = new Promise<void>((resolve) => { eventStarted = resolve })
@@ -306,7 +483,6 @@ describe('POST /api/customer_accounts/signup', () => {
     releaseEvent()
     expect((await response).status).toBe(202)
   })
-
 
   test('releases the email from an expired same-organization pending registration', async () => {
     mockFindByEmail.mockResolvedValueOnce({
@@ -328,7 +504,13 @@ describe('POST /api/customer_accounts/signup', () => {
       expect.objectContaining({ id: existingUserId, tenantId, organizationId, emailVerifiedAt: null, lastLoginAt: null }),
       expect.objectContaining({ isActive: false, passwordHash: null, deletedAt: expect.any(Date) }),
     )
-    expect(mockCreateEmailVerification).toHaveBeenCalledWith(newUserId, tenantId, expect.any(Date), mockEm)
+    expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledWith({
+      kind: 'verification',
+      userId: newUserId,
+      tenantId,
+      organizationId,
+      locale: 'en',
+    })
   })
 
   describe('during a tenant key outage (D34)', () => {
@@ -352,7 +534,9 @@ describe('POST /api/customer_accounts/signup', () => {
 
     function existingEmail() {
       mockFindByEmail.mockImplementation(async (email: string) =>
-        email === 'existing@example.com' ? { id: existingUserId, email, displayName: 'Existing User' } : null,
+        email === 'existing@example.com'
+          ? { id: existingUserId, email, displayName: 'Existing User', organizationId: existingOrganizationId }
+          : null,
       )
     }
 
@@ -381,6 +565,7 @@ describe('POST /api/customer_accounts/signup', () => {
       expect(JSON.stringify(existing.body)).not.toContain('ENCRYPTION_UNAVAILABLE')
       expect(mockFindByEmail).not.toHaveBeenCalled()
       expect(mockCreateUser).not.toHaveBeenCalled()
+      expect(mockEnqueueCustomerSignupEmail).not.toHaveBeenCalled()
       expect(mockSendEmail).not.toHaveBeenCalled()
       expect(mockReportError).toHaveBeenCalledTimes(2)
       expect(mockReportError).toHaveBeenCalledWith(
@@ -399,6 +584,7 @@ describe('POST /api/customer_accounts/signup', () => {
       expect(await signup('existing@example.com')).toEqual({ status: 202, body: { ok: true } })
       expect(await signup('new@example.com')).toEqual({ status: 202, body: { ok: true } })
       expect(mockCreateUser).toHaveBeenCalledTimes(1)
+      expect(mockEnqueueCustomerSignupEmail).toHaveBeenCalledTimes(2)
     })
 
     test('signup proceeds under the plaintext policy', async () => {
