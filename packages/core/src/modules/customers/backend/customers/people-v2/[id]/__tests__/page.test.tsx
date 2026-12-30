@@ -139,14 +139,19 @@ jest.mock('../../../../../components/detail/PersonDetailHeader', () => ({
   PersonDetailHeader: () => <div>header</div>,
 }))
 
+const emailThreadsTabPropsCapture: { current: Record<string, unknown> | null } = { current: null }
+
 jest.mock('../../../../../components/detail/PersonEmailThreadsTab', () => ({
-  PersonEmailThreadsTab: () => <div>emails</div>,
+  PersonEmailThreadsTab: (props: Record<string, unknown>) => {
+    emailThreadsTabPropsCapture.current = props
+    return <div>emails</div>
+  },
 }))
 
 jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
   PERSON_DETAIL_TAB_IDS: jest.requireActual<typeof import('../../../../../components/detail/PersonDetailTabs')>('../../../../../components/detail/PersonDetailTabs').PERSON_DETAIL_TAB_IDS,
   resolveLegacyTab: (tab?: string | null) => {
-    if (tab === 'activities' || tab === 'companies' || tab === 'tasks' || tab === 'deals' || tab === 'files' || tab === 'changelog' || tab === 'addresses' || tab === 'contact-points') {
+    if (tab === 'activities' || tab === 'emails' || tab === 'companies' || tab === 'tasks' || tab === 'deals' || tab === 'files' || tab === 'changelog' || tab === 'addresses' || tab === 'contact-points') {
       return tab
     }
     return 'activities'
@@ -170,9 +175,9 @@ jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
 }))
 
 jest.mock('../../../../../components/detail/ContactPointsSection', () => ({
-  ContactPointsSection: ({ onParentVersionChanged }: { onParentVersionChanged: (change: ContactPointParentChange) => Promise<void> }) => {
+  ContactPointsSection: ({ onParentVersionChanged, canManage }: { canManage: boolean; onParentVersionChanged: (change: ContactPointParentChange) => Promise<void> }) => {
     contactPointParentChange = onParentVersionChanged
-    return <div>contact-points</div>
+    return <div data-can-manage={canManage}>contact-points</div>
   },
 }))
 
@@ -256,6 +261,7 @@ describe('PersonDetailV2Page', () => {
     injectedTabWidgets = []
     taskActionChange = undefined
     personDetailTabsPropsCapture.current = null
+    emailThreadsTabPropsCapture.current = null
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
       person: {
@@ -451,26 +457,65 @@ describe('PersonDetailV2Page', () => {
   })
 
   it.each([
+    ['emails', 'emails'],
     ['companies', 'companies'],
     ['deals', 'deals'],
     ['addresses', 'addresses-section'],
     ['tasks', 'tasks'],
     ['files', 'attachments'],
     ['changelog', 'changelog'],
-  ])('renders Emails instead of a restricted %s deep link', async (tab, content) => {
+  ])('hides restricted %s tab without rendering emails for a people-only viewer (#13962)', async (tab, content) => {
     activeTabParam = tab
     mockGrantedFeatures = ['customers.people.view']
     renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
 
-    expect(await screen.findByText('emails')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('form')).toBeInTheDocument())
     expect(screen.queryByText(content)).not.toBeInTheDocument()
-    expect(personDetailTabsPropsCapture.current?.activeTab).toBe('emails')
+    expect(screen.queryByText('emails')).not.toBeInTheDocument()
+    expect(personDetailTabsPropsCapture.current?.activeTab).toBe('contact-points')
+    expect(await screen.findByText('contact-points')).toHaveAttribute('data-can-manage', 'false')
     expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain(tab)
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain('emails')
     expect(crudFormPropsCapture.current).toMatchObject({
       readOnly: true,
       readOnlyDisplay: 'fields',
       customFieldsManageMode: 'hidden',
     })
+  })
+
+  it('passes canViewThreads=false when a user can compose email without customers.interactions.view (#13962)', async () => {
+    activeTabParam = 'emails'
+    mockGrantedFeatures = ['customers.people.view', 'customers.email.compose']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('emails')).toBeInTheDocument()
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).not.toContain('emails')
+    expect(emailThreadsTabPropsCapture.current).toMatchObject({
+      canViewThreads: false,
+      canCompose: true,
+    })
+  })
+
+  it('passes canViewThreads=true when customers.interactions.view is granted (#13962)', async () => {
+    activeTabParam = 'emails'
+    mockGrantedFeatures = ['customers.people.view', 'customers.interactions.view']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('emails')).toBeInTheDocument()
+    expect(emailThreadsTabPropsCapture.current).toMatchObject({
+      canViewThreads: true,
+    })
+  })
+
+  it('falls back to the first visible tab when the deep-linked tab is restricted (#13962)', async () => {
+    activeTabParam = 'files'
+    mockGrantedFeatures = ['customers.people.view', 'customers.companies.view']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('companies')).toBeInTheDocument()
+    expect(personDetailTabsPropsCapture.current?.activeTab).toBe('companies')
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain('emails')
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain('files')
   })
 
   it('sends no interactions request while a non-activity tab is open (#7494)', async () => {
