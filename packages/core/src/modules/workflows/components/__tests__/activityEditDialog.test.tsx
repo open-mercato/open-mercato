@@ -65,6 +65,13 @@ describe('ActivityEditDialog', () => {
     expect(props.onOpenChange).toHaveBeenLastCalledWith(false)
   })
 
+  it('keeps fractional backoff coefficients', () => {
+    const props = setup()
+    fireEvent.change(screen.getByLabelText('Backoff coefficient'), { target: { value: '1.75' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    expect(props.onSave).toHaveBeenCalledWith(expect.objectContaining({ retryPolicy: { backoffCoefficient: 1.75 } }))
+  })
+
   it('does not commit on Cancel', () => {
     const props = setup()
     fireEvent.change(screen.getByDisplayValue('Assess'), { target: { value: 'Nope' } })

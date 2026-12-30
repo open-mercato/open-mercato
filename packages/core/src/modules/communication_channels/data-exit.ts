@@ -186,6 +186,8 @@ export const dataExit: DataExitModuleDeclaration = {
           'organization_id',
           'status',
           'attempts',
+          'claimed_until',
+          'next_attempt_at',
           'recipient',
           'subject',
           'from_address',

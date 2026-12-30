@@ -23,6 +23,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment: docs-production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -42,12 +43,23 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=4096
 
+      - name: Load the Cloudflare credentials
+        id: cloudflare
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+          version: 2.44.0
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          CLOUDFLARE_API_TOKEN: op://open-mercato-docs/cloudflare/api-token
+          CLOUDFLARE_ACCOUNT_ID: op://open-mercato-docs/cloudflare/account-id
+
       # wrangler is a devDependency of apps/docs; packageManager: yarn makes the
       # action run that locked version instead of installing one with npm.
       - uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          apiToken: ${{ steps.cloudflare.outputs.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ steps.cloudflare.outputs.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: apps/docs
           packageManager: yarn
           command: deploy

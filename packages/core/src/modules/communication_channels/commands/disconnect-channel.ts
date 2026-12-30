@@ -1,9 +1,12 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandReplayAuthorizationArgs } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
 import { emitCommunicationChannelsEvent } from '../events'
 import { pushUnregister } from './push-unregister'
@@ -47,6 +50,110 @@ export interface DisconnectChannelUndoSnapshot {
 
 export const COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID =
   'communication_channels.channel.disconnect'
+
+function normalizeUserId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+async function createDisconnectReplayForbiddenError() {
+  const fallback = 'Forbidden'
+  let message = fallback
+  try {
+    const { translate } = await resolveTranslations()
+    message = translate('api.errors.forbidden', fallback)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'communication_channels',
+      code: 'communication_channels.disconnect_replay_error_translation_failed',
+    })
+    message = fallback
+  }
+  return forbidden(message)
+}
+
+async function authorizeDisconnectReplay({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<DisconnectChannelInput>): Promise<void> {
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
+  const actorTenantId = normalizeUserId(ctx.auth?.tenantId)
+  if (!actorUserId || !actorTenantId) {
+    throw await createDisconnectReplayForbiddenError()
+  }
+  const logTenantId = normalizeUserId(logEntry.tenantId)
+  if (logTenantId && logTenantId !== actorTenantId) {
+    throw await createDisconnectReplayForbiddenError()
+  }
+  const ownerIds = new Set<string>()
+  const logActorId = normalizeUserId(logEntry.actorUserId)
+  if (logActorId) ownerIds.add(logActorId)
+
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const snapshotTenantId = normalizeUserId(snapshot?.tenantId)
+  if (snapshotTenantId && snapshotTenantId !== actorTenantId) {
+    throw await createDisconnectReplayForbiddenError()
+  }
+
+  let redoChannelId: string | null = null
+  let redoTenantId: string | null = null
+  if (operation === 'redo' && input && typeof input === 'object') {
+    const raw = input as Partial<DisconnectChannelInput>
+    const inputUserId = normalizeUserId(typeof raw.userId === 'string' ? raw.userId : null)
+    if (inputUserId) ownerIds.add(inputUserId)
+    const inputTenantId = normalizeUserId(typeof raw.scope?.tenantId === 'string' ? raw.scope.tenantId : null)
+    if (inputTenantId && inputTenantId !== actorTenantId) {
+      throw await createDisconnectReplayForbiddenError()
+    }
+    if (typeof raw.channelId === 'string' && raw.channelId.trim().length > 0) {
+      redoChannelId = raw.channelId.trim()
+    }
+    if (typeof raw.scope?.tenantId === 'string' && raw.scope.tenantId.trim().length > 0) {
+      redoTenantId = raw.scope.tenantId.trim()
+    }
+  }
+
+  for (const ownerId of ownerIds) {
+    if (ownerId !== actorUserId) {
+      throw await createDisconnectReplayForbiddenError()
+    }
+  }
+
+  const channelIds = new Set<string>()
+  if (snapshot?.channelId) channelIds.add(snapshot.channelId)
+  if (redoChannelId) channelIds.add(redoChannelId)
+  if (typeof logEntry.resourceId === 'string' && logEntry.resourceId.trim().length > 0) {
+    channelIds.add(logEntry.resourceId.trim())
+  }
+  const tenantId = snapshot?.tenantId ?? redoTenantId ?? logEntry.tenantId ?? ctx.auth!.tenantId!
+  if (channelIds.size === 0 || !tenantId) {
+    throw await createDisconnectReplayForbiddenError()
+  }
+
+  // Isolated read context when authorizeReplay runs outside an ambient transaction.
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+  const channels = await findWithDecryption(
+    em,
+    CommunicationChannel,
+    { id: { $in: Array.from(channelIds) }, tenantId },
+    undefined,
+    { tenantId, organizationId: logEntry.organizationId ?? null },
+  )
+  for (const channel of channels) {
+    const channelOwnerId = normalizeUserId(channel.userId)
+    if (!channelOwnerId || channelOwnerId !== actorUserId) {
+      throw await createDisconnectReplayForbiddenError()
+    }
+    ownerIds.add(channelOwnerId)
+  }
+
+  if (ownerIds.size === 0) {
+    throw await createDisconnectReplayForbiddenError()
+  }
+}
 
 /**
  * Disconnect a per-user channel.
@@ -175,6 +282,7 @@ const disconnectChannelCommand: CommandHandler<
       snapshotBefore: result.undo,
     }
   },
+  authorizeReplay: authorizeDisconnectReplay,
   async undo({ ctx, logEntry }) {
     const snapshot = extractSnapshotFromLog(logEntry)
     if (!snapshot) return

@@ -249,7 +249,9 @@ export default async function handle(
       }
       if (outcome.transient && attempt < OUTBOUND_DELIVERY_MAX_ATTEMPTS) {
         logger.warn('transient delivery failure; re-enqueueing', { attempt, messageId, providerKey: outcome.providerKey, reason: outcome.error })
-        await reenqueue(job.payload, attempt)
+        const retryAt = outcome.retryAt ? Date.parse(outcome.retryAt) : NaN
+        const delayMs = Number.isFinite(retryAt) ? Math.max(computeBackoffMs(attempt), retryAt - Date.now()) : undefined
+        await reenqueue(job.payload, attempt, delayMs)
         return
       }
       // Permanent or attempts exhausted — `.delivery_failed` was already emitted

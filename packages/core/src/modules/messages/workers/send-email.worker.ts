@@ -74,7 +74,7 @@ export type SendMessageEmailJob =
   | SendMessageEmailToExternalJob
   | SendMessageEmailToExternalParticipantsJob
 
-const EXTERNAL_PARTICIPANT_CLAIM_LOCK_MS = 15 * 60 * 1000
+const EMAIL_CLAIM_LOCK_MS = 15 * 60 * 1000
 const NOT_CONFIRMED_ERROR = 'Not confirmed by the mail provider'
 
 export async function enqueueMessageEmailJob(job: SendMessageEmailJob, options?: EnqueueOptions): Promise<void> {
@@ -206,9 +206,10 @@ export async function claimRecipientDelivery(
       recipientUserId: payload.recipientUserId,
       deletedAt: null,
       emailSentAt: null,
+      $or: [{ emailClaimedAt: null }, { emailClaimedAt: { $lte: new Date(claimTimestamp.getTime() - EMAIL_CLAIM_LOCK_MS) } }],
     },
     {
-      emailSentAt: claimTimestamp,
+      emailClaimedAt: claimTimestamp,
       emailFailedAt: null,
       emailError: null,
     },
@@ -227,10 +228,12 @@ export async function releaseRecipientClaim(
     {
       messageId: payload.messageId,
       recipientUserId: payload.recipientUserId,
-      emailSentAt: claimTimestamp,
+      emailSentAt: null,
+      emailClaimedAt: claimTimestamp,
     },
     {
       emailSentAt: null,
+      emailClaimedAt: null,
       emailFailedAt: new Date(),
       emailError: errorMessage,
     },
@@ -302,7 +305,7 @@ export async function claimExternalParticipants(
   payload: SendMessageEmailToExternalParticipantsJob,
 ): Promise<Date | null> {
   const now = new Date()
-  const claimUntil = new Date(now.getTime() + EXTERNAL_PARTICIPANT_CLAIM_LOCK_MS)
+  const claimUntil = new Date(now.getTime() + EMAIL_CLAIM_LOCK_MS)
   const updatedRows = await em.nativeUpdate(
     MessageExternalParticipant,
     {
@@ -671,6 +674,10 @@ export default async function handle(
 
   const recipientClaimTimestamp = await claimRecipientDelivery(em, payload)
   if (!recipientClaimTimestamp) {
+    if (recipientRecord.emailClaimedAt) {
+      const remaining = recipientRecord.emailClaimedAt.getTime() + EMAIL_CLAIM_LOCK_MS - Date.now()
+      await enqueueMessageEmailJob(payload, { delayMs: Math.max(0, remaining) + 1000 })
+    }
     return
   }
 
@@ -684,7 +691,10 @@ export default async function handle(
     },
     undefined,
     { tenantId: message.tenantId, organizationId: message.organizationId ?? null }
-  )
+  ).catch(async (error: unknown) => {
+    await releaseRecipientClaim(em, payload, recipientClaimTimestamp, 'Recipient lookup failed')
+    throw error
+  })
 
   const recipientEmail = recipientUser?.email?.trim()
   if (!recipientEmail) {
@@ -709,14 +719,6 @@ export default async function handle(
       attachments,
       attachmentAccess: resolveOptionalAttachmentAccess(ctx, message),
     })
-    await emitEmailDeliveryEvent(ctx, 'messages.message.email_sent', {
-      messageId: message.id,
-      target: 'recipient',
-      recipientUserId: payload.recipientUserId,
-      email: recipientEmail,
-      tenantId: message.tenantId,
-      organizationId: message.organizationId ?? null,
-    })
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error'
     await releaseRecipientClaim(
@@ -736,5 +738,26 @@ export default async function handle(
     })
     logger.error('Recipient email send failed', { err: error })
     reportTelemetryError(error, { module: 'messages', code: 'messages.recipient_email_failed' })
+    return
   }
+
+  const confirmed = await em.nativeUpdate(
+    MessageRecipient,
+    {
+      messageId: payload.messageId,
+      recipientUserId: payload.recipientUserId,
+      emailClaimedAt: recipientClaimTimestamp,
+      emailSentAt: null,
+    },
+    { emailClaimedAt: null, emailSentAt: new Date() },
+  )
+  if (!confirmed) return
+  await emitEmailDeliveryEvent(ctx, 'messages.message.email_sent', {
+    messageId: message.id,
+    target: 'recipient',
+    recipientUserId: payload.recipientUserId,
+    email: recipientEmail,
+    tenantId: message.tenantId,
+    organizationId: message.organizationId ?? null,
+  })
 }

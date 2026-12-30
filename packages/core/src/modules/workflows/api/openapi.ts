@@ -48,6 +48,11 @@ export const userTaskSchema = z.object({
   dueDate: z.string().nullable().optional(),
   escalatedAt: z.string().nullable().optional(),
   escalatedTo: z.string().nullable().optional(),
+  remindersSent: z
+    .record(z.string(), z.string())
+    .nullable()
+    .optional()
+    .describe('Map of scheduled reminder fireAt ISO timestamps to claimed sent-at ISO timestamps'),
   completedBy: z.string().nullable().optional(),
   completedAt: z.string().nullable().optional(),
   comments: z.string().nullable().optional(),
@@ -82,6 +87,8 @@ export const userTaskRowSchema = userTaskSchema.extend({
     .optional()
     .describe('Set when a host module owns completion (no generic Complete form or quick action); null when core does'),
 })
+
+export const workflowUuidPathSchema = z.object({ id: z.guid() })
 
 export const userTaskListQuerySchema = z.object({
   status: z.string().optional().describe('Filter by status (comma-separated for multiple: PENDING,IN_PROGRESS,COMPLETED,CANCELLED,ESCALATED)'),
@@ -289,6 +296,8 @@ export const workInboxRowSchema = z
     entityBindings: z.array(workInboxEntityBindingSchema),
     detailHref: z.string().nullable(),
     actions: z.array(workInboxActionSchema),
+    canClaim: z.boolean().optional(),
+    canRelease: z.boolean().optional(),
   })
   .passthrough()
 
@@ -296,6 +305,7 @@ export const workInboxListQuerySchema = z.object({
   kind: z.string().optional().describe('Filter by source kind (comma-separated)'),
   module: z.string().optional().describe('Filter by owning module id (comma-separated)'),
   entityType: z.string().optional().describe('Filter by bound entity type (comma-separated)'),
+  entityId: z.string().optional().describe('Filter by bound record ID in the specified type'),
   role: z.string().optional().describe('Filter by queued role (comma-separated)'),
   priority: z.string().optional().describe('Filter by priority (comma-separated: extreme,high,medium,low)'),
   status: z.string().optional().describe('Filter by status (comma-separated)'),
@@ -366,9 +376,8 @@ export const userTaskCompleteResponseSchema = z.object({
  * routes speak the portal convention (`{ ok, … }`, page/pageSize paging) that
  * every other `customer_accounts` portal route already speaks, and keeping the
  * two shapes apart means a future change to one cannot silently reshape the
- * other. The ROW projection is deliberately shared — a task is the same record
- * whoever reads it, and a divergent portal projection is how a field ends up
- * exposed on one surface and not the other.
+ * other. Portal routes allow only customer-facing fields. A completion receipt
+ * can additionally confirm the authenticated assignee's own ID.
  */
 export const portalTaskErrorSchema = z
   .object({
@@ -391,15 +400,19 @@ export const portalPaginationSchema = z.object({
   totalPages: z.number().int().positive(),
 })
 
+const portalTaskRowSchema = userTaskRowSchema.describe(
+  'Portal task. Staff activity, role, branch, entity, proposal and host completion fields are redacted to null.',
+)
+
 export const portalTaskListResponseSchema = z.object({
   ok: z.literal(true),
-  tasks: z.array(userTaskRowSchema),
+  tasks: z.array(portalTaskRowSchema),
   pagination: portalPaginationSchema,
 })
 
 export const portalTaskDetailResponseSchema = z.object({
   ok: z.literal(true),
-  task: userTaskRowSchema,
+  task: portalTaskRowSchema,
   decisions: z.array(userTaskDecisionSchema),
   formKey: z.string().nullable().describe('External renderer key, when the author declared one'),
   canComplete: z
@@ -415,7 +428,9 @@ export const portalTaskCompleteRequestSchema = completeTaskRequestSchema
 
 export const portalTaskCompleteResponseSchema = z.object({
   ok: z.literal(true),
-  task: userTaskRowSchema.nullable(),
+  task: portalTaskRowSchema.extend({
+    completedBy: userTaskRowSchema.shape.completedBy.describe('The authenticated assignee on their own completion, otherwise null'),
+  }).nullable(),
 })
 
 export const advanceWorkflowRequestSchema = z.object({
@@ -742,6 +757,11 @@ export const workflowStepInstanceRowSchema = z.object({
   stepName: z.string(),
   stepType: z.string(),
   status: z.string(),
+  subStatus: z
+    .string()
+    .nullable()
+    .optional()
+    .describe('Last progress key an external activity reported for this attempt (e.g. `ringing`, `on_call`); null when none was reported.'),
   inputData: z.unknown().nullable().optional(),
   outputData: z.unknown().nullable().optional(),
   errorData: z.unknown().nullable().optional(),
@@ -818,6 +838,8 @@ export const workflowSafeCommandListResponseSchema = z.object({
 })
 
 export const workflowCommandSettingsResponseSchema = z.object({
+  canManage: z.boolean().optional().describe('The caller can change workflow commands in every organization'),
+  updatedAt: z.string().optional(),
   configured: z.boolean().describe('False when the tenant has never saved the setting and the answers are the grandfathered defaults'),
   items: z.array(workflowSafeCommandSchema),
 })

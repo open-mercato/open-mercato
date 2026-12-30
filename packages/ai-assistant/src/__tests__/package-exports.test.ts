@@ -15,11 +15,15 @@ describe('published ai-assistant root export', () => {
     try {
       const installedDir = path.join(consumerDir, 'node_modules/@open-mercato/ai-assistant')
       mkdirSync(installedDir, { recursive: true })
-      const packResult = JSON.parse(execFileSync('npm', [
-        'pack', '--ignore-scripts', '--json', '--pack-destination', consumerDir,
-      ], { cwd: packageDir, encoding: 'utf8', timeout: 20000 })) as Array<{ filename: string }>
+      const npm = process.platform === 'win32'
+        ? [process.execPath, path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js')]
+        : ['npm']
+      const packResult = JSON.parse(execFileSync(npm[0], [
+        ...npm.slice(1),
+        'pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', consumerDir,
+      ], { cwd: packageDir, encoding: 'utf8', timeout: 90000 })) as Array<{ filename: string }>
       execFileSync('tar', ['-xzf', path.join(consumerDir, packResult[0].filename),
-        '--strip-components=1', '-C', installedDir], { timeout: 10000 })
+        '--strip-components=1', '-C', installedDir], { timeout: 30000 })
       writeFileSync(path.join(consumerDir, 'package.json'), JSON.stringify({ type: 'module' }))
       const consumerFile = path.join(consumerDir, 'index.ts')
       writeFileSync(consumerFile, "export const loadAssistant = () => import('@open-mercato/ai-assistant')\n")
@@ -27,7 +31,7 @@ describe('published ai-assistant root export', () => {
         moduleResolution, module, strict: true,
       }, ts.sys).resolvedModule
 
-      expect(resolved?.resolvedFileName).toBe(path.join(installedDir, 'src/index.ts'))
+      expect(path.normalize(resolved!.resolvedFileName)).toBe(path.join(installedDir, 'src/index.ts'))
       expect(resolved?.isExternalLibraryImport).toBe(true)
       expect(existsSync(resolved?.resolvedFileName ?? '')).toBe(true)
       const manifest = JSON.parse(readFileSync(path.join(installedDir, 'package.json'), 'utf8'))

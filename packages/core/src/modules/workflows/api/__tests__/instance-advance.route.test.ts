@@ -7,7 +7,7 @@ import { POST } from '../instances/[id]/advance/route'
 
 const tenantId = 'tenant'
 const organizationId = 'organization'
-const instanceId = 'instance'
+const instanceId = '12222222-2222-4222-8222-222222222220'
 const transaction = { refresh: jest.fn(async () => undefined), findOne: jest.fn() }
 const transactional = jest.fn(async (work: (em: typeof transaction) => Promise<unknown>) => work(transaction))
 const manager = { transactional }
@@ -89,6 +89,7 @@ it('evaluates caller context without modifying the stored context on an unavaila
     id: instanceId,
     tenantId,
     organizationId,
+    deletedAt: null,
   }, { lockMode: LockMode.PESSIMISTIC_WRITE }, { tenantId, organizationId })
   expect(findValidTransitions).toHaveBeenCalledWith(transaction, instance, 'start', expect.objectContaining({
     container: requestContainer,

@@ -49,15 +49,19 @@ export function truncateSystemEmailError(message: string): string {
   return message.length > LAST_ERROR_MAX_LENGTH ? `${message.slice(0, LAST_ERROR_MAX_LENGTH)}…` : message
 }
 
+export const clearedSystemEmailContent = {
+  recipient: null,
+  subject: null,
+  htmlBody: null,
+  textBody: null,
+  attachments: null,
+  replyTo: null,
+  lastError: null,
+} as const
+
 /** Clears every column that can carry recipient data or one-time links. */
 export function purgeSystemEmailDeliveryContent(delivery: SystemEmailDelivery): void {
-  delivery.recipient = null
-  delivery.subject = null
-  delivery.htmlBody = null
-  delivery.textBody = null
-  delivery.attachments = null
-  delivery.replyTo = null
-  delivery.lastError = null
+  Object.assign(delivery, clearedSystemEmailContent)
 }
 
 export async function enqueueSystemEmailDeliveryJob(job: SystemEmailDeliveryJob, delayMs?: number): Promise<void> {

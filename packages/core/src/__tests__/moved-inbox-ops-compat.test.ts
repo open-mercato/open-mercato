@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 
 type ExportTarget = string | { types?: string | string[]; default?: string }
 
@@ -189,7 +189,7 @@ const IDENTITY_SUBPATHS = [
 
 describe('moved inbox_ops module keeps its deprecated @open-mercato/core import paths', () => {
   it('provides a deprecated compat shim for every legacy inbox_ops source file', () => {
-    const actualShimFiles = walkFiles(compatRoot).map((file) => relative(compatRoot, file)).sort()
+    const actualShimFiles = walkFiles(compatRoot).map((file) => relative(compatRoot, file).split(sep).join('/')).sort()
     expect(actualShimFiles).toEqual([...REQUIRED_LEGACY_MODULE_FILES].sort())
 
     for (const relPath of REQUIRED_LEGACY_MODULE_FILES) {

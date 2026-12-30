@@ -14,6 +14,7 @@ import { registerDeviceCommandSchema, type RegisterDeviceCommandInput } from '..
 import { emitDevicesEvent } from '../events'
 import {
   authorizeDeviceReplay,
+  applyPushRegistration,
   applySnapshot,
   deviceEvents,
   deviceIndexer,
@@ -72,11 +73,7 @@ const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: st
               if (parsed.clientAppVersion !== undefined) device.clientAppVersion = parsed.clientAppVersion ?? null
               if (parsed.osVersion !== undefined) device.osVersion = parsed.osVersion ?? null
               if (parsed.locale !== undefined) device.locale = parsed.locale ?? null
-              if (hasPushToken) {
-                device.pushToken = parsed.pushToken ?? null
-                device.pushProvider = parsed.pushProvider ?? device.pushProvider ?? null
-                device.pushTokenUpdatedAt = now
-              }
+              applyPushRegistration(device, parsed.pushProvider ?? undefined, parsed.pushToken ?? undefined, now)
               device.lastSeenAt = now
               device.deletedAt = null
             } else {
@@ -90,7 +87,7 @@ const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: st
                 osVersion: parsed.osVersion ?? null,
                 locale: parsed.locale ?? null,
                 pushToken: hasPushToken ? parsed.pushToken ?? null : null,
-                pushProvider: hasPushToken ? parsed.pushProvider ?? null : null,
+                pushProvider: parsed.pushProvider ?? null,
                 pushTokenUpdatedAt: hasPushToken ? now : null,
                 lastSeenAt: now,
               })

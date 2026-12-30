@@ -170,7 +170,7 @@ describe('ExchangeRateService explicit rate selection', () => {
     expect(em.find).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       source: 'nbp_average',
       type: 'average',
-    }))
+    }), undefined)
   })
 
   it('rejects invalid selectors before querying or fetching', async () => {

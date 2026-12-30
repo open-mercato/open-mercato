@@ -96,6 +96,7 @@ import { ARTIFACT_REFS } from '../lib/trace/artifactStore'
 import { agentProposalSchema, integrityRuleSchema, untrustedInputDeclSchema } from '../data/validators'
 import { resolveIntegritySet } from '../lib/guardrails/integrity/integritySets'
 import {
+  AgentAttachmentError,
   AgentGuardrailBlockedError,
   AgentOutputInvalidError,
   AgentRunCancelledError,
@@ -2011,22 +2012,27 @@ describe('native file agents (A-1)', () => {
     expect(runAiAgentObjectMock).toHaveBeenCalledTimes(1)
   })
 
-  it('drops the OpenCode-only __files envelope before the input is persisted or prompted', async () => {
+  it('rejects non-empty __files when acceptedMediaTypes is not declared and strips empty __files before persisting or prompting', async () => {
     registerNativeAgent('native.files_envelope_agent')
     runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
-    const logs = captureLogs()
-    try {
-      await makeService().run(
-        'native.files_envelope_agent',
-        { question: 'q', __files: { attachments: [{ attachmentId: '11111111-1111-4111-8111-111111111111' }] } },
-        runCtx,
-      )
-      expect(logs.at('warn').map((record) => record.message)).toContain(
-        'native run ignores the attachment envelope; the file plane is OpenCode-only',
-      )
-    } finally {
-      logs.restore()
-    }
+
+    const rejected = makeService().run(
+      'native.files_envelope_agent',
+      { question: 'q', __files: { attachments: [{ attachmentId: '11111111-1111-4111-8111-111111111111' }] } },
+      runCtx,
+    )
+    await expect(rejected).rejects.toBeInstanceOf(AgentAttachmentError)
+    await expect(rejected).rejects.toMatchObject({
+      code: 'agent_attachment_not_accepted',
+    })
+    expect(createRunMock).not.toHaveBeenCalled()
+    expect(runAiAgentObjectMock).not.toHaveBeenCalled()
+
+    await makeService().run(
+      'native.files_envelope_agent',
+      { question: 'q', __files: { attachments: [] } },
+      runCtx,
+    )
 
     expect((createRunMock.mock.calls[0][2] as { input: unknown }).input).toEqual({ question: 'q' })
     const prompted = JSON.stringify(runAiAgentObjectMock.mock.calls[0][0].input)

@@ -30,6 +30,7 @@ async function compileAppStyles(): Promise<string> {
   const rawGlobals = fs.readFileSync(GLOBALS_CSS_PATH, 'utf8')
   const preparedGlobals = rawGlobals
     .replace('@import "../../.mercato/generated/module-package-sources.css";', '')
+    .replace('@import "tailwindcss";', '@import "tailwindcss" source(none);')
     .replace(
       /@source\s+"[^"]+";\s*/g,
       '',

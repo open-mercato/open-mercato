@@ -124,13 +124,16 @@ export async function createCategoryFixture(
 }
 
 export type StorefrontProductFixtureInput = {
-  title: string;
-  handle: string;
-  sku: string;
-  categoryIds?: string[];
-  tags?: string[];
-  isActive?: boolean;
-};
+  title: string
+  subtitle?: string
+  description?: string
+  handle: string
+  sku: string
+  hsCode?: string
+  categoryIds?: string[]
+  tags?: string[]
+  isActive?: boolean
+}
 
 export async function createProductFixture(
   request: APIRequestContext,
@@ -144,17 +147,19 @@ export async function createProductFixture(
     PRODUCTS_PATH,
     {
       title: input.title,
+      ...(input.subtitle !== undefined ? { subtitle: input.subtitle } : {}),
       handle: input.handle,
       sku: input.sku,
-      description: PRODUCT_DESCRIPTION,
+      description: input.description ?? PRODUCT_DESCRIPTION,
+      ...(input.hsCode !== undefined ? { hsCode: input.hsCode } : {}),
       ...(input.categoryIds ? { categoryIds: input.categoryIds } : {}),
       ...(input.tags ? { tags: input.tags } : {}),
       ...(input.isActive === false ? { isActive: false } : {}),
     },
     'product fixture',
-  );
-  tracker.productIds.push(id);
-  return id;
+  )
+  tracker.productIds.push(id)
+  return id
 }
 
 export async function createVariantFixture(

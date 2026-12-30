@@ -3,6 +3,7 @@
  */
 import * as React from 'react'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { buildInventoryMutationReferenceId } from '../../../lib/inventoryMutationUi'
 import { ReserveInventoryDialog } from '../ReserveInventoryDialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -273,6 +274,18 @@ describe('ReserveInventoryDialog', () => {
     )
     // Dialog stays open and re-enables the submit button so the user can retry.
     expect(screen.getByText('Reserve inventory')).toBeTruthy()
+  })
+
+  it('reuses the manual source for a retry after a lost response', async () => {
+    mockRunMutation.mockRejectedValueOnce(new Error('Response lost')).mockResolvedValueOnce(undefined)
+    render(<ReserveInventoryDialog open onOpenChange={jest.fn()} access={buildAccess()}
+      initialWarehouseId="wh-1" initialCatalogVariantId="variant-1" />)
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Response lost', 'error'))
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(2))
+    expect(mockRunMutation.mock.calls[1][0].mutationPayload).toEqual(mockRunMutation.mock.calls[0][0].mutationPayload)
+    expect(buildInventoryMutationReferenceId).toHaveBeenCalledTimes(1)
   })
 
   it('does not include lotId in payload when lot is not selected', async () => {

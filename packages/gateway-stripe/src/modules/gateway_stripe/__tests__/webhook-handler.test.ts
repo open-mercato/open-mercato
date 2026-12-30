@@ -93,6 +93,7 @@ describe('stripe webhook helper', () => {
       currency: 'usd',
       amount: 1000,
       amount_captured: 1000,
+      amountReceived: '10',
       amount_refunded: 400,
       captured: true,
       refunded: false,

@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
+import type { CompanyDealBreakdown } from '../lib/companyDealKpis'
 import { coerceDisplayName, deriveDisplayName, isDerivedDisplayName } from '../lib/displayName'
 import {
   Dialog,
@@ -2343,6 +2344,8 @@ export type CompanyOverview = {
   }
   plannedActivitiesPreview?: InteractionSummary[]
   kpis?: {
+    activeDealsBreakdown?: CompanyDealBreakdown
+    ltvBreakdown?: CompanyDealBreakdown
     activeDealsCount: number
     activeDealsValue: number | null
     dealCurrency: string | null

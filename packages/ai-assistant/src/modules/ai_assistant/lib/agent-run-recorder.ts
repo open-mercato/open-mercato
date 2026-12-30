@@ -297,10 +297,15 @@ function buildRunRow(payload: AgentRunRecordPayload, config: AgentRunCaptureConf
     completedAt: payload.completedAt,
     inputText: inputText.value,
     outputText: outputText.value,
-    contentTruncated: inputText.truncated || outputText.truncated,
+    contentTruncated:
+      inputText.truncated
+      || outputText.truncated
+      || (captureContent && config.capturePrompt ? capText(payload.systemPrompt, config.maxPayloadBytes).truncated : false),
     systemPromptHash: hashSystemPrompt(payload.systemPrompt),
     systemPrompt:
-      captureContent && config.capturePrompt ? payload.systemPrompt : null,
+      captureContent && config.capturePrompt
+        ? capText(payload.systemPrompt, config.maxPayloadBytes).value
+        : null,
     citations: captureContent ? payload.citations : null,
     errorCode: payload.error?.code ?? null,
     errorMessage,

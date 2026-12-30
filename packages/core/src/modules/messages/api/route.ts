@@ -64,6 +64,7 @@ import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMut
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { MessageCommandExecuteResult } from '../commands/shared'
 import {
   composeMessageRequestSchema as composeSchema,
@@ -553,12 +554,29 @@ export async function GET(req: Request) {
     return acc
   }, {})
 
+  const senderCandidateMessages = typedRows
+    .filter((row) => !row.is_draft && row.sender_user_id === scope.userId)
+    .map((row) => messagesById.get(row.id))
+    .filter((message): message is Message => Boolean(message))
+  const technicalSenderMessageIds = senderCandidateMessages.length > 0
+    ? await resolveTechnicalSenderMessageIds(ctx.container, em, scope, senderCandidateMessages)
+    : new Set<string>()
+
+  const authorMessageIds = typedRows
+    .filter((row) => row.sender_user_id === scope.userId && !technicalSenderMessageIds.has(row.id))
+    .map((row) => row.id)
+
   const recipientCounts: RecipientCountRow[] = messageIds.length > 0
     ? await getDb(em)
         .selectFrom('message_recipients')
         .select(['message_id', sql<string>`count(*)`.as('count')])
         .where('message_id', 'in', messageIds)
         .where('deleted_at', 'is', null)
+        .where((eb) => eb.or([
+          eb('recipient_type', '<>', 'bcc'),
+          eb('recipient_user_id', '=', scope.userId),
+          ...(authorMessageIds.length > 0 ? [eb('message_id', 'in', authorMessageIds)] : []),
+        ]))
         .groupBy('message_id')
         .execute()
     : []
@@ -575,13 +593,13 @@ export async function GET(req: Request) {
 
   const senderUserIds = Array.from(new Set(typedRows.map((row) => row.sender_user_id).filter(Boolean)))
   const senderUsers = senderUserIds.length > 0
-    ? await findWithDecryption(
+    ? (await findWithDecryption(
         em,
         User,
-        { id: { $in: senderUserIds } },
+        { id: { $in: senderUserIds }, tenantId: scope.tenantId },
         undefined,
         { tenantId: scope.tenantId, organizationId: scope.organizationId }
-      )
+      )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
     : []
 
   const senderMetaById = new Map<string, { name: string | null; email: string | null }>()
@@ -589,14 +607,6 @@ export async function GET(req: Request) {
     const name = typeof user.name === 'string' && user.name.trim().length ? user.name.trim() : null
     senderMetaById.set(user.id, { name, email: user.email ?? null })
   })
-
-  const statusCandidateMessages = typedRows
-    .filter((row) => row.recipient_status == null && !row.is_draft && row.sender_user_id === scope.userId)
-    .map((row) => messagesById.get(row.id))
-    .filter((message): message is Message => Boolean(message))
-  const technicalSenderMessageIds = statusCandidateMessages.length > 0
-    ? await resolveTechnicalSenderMessageIds(ctx.container, em, scope, statusCandidateMessages)
-    : new Set<string>()
 
   const payload: MessageListPayload = {
     items: typedRows
@@ -956,6 +966,9 @@ export async function POST(req: Request) {
     if (budgetResponse) return budgetResponse
     const policyResponse = getOutboundPolicyErrorResponse(error)
     if (policyResponse) return policyResponse
+    if (isCrudHttpError(error)) {
+      return Response.json(error.body, { status: error.status })
+    }
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return Response.json(interceptorRejection.body, { status: interceptorRejection.status })

@@ -11,7 +11,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { createMoney, CurrencyNotResolvedError, resolveCurrency, serializeMoney, type Currency, type Money, type MoneyInput } from '@open-mercato/shared/lib/money'
+import { createMoney, CurrencyNotResolvedError, InvalidMoneySnapshotError, resolveCurrency, restoreMoney, serializeMoney, type Currency, type Money, type MoneyInput } from '@open-mercato/shared/lib/money'
 import { IsolationLevel } from '@mikro-orm/core'
 import { AMOUNT_SCALE_DIGITS, parseAmountUnits } from './decimalAmount'
 import type { LedgerNormalBalance } from '../data/entities'
@@ -117,11 +117,25 @@ export async function resolveReportCurrency(
   scope: BalanceScope,
   currencyId: string,
 ): Promise<Currency | null> {
-  const [base] = await em.execute<Array<{ code: string }>>(
-    'select code from currencies where id = ? and tenant_id = ? and organization_id = ? and is_base and deleted_at is null',
+  const [base] = await em.execute<Array<{ code: string; decimal_places: number; is_active: boolean }>>(
+    `select code, decimal_places, is_active from currencies c
+      where id = ? and tenant_id = ? and organization_id = ? and is_base and deleted_at is null
+        and (is_active or (
+          exists(select 1 from ledger_scope_states s where s.tenant_id = c.tenant_id and s.organization_id = c.organization_id
+                   and s.posting_base_currency_id = c.id)
+          and exists(select 1 from journal_entries j where j.tenant_id = c.tenant_id and j.organization_id = c.organization_id)
+        ))`,
     [currencyId, scope.tenantId, scope.organizationId],
   )
   if (!base) return null
+  if (!base.is_active) {
+    try {
+      return restoreMoney({ amount: '0', currencyCode: base.code, currencyDecimalPlaces: base.decimal_places }).currency
+    } catch (error) {
+      if (error instanceof InvalidMoneySnapshotError) return null
+      throw error
+    }
+  }
   const snapshot = container.createScope().register({ em: asValue(em) })
   try {
     return await resolveCurrency(snapshot, { ...scope, code: base.code })

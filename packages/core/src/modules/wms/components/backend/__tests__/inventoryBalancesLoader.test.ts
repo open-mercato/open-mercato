@@ -76,6 +76,11 @@ describe('loadAllInventoryBalances', () => {
     expect(reporter).toHaveBeenCalledWith(networkError, expect.objectContaining({ module: 'wms' }))
   })
 
+  it('does not trust a short page when the response explicitly reports more rows', async () => {
+    apiCallMock.mockResolvedValueOnce({ ...ok([]), result: { items: rows(0, 7), total: 25 } })
+    await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
+  })
+
   it('fails instead of truncating when the page cap is reached', async () => {
     apiCallMock.mockImplementation(async () => ok(rows(0, INVENTORY_BALANCES_PAGE_SIZE)))
 

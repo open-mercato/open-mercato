@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasFeature } from '@open-mercato/shared/security/features'
 
 type FeatureCheckResponse = {
@@ -11,11 +12,13 @@ type FeatureCheckResponse = {
 export function useWebhookFeatureAccess() {
   const [granted, setGranted] = React.useState<string[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
+  const scopeVersion = useOrganizationScopeVersion()
 
   React.useEffect(() => {
     let cancelled = false
 
     async function load() {
+      setIsLoading(true)
       try {
         const call = await apiCall<FeatureCheckResponse>('/api/auth/feature-check', {
           method: 'POST',
@@ -40,7 +43,7 @@ export function useWebhookFeatureAccess() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [scopeVersion])
 
   return {
     isLoading,

@@ -10,6 +10,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedFormsScope } from '../../../../authorized-scope'
 import { executeSubmissionCommand, submissionContext } from '../../../../../lib/submission-commands'
 import { withMutationGuard } from '../../../../helpers'
 import { mapSubmissionError } from '../../../../runtime-helpers'
@@ -26,7 +27,7 @@ export async function DELETE(
   if (!auth) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 403 })
   }
   const params = await Promise.resolve(context.params)
@@ -34,7 +35,9 @@ export async function DELETE(
   const actorId = String(params.actorId)
 
   const container = await createRequestContainer()
-  const scope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
+  const scope = { organizationId: resolvedScope.organizationId, tenantId: resolvedScope.tenantId }
   const ctx = submissionContext(container, req, { ...scope, auth })
 
   try {

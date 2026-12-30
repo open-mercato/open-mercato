@@ -1,4 +1,5 @@
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import type {
   OrganizationScope,
   OrganizationScopeRequest,
@@ -47,9 +48,158 @@ export type ScheduleScopeSubject = {
 
 export type ScheduleAccessDecision = 'allowed' | 'not_found' | 'forbidden'
 
+export type ScheduleAccessOptions = {
+  /** Write and trigger actions require access to all organizations for tenant schedules. */
+  action?: 'read' | 'write' | 'trigger'
+  /**
+   * When true (used by mutating/manual-trigger paths such as `scheduler.jobs.trigger`),
+   * tenant-wide schedules (`organizationId == null`, `scopeType === 'tenant'`) require
+   * unrestricted access across all organizations; restricted callers receive `forbidden`.
+   * Read paths omit this flag so read/list visibility stays unchanged.
+   */
+  requireAllOrganizationsForTenantScope?: boolean
+  /**
+   * Optional resolved organization id filter list from `CommandRuntimeContext`, used as
+   * an additional fail-closed signal when `scope` is omitted by direct non-HTTP callers.
+   */
+  organizationIds?: readonly string[] | null
+}
+
 function normalizeOrganizationIds(ids: readonly string[] | null | undefined): string[] | null {
   if (!Array.isArray(ids)) return null
   return ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+}
+
+function normalizeOrganizationId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function isOrganizationAllowedByScope(
+  organizationId: string,
+  scope: ScheduleOrganizationScope | null | undefined,
+): boolean {
+  if (!scope) return true
+  const normalizedAllowed = normalizeOrganizationIds(scope.allowedIds)
+  if (normalizedAllowed !== null && !normalizedAllowed.includes(organizationId)) {
+    return false
+  }
+  const normalizedFilter = normalizeOrganizationIds(scope.filterIds)
+  if (normalizedFilter !== null && !normalizedFilter.includes(organizationId)) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Resolves the single authorized organization id from a scheduler command/route context
+ * without widening back to a home `auth.orgId` that the resolved scope excludes.
+ */
+export function resolveScopedSchedulerOrganizationId(ctx: {
+  auth?: ScheduleScopeActor | null
+  selectedOrganizationId?: string | null
+  organizationScope?: (ScheduleOrganizationScope & { selectionRejected?: boolean }) | null
+  organizationIds?: readonly string[] | null
+}): string | null {
+  const scope = ctx.organizationScope ?? null
+  if (scope?.selectionRejected) return null
+
+  const normalizedFilter = normalizeOrganizationIds(scope?.filterIds)
+  const normalizedAllowed = normalizeOrganizationIds(scope?.allowedIds)
+  if (
+    (normalizedFilter !== null && normalizedFilter.length === 0)
+    || (normalizedAllowed !== null && normalizedAllowed.length === 0)
+  ) {
+    return null
+  }
+
+  const selected = normalizeOrganizationId(ctx.selectedOrganizationId) ?? normalizeOrganizationId(scope?.selectedId)
+  if (selected) {
+    return isOrganizationAllowedByScope(selected, scope) ? selected : null
+  }
+
+  const authOrgId = normalizeOrganizationId(ctx.auth?.orgId)
+  if (scope) {
+    if (authOrgId && isOrganizationAllowedByScope(authOrgId, scope)) {
+      return authOrgId
+    }
+    if (normalizedFilter && normalizedFilter.length === 1) {
+      return normalizedFilter[0]
+    }
+    if (normalizedAllowed && normalizedAllowed.length === 1) {
+      return normalizedAllowed[0]
+    }
+    return null
+  }
+
+  const normalizedCtxOrgIds = normalizeOrganizationIds(ctx.organizationIds)
+  if (normalizedCtxOrgIds !== null) {
+    if (normalizedCtxOrgIds.length === 0) return null
+    if (authOrgId && normalizedCtxOrgIds.includes(authOrgId)) return authOrgId
+    if (normalizedCtxOrgIds.length === 1) return normalizedCtxOrgIds[0]
+    return null
+  }
+
+  return authOrgId
+}
+
+export function resolveAuthorizedAuthHomeOrganizationId(
+  auth: ScheduleScopeActor | null | undefined,
+  scope: { allowedIds?: readonly string[] | null; filterIds?: readonly string[] | null } | null | undefined,
+): string | null {
+  const authOrgId = normalizeOrganizationId(auth?.orgId)
+  if (!authOrgId) return null
+  if (!scope) return authOrgId
+  const normalizedAllowed = normalizeOrganizationIds(scope.allowedIds)
+  const normalizedFilter = normalizeOrganizationIds(scope.filterIds)
+  if (normalizedAllowed !== null && !normalizedAllowed.includes(authOrgId)) return null
+  if (normalizedFilter !== null && !normalizedFilter.includes(authOrgId)) return null
+  return authOrgId
+}
+
+/**
+ * Determines whether an actor has unrestricted access to all organizations in the tenant.
+ *
+ * - A missing actor fails closed (`false`).
+ * - Super admins always satisfy the check.
+ * - When a resolved `OrganizationScope` is supplied, explicit empty scopes or a missing
+ *   `tenantId` fail closed and non-super-admins must have `allowedIds === null`.
+ * - When `scope` is omitted (non-HTTP / direct callers), a missing `actor.tenantId`, any
+ *   explicit `organizationIds` array, or a non-null `actor.orgId` fails closed; only a
+ *   tenant-bound actor with no organization binding passes.
+ */
+export function hasAllOrganizationsAccess(
+  actor: ScheduleScopeActor | null | undefined,
+  scope?: ScheduleOrganizationScope | null,
+  organizationIds?: readonly string[] | null,
+): boolean {
+  if (!actor) return false
+  if (actor.isSuperAdmin === true) return true
+  if (scope) {
+    if (typeof scope.tenantId !== 'string' || scope.tenantId.trim().length === 0) {
+      return false
+    }
+    const normalizedFilterIds = normalizeOrganizationIds(scope.filterIds)
+    const normalizedAllowedIds = normalizeOrganizationIds(scope.allowedIds)
+    if (
+      (normalizedFilterIds !== null && normalizedFilterIds.length === 0)
+      || (normalizedAllowedIds !== null && normalizedAllowedIds.length === 0)
+    ) {
+      return false
+    }
+    return isUnrestrictedOrganizationScope({
+      isSuperAdmin: false,
+      allowedOrganizationIds: scope.allowedIds,
+    })
+  }
+  if (typeof actor.tenantId !== 'string' || actor.tenantId.trim().length === 0) {
+    return false
+  }
+  if (Array.isArray(organizationIds)) {
+    return false
+  }
+  return (actor.orgId ?? null) === null
 }
 
 /**
@@ -146,7 +296,10 @@ export async function resolveScheduleRequestScope(input: {
  * Organization isolation uses the resolved `OrganizationScope` when provided:
  * - An explicit empty scope (`filterIds: []` or `allowedIds: []`) fails closed with `not_found`
  *   for every tenant- and organization-bound schedule, matching `buildSchedulerJobsFilters`.
- * - An org-null non-system row is reachable only when `scopeType === 'tenant'`.
+ * - An org-null non-system row is reachable only when `scopeType === 'tenant'`. When
+ *   `options.requireAllOrganizationsForTenantScope` is true (manual trigger / mutating access),
+ *   a caller without unrestricted all-organizations access receives `forbidden` (403) instead of
+ *   `not_found` because tenant-wide schedules are already listed to same-tenant callers.
  * - An org-bound row is allowed when its organization id is permitted by `scope.allowedIds`
  *   (or `allowedIds === null`) and matched by `scope.filterIds` (or `filterIds === null`
  *   under an explicit unrestricted "All organizations" selection where `allowedIds === null`).
@@ -157,6 +310,7 @@ export function resolveScheduleAccess(
   schedule: ScheduleScopeSubject,
   actor: ScheduleScopeActor | null | undefined,
   scope?: ScheduleOrganizationScope | null,
+  options?: ScheduleAccessOptions,
 ): ScheduleAccessDecision {
   const isSuperAdmin = actor?.isSuperAdmin === true
   const scheduleTenantId = schedule.tenantId ?? null
@@ -186,7 +340,14 @@ export function resolveScheduleAccess(
 
   const scheduleOrganizationId = schedule.organizationId ?? null
   if (scheduleOrganizationId === null) {
-    return schedule.scopeType === 'tenant' ? 'allowed' : 'not_found'
+    if (schedule.scopeType !== 'tenant') return 'not_found'
+    if (
+      (options?.requireAllOrganizationsForTenantScope === true || options?.action === 'write' || options?.action === 'trigger')
+      && !hasAllOrganizationsAccess(actor, scope, options.organizationIds)
+    ) {
+      return 'forbidden'
+    }
+    return 'allowed'
   }
 
   if (scope) {

@@ -3,21 +3,13 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { Input } from '@open-mercato/ui/primitives/input'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
-import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Label } from '@open-mercato/ui/primitives/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@open-mercato/ui/primitives/select'
+import { TaskFormFields, type TaskFormValues } from '../work-inbox/TaskFormFields'
 import { Separator } from '@open-mercato/ui/primitives/separator'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
-import type { UserTaskDecision, UserTaskResponse, UserTaskStatus, JsonSchemaField } from '../../data/types'
+import type { UserTaskDecision, UserTaskResponse, UserTaskStatus } from '../../data/types'
 import { flattenTaskText } from '../../lib/task-resolution'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
@@ -28,6 +20,8 @@ interface MobileTaskFormProps {
   submitting: boolean
   isCompletable: boolean
   isOverdue: boolean | null | undefined
+  invalidField?: string | null
+  onValuesChange?: (values: TaskFormValues) => void
   onFieldChange: (fieldName: string, value: string | number | boolean) => void
   onCommentsChange: (value: string) => void
   onSubmit: (e: React.FormEvent) => void
@@ -57,6 +51,8 @@ export function MobileTaskForm({
   submitting,
   isCompletable,
   isOverdue,
+  invalidField,
+  onValuesChange,
   onFieldChange,
   onCommentsChange,
   onSubmit,
@@ -71,144 +67,6 @@ export function MobileTaskForm({
   const lifecycleOpen = task.status === 'PENDING' || task.status === 'IN_PROGRESS'
   const showCannotComplete = !isCompletable && (offerCompletion || !lifecycleOpen)
   const showForm = isCompletable && offerCompletion
-
-  const fieldValue = (fieldName: string): string | number => {
-    const val = formData[fieldName]
-    if (val == null || val === false) return ''
-    if (typeof val === 'boolean') return ''
-    return val
-  }
-
-  const renderFormField = (fieldName: string, fieldSchema: JsonSchemaField) => {
-    const fieldType = fieldSchema.type || 'string'
-    const fieldTitle = fieldSchema.title || fieldName
-    const fieldDescription = fieldSchema.description
-    const required = task.formSchema?.required?.includes(fieldName) || false
-    const enumValues = fieldSchema.enum
-
-    if (enumValues && Array.isArray(enumValues)) {
-      return (
-        <div key={fieldName} className="space-y-2">
-          <Label htmlFor={fieldName}>
-            {fieldTitle}
-            {required && <span className="text-status-error-text ml-1">*</span>}
-          </Label>
-          {fieldDescription && <p className="text-xs text-muted-foreground">{fieldDescription}</p>}
-          <Select
-            value={fieldValue(fieldName) ? String(fieldValue(fieldName)) : undefined}
-            onValueChange={(value) => onFieldChange(fieldName, value ?? '')}
-          >
-            <SelectTrigger id={fieldName} size="lg" aria-required={required}>
-              <SelectValue placeholder={t('workflows.tasks.detail.form.selectOption')} />
-            </SelectTrigger>
-            <SelectContent>
-              {enumValues.map((value: string) => (
-                <SelectItem key={value} value={value}>{value}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      )
-    }
-
-    switch (fieldType) {
-      case 'string':
-        if (fieldSchema.maxLength && fieldSchema.maxLength > 200) {
-          return (
-            <div key={fieldName} className="space-y-2">
-              <Label htmlFor={fieldName}>
-                {fieldTitle}
-                {required && <span className="text-status-error-text ml-1">*</span>}
-              </Label>
-              {fieldDescription && <p className="text-xs text-muted-foreground">{fieldDescription}</p>}
-              <Textarea
-                id={fieldName}
-                value={fieldValue(fieldName)}
-                onChange={(e) => onFieldChange(fieldName, e.target.value)}
-                required={required}
-                rows={4}
-                className="text-base"
-              />
-            </div>
-          )
-        }
-        return (
-          <div key={fieldName} className="space-y-2">
-            <Label htmlFor={fieldName}>
-              {fieldTitle}
-              {required && <span className="text-status-error-text ml-1">*</span>}
-            </Label>
-            {fieldDescription && <p className="text-xs text-muted-foreground">{fieldDescription}</p>}
-            <Input
-              type={fieldSchema.format === 'email' ? 'email' : fieldSchema.format === 'date' ? 'date' : 'text'}
-              id={fieldName}
-              value={fieldValue(fieldName)}
-              onChange={(e) => onFieldChange(fieldName, e.target.value)}
-              required={required}
-              className="h-11 text-base"
-            />
-          </div>
-        )
-
-      case 'number':
-      case 'integer':
-        return (
-          <div key={fieldName} className="space-y-2">
-            <Label htmlFor={fieldName}>
-              {fieldTitle}
-              {required && <span className="text-status-error-text ml-1">*</span>}
-            </Label>
-            {fieldDescription && <p className="text-xs text-muted-foreground">{fieldDescription}</p>}
-            <Input
-              type="number"
-              id={fieldName}
-              value={fieldValue(fieldName)}
-              onChange={(e) => onFieldChange(fieldName, e.target.value ? Number(e.target.value) : '')}
-              required={required}
-              step={fieldType === 'integer' ? 1 : 'any'}
-              className="h-11 text-base"
-            />
-          </div>
-        )
-
-      case 'boolean':
-        return (
-          <div key={fieldName} className="space-y-2">
-            <div className="flex items-center gap-3 h-11">
-              <Checkbox
-                id={fieldName}
-                checked={!!formData[fieldName]}
-                onCheckedChange={(checked) => onFieldChange(fieldName, !!checked)}
-              />
-              <Label htmlFor={fieldName} className="font-medium">
-                {fieldTitle}
-                {required && <span className="text-status-error-text ml-1">*</span>}
-              </Label>
-            </div>
-            {fieldDescription && <p className="text-xs text-muted-foreground">{fieldDescription}</p>}
-          </div>
-        )
-
-      default:
-        return (
-          <div key={fieldName} className="space-y-2">
-            <Label htmlFor={fieldName}>
-              {fieldTitle}
-              {required && <span className="text-status-error-text ml-1">*</span>}
-            </Label>
-            {fieldDescription && <p className="text-xs text-muted-foreground">{fieldDescription}</p>}
-            <Input
-              type="text"
-              id={fieldName}
-              value={fieldValue(fieldName)}
-              onChange={(e) => onFieldChange(fieldName, e.target.value)}
-              required={required}
-              className="h-11 text-base"
-            />
-          </div>
-        )
-    }
-  }
 
   return (
     <div className="space-y-4 pb-4">
@@ -270,23 +128,19 @@ export function MobileTaskForm({
 
       {showForm && (
         <form onSubmit={onSubmit} data-testid="mobile-task-form" className="space-y-4">
-          {task.formSchema?.properties && (
-            <>
-              <Separator />
-              <h2 className="text-base font-semibold">{t('workflows.tasks.detail.sections.form')}</h2>
-              <div className="space-y-4">
-                {Object.keys(task.formSchema!.properties!).map((fieldName) =>
-                  renderFormField(fieldName, task.formSchema!.properties![fieldName])
-                )}
-              </div>
-            </>
-          )}
-
-          {!task.formSchema?.properties && (
-            <div className="bg-status-info-bg border border-status-info-border rounded-lg p-3">
-              <p className="text-sm text-status-info-text">{t('workflows.tasks.detail.noFormSchema')}</p>
-            </div>
-          )}
+          <TaskFormFields
+            formSchema={task.formSchema}
+            formKey={task.formKey}
+            taskId={task.id}
+            taskName={task.taskName}
+            entityBindings={task.entityBindings}
+            decisions={decisions}
+            values={formData}
+            invalidField={invalidField ?? null}
+            disabled={submitting}
+            onFieldChange={onFieldChange}
+            onValuesChange={onValuesChange}
+          />
 
           <Separator />
 

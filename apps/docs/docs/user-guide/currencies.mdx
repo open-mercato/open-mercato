@@ -1,9 +1,9 @@
 ---
 title: Manage currencies and exchange rates
-description: Configure multi-currency support, manage exchange rates, and automate rate fetching from external providers.
+description: Configure multi-currency support, manage exchange rates, and fetch rates manually or with an external scheduler.
 ---
 
-The currencies module enables multi-currency operations across your organization, with automatic exchange rate fetching from trusted financial providers and flexible manual rate management.
+The currencies module enables multi-currency operations across your organization, with on-demand exchange rates from financial providers and flexible manual rate management.
 
 ![Currencies screen](/screenshots/open-mercato-currencies-all-results.png)
 
@@ -19,7 +19,7 @@ Each organization can maintain its own set of active currencies, scoped to your 
 
 ## 2. Manage exchange rates
 
-Exchange rates can be added manually or fetched automatically from configured providers.
+Exchange rates can be added manually or fetched from providers on request.
 
 ### Manual rate entry
 
@@ -47,9 +47,9 @@ The exchange rates list shows all rates with filtering by:
 
 This gives you full audit trail and historical data for compliance and reporting.
 
-## 3. Configure automatic rate fetching
+## 3. Configure rate fetching
 
-Open Mercato includes built-in providers that fetch exchange rates automatically.
+Open Mercato can fetch rates from these providers.
 
 ### Available providers
 
@@ -66,17 +66,16 @@ Open Mercato includes built-in providers that fetch exchange rates automatically
 ### Enable a provider
 
 1. Navigate to **Backend → Settings → Currency Fetch Configuration**.
-2. Click **Enable provider** and select NBP or Raiffeisen.
-3. Configure the sync schedule (time of day when rates should be fetched).
-4. Save the configuration.
+2. Enable the provider and click **Fetch now** to request today’s rates. Check the last sync status and count.
+3. You can save a preferred time for an external scheduler. Saving this time does not create a scheduled job.
 
-The provider will automatically fetch rates at the scheduled time each day. Last sync status and count are displayed in the configuration list.
+### Fetch rates from the command line
 
-### Manual rate fetching
-
-Need rates immediately? You can trigger a manual fetch:
-- Use the **Fetch now** button in the UI to pull rates for today
-- Or use the CLI: `yarn mercato currencies fetch-rates` (see CLI section below)
+Use `yarn mercato currencies fetch-rates --tenant <tenant-id> --org <organization-id>`.
+The CLI uses NBP Table C and Raiffeisen Bank Polska by default, independently of the switches on the settings page.
+Pass `--provider nbp_average` to fetch NBP average rates explicitly, or `--provider NBP` for Table C alone.
+Use `--date YYYY-MM-DD` for one day or `--from YYYY-MM-DD --to YYYY-MM-DD` for an inclusive range.
+For daily updates, configure an external scheduler to run the command with the desired provider and scope.
 
 ## 4. Working with exchange rates in your workflow
 
@@ -113,7 +112,7 @@ The currencies module provides granular permissions:
 - `currencies.rates.view` – View exchange rates
 - `currencies.rates.manage` – Manage exchange rates manually
 - `currencies.fetch.view` – View fetch configuration
-- `currencies.fetch.manage` – Configure automatic rate providers
+- `currencies.fetch.manage` – Configure rate providers
 
 Assign these permissions to roles based on your organizational needs—accountants might need full access while sales teams only need view permissions.
 
