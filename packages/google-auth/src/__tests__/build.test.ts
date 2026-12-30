@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 const packageDir = resolve(__dirname, '../..')
@@ -59,6 +59,11 @@ describe('google-auth build.mjs cross-platform glob handling', () => {
       expect(content).toContain('import("./helper.js")')
     } finally {
       rmSync(tempPkgDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      try {
+        rmdirSync(tmpRoot)
+      } catch {
+        // Ignore if another test run is concurrently using tmpRoot or it was already removed
+      }
     }
   })
 })

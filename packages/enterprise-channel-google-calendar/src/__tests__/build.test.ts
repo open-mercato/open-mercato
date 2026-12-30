@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 const packageDir = resolve(__dirname, '../..')
@@ -46,7 +46,7 @@ describe('enterprise-channel-google-calendar build.mjs cross-platform glob handl
       writeFileSync(join(tempPkgDir, 'src', '__tests__', 'dir-ignored.ts'), 'export const ignored = true\n', 'utf-8')
       writeFileSync(join(tempPkgDir, 'src', '__integration__', 'dir-ignored.ts'), 'export const ignored = true\n', 'utf-8')
       writeFileSync(join(tempPkgDir, 'src', 'standalone.test.ts'), 'export const ignoredTest = true\n', 'utf-8')
-      writeFileSync(join(tempPkgDir, 'src', 'standalone.test.tsx'), 'export const IgnoredWidgetTest = () => <div />\n', 'utf-8')
+      writeFileSync(join(tempPkgDir, 'src', 'widget.test.tsx'), 'export const IgnoredWidgetTest = () => <div />\n', 'utf-8')
       writeFileSync(join(tempPkgDir, 'src', 'standalone.spec.ts'), 'export const ignoredSpec = true\n', 'utf-8')
 
       execFileSync(process.execPath, [join(tempPkgDir, 'build.mjs')], {
@@ -62,7 +62,7 @@ describe('enterprise-channel-google-calendar build.mjs cross-platform glob handl
       expect(existsSync(join(tempPkgDir, 'dist', '__tests__', 'dir-ignored.js'))).toBe(false)
       expect(existsSync(join(tempPkgDir, 'dist', '__integration__', 'dir-ignored.js'))).toBe(false)
       expect(existsSync(join(tempPkgDir, 'dist', 'standalone.test.js'))).toBe(false)
-      expect(existsSync(join(tempPkgDir, 'dist', 'standalone.test.tsx'))).toBe(false)
+      expect(existsSync(join(tempPkgDir, 'dist', 'widget.test.js'))).toBe(false)
       expect(existsSync(join(tempPkgDir, 'dist', 'standalone.spec.js'))).toBe(false)
 
       const content = readFileSync(builtIndex, 'utf-8')
@@ -72,6 +72,11 @@ describe('enterprise-channel-google-calendar build.mjs cross-platform glob handl
       expect(content).toContain('import("./helper.js")')
     } finally {
       rmSync(tempPkgDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      try {
+        rmdirSync(tmpRoot)
+      } catch {
+        // Ignore if another test run is concurrently using tmpRoot or it was already removed
+      }
     }
   })
 })
