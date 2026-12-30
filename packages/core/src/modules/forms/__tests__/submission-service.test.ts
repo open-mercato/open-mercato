@@ -1481,6 +1481,186 @@ describe('SubmissionService — already-published patternProperties protection (
     ).rejects.toThrow(/uniqueItems/)
   })
 
+  it('refuses stored published form versions containing uniqueItems on save() for an existing submission (#14958)', async () => {
+    const { em, service, formVersionId } = createTestSetup({
+      autosaveIntervalMs: 0,
+      schema: {
+        type: 'object',
+        'x-om-roles': ['admin', 'patient'],
+        'x-om-default-actor-role': 'patient',
+        properties: {
+          meds: {
+            type: 'array',
+            uniqueItems: true,
+            'x-om-type': 'group',
+            'x-om-editable-by': ['patient'],
+            'x-om-visible-to': ['patient', 'admin'],
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string', 'x-om-type': 'text' },
+              },
+            },
+          },
+        },
+        additionalProperties: false,
+      },
+    })
+
+    const patient = randomUUID()
+    const submissionId = randomUUID()
+    const revisionId = randomUUID()
+    em.persist({
+      id: submissionId,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      formVersionId,
+      subjectType: 'patient',
+      subjectId: randomUUID(),
+      status: 'draft',
+      startedBy: patient,
+      currentRevisionId: revisionId,
+      firstSavedAt: new Date(Date.now() - 60_000),
+      createdAt: new Date(Date.now() - 60_000),
+      updatedAt: new Date(Date.now() - 60_000),
+      deletedAt: null,
+    } as Row)
+    em.persist({
+      id: randomUUID(),
+      submissionId,
+      organizationId: ORG_ID,
+      userId: patient,
+      role: 'patient',
+      assignedAt: new Date(),
+      revokedAt: null,
+      deletedAt: null,
+    } as Row)
+    em.persist({
+      id: revisionId,
+      submissionId,
+      organizationId: ORG_ID,
+      revisionNumber: 1,
+      data: Buffer.from('{}', 'utf8'),
+      encryptionKeyVersion: 1,
+      savedAt: new Date(Date.now() - 60_000),
+      savedBy: patient,
+      savedByRole: 'patient',
+      changeSource: 'user',
+      changedFieldKeys: [],
+      changeSummary: null,
+      anonymizedAt: null,
+    } as Row)
+
+    const startedAt = Date.now()
+    await expect(
+      service.save({
+        submissionId,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        baseRevisionId: revisionId,
+        patch: { meds: Array.from({ length: 100 }, (_, idx) => ({ name: `item-${idx}` })) },
+        savedBy: patient,
+      }),
+    ).rejects.toBeInstanceOf(FormCompilationError)
+    expect(Date.now() - startedAt).toBeLessThan(500)
+  })
+
+  it('enforces standard maxItems and stricter min(maxItems, x-om-max-items) including nested arrays before AJV (#14958)', async () => {
+    const { service } = createTestSetup({
+      autosaveIntervalMs: 0,
+      schema: {
+        type: 'object',
+        'x-om-roles': ['admin', 'patient'],
+        'x-om-default-actor-role': 'patient',
+        properties: {
+          meds: {
+            type: 'array',
+            maxItems: 5,
+            'x-om-type': 'group',
+            'x-om-max-items': 2,
+            'x-om-editable-by': ['patient'],
+            'x-om-visible-to': ['patient', 'admin'],
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string', 'x-om-type': 'text' },
+                tags: {
+                  type: 'array',
+                  maxItems: 1,
+                  'x-om-type': 'multiselect',
+                  items: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        additionalProperties: false,
+      },
+    })
+
+    const patient = randomUUID()
+    const started = await service.start({
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      formKey: FORM_KEY,
+      subjectType: 'patient',
+      subjectId: randomUUID(),
+      startedBy: patient,
+    })
+
+    const originalCompile = FormVersionCompiler.prototype.compile
+    const ajvSpy = jest.fn(() => true)
+    const compileSpy = jest.spyOn(FormVersionCompiler.prototype, 'compile').mockImplementation(function (
+      this: FormVersionCompiler,
+      input,
+    ) {
+      const compiled = originalCompile.call(this, input)
+      return {
+        ...compiled,
+        ajv: ajvSpy as unknown as typeof compiled.ajv,
+      }
+    })
+
+    try {
+      // Stricter x-om-max-items (2) beats looser maxItems (5) before AJV.
+      await expect(
+        service.save({
+          submissionId: started.submission.id,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          baseRevisionId: started.revision.id,
+          patch: { meds: [{ name: 'A' }, { name: 'B' }, { name: 'C' }] },
+          savedBy: patient,
+        }),
+      ).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+        httpStatus: 422,
+        details: { errors: [{ instancePath: '/meds', keyword: 'maxItems', params: { limit: 2 } }] },
+      })
+
+      // Nested array exceeding standard maxItems (1) is also caught before AJV.
+      await expect(
+        service.save({
+          submissionId: started.submission.id,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          baseRevisionId: started.revision.id,
+          patch: { meds: [{ name: 'A', tags: ['x', 'y'] }] },
+          savedBy: patient,
+        }),
+      ).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+        httpStatus: 422,
+        details: { errors: [{ instancePath: '/meds/0/tags', keyword: 'maxItems', params: { limit: 1 } }] },
+      })
+      expect(ajvSpy).not.toHaveBeenCalled()
+    } finally {
+      compileSpy.mockRestore()
+    }
+  })
+
   it('enforces x-om-max-items and maxItems before invoking AJV on save and prefill (#14958)', async () => {
     const { service } = createTestSetup({
       autosaveIntervalMs: 0,
