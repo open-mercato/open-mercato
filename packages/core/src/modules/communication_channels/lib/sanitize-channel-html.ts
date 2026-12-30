@@ -67,7 +67,7 @@ const ALLOWED_SCHEMES_BY_TAG = {
  * CSS-based tracking beacon or legacy-IE script expression past the sanitizer.
  */
 const SAFE_CSS_COLOR =
-  /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$|^rgba?\(\s*[\d.,\s%]+\)$|^hsla?\(\s*[\d.,\s%]+\)$|^[a-z]+$/i
+  /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$|^rgba?\([\d.,\s%]{1,64}\)$|^hsla?\([\d.,\s%]{1,64}\)$|^[a-z]{1,32}$/i
 
 function boundedCssNumber(integer: string): string {
   return String.raw`0*(?:${integer}(?:\.\d+)?|\.\d+)`

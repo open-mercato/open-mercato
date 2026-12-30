@@ -34,6 +34,7 @@ import {
   type DisconnectChannelResult,
 } from '../../../commands/disconnect-channel'
 import { emitCommunicationChannelsEvent } from '../../../events'
+import { MAX_INBOUND_EMAIL_HTML_BODY_CHARS } from '../../../lib/email-mime'
 import {
   TEST_SEED_CHAT_PROVIDER_KEY,
   TEST_SEED_PROVIDER_KEY,
@@ -171,7 +172,7 @@ const ingestInboundSchema = z.object({
   /** Honored by the email stub only; chat frames carry no subject. */
   subject: z.string().max(500).optional(),
   body: z.string().max(50_000).optional(),
-  html: z.string().max(50_000).optional(),
+  html: z.string().max(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 64 * 1024).optional(),
   externalMessageId: z.string().min(1).max(255),
   externalConversationId: z.string().min(1).max(255),
 })

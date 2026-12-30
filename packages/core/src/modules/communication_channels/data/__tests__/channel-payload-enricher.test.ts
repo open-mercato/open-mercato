@@ -103,6 +103,24 @@ describe('communication_channels message-channel-payload enricher', () => {
     })
   })
 
+  it('sanitizes an inbound email with a 125,000-character unclosed color value without stalling (#14950)', async () => {
+    const rawHtml = `<p style="color:rgb(${' '.repeat(125_000)}">Safe text</p>`
+    findWithDecryptionMock.mockResolvedValue([{
+      messageId: 'msg-email-color-redos',
+      channelContentType: 'email/rfc822',
+      channelPayload: { html: rawHtml },
+    }])
+
+    const startMs = performance.now()
+    const out = await enrichOne({ id: 'msg-email-color-redos' })
+    const elapsedMs = performance.now() - startMs
+
+    expect(elapsedMs).toBeLessThan(100)
+    expect(out._channelPayload).toMatchObject({
+      sanitizedHtml: '<p>Safe text</p>',
+    })
+  })
+
   it('leaves sanitizedHtml null for non-email payloads', async () => {
     findWithDecryptionMock.mockResolvedValue([
       {
