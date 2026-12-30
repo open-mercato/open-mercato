@@ -46,19 +46,21 @@ test('existing lock hosts retain read access and staff self-service remains owne
     expect(acquired.status(), `${resourceKind} acquire ${JSON.stringify(acquiredBody)}`).toBe(permitted ? 200 : 404)
     if (permitted) {
       expect(acquiredBody?.lock?.token, `${resourceKind} must participate in locking`).toEqual(expect.any(String))
+      cleanup.unshift(async () => {
+        await apiRequest(request, 'POST', '/api/record_locks/release', {
+          token, headers, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
+        })
+      })
     } else {
       expect(acquiredBody?.code).toBe('record_not_found')
     }
-    try {
-      const validated = await apiRequest(request, 'POST', '/api/record_locks/validate', { token, headers, data: target })
-      expect(validated.status(), `${resourceKind} validate`).toBe(permitted ? 200 : 404)
-    } finally {
-      if (permitted) {
-        const released = await apiRequest(request, 'POST', '/api/record_locks/release', {
-          token, headers, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
-        })
-        expect(released.ok()).toBe(true)
-      }
+    const validated = await apiRequest(request, 'POST', '/api/record_locks/validate', { token, headers, data: target })
+    expect(validated.status(), `${resourceKind} validate`).toBe(permitted ? 200 : 404)
+    if (permitted) {
+      const released = await apiRequest(request, 'POST', '/api/record_locks/release', {
+        token, headers, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
+      })
+      expect(released.ok()).toBe(true)
     }
   }
 

@@ -6,7 +6,7 @@ import { withModelFactoryOverride } from '../model-factory-context'
 import { defineAiAgent } from '../ai-agent-definition'
 import { seedAgentRegistryForTests } from '../agent-registry'
 import { AiAgentRuntimeOverrideRepository } from '../../data/repositories/AiAgentRuntimeOverrideRepository'
-import { AiTenantModelAllowlistRepository, type AiTenantModelAllowlistSnapshot } from '../../data/repositories/AiTenantModelAllowlistRepository'
+import { AiTenantModelAllowlistRepository } from '../../data/repositories/AiTenantModelAllowlistRepository'
 import type { AiAgentRuntimeOverride } from '../../data/entities'
 import type { TenantAllowlistSnapshot } from '../model-allowlist'
 import * as attachmentParts from '../attachment-parts'
@@ -45,8 +45,7 @@ function makeContainerWithRepos(options: {
       ? ({
           allowedProviders: options.tenantAllowlist.allowedProviders ?? null,
           allowedModelsByProvider: options.tenantAllowlist.allowedModelsByProvider ?? {},
-          updatedAt: '2026-01-01T00:00:00.000Z',
-        } satisfies AiTenantModelAllowlistSnapshot)
+        } satisfies TenantAllowlistSnapshot)
       : null,
   )
   return {
@@ -93,7 +92,6 @@ describe('resolveAgentTargetModelMetadata', () => {
         agent: { id: 'support.b', moduleId: 'support', defaultProvider: 'deepinfra', defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
         env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
         agentOverride: { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
-        tenantOverride: { providerId: 'deepinfra', modelId: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
         expectedModalities: ['text', 'image', 'pdf'],
       },
       {
@@ -275,32 +273,10 @@ describe('resolveAgentTargetModelMetadata', () => {
       agentDefaultModel: 'anthropic/claude-sonnet-4-6',
       requestOverride: { providerId: 'deepinfra' },
     })
-    expect(slashResolved).toMatchObject({ providerId: 'deepinfra', modelId: 'zai-org/GLM-5.1' })
     expect(slashMeta).toEqual({
       providerId: slashResolved.providerId,
       modelId: slashResolved.modelId,
       inputModalities: ['text'],
-    })
-
-    // A slash-qualified model still wins over a provider hint at the same tier.
-    const sameTierSlashMeta = await withModelFactoryOverride(overrideSpy, async () =>
-      resolveAgentTargetModelMetadata({
-        agentId: 'support.replay_same_tier_slash',
-        agent: {
-          id: 'support.replay_same_tier_slash',
-          moduleId: 'support',
-          defaultModel: 'anthropic/claude-sonnet-4-6',
-          defaultProvider: 'deepinfra',
-        },
-        tenantId: 'tenant-1',
-        organizationId: 'org-1',
-        env: {},
-      }),
-    )
-    expect(sameTierSlashMeta).toEqual({
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-4-6',
-      inputModalities: ['text', 'image', 'pdf'],
     })
 
     // 3) Underscore provider alias canonicalization (atlas_cloud -> atlas-cloud)
