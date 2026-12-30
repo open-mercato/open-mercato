@@ -62,27 +62,43 @@ export function resolveEffectiveAssertions(
   assertions: ReadonlyArray<AgentEvalAssertion>,
   refs: ReadonlyArray<EvalCaseAssertionRef>,
 ): ResolvedAssertion[] {
-  const bySlug = new Map<string, AgentEvalAssertion>()
+  // Group by key slug first so resolution is strictly independent of SQL row order.
+  // `agent_eval_assertions_key_uq` guarantees at most one `'*'` row and at most one
+  // agent-specific row per (org, key).
+  const bySlug = new Map<string, { wildcard?: AgentEvalAssertion; specific?: AgentEvalAssertion }>()
   for (const assertion of assertions) {
-    const current = bySlug.get(assertion.key)
-    if (!current) {
-      bySlug.set(assertion.key, assertion)
-      continue
+    const bucket = bySlug.get(assertion.key) ?? {}
+    if (assertion.appliesTo === '*') {
+      bucket.wildcard = assertion
+    } else {
+      bucket.specific = assertion
     }
-    // Agent-specific wins over the '*' wildcard — EXCEPT it may not weaken the
-    // gate tier. A tenant-wide `gate` assertion being silently replaced by an
-    // agent-scoped `warn` one sharing its slug would drop a gate with no error,
-    // and the seeded defaults ship exactly such a `'*'` gate (`output_present`).
-    const incomingIsSpecific = assertion.appliesTo !== '*'
-    const currentIsSpecific = current.appliesTo !== '*'
-    const wouldWeakenGate = current.severity === 'gate' && assertion.severity !== 'gate'
-    if (incomingIsSpecific && !currentIsSpecific && !wouldWeakenGate) bySlug.set(assertion.key, assertion)
+    bySlug.set(assertion.key, bucket)
+  }
+
+  const winners: AgentEvalAssertion[] = []
+  for (const { wildcard, specific } of bySlug.values()) {
+    let winner: AgentEvalAssertion | undefined
+    if (wildcard && specific) {
+      // Agent-specific wins over the '*' wildcard — EXCEPT it may not weaken or
+      // disable an active tenant-wide `gate` assertion. A seeded `'*'` gate
+      // (`output_present`) must remain enforced even if an agent defines a `warn`
+      // or `enabled: false` row sharing the same slug.
+      const wildcardActiveGate = wildcard.enabled !== false && wildcard.severity === 'gate'
+      const specificWeakensGate =
+        wildcardActiveGate && (specific.enabled === false || specific.severity !== 'gate')
+      winner = specificWeakensGate ? wildcard : specific
+    } else {
+      winner = specific ?? wildcard
+    }
+    if (!winner || winner.enabled === false) continue
+    winners.push(winner)
   }
 
   const refsById = new Map(refs.map((ref) => [ref.assertionId, ref]))
   const resolved: ResolvedAssertion[] = []
 
-  for (const assertion of bySlug.values()) {
+  for (const assertion of winners) {
     const ref = refsById.get(assertion.id)
     if (ref?.disabled) continue
 

@@ -26,6 +26,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import type { CancelInvitationResult } from '../../commands/invitations'
 
 const logger = createLogger('customer_accounts').child({ component: 'admin-users-invite' })
@@ -33,7 +34,30 @@ const logger = createLogger('customer_accounts').child({ component: 'admin-users
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export const metadata = {
+  GET: { requireAuth: true, requireFeatures: ['customer_accounts.view'] },
+  POST: { requireAuth: true, requireFeatures: ['customer_accounts.invite'] },
   DELETE: { requireAuth: true, requireFeatures: ['customer_accounts.invite'] },
+}
+
+async function resolveInviteTargetScope(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  req: Request,
+  feature: 'customer_accounts.view' | 'customer_accounts.invite',
+  forbiddenError: string,
+): Promise<{ ok: true; scope: { tenantId: string; organizationId: string } } | { ok: false; response: Response }> {
+  if (!auth.tenantId) {
+    return { ok: false, response: NextResponse.json({ ok: false, error: forbiddenError }, { status: 403 }) }
+  }
+  const target = await resolveAdminTargetOrganization({ container, auth, request: req })
+  if (!target.ok) return target
+  const scope = { tenantId: auth.tenantId, organizationId: target.organizationId }
+  const rbacService = container.resolve('rbacService') as RbacService
+  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, [feature], scope)
+  if (!hasAccess) {
+    return { ok: false, response: NextResponse.json({ ok: false, error: forbiddenError }, { status: 403 }) }
+  }
+  return { ok: true, scope }
 }
 
 function resolveInvitedByUserId(auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>): string | null {
@@ -58,11 +82,9 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const resolved = await resolveInviteTargetScope(container, auth, req, 'customer_accounts.view', 'Insufficient permissions')
+  if (!resolved.ok) return resolved.response
+  const { scope } = resolved
 
   const url = new URL(req.url)
   // A non-numeric page/pageSize must not reach the query as NaN.
@@ -80,8 +102,8 @@ export async function GET(req: Request) {
 
   // Pending means: still open (not accepted, not cancelled) and not expired.
   const where: Record<string, unknown> = {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
     acceptedAt: null,
     cancelledAt: null,
     expiresAt: { $gt: new Date() },
@@ -101,7 +123,7 @@ export async function GET(req: Request) {
       limit: pageSize,
       offset: (page - 1) * pageSize,
     },
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
+    scope,
   )
 
   const items = invitations.map((invitation) => ({
@@ -131,7 +153,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }
 
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
   }
 
@@ -145,11 +167,10 @@ export async function POST(req: Request) {
   if (rateLimitError) return rateLimitError
 
   const container = await createRequestContainer()
+  const resolved = await resolveInviteTargetScope(container, auth, req, 'customer_accounts.invite', 'Insufficient permissions')
+  if (!resolved.ok) return resolved.response
+  const inviteScope = resolved.scope
   const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.invite'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
 
   let body: unknown
   try {
@@ -163,7 +184,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors }, { status: 400 })
   }
 
-  const inviteScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
   const requestedRoles = Array.from(new Set(parsed.data.roleIds))
   const roles = await findWithDecryption(
     container.resolve<EntityManager>('em'),
@@ -201,10 +221,7 @@ export async function POST(req: Request) {
   // edit fails with "Company not found" (#4362, #2693).
   if (parsed.data.customerEntityId) {
     const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
-    const owned = await isOwnedCompanyEntity(em, parsed.data.customerEntityId, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-    })
+    const owned = await isOwnedCompanyEntity(em, parsed.data.customerEntityId, inviteScope)
     if (!owned) {
       return NextResponse.json({ ok: false, error: 'Company not found' }, { status: 400 })
     }
@@ -216,10 +233,7 @@ export async function POST(req: Request) {
   let resolvedCustomerEntityId = parsed.data.customerEntityId || null
   if (parsed.data.personEntityId) {
     const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
-    const owned = await isOwnedPersonEntity(em, parsed.data.personEntityId, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-    })
+    const owned = await isOwnedPersonEntity(em, parsed.data.personEntityId, inviteScope)
     if (!owned) {
       return NextResponse.json({ ok: false, error: 'Person not found' }, { status: 400 })
     }
@@ -229,10 +243,7 @@ export async function POST(req: Request) {
     // here so the user lands with a company scope key: the portal Users page, portal
     // invitations, and the company detail "Portal users" group all filter on it.
     if (!resolvedCustomerEntityId) {
-      resolvedCustomerEntityId = await resolveOwnedCompanyForPerson(em, parsed.data.personEntityId, {
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
-      })
+      resolvedCustomerEntityId = await resolveOwnedCompanyForPerson(em, parsed.data.personEntityId, inviteScope)
     }
   }
 
@@ -261,8 +272,8 @@ export async function POST(req: Request) {
   try {
     await sendCustomerInvitationEmail({
       container,
-      tenantId: auth.tenantId!,
-      organizationId: auth.orgId!,
+      tenantId: inviteScope.tenantId,
+      organizationId: inviteScope.organizationId,
       email: invitation.email,
       rawToken,
     })
@@ -283,8 +294,8 @@ export async function POST(req: Request) {
     email: invitation.email,
     customerEntityId: invitation.customerEntityId || null,
     invitedByType: 'staff',
-    tenantId: auth.tenantId!,
-    organizationId: auth.orgId!,
+    tenantId: inviteScope.tenantId,
+    organizationId: inviteScope.organizationId,
   }).catch(() => undefined)
 
   return NextResponse.json({
@@ -308,15 +319,17 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.cancelInvitationAuth') }, { status: 401 })
   }
 
-  if (!auth.tenantId || !auth.orgId) {
-    return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.cancelInvitationPermission') }, { status: 403 })
-  }
   const container = await createRequestContainer()
+  const resolved = await resolveInviteTargetScope(
+    container,
+    auth,
+    req,
+    'customer_accounts.invite',
+    translate('customer_accounts.errors.cancelInvitationPermission'),
+  )
+  if (!resolved.ok) return resolved.response
+  const { scope } = resolved
   const rbacService = container.resolve('rbacService') as RbacService
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
-  if (!await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.invite'], scope)) {
-    return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.cancelInvitationPermission') }, { status: 403 })
-  }
 
   const parsed = cancelInvitationSchema.safeParse({ id: new URL(req.url).searchParams.get('id') })
   if (!parsed.success) {
@@ -342,12 +355,13 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.cancelInvitationIdentifier') }, { status: 400 })
   }
 
+  const scopedAuth = { ...auth, orgId: scope.organizationId }
   const commandBus = container.resolve('commandBus') as CommandBus
   await commandBus.execute<CancelInvitationInput, CancelInvitationResult>('customer_accounts.invitation.cancel', {
     input: finalInput.data,
     ctx: {
       container,
-      auth,
+      auth: scopedAuth,
       organizationScope: { tenantId: scope.tenantId, selectedId: scope.organizationId, filterIds: [scope.organizationId], allowedIds: [scope.organizationId] },
       selectedOrganizationId: scope.organizationId,
       organizationIds: [scope.organizationId],
@@ -381,6 +395,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 409, description: 'A pending invitation for this email is linked to another person', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
     { status: 429, description: 'Too many invitation requests', schema: rateLimitErrorSchema },
     { status: 502, description: 'Invitation email could not be sent', schema: errorSchema },
   ],
@@ -422,6 +437,7 @@ const listMethodDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Validation failed', schema: errorSchema },
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 

@@ -177,10 +177,11 @@ export const privacyPortalReceiptSchema = z.object({
 export const privacyRetentionClassSettingSchema = z.object({
   classId: z.string(),
   settingKey: z.string(),
-  days: z.number().int().min(1).nullable(),
+  days: z.number().int().min(0).nullable(),
   moduleId: z.string(),
   minDays: z.number().int().min(1),
   recommendedDays: z.number().int().min(1).nullable(),
+  installationDefaultDays: z.number().int().min(1).nullable(),
   labelKey: z.string().nullable(),
 })
 
@@ -190,7 +191,7 @@ export const privacyRetentionSettingsResponseSchema = z.object({
 })
 
 export const privacyRetentionSettingsUpdateBodySchema = z.object({
-  days: z.record(z.string(), z.number().int().min(1).nullable()),
+  days: z.record(z.string(), z.number().int().min(0).nullable()),
   tenantId: z.string().uuid().optional(),
 })
 

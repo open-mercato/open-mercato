@@ -1,4 +1,10 @@
-import { createHash } from 'node:crypto'
+import {
+  buildManifestBase,
+  canonicalJson,
+  computeManifestChecksum,
+  createRng,
+  type Rng,
+} from '@open-mercato/shared/lib/perfSeed'
 import {
   buildOrderBatch,
   formatAnchorDate,
@@ -8,15 +14,17 @@ import {
   planQuote,
   quoteNumberForIndex,
 } from './generator'
-import { createRng, type Rng } from './prng'
 import {
   COMPANY_PREFIXES,
   NO_MATCH_TERMS,
   ORDER_STATUS_WEIGHTS,
   QUOTE_STATUS_WEIGHTS,
   type DocumentBucket,
+  type PerfTier,
 } from './profile'
-import type { GeneratorContext, ManifestCounts } from './types'
+import type { GeneratorContext, LinkedReferenceSummary, ManifestCounts, PerfManifestBase } from './types'
+
+export { canonicalJson }
 
 export type UniqueSearchTerm = {
   term: string
@@ -77,22 +85,7 @@ export type PerfCatalog = {
   }
 }
 
-export type PerfManifest = {
-  version: 1
-  suite: 'sales'
-  profile: string
-  tier: string
-  seed: number
-  anchor: string
-  scale: number
-  tenantId: string
-  organizationId: string
-  checksum: string
-  counts: ManifestCounts
-  startedAt: string
-  finishedAt: string
-  durationMs: number
-}
+export type PerfManifest = PerfManifestBase<ManifestCounts>
 
 const UNIQUE_TERM_LIMIT = 50
 const NUMBER_SAMPLE_LIMIT = 500
@@ -122,39 +115,26 @@ function createReservoir<T>(cap: number, rng: Rng): Reservoir<T> {
   }
 }
 
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`
-  if (value && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
-      left < right ? -1 : left > right ? 1 : 0,
-    )
-    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`
-  }
-  return JSON.stringify(value)
-}
-
 export function manifestChecksum(input: {
   suite: string
   profile: string
-  tier: string
+  tier: PerfTier
   seed: number
   anchor: string
   scale: number
   counts: ManifestCounts
+  linkedReferences?: Record<string, LinkedReferenceSummary>
 }): string {
-  return createHash('sha256')
-    .update(
-      canonicalJson({
-        suite: input.suite,
-        profile: input.profile,
-        tier: input.tier,
-        seed: input.seed,
-        anchor: input.anchor,
-        scale: input.scale,
-        counts: input.counts,
-      }),
-    )
-    .digest('hex')
+  return computeManifestChecksum({
+    suite: input.suite,
+    profile: input.profile,
+    tier: input.tier,
+    seed: input.seed,
+    anchor: input.anchor,
+    scale: input.scale,
+    counts: input.counts,
+    linkedReferences: input.linkedReferences,
+  })
 }
 
 export function buildManifest(
@@ -163,32 +143,19 @@ export function buildManifest(
   timing: { startedAt: string; finishedAt: Date },
 ): PerfManifest {
   const anchor = formatAnchorDate(ctx.anchor)
-  const finishedAt = timing.finishedAt.toISOString()
-  const durationMs = Math.max(0, timing.finishedAt.getTime() - new Date(timing.startedAt).getTime())
-  return {
-    version: 1,
+  return buildManifestBase({
     suite: 'sales',
     profile: ctx.profile.id,
     tier: ctx.tier,
     seed: ctx.seed,
     anchor,
     scale: ctx.scale,
-    tenantId: ctx.scope.tenantId,
-    organizationId: ctx.scope.organizationId,
-    checksum: manifestChecksum({
-      suite: 'sales',
-      profile: ctx.profile.id,
-      tier: ctx.tier,
-      seed: ctx.seed,
-      anchor,
-      scale: ctx.scale,
-      counts,
-    }),
+    scope: ctx.scope,
     counts,
+    linkedReferences: ctx.linkedReferences,
     startedAt: timing.startedAt,
-    finishedAt,
-    durationMs,
-  }
+    finishedAt: timing.finishedAt,
+  })
 }
 
 export function buildCatalog(ctx: GeneratorContext): PerfCatalog {
