@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import {
   PublicRequestBodyTooLargeError,
   publicRequestBodyTooLargeErrorSchema,
@@ -24,11 +25,15 @@ import type { SsoLoginMfaAdmissionPort, SsoService } from '../../../services/sso
 import { emitSsoEvent } from '../../../events'
 import { sanitizeReturnUrl } from '../../../lib/return-url'
 import { resolveSsoCallbackErrorCode } from '../../../lib/errors'
+import { decryptStateCookie } from '../../../lib/state-cookie'
+import type { SsoFlowState } from '../../../lib/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sso').child({ component: 'callback' })
 
 export const MAX_OIDC_CALLBACK_FORM_BYTES = 16 * 1024
+export const MAX_SSO_STATE_COOKIE_LENGTH = 8 * 1024
+const MIN_SSO_STATE_COOKIE_LENGTH = 38 // base64url(12-byte IV + 16-byte GCM auth tag)
 
 const SSO_OIDC_CALLBACK_RATE_LIMIT_DEFAULTS = {
   points: 60,
@@ -153,16 +158,52 @@ function parseCookie(req: Request, name: string): string | null {
   return null
 }
 
+function resolveVerifiedFlowState(stateCookie: string | null): SsoFlowState | null {
+  if (!stateCookie) return null
+  if (stateCookie.length < MIN_SSO_STATE_COOKIE_LENGTH || stateCookie.length > MAX_SSO_STATE_COOKIE_LENGTH) {
+    return null
+  }
+  const flowState = decryptStateCookie(stateCookie)
+  if (!flowState || typeof flowState.state !== 'string' || !flowState.state) {
+    return null
+  }
+  return flowState
+}
+
+/**
+ * Derive an isolated rate-limit bucket key for OIDC callbacks:
+ * - Server-validated, unexpired `sso_state` cookies are isolated from unverified/anonymous traffic:
+ *   - With a trusted reverse proxy (`clientIp !== null`), keyed per verified client IP (`verified:<ip>`).
+ *   - Without a trusted reverse proxy (`RATE_LIMIT_TRUST_PROXY_DEPTH=0`, `clientIp === null`),
+ *     keyed by a SHA-256 digest of the server-issued `flowState.state` (`flow:<sha256>`),
+ *     so neither anonymous floods nor other flows can exhaust a legitimate SSO callback's quota.
+ * - Missing, malformed, oversized, forged, or expired `sso_state` cookies share only the separate
+ *   `unverified:<ip|global>` bucket.
+ */
+export function resolveOidcCallbackRateLimitKey(
+  flowState: Pick<SsoFlowState, 'state'> | null,
+  clientIp: string | null,
+): string {
+  if (flowState?.state) {
+    if (clientIp) return `verified:${clientIp}`
+    const flowHash = crypto.createHash('sha256').update(flowState.state).digest('hex')
+    return `flow:${flowHash}`
+  }
+  return `unverified:${clientIp ?? RATE_LIMIT_FALLBACK_KEY}`
+}
+
 async function handleCallback(req: Request): Promise<NextResponse> {
+  const stateCookie = parseCookie(req, 'sso_state')
+  const verifiedFlowState = resolveVerifiedFlowState(stateCookie)
+
   const rateLimitResponse = await enforceIpRateLimit(req, getSsoOidcCallbackRateLimitConfig(), {
-    fallbackKey: RATE_LIMIT_FALLBACK_KEY,
+    key: (clientIp) => resolveOidcCallbackRateLimitKey(verifiedFlowState, clientIp),
     telemetryModule: 'sso',
     telemetryCode: 'sso.oidc_callback_rate_limit_failed',
   })
   if (rateLimitResponse) return rateLimitResponse
 
   try {
-    const stateCookie = parseCookie(req, 'sso_state')
     if (!stateCookie) {
       return NextResponse.redirect(toAbsoluteUrl(req, '/login?error=sso_state_missing'))
     }

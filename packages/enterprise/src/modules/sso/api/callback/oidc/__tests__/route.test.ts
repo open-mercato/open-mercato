@@ -1,12 +1,10 @@
 /** @jest-environment node */
 
-import { beforeEach, describe, expect, it, jest } from '@jest/globals'
-import { NextResponse } from 'next/server'
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi/generator'
 import type { Module, ModuleApiRouteFile } from '@open-mercato/shared/modules/registry'
 
 const mockHandleOidcCallback = jest.fn<(...args: unknown[]) => Promise<unknown>>()
-const mockEnforceIpRateLimit = jest.fn<(...args: unknown[]) => Promise<NextResponse | null>>(async () => null)
 const mockEmitSsoEvent = jest.fn<(...args: unknown[]) => Promise<void>>(async () => undefined)
 const mockLogger = {
   warn: jest.fn(),
@@ -27,11 +25,10 @@ jest.mock('@open-mercato/shared/lib/webhooks/body', () => ({
   ),
 }))
 
-jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
-  ...jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>(
-    '@open-mercato/shared/lib/ratelimit/helpers',
-  ),
-  enforceIpRateLimit: (...args: unknown[]) => mockEnforceIpRateLimit(...args),
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -51,26 +48,94 @@ jest.mock('../../../../events', () => ({
   emitSsoEvent: (...args: unknown[]) => mockEmitSsoEvent(...args),
 }))
 
+import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { RATE_LIMIT_FALLBACK_KEY, setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readBoundedRequestBytes } from '@open-mercato/shared/lib/webhooks/body'
-import { RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { createFlowState, encryptStateCookie } from '../../../../lib/state-cookie'
 import {
   GET,
   MAX_OIDC_CALLBACK_FORM_BYTES,
+  MAX_SSO_STATE_COOKIE_LENGTH,
   openApi,
   parseUrlEncodedFormParams,
   POST,
+  resolveOidcCallbackRateLimitKey,
 } from '../route'
 
+const ENV_KEYS = [
+  'SSO_STATE_SECRET',
+  'OM_INTEGRATION_TEST',
+  'OM_TEST_MODE',
+  'OM_TEST_IP_RATE_LIMIT_MODE',
+  'RATE_LIMIT_SSO_OIDC_CALLBACK_POINTS',
+  'RATE_LIMIT_SSO_OIDC_CALLBACK_DURATION',
+  'RATE_LIMIT_SSO_OIDC_CALLBACK_BLOCK_DURATION',
+] as const
+
+function buildEncryptedStateCookie(overrides?: {
+  configId?: string
+  returnUrl?: string
+  expiresAt?: number
+}): { cookie: string; state: string } {
+  const { state } = createFlowState({
+    configId: overrides?.configId ?? 'cfg-1',
+    returnUrl: overrides?.returnUrl ?? '/backend',
+  })
+  if (overrides?.expiresAt !== undefined) {
+    state.expiresAt = overrides.expiresAt
+  }
+  return {
+    cookie: encryptStateCookie(state),
+    state: state.state,
+  }
+}
+
 describe('OIDC callback DoS hardening (#14951)', () => {
+  const originalEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {}
+  let activeLimiter: RateLimiterService | null = null
+
+  const useLimiter = async (trustProxyDepth: number): Promise<RateLimiterService> => {
+    if (activeLimiter) {
+      await activeLimiter.destroy()
+      activeLimiter = null
+    }
+    activeLimiter = new RateLimiterService({
+      enabled: true,
+      strategy: 'memory',
+      keyPrefix: 'test-oidc-callback',
+      trustProxyDepth,
+    })
+    setRateLimiterResolver(() => activeLimiter)
+    return activeLimiter
+  }
+
   beforeEach(() => {
+    for (const key of ENV_KEYS) {
+      originalEnv[key] = process.env[key]
+      delete process.env[key]
+    }
+    process.env.SSO_STATE_SECRET = 'test-oidc-callback-state-secret-32-chars'
+    setRateLimiterResolver(null)
     jest.clearAllMocks()
-    mockEnforceIpRateLimit.mockResolvedValue(null)
     mockHandleOidcCallback.mockResolvedValue({
       redirectUrl: '/backend',
       token: 'auth-token',
       sessionToken: 'session-token',
       sessionExpiresAt: new Date('2030-01-01T00:00:00Z'),
     })
+  })
+
+  afterEach(async () => {
+    setRateLimiterResolver(null)
+    if (activeLimiter) {
+      await activeLimiter.destroy()
+      activeLimiter = null
+    }
+    for (const key of ENV_KEYS) {
+      const value = originalEnv[key]
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
   })
 
   describe('missing sso_state cookie fast reject', () => {
@@ -305,71 +370,259 @@ describe('OIDC callback DoS hardening (#14951)', () => {
     })
   })
 
-  describe('rate limiting', () => {
+  describe('rate limiting and quota isolation', () => {
+    it('builds isolated bucket keys for verified flows vs unverified traffic', () => {
+      expect(resolveOidcCallbackRateLimitKey(null, null)).toBe(`unverified:${RATE_LIMIT_FALLBACK_KEY}`)
+      expect(resolveOidcCallbackRateLimitKey(null, '203.0.113.5')).toBe('unverified:203.0.113.5')
+      expect(resolveOidcCallbackRateLimitKey({ state: 'secret-state-token' }, '203.0.113.5')).toBe('verified:203.0.113.5')
+
+      const flowKey = resolveOidcCallbackRateLimitKey({ state: 'secret-state-token' }, null)
+      expect(flowKey).toMatch(/^flow:[a-f0-9]{64}$/)
+      expect(flowKey).not.toContain('secret-state-token')
+    })
+
     it.each([
       ['GET', GET],
       ['POST', POST],
-    ] as const)('enforces IP rate limiting before cookie/body handling on %s', async (method, handler) => {
-      mockEnforceIpRateLimit.mockResolvedValueOnce(
-        NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
-      )
+    ] as const)('enforces rate limiting before body reading on %s when exhausted', async (method, handler) => {
+      process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_POINTS = '2'
+      await useLimiter(0)
 
-      const req = new Request('https://app.example/api/sso/callback/oidc', {
+      for (let i = 0; i < 2; i += 1) {
+        const res = await handler(new Request('https://app.example/api/sso/callback/oidc', {
+          method,
+          headers: method === 'POST'
+            ? { 'content-type': 'application/x-www-form-urlencoded' }
+            : undefined,
+          body: method === 'POST' ? 'a&'.repeat(16) : undefined,
+        }))
+        expect(res.status).toBe(307)
+      }
+
+      const limited = await handler(new Request('https://app.example/api/sso/callback/oidc', {
         method,
         headers: method === 'POST'
           ? { 'content-type': 'application/x-www-form-urlencoded' }
           : undefined,
         body: method === 'POST' ? 'a&'.repeat(32 * 1024) : undefined,
-      })
+      }))
 
-      const res = await handler(req)
-
-      expect(res.status).toBe(429)
-      expect(mockEnforceIpRateLimit).toHaveBeenCalledWith(
-        req,
-        expect.objectContaining({
-          points: 60,
-          duration: 60,
-          blockDuration: 60,
-          keyPrefix: 'sso-oidc-callback',
-        }),
-        expect.objectContaining({
-          fallbackKey: RATE_LIMIT_FALLBACK_KEY,
-          telemetryModule: 'sso',
-          telemetryCode: 'sso.oidc_callback_rate_limit_failed',
-        }),
-      )
+      expect(limited.status).toBe(429)
+      expect(limited.headers.get('x-ratelimit-limit')).toBe('2')
+      expect(limited.headers.get('x-ratelimit-remaining')).toBe('0')
       expect(readBoundedRequestBytes).not.toHaveBeenCalled()
       expect(mockHandleOidcCallback).not.toHaveBeenCalled()
     })
 
+    it('isolates legitimate server-validated SSO flows from anonymous floods at default proxy depth (0)', async () => {
+      process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_POINTS = '2'
+      const limiter = await useLimiter(0)
+      const consumeSpy = jest.spyOn(limiter, 'consume')
+
+      // Anonymous flood with rotating spoofed IPs exhausts the shared unverified:global bucket.
+      for (let i = 0; i < 2; i += 1) {
+        const res = await POST(new Request('https://app.example/api/sso/callback/oidc', {
+          method: 'POST',
+          headers: {
+            'x-forwarded-for': `198.51.100.${i + 1}`,
+            'content-type': 'application/x-www-form-urlencoded',
+          },
+          body: 'a&'.repeat(32 * 1024),
+        }))
+        expect(res.status).toBe(307)
+        expect(res.headers.get('location')).toBe('https://app.example/login?error=sso_state_missing')
+      }
+
+      // Additional anonymous, forged, expired, and oversized state cookies all hit 429 on unverified:global.
+      const blockedAnon = await POST(new Request('https://app.example/api/sso/callback/oidc', {
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': '203.0.113.99',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'code=x&state=y',
+      }))
+      expect(blockedAnon.status).toBe(429)
+
+      const blockedForged = await POST(new Request('https://app.example/api/sso/callback/oidc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: 'sso_state=forged-or-tampered-state-cookie-value-that-is-long-enough',
+        },
+        body: 'code=x&state=y',
+      }))
+      expect(blockedForged.status).toBe(429)
+
+      const expired = buildEncryptedStateCookie({ expiresAt: Date.now() - 10_000 })
+      const blockedExpired = await POST(new Request('https://app.example/api/sso/callback/oidc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: `sso_state=${expired.cookie}`,
+        },
+        body: `code=auth-code&state=${encodeURIComponent(expired.state)}`,
+      }))
+      expect(blockedExpired.status).toBe(429)
+
+      const blockedOversizedCookie = await POST(new Request('https://app.example/api/sso/callback/oidc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: `sso_state=${'A'.repeat(MAX_SSO_STATE_COOKIE_LENGTH + 1)}`,
+        },
+        body: 'code=x&state=y',
+      }))
+      expect(blockedOversizedCookie.status).toBe(429)
+      expect(readBoundedRequestBytes).not.toHaveBeenCalled()
+      expect(mockHandleOidcCallback).not.toHaveBeenCalled()
+
+      // Legitimate user A (Tenant 1) with a server-encrypted sso_state cookie STILL succeeds.
+      const flowA = buildEncryptedStateCookie({ configId: 'tenant-1-cfg' })
+      const okA = await POST(new Request('https://app.example/api/sso/callback/oidc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: `sso_state=${flowA.cookie}`,
+        },
+        body: `code=valid-code-a&state=${encodeURIComponent(flowA.state)}`,
+      }))
+      expect(okA.status).toBe(307)
+      expect(okA.headers.get('location')).toBe('https://app.example/backend')
+      expect(mockHandleOidcCallback).toHaveBeenCalledTimes(1)
+
+      // Exhausting flow A's own bucket returns 429 for flow A, while Tenant 2's flow B STILL succeeds.
+      const okA2 = await GET(new Request(`https://app.example/api/sso/callback/oidc?code=c2&state=${encodeURIComponent(flowA.state)}`, {
+        headers: { cookie: `sso_state=${flowA.cookie}` },
+      }))
+      expect(okA2.status).toBe(307)
+
+      const limitedA = await GET(new Request(`https://app.example/api/sso/callback/oidc?code=c3&state=${encodeURIComponent(flowA.state)}`, {
+        headers: { cookie: `sso_state=${flowA.cookie}` },
+      }))
+      expect(limitedA.status).toBe(429)
+
+      const flowB = buildEncryptedStateCookie({ configId: 'tenant-2-cfg' })
+      const okB = await GET(new Request(`https://app.example/api/sso/callback/oidc?code=valid-code-b&state=${encodeURIComponent(flowB.state)}`, {
+        headers: { cookie: `sso_state=${flowB.cookie}` },
+      }))
+      expect(okB.status).toBe(307)
+      expect(okB.headers.get('location')).toBe('https://app.example/backend')
+
+      const usedKeys = consumeSpy.mock.calls.map(([key]) => key)
+      expect(usedKeys).toContain(`unverified:${RATE_LIMIT_FALLBACK_KEY}`)
+      expect(usedKeys.every((key) => !key.includes(flowA.cookie) && !key.includes(flowA.state))).toBe(true)
+      expect(usedKeys.every((key) => !key.includes(flowB.cookie) && !key.includes(flowB.state))).toBe(true)
+    })
+
+    it('isolates forged-cookie exhaustion from legitimate flows at default proxy depth (0)', async () => {
+      process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_POINTS = '2'
+      await useLimiter(0)
+
+      for (let i = 0; i < 2; i += 1) {
+        const res = await POST(new Request('https://app.example/api/sso/callback/oidc', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/x-www-form-urlencoded',
+            cookie: `sso_state=invalid-cookie-${i}`,
+          },
+          body: 'a&'.repeat(32 * 1024),
+        }))
+        expect(res.status).toBe(413)
+      }
+
+      const blockedForged = await POST(new Request('https://app.example/api/sso/callback/oidc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: 'sso_state=invalid-cookie-3',
+        },
+        body: 'code=a&state=b',
+      }))
+      expect(blockedForged.status).toBe(429)
+
+      const validFlow = buildEncryptedStateCookie({ configId: 'cfg-valid' })
+      const ok = await POST(new Request('https://app.example/api/sso/callback/oidc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: `sso_state=${validFlow.cookie}`,
+        },
+        body: `code=valid-code&state=${encodeURIComponent(validFlow.state)}`,
+      }))
+      expect(ok.status).toBe(307)
+      expect(ok.headers.get('location')).toBe('https://app.example/backend')
+    })
+
+    it('isolates unverified and verified buckets per trusted client IP at proxy depth 1', async () => {
+      process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_POINTS = '2'
+      const limiter = await useLimiter(1)
+      const consumeSpy = jest.spyOn(limiter, 'consume')
+
+      // Exhaust unverified quota for IP 198.51.100.10.
+      for (let i = 0; i < 2; i += 1) {
+        const res = await GET(new Request('https://app.example/api/sso/callback/oidc', {
+          headers: { 'x-forwarded-for': '198.51.100.10' },
+        }))
+        expect(res.status).toBe(307)
+      }
+      expect((await GET(new Request('https://app.example/api/sso/callback/oidc', {
+        headers: { 'x-forwarded-for': '198.51.100.10' },
+      }))).status).toBe(429)
+
+      // Another IP retains its own unverified quota.
+      expect((await GET(new Request('https://app.example/api/sso/callback/oidc', {
+        headers: { 'x-forwarded-for': '198.51.100.20' },
+      }))).status).toBe(307)
+
+      // Legitimate server-validated callbacks from 198.51.100.10 use verified:198.51.100.10 and succeed up to IP cap.
+      const flow1 = buildEncryptedStateCookie({ configId: 'cfg-1' })
+      const flow2 = buildEncryptedStateCookie({ configId: 'cfg-2' })
+      const flow3 = buildEncryptedStateCookie({ configId: 'cfg-3' })
+      expect((await GET(new Request(`https://app.example/api/sso/callback/oidc?code=c1&state=${encodeURIComponent(flow1.state)}`, {
+        headers: { 'x-forwarded-for': '198.51.100.10', cookie: `sso_state=${flow1.cookie}` },
+      }))).status).toBe(307)
+      expect((await GET(new Request(`https://app.example/api/sso/callback/oidc?code=c2&state=${encodeURIComponent(flow2.state)}`, {
+        headers: { 'x-forwarded-for': '198.51.100.10', cookie: `sso_state=${flow2.cookie}` },
+      }))).status).toBe(307)
+
+      // Third verified callback from 198.51.100.10 hits verified:198.51.100.10 cap (prevents flow-minting bypass).
+      expect((await GET(new Request(`https://app.example/api/sso/callback/oidc?code=c3&state=${encodeURIComponent(flow3.state)}`, {
+        headers: { 'x-forwarded-for': '198.51.100.10', cookie: `sso_state=${flow3.cookie}` },
+      }))).status).toBe(429)
+
+      // Another IP's verified callback still succeeds.
+      expect((await GET(new Request(`https://app.example/api/sso/callback/oidc?code=c3&state=${encodeURIComponent(flow3.state)}`, {
+        headers: { 'x-forwarded-for': '198.51.100.20', cookie: `sso_state=${flow3.cookie}` },
+      }))).status).toBe(307)
+
+      const keys = [...new Set(consumeSpy.mock.calls.map(([key]) => key))]
+      expect(keys).toEqual(expect.arrayContaining([
+        'unverified:198.51.100.10',
+        'unverified:198.51.100.20',
+        'verified:198.51.100.10',
+        'verified:198.51.100.20',
+      ]))
+    })
+
     it('reads RATE_LIMIT_SSO_OIDC_CALLBACK_* overrides from environment', async () => {
-      const prevPoints = process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_POINTS
-      const prevDuration = process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_DURATION
-      const prevBlock = process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_BLOCK_DURATION
       process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_POINTS = '15'
       process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_DURATION = '120'
       process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_BLOCK_DURATION = '180'
-      try {
-        await GET(new Request('https://app.example/api/sso/callback/oidc'))
-        expect(mockEnforceIpRateLimit).toHaveBeenCalledWith(
-          expect.any(Request),
-          expect.objectContaining({
-            points: 15,
-            duration: 120,
-            blockDuration: 180,
-            keyPrefix: 'sso-oidc-callback',
-          }),
-          expect.any(Object),
-        )
-      } finally {
-        if (prevPoints === undefined) delete process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_POINTS
-        else process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_POINTS = prevPoints
-        if (prevDuration === undefined) delete process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_DURATION
-        else process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_DURATION = prevDuration
-        if (prevBlock === undefined) delete process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_BLOCK_DURATION
-        else process.env.RATE_LIMIT_SSO_OIDC_CALLBACK_BLOCK_DURATION = prevBlock
-      }
+      const limiter = await useLimiter(0)
+      const consumeSpy = jest.spyOn(limiter, 'consume')
+
+      await GET(new Request('https://app.example/api/sso/callback/oidc'))
+
+      expect(consumeSpy).toHaveBeenCalledWith(
+        `unverified:${RATE_LIMIT_FALLBACK_KEY}`,
+        expect.objectContaining({
+          points: 15,
+          duration: 120,
+          blockDuration: 180,
+          keyPrefix: 'sso-oidc-callback',
+        }),
+      )
     })
   })
 

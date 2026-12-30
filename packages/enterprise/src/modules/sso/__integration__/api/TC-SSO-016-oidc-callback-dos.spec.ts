@@ -184,6 +184,20 @@ test.describe('TC-SSO-016: OIDC callback DoS hardening (#14951)', () => {
       expect(rateLimitedRes!.headers()['x-ratelimit-limit']).toBe(String(points))
       expect(rateLimitedRes!.headers()['x-ratelimit-remaining']).toBe('0')
 
+      // Forged/invalid sso_state cookies remain in the unverified bucket and cannot bypass exhaustion.
+      const forgedStateRes = await anonymous.fetch(CALLBACK_PATH, {
+        method: 'POST',
+        headers: {
+          ...probeIpHeaders,
+          [TEST_RATE_LIMIT_HEADER]: 'on',
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: 'sso_state=dummy-forged-state',
+        },
+        data: 'code=test-code&state=test-state',
+        maxRedirects: 0,
+      })
+      expect(forgedStateRes.status(), 'forged sso_state must share the exhausted unverified bucket').toBe(429)
+
       if (trustProxyDepth >= 1) {
         const otherIpRes = await anonymous.fetch(CALLBACK_PATH, {
           method: 'POST',
