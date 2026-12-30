@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message, MessageExternalParticipant } from '@open-mercato/core/modules/messages/data/entities'
 
@@ -810,11 +811,11 @@ describe('messages scheduled send commands', () => {
 
     it('reverts to draft without sending when the author is deactivated between validation and flip', async () => {
       const { em, ctx } = setup()
-      let authorChecks = 0
-      findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      const authorQueryOptions: Array<Record<string, unknown> | undefined> = []
+      findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, _where: unknown, opts?: Record<string, unknown>) => {
         if (entity === User) {
-          authorChecks += 1
-          return authorChecks === 1 ? { id: senderUserId, isConfirmed: true } : null
+          authorQueryOptions.push(opts)
+          return authorQueryOptions.length === 1 ? { id: senderUserId, isConfirmed: true } : null
         }
         return draftMessage({ status: 'releasing', isDraft: true, sentAt: null })
       })
@@ -823,7 +824,10 @@ describe('messages scheduled send commands', () => {
       const result = await command('messages.messages.release_scheduled').execute(scope, ctx)
 
       expect(result).toEqual({ released: [], reverted: [], returnedToDraft: [messageId] })
-      expect(authorChecks).toBe(2)
+      expect(authorQueryOptions).toEqual([
+        { fields: ['id', 'isConfirmed'] },
+        { fields: ['id', 'isConfirmed'], lockMode: LockMode.PESSIMISTIC_READ },
+      ])
       expect(em.nativeUpdate).not.toHaveBeenCalledWith(Message, expect.anything(), expect.objectContaining({ status: 'sent' }))
       expect(em.nativeUpdate).toHaveBeenCalledWith(
         Message,

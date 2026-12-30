@@ -2391,6 +2391,7 @@ async function isScheduledAuthorActive(
   em: EntityManager,
   senderUserId: string | null | undefined,
   scope: ScheduledReleaseScope,
+  options?: { lockForShare?: boolean },
 ): Promise<boolean> {
   if (!senderUserId) return false
   const author = await findOneWithDecryption(
@@ -2402,7 +2403,10 @@ async function isScheduledAuthorActive(
       deletedAt: null,
       isConfirmed: true,
     },
-    { fields: ['id', 'isConfirmed'] },
+    {
+      fields: ['id', 'isConfirmed'],
+      ...(options?.lockForShare ? { lockMode: LockMode.PESSIMISTIC_READ } : {}),
+    },
     scope,
   )
   return Boolean(author && author.isConfirmed !== false)
@@ -2504,7 +2508,10 @@ async function flipReleasedMessage(
 ): Promise<'flipped' | 'superseded' | 'authorInactive'> {
   // Isolated transaction per release flip so a lease miss or author deactivation rolls back cleanly.
   return em.fork().transactional(async (trx) => {
-    if (options.recheckAuthorId && !(await isScheduledAuthorActive(trx, options.recheckAuthorId, scope))) {
+    // Acquire a FOR SHARE row lock (LockMode.PESSIMISTIC_READ) on the author row inside the flip
+    // transaction so any concurrent `UPDATE users SET is_confirmed = false` (FOR NO KEY UPDATE)
+    // serializes strictly before or after the `releasing -> sent` flip.
+    if (options.recheckAuthorId && !(await isScheduledAuthorActive(trx, options.recheckAuthorId, scope, { lockForShare: true }))) {
       return 'authorInactive'
     }
     const flipped = await trx.nativeUpdate(
