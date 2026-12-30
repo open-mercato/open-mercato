@@ -143,7 +143,7 @@ it('matches attendees only after decrypting the promoted event in the job scope'
     jest.mocked(resolveTenantEncryptionService).mockReturnValue({ isEnabled: () => true, decryptEntityPayload } as never)
     const matchPeopleByEmails = jest.fn(async () => new Map())
     jest.mocked(createRuntimeApplyDeps).mockReturnValue({ personMatcher: { matchPeopleByEmails } } as never)
-    const link = { id: randomUUID(), placement: 'external', connection: { status: 'active' } }
+    const link = { id: randomUUID(), placement: 'external', connection: { status: 'active', shareEventDetails: true } }
     const event = {
       ...scope,
       attendees: 'enc:opaque',

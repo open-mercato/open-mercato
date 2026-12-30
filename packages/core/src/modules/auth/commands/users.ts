@@ -71,7 +71,7 @@ import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
   assertActorCanGrantAcl,
-  createCurrentGrantChecks,
+  assertActorCanManageUserTarget,
   assertActorCanGrantRoleTokens,
   assertActorCanModifySuperAdminUserTarget,
   resolveUserDestinationRoles,
@@ -2067,49 +2067,21 @@ function captureUserSnapshots(
   }
 }
 
-async function assertCommandActorCanManageCurrentUser(
+export async function assertCommandActorCanManageCurrentUser(
   ctx: CommandRuntimeContext,
   em: EntityManager,
   where: FilterQuery<User>,
   options?: { requireBoundRbac: boolean },
 ): Promise<void> {
   if (!ctx.auth || ctx.systemActor === true) return
-  const target = await findOneWithDecryption(
-    em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
-  )
-  if (!target) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
-  }
-  if (ctx.auth.sub === String(target.id)) return
-
-  const tenantId = target.tenantId ? String(target.tenantId) : null
-  const organizationId = target.organizationId ? String(target.organizationId) : null
   const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const grantChecks = createCurrentGrantChecks({
+  await assertActorCanManageUserTarget({
     em,
     rbacService,
     actorUserId: ctx.auth.sub,
-    tenantId,
-    organizationId,
+    targetWhere: where,
     requireBoundRbac: options?.requireBoundRbac,
   })
-  const roles = await resolveUserDestinationRoles({
-    em,
-    targetUserId: String(target.id),
-    destinationTenantId: tenantId,
-    roleTokens: undefined,
-  })
-  await grantChecks.assertRoles(roles)
-  for (const acl of await loadUserAclSnapshots(em, String(target.id))) {
-    await grantChecks.assertAcl({
-      tenantId: acl.tenantId,
-      features: acl.features,
-      isSuperAdmin: acl.isSuperAdmin,
-      organizations: acl.organizations,
-      grantee: 'user',
-    })
-  }
 }
 
 async function loadUserAclSnapshots(em: EntityManager, userId: string): Promise<UserAclSnapshot[]> {

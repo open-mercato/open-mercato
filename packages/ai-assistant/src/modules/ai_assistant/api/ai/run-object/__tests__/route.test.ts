@@ -937,6 +937,34 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
       expect(response.status).toBe(404)
       expect(dispatcher.runObject).not.toHaveBeenCalled()
     })
+
+    it.each([
+      [403, 'agent_attachment_access_denied'],
+      [404, 'agent_attachment_not_found'],
+      [422, 'agent_attachment_model_unsupported'],
+      [503, 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID'],
+      [504, 'agent_attachment_access_timeout'],
+    ] as const)(
+      'maps dispatched agent_attachment_error (%i / %s) cleanly without disclosing internals',
+      async (httpStatus, detailCode) => {
+        seedNativeAoAgent()
+        const dispatcher = makeDispatcher()
+        dispatcher.runObject.mockRejectedValueOnce(
+          new AiAgentDispatchDeniedError('agent_attachment_error', AO_AGENT, '[internal] secret storagePath', {
+            httpStatus,
+            detailCode,
+          }),
+        )
+        containerDispatcher = dispatcher
+
+        const response = await postAgent()
+
+        expect(response.status).toBe(httpStatus)
+        const json = await response.json()
+        expect(json.code).toBe(detailCode)
+        expect(json.error).not.toContain('secret storagePath')
+      },
+    )
   })
 
   describe('organization allowlist resolution for org-less callers (#13997)', () => {

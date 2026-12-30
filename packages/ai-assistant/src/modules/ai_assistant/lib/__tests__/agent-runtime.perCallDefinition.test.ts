@@ -171,6 +171,18 @@ describe('per-call agentDefinition seam in runAiAgentObject / checkAgentPolicy',
     expect(stateC.resolvedProvider).toBe('anthropic')
     expect(stateC.resolvedModelId).toBe('claude-sonnet-4-5-20250929')
 
+    // Allowlist enforcement: disallowed definition defaultProvider/defaultModel is still clipped
+    jest.spyOn(AiTenantModelAllowlistRepository.prototype, 'getSnapshot').mockResolvedValueOnce({
+      allowedProviders: ['openai'],
+      allowedModelsByProvider: { openai: ['gpt-4o-mini'] },
+    })
+    const stateAllowlistClipped = await runWithDef({
+      defaultProvider: 'anthropic',
+      defaultModel: 'claude-sonnet-4-5-20250929',
+    })
+    expect(stateAllowlistClipped.resolvedProvider).toBe('openai')
+    expect(stateAllowlistClipped.resolvedModelId).toBe('gpt-4o-mini')
+
     // Never registered into process-global agentsById
     expect(getAgent('custom.model_precedence')).toBeUndefined()
   })

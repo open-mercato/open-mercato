@@ -24,6 +24,7 @@
   "auth.acl.errors.roleOutsideTargetTenant": "No se puede conceder un rol fuera del tenant de destino.",
   "auth.acl.errors.superAdminGrantDenied": "Solo los superadministradores pueden conceder acceso de superadministrador.",
   "auth.acl.errors.unrestrictedOrganizationsGrantDenied": "No se puede conceder acceso ilimitado a organizaciones.",
+  "auth.acl.features.agent_orchestrator.agents.author": "Crear y publicar agentes definidos en la interfaz",
   "auth.acl.features.agent_orchestrator.agents.manage": "Administrar la configuración de presentación de los agentes",
   "auth.acl.features.agent_orchestrator.agents.run": "Ejecutar agentes directamente (entorno de pruebas, evaluaciones, diagnósticos)",
   "auth.acl.features.agent_orchestrator.agents.view": "Ver agentes y ejecuciones",

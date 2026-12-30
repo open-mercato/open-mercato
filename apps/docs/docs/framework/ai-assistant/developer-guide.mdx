@@ -135,9 +135,9 @@ async function resolvePageContext(input) {
 }
 ```
 
-The callback receives `{ entityType, recordId, container, tenantId, organizationId, userId }`.
-`entityType` and `recordId` come from the browser and are untrusted; `tenantId`, `organizationId`
-and `userId` come from the server-side auth context and identify the caller.
+The callback receives `{ entityType, recordId, container, tenantId, organizationId, userId, conversationId? }`.
+`entityType` and `recordId` come from the browser and are untrusted; `tenantId`, `organizationId`,
+`userId`, and (on chat turns) `conversationId` come from the server-side auth/session context and identify the caller.
 
 Hydrating an org-shared record (a person, a company, a deal) only needs the tenant/organization
 scope the loader already enforces. Hydrating a **user-scoped** record — a mail thread, a personal
