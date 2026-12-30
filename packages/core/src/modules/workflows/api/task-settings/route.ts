@@ -19,12 +19,11 @@
  */
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   readWorkflowSettings,
   reportSettingsUnavailable,
+  resolveWorkflowSettingsScope,
   settingsUnavailable,
-  validateWorkflowSettingsScope,
   writeWorkflowSettings,
 } from '../../lib/settings-write'
 import { NextResponse } from 'next/server'
@@ -70,15 +69,7 @@ async function resolveTaskSettingsContext(request: Request, context?: WorkflowRo
     return { response: await settingsUnavailable() }
   }
 
-  let organizationScope
-  try {
-    organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request })
-  } catch (error) {
-    reportSettingsUnavailable(error)
-    return { response: await settingsUnavailable() }
-  }
-
-  const validated = await validateWorkflowSettingsScope(request, authTenantId, organizationScope)
+  const validated = await resolveWorkflowSettingsScope(container, auth, authTenantId, request)
   if ('response' in validated) return { response: validated.response }
 
   return {

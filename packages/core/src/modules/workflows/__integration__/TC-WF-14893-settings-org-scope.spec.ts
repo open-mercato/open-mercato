@@ -222,7 +222,29 @@ test.describe('TC-WF-14893: Workflow settings routes authorized organization sco
       const savedTaskBody = await readJsonSafe<{ ok?: boolean; updatedAt?: string }>(initialTaskPut)
       expect(savedTaskBody?.ok).toBe(true)
 
-      // Unrestricted admin with __all__ works on GET and PUT for both routes
+      // Unrestricted admin with non-home Org B and __all__ works on GET and PUT for both routes
+      const nonHomeCmdPut = await apiRequest(request, 'PUT', COMMAND_SETTINGS_PATH, {
+        token: fullAdminToken,
+        headers: {
+          ...selectOrg(orgBId),
+          ...(savedCmdBody?.updatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: savedCmdBody.updatedAt } : {}),
+        },
+        data: { enabledCommandIds: [] },
+      })
+      expect(nonHomeCmdPut.status(), 'Full-tenant admin PUT command-settings with non-home Org B should return 200').toBe(200)
+      const afterNonHomeCmd = await readJsonSafe<{ updatedAt?: string }>(nonHomeCmdPut)
+
+      const nonHomeTaskPut = await apiRequest(request, 'PUT', TASK_SETTINGS_PATH, {
+        token: fullAdminToken,
+        headers: {
+          ...selectOrg(orgBId),
+          ...(savedTaskBody?.updatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: savedTaskBody.updatedAt } : {}),
+        },
+        data: { taskPermissionsBusinessContext: false },
+      })
+      expect(nonHomeTaskPut.status(), 'Full-tenant admin PUT task-settings with non-home Org B should return 200').toBe(200)
+      const afterNonHomeTask = await readJsonSafe<{ updatedAt?: string }>(nonHomeTaskPut)
+
       expect(
         (await apiRequest(request, 'GET', COMMAND_SETTINGS_PATH, {
           token: fullAdminToken,
@@ -242,7 +264,7 @@ test.describe('TC-WF-14893: Workflow settings routes authorized organization sco
         token: fullAdminToken,
         headers: {
           ...selectAllOrgs,
-          ...(savedCmdBody?.updatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: savedCmdBody.updatedAt } : {}),
+          ...(afterNonHomeCmd?.updatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: afterNonHomeCmd.updatedAt } : {}),
         },
         data: { enabledCommandIds: [] },
       })
@@ -253,12 +275,59 @@ test.describe('TC-WF-14893: Workflow settings routes authorized organization sco
         token: fullAdminToken,
         headers: {
           ...selectAllOrgs,
-          ...(savedTaskBody?.updatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: savedTaskBody.updatedAt } : {}),
+          ...(afterNonHomeTask?.updatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: afterNonHomeTask.updatedAt } : {}),
         },
         data: { taskPermissionsBusinessContext: true },
       })
       expect(allOrgsTaskPut.status(), 'Full-tenant admin PUT task-settings with __all__ should return 200').toBe(200)
       const afterAllTask = await readJsonSafe<{ updatedAt?: string }>(allOrgsTaskPut)
+
+      // Superadmin with om_selected_tenant + __all__ succeeds; stale org fails closed 422
+      const superadminAllOrgsCookie = {
+        Cookie: `om_selected_tenant=${encodeURIComponent(tenantId)}; om_selected_org=__all__`,
+      }
+      expect(
+        (await apiRequest(request, 'GET', COMMAND_SETTINGS_PATH, {
+          token: superadminToken,
+          headers: superadminAllOrgsCookie,
+        })).status(),
+        'Superadmin GET command-settings with om_selected_tenant + __all__ should return 200',
+      ).toBe(200)
+      expect(
+        (await apiRequest(request, 'GET', TASK_SETTINGS_PATH, {
+          token: superadminToken,
+          headers: superadminAllOrgsCookie,
+        })).status(),
+        'Superadmin GET task-settings with om_selected_tenant + __all__ should return 200',
+      ).toBe(200)
+
+      const superadminStaleOrgId = randomUUID()
+      const superadminStaleCookie = {
+        Cookie: `om_selected_tenant=${encodeURIComponent(tenantId)}; om_selected_org=${encodeURIComponent(superadminStaleOrgId)}`,
+      }
+      const superadminStaleGet = await apiRequest(request, 'GET', TASK_SETTINGS_PATH, {
+        token: superadminToken,
+        headers: superadminStaleCookie,
+      })
+      expect(superadminStaleGet.status(), 'Superadmin GET task-settings with stale org should return 422').toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(superadminStaleGet)).toMatchObject({
+        code: 'organization_selection_invalid',
+      })
+      expect(hasExpiredSelectedOrgCookie(superadminStaleGet)).toBe(true)
+
+      const superadminStalePut = await apiRequest(request, 'PUT', TASK_SETTINGS_PATH, {
+        token: superadminToken,
+        headers: {
+          ...superadminStaleCookie,
+          ...(afterAllTask?.updatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: afterAllTask.updatedAt } : {}),
+        },
+        data: { taskPermissionsBusinessContext: false },
+      })
+      expect(superadminStalePut.status(), 'Superadmin PUT task-settings with stale org should return 422').toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(superadminStalePut)).toMatchObject({
+        code: 'organization_selection_invalid',
+      })
+      expect(hasExpiredSelectedOrgCookie(superadminStalePut)).toBe(false)
 
       // Stale/non-existent UUID and malformed om_selected_org -> 422 organization_selection_invalid
       // GET expires cookie; PUT preserves cookie.

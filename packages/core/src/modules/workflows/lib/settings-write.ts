@@ -1,9 +1,13 @@
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
-import { isSelectionRejectedByFeatureScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { AwilixContainer } from 'awilix'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -30,10 +34,21 @@ export type WorkflowSettingsWriteScope = {
   organizationScope?: OrganizationScope | null
 }
 
+function normalizeScopeOrganizationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 function deriveScopeOrganizationId(scope: OrganizationScope): string | null {
-  if (scope.selectedId) return scope.selectedId
-  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) return scope.filterIds[0]
-  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) return scope.allowedIds[0]
+  const selectedId = normalizeScopeOrganizationId(scope.selectedId)
+  if (selectedId) return selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) {
+    return normalizeScopeOrganizationId(scope.filterIds[0])
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) {
+    return normalizeScopeOrganizationId(scope.allowedIds[0])
+  }
   return null
 }
 
@@ -100,6 +115,22 @@ export async function validateWorkflowSettingsScope(
     organizationId,
     organizationScope,
   }
+}
+
+export async function resolveWorkflowSettingsScope(
+  container: AwilixContainer,
+  auth: NonNullable<AuthContext>,
+  authTenantId: string,
+  request: Request,
+): Promise<ValidatedWorkflowSettingsScope | { response: NextResponse }> {
+  let organizationScope: OrganizationScope
+  try {
+    organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  } catch (error) {
+    reportSettingsUnavailable(error)
+    return { response: await settingsUnavailable() }
+  }
+  return validateWorkflowSettingsScope(request, authTenantId, organizationScope)
 }
 
 export function reportSettingsUnavailable(error: unknown): null {

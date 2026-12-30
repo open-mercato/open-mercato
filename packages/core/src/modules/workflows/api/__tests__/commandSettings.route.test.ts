@@ -636,4 +636,24 @@ describe('organization scope enforcement on /api/workflows/command-settings', ()
       }),
     )
   })
+
+  test('normalizes whitespace-only selectedId to null instead of forwarding blank organizationId', async () => {
+    registerCatalogue()
+    const whitespaceScope = {
+      selectedId: '   ',
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    }
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(whitespaceScope)
+    expect((await putCommandSettings(putRequest({ enabledCommandIds: [] }))).status).toBe(200)
+    expect(runRouteMutationGuards).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({
+          organizationId: null,
+          organizationScope: whitespaceScope,
+        }),
+      }),
+    )
+  })
 })
