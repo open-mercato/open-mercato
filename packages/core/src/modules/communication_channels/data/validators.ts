@@ -124,10 +124,12 @@ export const inboundReactionEventSchema = z.object({
   raw: z.record(z.string(), z.unknown()).optional(),
 })
 
+export const MAX_SENDER_IDENTIFIER_LENGTH = 320
+
 export const normalizedInboundMessageSchema = z.object({
   externalMessageId: z.string().min(1),
   externalConversationId: z.string().min(1),
-  senderIdentifier: z.string().min(1),
+  senderIdentifier: z.string().min(1).max(MAX_SENDER_IDENTIFIER_LENGTH),
   senderDisplayName: z.string().optional(),
   senderAvatarUrl: z.string().url().optional(),
   subject: z.string().optional(),

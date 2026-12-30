@@ -1212,12 +1212,24 @@ type InFlightEchoRow = {
   channel_metadata: Record<string, unknown> | null
 }
 
-function normalizeEmailAddress(value: string | null | undefined): string | null {
+export function normalizeEmailAddress(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
   if (!trimmed) return null
-  const angle = trimmed.match(/<([^>]+)>/)
-  const addr = (angle ? angle[1] : trimmed).trim().toLowerCase()
+  // Linear O(n) scan for the first non-empty `<...>` segment — avoids the
+  // quadratic backtracking of `/<([^>]+)>/` on long runs of unmatched `<`.
+  let extracted = trimmed
+  let openIdx = trimmed.indexOf('<')
+  while (openIdx !== -1) {
+    const closeIdx = trimmed.indexOf('>', openIdx + 1)
+    if (closeIdx === -1) break
+    if (closeIdx > openIdx + 1) {
+      extracted = trimmed.slice(openIdx + 1, closeIdx)
+      break
+    }
+    openIdx = trimmed.indexOf('<', closeIdx + 1)
+  }
+  const addr = extracted.trim().toLowerCase()
   return addr.length > 0 ? addr : null
 }
 

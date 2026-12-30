@@ -7,6 +7,7 @@ import {
   extractHeaders,
   generateMessageId,
   htmlToText,
+  MAX_INBOUND_EMAIL_ADDRESS_LENGTH,
   normalizeMimeInbound,
   parseReferences,
   referencesFromMeta,
@@ -16,6 +17,7 @@ import {
   toAddressList,
   type ParsedMail,
 } from '../email-mime'
+import { MAX_SENDER_IDENTIFIER_LENGTH, normalizedInboundMessageSchema } from '../../data/validators'
 
 function decodeEncodedWord(word: string): string {
   const match = word.match(/^=\?utf-8\?B\?(.*)\?=$/)
@@ -441,6 +443,83 @@ describe('normalizeMimeInbound', () => {
     })
     expect(result.timestamp).toBeNull()
     expect(result.providerTimestamp).toBeNull()
+  })
+
+  it('replaces an oversized sender address with a bounded sentinel without falling back to the mailbox address', () => {
+    const hugeSender = '<'.repeat(100_000)
+    const startedAt = performance.now()
+    const result = normalizeMimeInbound({
+      parsed: {
+        ...baseParsed,
+        from: { value: [{ address: hugeSender, name: 'Attacker' }] },
+      },
+      accountIdentifier: 'mailbox@x.com',
+      fallbackMessageId: 'fallback:oversized@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+    })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(100)
+    expect(result.senderIdentifier).toMatch(/^invalid-oversized-sender:[0-9a-f]{16}$/)
+    expect(result.senderIdentifier.length).toBeLessThanOrEqual(MAX_INBOUND_EMAIL_ADDRESS_LENGTH)
+    expect(result.senderIdentifier).not.toBe('mailbox@x.com')
+    expect((result.channelPayload.from as { address?: string }).address).toBe(result.senderIdentifier)
+    expect(normalizedInboundMessageSchema.safeParse(result).success).toBe(true)
+  })
+
+  it('does not allow trailing whitespace truncation to spoof a real sender address', () => {
+    const spoofed = `alice@x.com${' '.repeat(MAX_INBOUND_EMAIL_ADDRESS_LENGTH)}tail`
+    const result = normalizeMimeInbound({
+      parsed: {
+        ...baseParsed,
+        from: { value: [{ address: spoofed, name: 'Spoofer' }] },
+      },
+      accountIdentifier: 'mailbox@x.com',
+      fallbackMessageId: 'fallback:spoof@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+    })
+
+    expect(result.senderIdentifier).toMatch(/^invalid-oversized-sender:[0-9a-f]{16}$/)
+    expect(result.senderIdentifier).not.toBe('alice@x.com')
+  })
+
+  it('drops oversized recipient addresses while keeping valid recipients intact', () => {
+    const hugeRecipient = '<'.repeat(50_000)
+    const result = normalizeMimeInbound({
+      parsed: {
+        ...baseParsed,
+        to: { value: [{ address: hugeRecipient, name: 'Flood' }, { address: 'bob@x.com', name: 'Bob' }] },
+      },
+      accountIdentifier: 'mailbox@x.com',
+      fallbackMessageId: 'fallback:rcpt@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+    })
+
+    expect(result.channelPayload.to).toEqual([
+      { address: undefined, name: 'Flood' },
+      { address: 'bob@x.com', name: 'Bob' },
+    ])
+  })
+
+  it('enforces MAX_SENDER_IDENTIFIER_LENGTH in normalizedInboundMessageSchema', () => {
+    const base = normalizeMimeInbound({
+      parsed: baseParsed,
+      accountIdentifier: 'bob@x.com',
+      fallbackMessageId: 'fallback:1@bob@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+    })
+    expect(
+      normalizedInboundMessageSchema.safeParse({
+        ...base,
+        senderIdentifier: 'a'.repeat(MAX_SENDER_IDENTIFIER_LENGTH),
+      }).success,
+    ).toBe(true)
+    expect(
+      normalizedInboundMessageSchema.safeParse({
+        ...base,
+        senderIdentifier: 'a'.repeat(MAX_SENDER_IDENTIFIER_LENGTH + 1),
+      }).success,
+    ).toBe(false)
   })
 })
 

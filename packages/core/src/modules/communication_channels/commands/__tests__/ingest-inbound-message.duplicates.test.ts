@@ -27,7 +27,11 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 }))
 
 import { randomUUID } from 'node:crypto'
-import ingestInboundMessageCommand, { type IngestInboundMessageInput } from '../ingest-inbound-message'
+import ingestInboundMessageCommand, {
+  normalizeEmailAddress,
+  type IngestInboundMessageInput,
+} from '../ingest-inbound-message'
+import { normalizeMimeInbound } from '../../lib/email-mime'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { classifyOutboundError } from '../../lib/error-classification'
@@ -1163,5 +1167,140 @@ describe('ingest_inbound — Gmail sent-copy dedup and read-back window (#9077)'
     expect(mapping.externalThreadRef).toBe(PLACEHOLDER_REF)
     expect(store.table(ExternalConversation)).toHaveLength(1)
     expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('normalizeEmailAddress & oversized sender protection (#14959)', () => {
+  const mockMatchThread = matchThread as jest.MockedFunction<typeof matchThread>
+  it('extracts and normalizes email addresses identically to angle-bracket parsing in linear time', () => {
+    expect(normalizeEmailAddress('Alice <Alice@Example.com>')).toBe('alice@example.com')
+    expect(normalizeEmailAddress('<alice@example.com>')).toBe('alice@example.com')
+    expect(normalizeEmailAddress('  BOB@Example.COM  ')).toBe('bob@example.com')
+    expect(normalizeEmailAddress('Alice <> <alice@example.com>')).toBe('alice@example.com')
+    expect(normalizeEmailAddress('<>')).toBe('<>')
+    expect(normalizeEmailAddress('   ')).toBeNull()
+    expect(normalizeEmailAddress(null)).toBeNull()
+
+    const start = performance.now()
+    expect(normalizeEmailAddress('<'.repeat(100_000))).toBe('<'.repeat(100_000))
+    expect(normalizeEmailAddress('<>'.repeat(50_000))).toBe('<>'.repeat(50_000))
+    expect(performance.now() - start).toBeLessThan(100)
+  })
+
+  it('ingests an IMAP/MS365 reply with a valid thread token and 100,000-character sender within 100ms', async () => {
+    const store = createStore()
+    store.table(CommunicationChannel).push({
+      id: CHANNEL_ID,
+      providerKey: 'imap',
+      channelType: 'email',
+      externalIdentifier: 'mailbox@example.com',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      ownerUserId: OWNER_ID,
+      isActive: true,
+      deletedAt: null,
+    })
+    const threadId = randomUUID()
+    mockMatchThread.mockResolvedValueOnce({
+      messageThreadId: threadId,
+      matchedBy: 'token-references',
+      confidence: 'high',
+    })
+    const { ctx, commandBus } = createRuntime(store)
+
+    const normalized = normalizeMimeInbound({
+      parsed: {
+        messageId: '<reply-14959@example.com>',
+        inReplyTo: '<root-14959@example.com>',
+        references: ['<root-14959@example.com>'],
+        from: { value: [{ address: '<'.repeat(100_000), name: 'Flood' }] },
+        to: { value: [{ address: 'mailbox@example.com' }] },
+        subject: 'Re: Quote',
+        text: 'Reply body',
+        date: new Date('2026-12-30T10:00:00.000Z'),
+      },
+      accountIdentifier: 'mailbox@example.com',
+      fallbackMessageId: 'imap:14959@mailbox@example.com',
+      resolveConversationId: ({ messageId, references }) => references[0] ?? messageId,
+    })
+
+    const startedAt = performance.now()
+    const result = await ingestInboundMessageCommand.execute(
+      {
+        channelId: CHANNEL_ID,
+        providerKey: 'imap',
+        channelType: 'email',
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        message: normalized,
+      } as never,
+      ctx,
+    )
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(100)
+    expect(result.status).toBe('created')
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a direct ingest call with an oversized senderIdentifier above 320 chars immediately', async () => {
+    const store = createStore()
+    const { ctx } = createRuntime(store)
+
+    const startedAt = performance.now()
+    await expect(
+      ingestInboundMessageCommand.execute(
+        emailInput({
+          providerKey: 'imap',
+          senderIdentifier: '<'.repeat(100_000),
+        } as never) as never,
+        ctx,
+      ),
+    ).rejects.toThrow()
+    expect(performance.now() - startedAt).toBeLessThan(100)
+  })
+
+  it('does not stall when channelPayload.to contains 100,000 unmatched angle brackets during echo detection', async () => {
+    const store = createStore()
+    store.table(CommunicationChannel).push({
+      id: CHANNEL_ID,
+      providerKey: 'imap',
+      channelType: 'email',
+      externalIdentifier: 'mailbox@example.com',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      ownerUserId: OWNER_ID,
+      isActive: true,
+      deletedAt: null,
+    })
+    mockMatchThread.mockResolvedValueOnce({
+      messageThreadId: randomUUID(),
+      matchedBy: 'token-references',
+      confidence: 'high',
+    })
+    const { ctx } = createRuntime(store)
+
+    const startedAt = performance.now()
+    const result = await ingestInboundMessageCommand.execute(
+      {
+        channelId: CHANNEL_ID,
+        providerKey: 'imap',
+        channelType: 'email',
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        message: {
+          ...emailInput({
+            externalMessageId: 'reply-to-redos@example.com',
+            externalConversationId: 'conv-to-redos',
+            senderIdentifier: 'mailbox@example.com',
+            channelPayload: { to: [{ address: '<'.repeat(100_000) }] },
+            channelMetadata: { messageId: 'reply-to-redos@example.com' },
+          }).message,
+        },
+      } as never,
+      ctx,
+    )
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(100)
+    expect(result.status).toBe('created')
   })
 })
