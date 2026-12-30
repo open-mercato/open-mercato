@@ -4083,11 +4083,10 @@
         "empty": []
       },
       "enterprise/system_status_overlays": {
-        "count": 3,
+        "count": 2,
         "identical": [
           "system_status_overlays.enterpriseInfo.editionBadge",
-          "system_status_overlays.enterpriseInfo.editionValue",
-          "system_status_overlays.enterpriseInfo.versionLabel"
+          "system_status_overlays.enterpriseInfo.editionValue"
         ],
         "short": [],
         "empty": []
