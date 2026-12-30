@@ -19,7 +19,7 @@ jest.mock('@open-mercato/core/modules/attachments/lib/thumbnailCache', () => ({
 const mockRead = jest.fn(async () => ({ buffer: Buffer.from('private document text') }))
 const mockResolveDriver = jest.fn(async () => ({ read: mockRead }))
 const mockAttachment = {
-  id: 'attachment-1', entityId: 'documents:document', recordId: 'document-1',
+  id: '11111111-1111-4111-8111-111111111111', entityId: 'documents:document', recordId: 'document-1',
   partitionCode: 'privateAttachments', tenantId: 'tenant-1' as string | null, organizationId: 'org-1' as string | null,
   fileName: 'private.txt', mimeType: 'text/plain', fileSize: 21,
   storagePath: 'private.txt', storageMetadata: {} as Record<string, unknown>,
@@ -48,14 +48,14 @@ import { registerAttachmentAccessResolvers } from '../../lib/access-registry'
 
 function requestFile() {
   return GET(
-    new Request('http://localhost/api/attachments/file/attachment-1?download=1') as Parameters<typeof GET>[0],
+    new Request(`http://localhost/api/attachments/file/${mockAttachment.id}?download=1`) as Parameters<typeof GET>[0],
     { params: Promise.resolve({ id: mockAttachment.id }) },
   )
 }
 
 function requestImage() {
   return GET_IMAGE(
-    new Request('http://localhost/api/attachments/image/attachment-1?width=200') as Parameters<typeof GET_IMAGE>[0],
+    new Request(`http://localhost/api/attachments/image/${mockAttachment.id}?width=200`) as Parameters<typeof GET_IMAGE>[0],
     { params: Promise.resolve({ id: mockAttachment.id }) },
   )
 }
@@ -134,7 +134,7 @@ it('rejects image access before checking the thumbnail cache or reading bytes', 
   mockAttachment.entityId = 'documents:document'
   mockAttachment.storageMetadata = {}
   mockRead.mockClear()
-  const response = await GET_IMAGE(new Request('http://localhost/api/attachments/image/attachment-1?width=200') as Parameters<typeof GET_IMAGE>[0], {
+  const response = await GET_IMAGE(new Request(`http://localhost/api/attachments/image/${mockAttachment.id}?width=200`) as Parameters<typeof GET_IMAGE>[0], {
     params: Promise.resolve({ id: mockAttachment.id }),
   })
   expect(response.status).toBe(403)
@@ -196,7 +196,7 @@ describe.each(['scoped', 'global'])('protected public response caching for %s re
   })
 
   it('overrides public image caching even when the thumbnail cache is warm', async () => {
-    const response = await GET_IMAGE(new Request('http://localhost/api/attachments/image/attachment-1?width=200') as Parameters<typeof GET_IMAGE>[0], {
+    const response = await GET_IMAGE(new Request(`http://localhost/api/attachments/image/${mockAttachment.id}?width=200`) as Parameters<typeof GET_IMAGE>[0], {
       params: Promise.resolve({ id: mockAttachment.id }),
     })
     expect(response.status).toBe(200)
