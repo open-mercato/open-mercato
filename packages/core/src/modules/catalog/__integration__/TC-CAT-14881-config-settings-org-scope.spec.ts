@@ -127,7 +127,7 @@ test.describe('TC-CAT-14881: catalog omnibus, settings, and ai-categorization se
       // 1. User with catalog read in home Org A, non-catalog role in Org B (no catalog in Org B).
       const orgACatalogOrgBOtherToken = await createActor(tenantId, 'home-a-only', orgAId, [
         { features: ['catalog.settings.view', 'catalog.products.view'], organizations: [orgAId] },
-        { features: ['customers.people.view'], organizations: [orgBId] },
+        { features: ['directory.organizations.view'], organizations: [orgBId] },
       ])
 
       // Selecting Org A: all 3 GET routes succeed.
@@ -356,7 +356,7 @@ test.describe('TC-CAT-14881: catalog omnibus, settings, and ai-categorization se
       extraOrgs.push(deletedOrgId)
       const deletedOrgGrantToken = await createActor(tenantId, 'deleted-org-grant', orgCId, [
         { features: ['catalog.settings.view'], organizations: [deletedOrgId] },
-        { features: ['customers.people.view'], organizations: [orgAId, orgBId] },
+        { features: ['directory.organizations.view'], organizations: [orgAId, orgBId] },
       ])
       await deleteOrganizationIfExists(request, superadminToken, deletedOrgId)
 
