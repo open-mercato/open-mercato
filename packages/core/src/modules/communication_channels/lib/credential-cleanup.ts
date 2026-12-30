@@ -640,7 +640,15 @@ export async function cleanupDisconnectedChannelCredentials(
         }
       }
 
-      if (immediateRevocation !== null) {
+      const leaseChannelId = immediateRevocation === null
+        ? currentChannel?.id ?? await findAnchorChannelIdForOwnerFamily(txEm, {
+            tenantId: payload.tenantId,
+            userId: payload.userId,
+            providerKey: payload.providerKey,
+            getAdapter: resolveAdapter,
+          })
+        : null
+      if (immediateRevocation !== null || !leaseChannelId) {
         const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
           id: payload.credentialsRef,
           integrationId,
@@ -648,7 +656,7 @@ export async function cleanupDisconnectedChannelCredentials(
           organizationId: credScope.organizationId,
           userId: credScope.userId,
         })
-        return { kind: 'done', deleted, revocation: immediateRevocation }
+        return { kind: 'done', deleted, revocation: immediateRevocation ?? 'unsupported' }
       }
 
       const lease = buildFenceLease({
@@ -659,19 +667,11 @@ export async function cleanupDisconnectedChannelCredentials(
         nowMs: clock(),
         getAdapter: resolveAdapter,
       })
-      const leaseChannelId = currentChannel?.id ?? await findAnchorChannelIdForOwnerFamily(txEm, {
+      await writeChannelRevocationLease(txEm, {
+        channelId: leaseChannelId,
         tenantId: payload.tenantId,
-        userId: payload.userId,
-        providerKey: payload.providerKey,
-        getAdapter: resolveAdapter,
+        lease,
       })
-      if (leaseChannelId) {
-        await writeChannelRevocationLease(txEm, {
-          channelId: leaseChannelId,
-          tenantId: payload.tenantId,
-          lease,
-        })
-      }
       return {
         kind: 'revoke',
         adapter: adapter!,
@@ -1090,7 +1090,15 @@ export async function purgeOrphanedChannelCredentials(options: {
         }
       }
 
-      if (!shouldRevoke) {
+      const leaseChannelId = shouldRevoke
+        ? row.channel_id ?? await findAnchorChannelIdForOwnerFamily(txEm, {
+            tenantId: row.tenant_id,
+            userId: row.user_id,
+            providerKey,
+            getAdapter: resolveAdapter,
+          })
+        : null
+      if (!shouldRevoke || !leaseChannelId) {
         const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
           id: row.id,
           integrationId: row.integration_id,
@@ -1112,19 +1120,11 @@ export async function purgeOrphanedChannelCredentials(options: {
         nowMs: clock(),
         getAdapter: resolveAdapter,
       })
-      const leaseChannelId = row.channel_id ?? await findAnchorChannelIdForOwnerFamily(txEm, {
+      await writeChannelRevocationLease(txEm, {
+        channelId: leaseChannelId,
         tenantId: row.tenant_id,
-        userId: row.user_id,
-        providerKey,
-        getAdapter: resolveAdapter,
+        lease,
       })
-      if (leaseChannelId) {
-        await writeChannelRevocationLease(txEm, {
-          channelId: leaseChannelId,
-          tenantId: row.tenant_id,
-          lease,
-        })
-      }
       return { kind: 'revoke', adapter: adapter!, lease, leaseChannelId }
     })
 

@@ -178,6 +178,17 @@ describe('channel credential cleanup', () => {
       expect(deps.adapters.gmail.revokeCredentials).not.toHaveBeenCalled()
     })
 
+    it('deletes credentials without provider revocation when no channel can hold a fence', async () => {
+      const deps = makeDeps({ channel: null })
+
+      await expect(cleanupDisconnectedChannelCredentials(deps, makePayload())).resolves.toEqual({
+        status: 'deleted',
+        revocation: 'unsupported',
+      })
+      expect(deps.adapters.gmail.revokeCredentials).not.toHaveBeenCalled()
+      expect(deps.execute.mock.calls.some(([sql]) => sql.includes('delete from integration_credentials'))).toBe(true)
+    })
+
     it('skips when lifecycleGeneration changed on a non-deleted channel (undo followed by a newer disconnect)', async () => {
       const deps = makeDeps({
         channel: {
@@ -626,6 +637,41 @@ describe('channel credential cleanup', () => {
   })
 
   describe('purgeOrphanedChannelCredentials', () => {
+    it('purges orphaned credentials without revocation when no owner channel can hold a fence', async () => {
+      const execute = jest.fn(async (sql: string) => {
+        if (sql.includes('from integration_credentials ic')) {
+          return [{
+            id: CRED_ID,
+            integration_id: 'channel_gmail',
+            tenant_id: TENANT_ID,
+            organization_id: ORG_ID,
+            user_id: USER_ID,
+            credential_key: CHANNEL_ID,
+            channel_id: null,
+            channel_external_identifier: null,
+          }]
+        }
+        if (sql.includes('from communication_channels')) return []
+        return { affectedRows: 1 }
+      })
+      const em = { execute, find: jest.fn(async () => []) } as unknown as EntityManager
+      const adapter = makeAdapter()
+
+      await expect(purgeOrphanedChannelCredentials({
+        em,
+        cutoff: new Date('2026-12-27T11:00:00.000Z'),
+        batchSize: 1,
+        now: new Date('2026-12-27T12:00:00.000Z'),
+        credentialsService: {
+          resolve: jest.fn(async () => null),
+          resolveById: jest.fn(async () => ({ refreshToken: 'test-refresh-token' })),
+        },
+        getAdapter: () => adapter,
+      })).resolves.toEqual({ affected: 1, scanned: 1, hasMore: true })
+      expect(adapter.revokeCredentials).not.toHaveBeenCalled()
+      expect(execute.mock.calls.some(([sql]) => sql.includes('delete from integration_credentials'))).toBe(true)
+    })
+
     it('clamps cutoff to undo window, revokes, hard-deletes under advisory lock, and clears stale refs', async () => {
       const now = new Date('2026-12-27T12:00:00.000Z')
       const cutoff = new Date('2026-12-27T11:55:00.000Z') // 5m ago, narrower than 15m undo window

@@ -125,6 +125,62 @@ describeWithPostgres('communication_channels credential cleanup on real PostgreS
     return Number(rows[0]?.cnt ?? '0')
   }
 
+  it('hard-deletes credentials whose channel is absent without attempting unfenced provider revocation', async () => {
+    const credentialsService = createCredentialsService(em().fork())
+    const adapter = {
+      providerKey: 'gmail',
+      channelType: 'email',
+      capabilities: {},
+      revokeCredentials: jest.fn(async () => undefined),
+    } as unknown as ChannelAdapter
+
+    for (const cleanupKind of ['delayed', 'retention']) {
+      const tenantId = randomUUID()
+      const organizationId = randomUUID()
+      const userId = randomUUID()
+      const channelId = randomUUID()
+      const credId = await credentialsService.saveInstance(
+        'channel_gmail',
+        channelId,
+        { refreshToken: 'test-refresh-token' },
+        { tenantId, organizationId, userId },
+      )
+
+      if (cleanupKind === 'delayed') {
+        await expect(cleanupDisconnectedChannelCredentials({
+          em: em().fork(),
+          credentialsService,
+          getAdapter: () => adapter,
+        }, {
+          channelId,
+          credentialsRef: credId,
+          providerKey: 'gmail',
+          tenantId,
+          organizationId,
+          userId,
+        })).resolves.toEqual({ status: 'deleted', revocation: 'unsupported' })
+      } else {
+        const now = new Date()
+        await em().fork().execute(
+          'update integration_credentials set updated_at = ? where id = ?',
+          [new Date(now.getTime() - 2 * 60 * 60 * 1000), credId],
+        )
+        const result = await purgeOrphanedChannelCredentials({
+          em: em().fork(),
+          credentialsService,
+          getAdapter: () => adapter,
+          now,
+          cutoff: new Date(now.getTime() - 60 * 60 * 1000),
+          batchSize: 1,
+        })
+        expect(result.affected).toBe(1)
+      }
+
+      expect(await countCredentialRow(credId)).toBe(0)
+      expect(adapter.revokeCredentials).not.toHaveBeenCalled()
+    }
+  })
+
   it('preserves undo within the undo window, then revokes and hard-deletes credentials after the window', async () => {
     const tenantId = randomUUID()
     const organizationId = randomUUID()
