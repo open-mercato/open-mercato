@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
@@ -27,7 +28,9 @@ const em = {
   persist: jest.fn(),
   create: jest.fn((_entity, data: Record<string, unknown>) => data),
   find: jest.fn().mockResolvedValue([]),
-  transactional: jest.fn(async (callback: (trx: unknown) => Promise<void>) => callback(em)),
+  transactional: jest.fn(async function (this: unknown, callback: (trx: unknown) => Promise<unknown>) {
+    return callback(this)
+  }),
 }
 
 function context(auth: CommandRuntimeContext['auth'] = { sub: actorId, tenantId, orgId: organizationId }): CommandRuntimeContext {
@@ -99,7 +102,7 @@ for (const decision of ['accept', 'reject']) {
       await expect(execute()).rejects.toMatchObject({ status: 404 })
       expect(mockFindOne).toHaveBeenCalledWith(em, expect.anything(), {
         id: requestId, tenantId, organizationId, deletedAt: null,
-      }, undefined, { tenantId, organizationId })
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId, organizationId })
       expect(mockFlush).not.toHaveBeenCalled()
     })
 
@@ -320,7 +323,7 @@ describe('staff.leave-requests.update cross-organization member scoping (#13913)
       multiEm,
       expect.anything(),
       { id: requestId, tenantId, organizationId: { $in: [orgParent, orgChild] }, deletedAt: null },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId, organizationId: null },
     )
     expect(emFindOne).toHaveBeenCalledWith(
@@ -346,7 +349,7 @@ describe('staff.leave-requests.update cross-organization member scoping (#13913)
       multiEm,
       expect.anything(),
       { id: requestId, tenantId, organizationId: { $in: [orgParent, orgChild] }, deletedAt: null },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId, organizationId: null },
     )
     expect(childRequestForDelete.deletedAt).toBeInstanceOf(Date)
@@ -387,7 +390,7 @@ describe('staff.leave-requests.update cross-organization member scoping (#13913)
       em,
       expect.anything(),
       { id: requestId, tenantId, deletedAt: null },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId, organizationId: null },
     )
 
@@ -409,7 +412,7 @@ describe('staff.leave-requests.update cross-organization member scoping (#13913)
       em,
       expect.anything(),
       { id: requestId, tenantId, deletedAt: null },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId, organizationId: null },
     )
     expect(orgBRequestForDelete.deletedAt).toBeInstanceOf(Date)
@@ -486,7 +489,7 @@ describe('staff.leave-requests decision commands under All organizations (#13913
         multiEm,
         expect.anything(),
         { id: requestId, tenantId, organizationId: orgB, deletedAt: null },
-        undefined,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         { tenantId, organizationId: orgB },
       )
 
@@ -598,7 +601,7 @@ describe('staff.leave-requests decision commands under All organizations (#13913
         multiEm,
         expect.anything(),
         { id: requestId, tenantId, organizationId: orgB, deletedAt: null },
-        undefined,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         { tenantId, organizationId: orgB },
       )
     })
@@ -656,7 +659,7 @@ describe('staff.leave-requests decision commands under All organizations (#13913
         multiEm,
         expect.anything(),
         { id: requestId, tenantId, organizationId: orgB, deletedAt: null },
-        undefined,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         { tenantId, organizationId: orgB },
       )
     })

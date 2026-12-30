@@ -739,8 +739,7 @@ const crud = makeCrudRoute({
         if (!access.canManage && !access.canSend) {
           throw new CrudHttpError(403, { error: translate('staff.leaveRequests.errors.forbidden', 'Forbidden') })
         }
-        const actorUserId = resolveActorUserId(ctx)
-        if (actorUserId) payload.submittedByUserId = actorUserId
+        payload.submittedByUserId = resolveActorUserId(ctx)
         if (!access.canManage) {
           if (!access.memberId) {
             throw new CrudHttpError(400, { error: translate('staff.leaveRequests.errors.profileRequired', 'Create your profile first.') })
