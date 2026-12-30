@@ -1,10 +1,11 @@
 import { randomUUID } from 'crypto'
-import { LockMode } from '@mikro-orm/core'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges } from '@open-mercato/shared/lib/commands/helpers'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
@@ -214,6 +215,14 @@ function leaveRequestSeedFromSnapshot(snapshot: LeaveRequestSnapshot): Record<st
   }
 }
 
+function nextUpdatedAt(previous?: Date | null, now = new Date()): Date {
+  const prevMs = previous instanceof Date ? previous.getTime() : NaN
+  if (Number.isFinite(prevMs) && now.getTime() <= prevMs) {
+    return new Date(prevMs + 1)
+  }
+  return now
+}
+
 async function requireLeaveRequest(
   em: EntityManager,
   id: string,
@@ -254,9 +263,15 @@ async function mutatePendingLeave(
     if (decision && scope.organizationId !== request.organizationId) {
       await requireLeaveDecisionPermission(ctx, request.organizationId)
     }
+    await enforceCommandOptimisticLockWithGuards(ctx.container, {
+      resourceKind: 'staff.leave_request',
+      resourceId: request.id,
+      current: request.updatedAt,
+      request: ctx.request,
+    })
     await ensurePendingStatus(request)
     await change(request, trx)
-    request.updatedAt = new Date()
+    request.updatedAt = nextUpdatedAt(request.updatedAt)
     await trx.flush()
     return request
   })
@@ -400,7 +415,7 @@ const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { 
     ensureTenantScope(ctx, member.tenantId)
     ensureOrganizationScope(ctx, member.organizationId)
 
-    const submittedByUserId = parsed.submittedByUserId ?? resolveAuthUserId(ctx)
+    const submittedByUserId = resolveAuthUserId(ctx)
     const now = new Date()
     const request = em.create(StaffLeaveRequest, {
       tenantId: parsed.tenantId,

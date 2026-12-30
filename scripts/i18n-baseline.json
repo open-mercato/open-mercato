@@ -2245,7 +2245,7 @@
         "empty": []
       },
       "customers": {
-        "count": 705,
+        "count": 703,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -2625,8 +2625,6 @@
           "customers.people.form.twitterUrl",
           "customers.people.list.bulkDelete.action",
           "customers.people.list.bulkDelete.description",
-          "customers.people.list.bulkDelete.success",
-          "customers.people.list.bulkDelete.title",
           "customers.personTags.activeCount",
           "customers.personTags.cancel",
           "customers.personTags.category.activity-types",
@@ -4071,11 +4069,10 @@
         "empty": []
       },
       "enterprise/system_status_overlays": {
-        "count": 3,
+        "count": 2,
         "identical": [
           "system_status_overlays.enterpriseInfo.editionBadge",
-          "system_status_overlays.enterpriseInfo.editionValue",
-          "system_status_overlays.enterpriseInfo.versionLabel"
+          "system_status_overlays.enterpriseInfo.editionValue"
         ],
         "short": [],
         "empty": []
@@ -6393,7 +6390,7 @@
         "empty": []
       },
       "customers": {
-        "count": 765,
+        "count": 763,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -6822,8 +6819,6 @@
           "customers.people.form.twitterUrl",
           "customers.people.list.bulkDelete.action",
           "customers.people.list.bulkDelete.description",
-          "customers.people.list.bulkDelete.success",
-          "customers.people.list.bulkDelete.title",
           "customers.people.list.columns.status",
           "customers.people.list.filters.status",
           "customers.people.mobile.zoneSwitcher.details",

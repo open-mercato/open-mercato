@@ -238,6 +238,7 @@ const staffLeaveRequestCreateBaseSchema = z
     unavailabilityReasonEntryId: z.string().uuid().optional().nullable(),
     unavailabilityReasonValue: z.string().trim().min(1).max(150).optional().nullable(),
     note: z.string().max(2000).optional().nullable(),
+    // Ignored server-side; submitter is always derived from the authenticated session.
     submittedByUserId: z.string().uuid().optional().nullable(),
   })
 

@@ -1,6 +1,9 @@
 import { findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -49,16 +52,89 @@ function isUniqueConstraintError(err: unknown): boolean {
   return e.code === '23505' || e.cause?.code === '23505'
 }
 
+function isAutomaticTrigger(trigger: PromoteExternalEventInput['trigger']): boolean {
+  return trigger === 'match' || trigger === 'person_created'
+}
+
+function isConnectionAutoPromotable(conn: CalendarConnection | null): conn is CalendarConnection {
+  return Boolean(
+    conn &&
+      conn.deletedAt == null &&
+      conn.status === 'active' &&
+      conn.shareEventDetails === true,
+  )
+}
+
+async function loadLockedConnection(
+  trx: EntityManager,
+  scope: { connectionId: string; tenantId: string; organizationId: string },
+): Promise<CalendarConnection | null> {
+  return trx.findOne(
+    CalendarConnection,
+    {
+      id: scope.connectionId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+    },
+    { lockMode: LockMode.PESSIMISTIC_READ, refresh: true },
+  )
+}
+
+class AutoPromoteBlockedError extends Error {
+  constructor(message = '[internal] Auto-promotion blocked because sharing was disabled or event became private/inactive') {
+    super(message)
+    this.name = 'AutoPromoteBlockedError'
+  }
+}
+
+function isHiddenOrPrivate(input: Pick<PromoteExternalEventInput, 'connection' | 'externalEvent' | 'link'>): boolean {
+  return (
+    input.connection.shareEventDetails !== true ||
+    input.externalEvent.isPrivate ||
+    input.link.isPrivate
+  )
+}
+
+async function createDetailsHiddenError(): Promise<CrudHttpError> {
+  return new CrudHttpError(403, {
+    error: (await resolveTranslations()).t('calendar_sync.errors.eventHidden'),
+    code: 'details_hidden',
+  })
+}
+
 export async function promoteExternalEvent(
   deps: ApplyEventDeps,
   input: PromoteExternalEventInput,
 ): Promise<PromoteExternalEventResult> {
+  if (isHiddenOrPrivate(input)) {
+    if (isAutomaticTrigger(input.trigger)) {
+      throw new Error('[internal] Cannot auto-promote hidden or private calendar event')
+    }
+    if (input.actorUserId !== input.connection.userId) {
+      throw await createDetailsHiddenError()
+    }
+  }
   const resolve = input.trigger === 'link_existing' ? resolveCustomerLinks : resolvePersonLinks
   const people = await resolve(deps.interactions, input.tenantId, input.organizationId, input.personIds)
-  return promoteWithPeople(deps, input, people)
+  const result = await promoteWithPeople(deps, input, people)
+  if (!result) {
+    throw new Error('[internal] Cannot auto-promote hidden or private calendar event')
+  }
+  return result
 }
 
-export async function promoteMatchedExternalEvent(deps: ApplyEventDeps, input: PromoteExternalEventInput) {
+export async function promoteMatchedExternalEvent(
+  deps: ApplyEventDeps,
+  input: PromoteExternalEventInput,
+) {
+  if (isAutomaticTrigger(input.trigger)) {
+    if (isHiddenOrPrivate(input) || !isConnectionAutoPromotable(input.connection)) {
+      return
+    }
+  } else if (isHiddenOrPrivate(input) && input.actorUserId !== input.connection.userId) {
+    throw await createDetailsHiddenError()
+  }
   const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds, 'skipMissing')
   if (people.length === 0) return
   await promoteWithPeople(deps, input, people)
@@ -68,7 +144,7 @@ async function promoteWithPeople(
   deps: ApplyEventDeps,
   input: PromoteExternalEventInput,
   people: Awaited<ReturnType<typeof resolveCustomerLinks>>,
-): Promise<PromoteExternalEventResult> {
+): Promise<PromoteExternalEventResult | null> {
   const now = (deps.now ?? (() => new Date()))()
   const { tenantId, organizationId, externalEvent, link, connection, trigger } = input
   const icalUid = link.icalUid ?? `provider:${connection.providerKey}:${connection.id}:${link.externalEventId ?? link.id}`
@@ -79,10 +155,57 @@ async function promoteWithPeople(
   // (a) Reserve primary link in one short transaction
   let winnerInteractionId: string | null = null
   let reserved = false
+  let blockedAutoPromote = false
+  let priorSuppression: {
+    autoPromoteSuppressedAt: Date | null
+    autoPromoteSuppressedHashes: string[] | null
+    detachedFromInteractionId: string | null
+    statusAtDetach: CalendarEventLink['statusAtDetach']
+  } | null = null
 
   try {
     await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+      // Lock connection row (FOR SHARE) before meeting lock to match global lock order
+      // (CalendarConnection -> meeting -> interaction) and serialize with commands/connection.ts (FOR UPDATE).
+      const liveConn = await loadLockedConnection(trx, {
+        connectionId: connection.id,
+        tenantId,
+        organizationId,
+      })
       await acquireMeetingLock(trx, organizationId, icalUid)
+
+      const persisted = await trx.findOne(
+        CalendarEventLink,
+        { id: link.id, tenantId, organizationId, deletedAt: null },
+        { populate: ['connection'], refresh: true },
+      )
+      const liveExt = persisted
+        ? await trx.findOne(
+            CalendarExternalEvent,
+            { tenantId, organizationId, link: persisted.id, deletedAt: null },
+            { refresh: true },
+          )
+        : null
+      const hiddenOrPrivate =
+        !liveConn ||
+        liveConn.shareEventDetails !== true ||
+        Boolean(persisted?.isPrivate) ||
+        Boolean(liveExt?.isPrivate)
+      if (
+        isAutomaticTrigger(trigger) &&
+        (!persisted || !isConnectionAutoPromotable(liveConn) || hiddenOrPrivate)
+      ) {
+        blockedAutoPromote = true
+        return
+      }
+      if (
+        !isAutomaticTrigger(trigger) &&
+        persisted &&
+        hiddenOrPrivate &&
+        input.actorUserId !== (liveConn?.userId ?? persisted.connection.userId)
+      ) {
+        throw await createDetailsHiddenError()
+      }
 
       const existingPrimary = await trx.findOne(CalendarEventLink, {
         tenantId,
@@ -99,10 +222,15 @@ async function promoteWithPeople(
         return
       }
 
-      const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
       if (!persisted || persisted.placement !== 'external' || persisted.state !== 'linked' ||
           persisted.tenantId !== tenantId || persisted.organizationId !== organizationId ||
           persisted.connection.id !== connection.id) return
+      priorSuppression = {
+        autoPromoteSuppressedAt: persisted.autoPromoteSuppressedAt ?? null,
+        autoPromoteSuppressedHashes: persisted.autoPromoteSuppressedHashes ? [...persisted.autoPromoteSuppressedHashes] : null,
+        detachedFromInteractionId: persisted.detachedFromInteractionId ?? null,
+        statusAtDetach: persisted.statusAtDetach ?? null,
+      }
       persisted.placement = 'interaction'
       persisted.isPrimary = true
       persisted.interactionId = reservedInteractionId
@@ -121,6 +249,10 @@ async function promoteWithPeople(
     } else {
       throw err
     }
+  }
+
+  if (blockedAutoPromote) {
+    return null
   }
 
   // If another promotion won the race, attach to winner and union requested personIds
@@ -151,9 +283,45 @@ async function promoteWithPeople(
     })
     if (!winnerRow || winnerRow.deletedAt) throw new Error('[internal] Calendar promotion still in progress')
     await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+      const liveConn = await loadLockedConnection(trx, {
+        connectionId: connection.id,
+        tenantId,
+        organizationId,
+      })
       await acquireMeetingLock(trx, organizationId, icalUid)
       await acquireInteractionLock(trx, winnerInteractionId!)
-      const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+      const persisted = await trx.findOne(
+        CalendarEventLink,
+        { id: link.id, tenantId, organizationId, deletedAt: null },
+        { populate: ['connection'], refresh: true },
+      )
+      const liveExt = persisted
+        ? await trx.findOne(
+            CalendarExternalEvent,
+            { tenantId, organizationId, link: persisted.id, deletedAt: null },
+            { refresh: true },
+          )
+        : null
+      const hiddenOrPrivate =
+        !liveConn ||
+        liveConn.shareEventDetails !== true ||
+        Boolean(persisted?.isPrivate) ||
+        Boolean(liveExt?.isPrivate)
+      if (
+        isAutomaticTrigger(trigger) &&
+        (!persisted || !isConnectionAutoPromotable(liveConn) || hiddenOrPrivate)
+      ) {
+        blockedAutoPromote = true
+        return
+      }
+      if (
+        !isAutomaticTrigger(trigger) &&
+        persisted &&
+        hiddenOrPrivate &&
+        input.actorUserId !== (liveConn?.userId ?? persisted.connection.userId)
+      ) {
+        throw await createDetailsHiddenError()
+      }
       if (!persisted || persisted.state !== 'linked' || persisted.tenantId !== tenantId ||
           persisted.organizationId !== organizationId || persisted.connection.id !== connection.id) {
         throw new Error('[internal] Calendar promotion no longer available')
@@ -170,6 +338,10 @@ async function promoteWithPeople(
         await trx.flush()
       }
     })
+
+    if (blockedAutoPromote) {
+      return null
+    }
 
     // Union requested personIds into winner interaction
     if (personIds.length > 0) {
@@ -244,6 +416,7 @@ async function promoteWithPeople(
     deps.interactions.toStoredSyncedFields(createPayload),
   )
 
+  let blockedAtWrite = false
   await deps.commands.execute('customers.interactions.create', createPayload, {
     tenantId,
     organizationId,
@@ -251,54 +424,115 @@ async function promoteWithPeople(
     syncOrigin: 'calendar_sync',
     beforeTransactionalWrite: async (txEm) => {
       await assertReadCommitted(txEm)
-      await acquireInteractionLock(txEm, reservedInteractionId)
-      const primary = await txEm.findOne(CalendarEventLink, {
-        id: link.id, tenantId, organizationId, interactionId: reservedInteractionId,
-        state: 'promoting', isPrimary: true, deletedAt: null,
+      // Reload connection under FOR SHARE (PESSIMISTIC_READ) before acquiring the interaction lock:
+      // strictly serializes with commands/connection.ts (FOR UPDATE / PESSIMISTIC_WRITE) and
+      // lifecycle.ts (FOR UPDATE), follows the global CalendarConnection -> interaction lock order,
+      // and avoids lock-upgrade deadlocks with checkHubFence (FOR SHARE).
+      const liveConn = await loadLockedConnection(txEm, {
+        connectionId: connection.id,
+        tenantId,
+        organizationId,
       })
+      await acquireInteractionLock(txEm, reservedInteractionId)
+      const primary = await txEm.findOne(
+        CalendarEventLink,
+        {
+          id: link.id,
+          tenantId,
+          organizationId,
+          interactionId: reservedInteractionId,
+          state: 'promoting',
+          isPrimary: true,
+          deletedAt: null,
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
       if (!primary) throw new CalendarHubConflictError()
+      const liveExt = await txEm.findOne(
+        CalendarExternalEvent,
+        { tenantId, organizationId, link: primary.id, deletedAt: null },
+        { refresh: true },
+      )
+      const hiddenOrPrivate =
+        !liveConn ||
+        liveConn.shareEventDetails !== true ||
+        primary.isPrivate ||
+        Boolean(liveExt?.isPrivate)
+      if (isAutomaticTrigger(trigger)) {
+        if (!isConnectionAutoPromotable(liveConn) || hiddenOrPrivate) {
+          blockedAtWrite = true
+          throw new AutoPromoteBlockedError()
+        }
+      } else if (hiddenOrPrivate && input.actorUserId !== (liveConn?.userId ?? connection.userId)) {
+        throw await createDetailsHiddenError()
+      }
       primary.pendingWriteHash = pendingHash
       primary.pendingWriteWasPristine = true
       await txEm.flush()
     },
   }).catch(async (error: unknown) => {
-    const replacements: Array<{ linkId: string; connectionId: string }> = []
+    const replaceRequests: Array<{ connectionId: string; linkId: string }> = []
     await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
       await acquireMeetingLock(trx, organizationId, icalUid)
       await acquireInteractionLock(trx, reservedInteractionId)
-      const pending = await trx.findOne(CalendarEventLink, {
-        id: link.id, tenantId, organizationId, interactionId: reservedInteractionId, state: 'promoting', deletedAt: null,
-      })
-      if (!pending || await deps.interactions.findById({ tenantId, organizationId, interactionId: reservedInteractionId, em: trx })) return
-      const copies = await trx.find(CalendarEventLink, {
-        tenantId, organizationId, interactionId: reservedInteractionId, deletedAt: null,
-        state: { $in: ['promoting', 'linked'] },
-      }, { populate: ['connection'], refresh: true })
-      for (const copy of copies) {
-        copy.state = 'linked'
-        copy.placement = 'external'
-        copy.interactionId = null
-        copy.isPrimary = false
-        copy.pendingWriteHash = null
-        copy.pendingWriteWasPristine = null
-        copy.stateChangedAt = now
-        if (copy.id === pending.id) continue
-        copy.contentHash = null
-        copy.replaceRequestedAt = now
-        copy.replaceNextAt = now
-        copy.replaceAttempts = 0
-        copy.replaceFailedAt = null
-        if (copy.connection.status !== 'paused' && !copy.connection.deletedAt) {
-          replacements.push({ linkId: copy.id, connectionId: copy.connection.id })
+      if (await deps.interactions.findById({ tenantId, organizationId, interactionId: reservedInteractionId, em: trx })) {
+        return
+      }
+      const pendingLinks = await trx.find(
+        CalendarEventLink,
+        {
+          tenantId,
+          organizationId,
+          interactionId: reservedInteractionId,
+          deletedAt: null,
+          state: { $in: ['promoting', 'linked'] },
+        },
+        { populate: ['connection'], refresh: true },
+      )
+      for (const pending of pendingLinks) {
+        if (pending.id === link.id && pending.state !== 'promoting') continue
+        pending.state = 'linked'
+        pending.placement = 'external'
+        pending.interactionId = null
+        pending.isPrimary = false
+        pending.pendingWriteHash = null
+        pending.pendingWriteWasPristine = null
+        pending.stateChangedAt = now
+        if (pending.id === link.id && priorSuppression) {
+          pending.autoPromoteSuppressedAt = priorSuppression.autoPromoteSuppressedAt
+          pending.autoPromoteSuppressedHashes = priorSuppression.autoPromoteSuppressedHashes
+          pending.detachedFromInteractionId = priorSuppression.detachedFromInteractionId
+          pending.statusAtDetach = priorSuppression.statusAtDetach
+        } else if (pending.id !== link.id) {
+          pending.contentHash = null
+          pending.replaceRequestedAt = now
+          pending.replaceNextAt = now
+          pending.replaceAttempts = 0
+          pending.replaceFailedAt = null
+          if (pending.connection.status === 'active' && pending.connection.deletedAt == null) {
+            replaceRequests.push({ connectionId: pending.connection.id, linkId: pending.id })
+          }
         }
       }
       await trx.flush()
     })
-    for (const replacement of replacements) {
-      await deps.queues.enqueueReplace({ ...replacement, tenantId, organizationId })
+    for (const req of replaceRequests) {
+      await deps.queues.enqueueReplace({
+        connectionId: req.connectionId,
+        tenantId,
+        organizationId,
+        linkId: req.linkId,
+      })
+    }
+    if (error instanceof AutoPromoteBlockedError || blockedAtWrite) {
+      return
     }
     throw error
   })
+
+  if (blockedAtWrite) {
+    return null
+  }
 
   // (c) Finalize: attach external siblings, soft-delete external rows, advance watermark, run election
   const createdRow = await deps.interactions.findById({
@@ -349,7 +583,12 @@ async function promoteWithPeople(
       { populate: ['connection'] },
     )
     for (const sib of siblings) {
-      if (sib.connection.status === 'paused' || sib.connection.deletedAt != null) continue
+      if (
+        sib.isPrivate ||
+        sib.connection.status !== 'active' ||
+        sib.connection.deletedAt != null ||
+        sib.connection.shareEventDetails !== true
+      ) continue
       sib.placement = 'interaction'
       sib.interactionId = reservedInteractionId
       sib.isPrimary = false

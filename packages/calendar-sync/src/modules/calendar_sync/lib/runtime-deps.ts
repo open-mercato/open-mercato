@@ -15,6 +15,7 @@ const logger = createLogger('calendar_sync').child({ component: 'runtime-deps' }
 
 export type ResolverLike = {
   resolve: <T = unknown>(name: string, options?: { allowUnregistered?: boolean }) => T
+  container?: ResolverLike
 }
 
 function tryResolve<T>(resolver: ResolverLike, name: string): T | null {
@@ -132,7 +133,7 @@ export function createRuntimeCommandRunner(resolver: ResolverLike): HubCommandRu
         input,
         ...(options?.userId ? { metadata: { onBehalfOfUserId: options.userId } } : {}),
         ctx: {
-          container: resolver,
+          container: resolver.container ?? resolver,
           syncOrigin: options?.syncOrigin,
           auth: {
             sub: 'system:calendar_sync',

@@ -29,7 +29,8 @@ export async function POST(req: Request, context?: StaffRouteContext) {
   try {
     const { ctx, translate } = await resolveStaffRouteContext(req, container, context, 'decision')
     const body = await readJsonSafe(req, {})
-    const input = parseScopedCommandInput(staffLeaveRequestDecisionWriteSchema, body, ctx, translate, { requireOrganization: false })
+    const parsed: StaffLeaveRequestDecisionInput = parseScopedCommandInput(staffLeaveRequestDecisionWriteSchema, body, ctx, translate, { requireOrganization: false })
+    const { decidedByUserId: _ignoredDecidedByUserId, ...input } = parsed
 
     const auth = ctx.auth
     const tenantId = auth?.tenantId ?? ''

@@ -148,4 +148,28 @@ describe('staff leave-requests accept route mutation guard', () => {
     expect(response.status).toBe(500)
     await expect(response.json()).resolves.toEqual({ error: 'Failed to approve leave request.' })
   })
+
+  it('strips caller-supplied decidedByUserId before invoking guards and commandBus', async () => {
+    mockParseScopedCommandInput.mockReturnValueOnce({
+      id: 'leave-1',
+      decisionComment: 'ok',
+      decidedByUserId: '99999999-9999-4999-8999-999999999999',
+    })
+
+    const response = await postHandler(buildRequest())
+
+    expect(response.status).toBe(200)
+    expect(mockRunStaffMutationGuards).toHaveBeenCalledWith(
+      mockContainer,
+      expect.objectContaining({
+        mutationPayload: { id: 'leave-1', decisionComment: 'ok' },
+      }),
+    )
+    expect(mockExecute).toHaveBeenCalledWith(
+      'staff.leave-requests.accept',
+      expect.objectContaining({
+        input: { id: 'leave-1', decisionComment: 'ok' },
+      }),
+    )
+  })
 })
