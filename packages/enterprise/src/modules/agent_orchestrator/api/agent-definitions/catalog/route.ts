@@ -63,6 +63,7 @@ export const openApi: OpenApiRouteDoc = {
                 label: z.string(),
                 description: z.string(),
                 requiredFeatures: z.array(z.string()),
+                estimatedTokens: z.number().int().optional(),
               }),
             ),
             skills: z.array(
@@ -71,6 +72,7 @@ export const openApi: OpenApiRouteDoc = {
                 label: z.string(),
                 description: z.string(),
                 tools: z.array(z.string()),
+                estimatedTokens: z.number().int().optional(),
               }),
             ),
             allowedActions: z.array(
@@ -86,7 +88,21 @@ export const openApi: OpenApiRouteDoc = {
                 id: z.string(),
                 label: z.string(),
                 defaultModel: z.string().nullable().optional(),
-                models: z.array(z.object({ id: z.string(), label: z.string() })),
+                models: z.array(
+                  z.object({
+                    id: z.string(),
+                    label: z.string(),
+                    tags: z.array(z.string()).optional(),
+                    inputModalities: z.array(z.enum(['text', 'image', 'pdf'])).optional(),
+                    pricing: z
+                      .object({
+                        inputPerMillionUsd: z.number(),
+                        outputPerMillionUsd: z.number(),
+                      })
+                      .nullable()
+                      .optional(),
+                  }),
+                ),
               }),
             ),
             resolvedDefault: z
@@ -96,6 +112,35 @@ export const openApi: OpenApiRouteDoc = {
                 source: z.string(),
               })
               .nullable(),
+            availableFeatures: z
+              .array(
+                z.object({
+                  id: z.string(),
+                  title: z.string(),
+                  module: z.string(),
+                }),
+              )
+              .optional(),
+            attachmentLimits: z
+              .object({
+                defaults: z.object({
+                  maxCount: z.number().int(),
+                  maxImageBytes: z.number().int(),
+                  maxPdfBytes: z.number().int(),
+                  maxTextBytes: z.number().int(),
+                  maxTextChars: z.number().int(),
+                  maxTotalBytes: z.number().int(),
+                }),
+                ceilings: z.object({
+                  maxCount: z.number().int(),
+                  maxImageBytes: z.number().int(),
+                  maxPdfBytes: z.number().int(),
+                  maxTextBytes: z.number().int(),
+                  maxTextChars: z.number().int(),
+                  maxTotalBytes: z.number().int(),
+                }),
+              })
+              .optional(),
           }),
         },
       ],

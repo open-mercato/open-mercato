@@ -28,8 +28,17 @@ import {
   translateAuthoringFieldErrors,
   translateAuthoringValidationMessage,
 } from '../../lib/authoring/validationMessages'
+import { runErrorStateFromBody } from '../playgroundRunError'
+import type { InlineDraftTestOutcome, InlineDraftTestState } from './InlineDraftTestResult'
 
-const EMPTY_CATALOG: AuthoringCatalogDto = { tools: [], skills: [], allowedActions: [], providers: [], resolvedDefault: null }
+const EMPTY_CATALOG: AuthoringCatalogDto = {
+  tools: [],
+  skills: [],
+  allowedActions: [],
+  providers: [],
+  resolvedDefault: null,
+  availableFeatures: [],
+}
 
 export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: string) {
   const t = useT()
@@ -39,6 +48,11 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const currentOrgId = chromePayload?.currentOrganization?.id ?? null
   const errorBannerRef = React.useRef<HTMLDivElement | null>(null)
   const loadedScopeKeyRef = React.useRef<string | null>(null)
+  const testAbortRef = React.useRef<AbortController | null>(null)
+
+  const [createdAgentId, setCreatedAgentId] = React.useState<string | null>(null)
+  const effectiveMode: 'create' | 'edit' = mode === 'edit' || createdAgentId ? 'edit' : 'create'
+  const effectiveAgentId = agentId ?? createdAgentId ?? undefined
 
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState(false)
@@ -54,6 +68,13 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const [confirmKind, setConfirmKind] = React.useState<AuthoringConfirmKind | null>(null)
   const [reloadKey, setReloadKey] = React.useState(0)
   const [visualFieldsValid, setVisualFieldsValid] = React.useState(true)
+  const [testState, setTestState] = React.useState<InlineDraftTestState>({ phase: 'idle' })
+
+  React.useEffect(() => {
+    return () => {
+      testAbortRef.current?.abort()
+    }
+  }, [])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.agent_definitions.editor',
@@ -71,7 +92,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   }, [])
 
   React.useEffect(() => {
-    const scopeKey = `${mode}:${agentId ?? ''}:${scopeVersion}:${reloadKey}:${currentOrgId ?? ''}`
+    const scopeKey = `${effectiveMode}:${effectiveAgentId ?? ''}:${scopeVersion}:${reloadKey}:${currentOrgId ?? ''}`
     if (chromeReady && !chromeLoading && currentOrgId == null) {
       loadedScopeKeyRef.current = null
       setDetail(null)
@@ -109,9 +130,9 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       setNotFound(false)
       const [catCall, defCall] = await Promise.all([
         apiCall<AuthoringCatalogDto & { code?: string }>('/api/agent_orchestrator/agent-definitions/catalog'),
-        mode === 'edit' && agentId
+        effectiveMode === 'edit' && effectiveAgentId
           ? apiCall<AgentDefinitionDetailDto & { code?: string }>(
-              `/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}`,
+              `/api/agent_orchestrator/agent-definitions/${encodeURIComponent(effectiveAgentId)}`,
             )
           : Promise.resolve(null),
       ])
@@ -125,7 +146,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         setLoading(false)
         return
       }
-      if (mode === 'edit') {
+      if (effectiveMode === 'edit') {
         if (!defCall || defCall.status === 404) {
           loadedScopeKeyRef.current = scopeKey
           setDetail(null)
@@ -145,7 +166,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
           return
         }
       }
-      if (!catCall.ok || !catCall.result || (mode === 'edit' && (!defCall?.ok || !defCall.result))) {
+      if (!catCall.ok || !catCall.result || (effectiveMode === 'edit' && (!defCall?.ok || !defCall.result))) {
         loadedScopeKeyRef.current = null
         setDetail(null)
         setSavedFormSnapshot(null)
@@ -156,7 +177,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       }
       loadedScopeKeyRef.current = scopeKey
       setCatalog(catCall.result)
-      if (mode === 'edit' && defCall?.result) {
+      if (effectiveMode === 'edit' && defCall?.result) {
         setDetail(defCall.result)
         const active = defCall.result.draft ?? defCall.result.published ?? defCall.result.latestArchived
         if (active) {
@@ -182,13 +203,13 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     return () => {
       cancelled = true
     }
-  }, [mode, agentId, scopeVersion, reloadKey, chromeReady, chromeLoading, currentOrgId])
+  }, [effectiveMode, effectiveAgentId, scopeVersion, reloadKey, chromeReady, chromeLoading, currentOrgId])
 
   const hasUnsavedChanges = React.useMemo(() => {
-    if (mode !== 'edit' || savedFormSnapshot === null) return false
+    if (effectiveMode !== 'edit' || savedFormSnapshot === null) return false
     if (!visualFieldsValid) return true
     return JSON.stringify(form) !== savedFormSnapshot
-  }, [mode, savedFormSnapshot, visualFieldsValid, form])
+  }, [effectiveMode, savedFormSnapshot, visualFieldsValid, form])
 
   const requestConfirmKind = React.useCallback(
     (nextKind: AuthoringConfirmKind | null) => {
@@ -249,9 +270,12 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     })
   }
 
-  const handleSave = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (busy || loading || loadError || notFound || orgScopeRequired) return
+  const performSave = async (options?: { skipNavigate?: boolean }): Promise<{
+    ok: boolean
+    savedAgentId?: string
+    parsedSample?: unknown
+  }> => {
+    if (busy || loading || loadError || notFound || orgScopeRequired) return { ok: false }
     setErrorMessage(null)
     setFieldErrors({})
     let outcomeSchema: Record<string, unknown>
@@ -262,16 +286,16 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     } catch {
       const message = t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON')
       showError(message, { outcomeSchema: [message] })
-      return
+      return { ok: false }
     }
     if (!visualFieldsValid) {
       showError(t('agent_orchestrator.errors.validation_failed', 'Validation failed'))
-      return
+      return { ok: false }
     }
     const schemaErrors = validateOutcomeSchemaClient(outcomeSchema, form.resultKind, form.allowedActions)
     if (schemaErrors.length > 0) {
       showError(schemaErrors[0], { outcomeSchema: schemaErrors })
-      return
+      return { ok: false }
     }
     let parsedSample: unknown = null
     if (form.sampleInputText.trim()) {
@@ -281,13 +305,13 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         showError(t('agent_orchestrator.authoring.errors.invalidSampleJson', 'Sample input must be valid JSON'), {
           sampleInput: [t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON')],
         })
-        return
+        return { ok: false }
       }
     }
-    const payload = serializeEditorPayload(mode, { ...form, outcomeSchema }, parsedSample)
+    const payload = serializeEditorPayload(effectiveMode, { ...form, outcomeSchema }, parsedSample)
     setBusy(true)
     try {
-      if (mode === 'create') {
+      if (effectiveMode === 'create') {
         const created = await runMutation({
           operation: async () => {
             const res = await apiCallOrThrow<{ item: AgentDefinitionRecordDto }>(
@@ -301,27 +325,74 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         })
         dismissRecordConflict()
         flash(t('agent_orchestrator.authoring.flash.created', 'Draft created'), 'success')
-        if (created?.agentId) router.push(`/backend/agents/${encodeURIComponent(created.agentId)}/edit`)
-      } else if (agentId) {
+        if (created?.agentId) {
+          if (options?.skipNavigate) {
+            const promotedScopeKey = `edit:${created.agentId}:${scopeVersion}:${reloadKey}:${currentOrgId ?? ''}`
+            loadedScopeKeyRef.current = promotedScopeKey
+            setDetail({
+              agentId: created.agentId,
+              published: null,
+              draft: created,
+              latestArchived: null,
+              versions: [
+                {
+                  version: created.version,
+                  lifecycle: created.lifecycle,
+                  definitionHash: created.definitionHash,
+                  publishedAt: created.publishedAt,
+                  updatedAt: created.updatedAt,
+                },
+              ],
+            })
+            setCreatedAgentId(created.agentId)
+            setSavedFormSnapshot(JSON.stringify(recordToForm(created)))
+            if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+              window.history.replaceState(
+                null,
+                '',
+                `/backend/agents/${encodeURIComponent(created.agentId)}/edit`,
+              )
+            }
+          } else {
+            router.push(`/backend/agents/${encodeURIComponent(created.agentId)}/edit`)
+          }
+          return { ok: true, savedAgentId: created.agentId, parsedSample }
+        }
+        return { ok: false }
+      } else if (effectiveAgentId) {
         const lockTarget = detail?.draft ?? detail?.published ?? detail?.latestArchived
-        await runMutation({
-          operation: () =>
-            withScopedApiRequestHeaders(buildOptimisticLockHeader(lockTarget?.updatedAt), () =>
-              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}`, {
-                method: 'PUT',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(payload),
-              }),
-            ),
+        const savedItem = await runMutation({
+          operation: async () => {
+            const res = await withScopedApiRequestHeaders(buildOptimisticLockHeader(lockTarget?.updatedAt), () =>
+              apiCallOrThrow<{ item?: AgentDefinitionRecordDto }>(
+                `/api/agent_orchestrator/agent-definitions/${encodeURIComponent(effectiveAgentId)}`,
+                {
+                  method: 'PUT',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify(payload),
+                },
+              ),
+            )
+            return res.result?.item ?? null
+          },
           context: { retryLastMutation },
           mutationPayload: payload,
         })
         dismissRecordConflict()
         flash(t('agent_orchestrator.authoring.flash.saved', 'Draft saved'), 'success')
-        setReloadKey((k) => k + 1)
+        if (savedItem && options?.skipNavigate) {
+          setDetail((prev) => (prev ? { ...prev, draft: savedItem } : prev))
+          setSavedFormSnapshot(JSON.stringify(recordToForm(savedItem)))
+        } else {
+          setReloadKey((k) => k + 1)
+        }
+        return { ok: true, savedAgentId: effectiveAgentId, parsedSample }
       }
+      return { ok: false }
     } catch (err) {
-      if (surfaceRecordConflict(err, t, { onRefresh: () => setReloadKey((k) => k + 1) })) { return }
+      if (surfaceRecordConflict(err, t, { onRefresh: () => setReloadKey((k) => k + 1) })) {
+        return { ok: false }
+      }
       const errObj = err as {
         message?: string
         fieldErrors?: Record<string, string[]>
@@ -337,11 +408,112 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         t,
       )
       showError(localizedMessage, localizedFieldErrors)
-    } finally { setBusy(false) }
+      return { ok: false }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSave = async (event: React.FormEvent) => {
+    event.preventDefault()
+    await performSave()
+  }
+
+  const handleCancelTest = React.useCallback(() => {
+    testAbortRef.current?.abort()
+    testAbortRef.current = null
+    setTestState({ phase: 'idle' })
+  }, [])
+
+  const handleSaveAndTest = async () => {
+    if (busy || loading || loadError || notFound || orgScopeRequired) return
+    let parsedInput: unknown = {}
+    if (form.sampleInputText.trim()) {
+      try {
+        parsedInput = JSON.parse(form.sampleInputText)
+      } catch {
+        showError(t('agent_orchestrator.authoring.errors.invalidSampleJson', 'Sample input must be valid JSON'), {
+          sampleInput: [t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON')],
+        })
+        return
+      }
+    }
+
+    const needsSave = effectiveMode === 'create' || hasUnsavedChanges || !detail?.draft
+    let targetAgentId = effectiveAgentId
+    let savedFirst = false
+    if (needsSave) {
+      setTestState({ phase: 'saving' })
+      const saved = await performSave({ skipNavigate: true })
+      if (!saved.ok || !saved.savedAgentId) {
+        setTestState({ phase: 'idle' })
+        return
+      }
+      targetAgentId = saved.savedAgentId
+      savedFirst = true
+    }
+    if (!targetAgentId) {
+      setTestState({ phase: 'idle' })
+      return
+    }
+
+    testAbortRef.current?.abort()
+    const controller = new AbortController()
+    testAbortRef.current = controller
+    setTestState({ phase: 'running' })
+
+    try {
+      const call = await apiCall<Record<string, unknown>>(
+        `/api/agent_orchestrator/agents/${encodeURIComponent(targetAgentId)}/run`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ input: parsedInput, lifecycle: 'draft' }),
+          signal: controller.signal,
+        },
+      )
+      if (controller.signal.aborted) return
+      if (!call.ok || !call.result) {
+        const parsedError = runErrorStateFromBody(call.result ?? null)
+        const msg =
+          parsedError.kind === 'guardrail'
+            ? t('agent_orchestrator.playground.guardrailBlocked', 'Blocked by a {kind} guardrail during the {phase} phase — a policy verdict, not a model error.', {
+                kind: parsedError.guardrailKind,
+                phase: parsedError.phase,
+              })
+            : parsedError.messageKey
+              ? t(parsedError.messageKey, parsedError.message ?? t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'))
+              : parsedError.message ?? t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed')
+        setTestState({ phase: 'error', message: msg })
+        return
+      }
+      const res = call.result
+      const outcome: InlineDraftTestOutcome = {
+        runId: typeof res.runId === 'string' ? res.runId : null,
+        proposalId: typeof res.proposalId === 'string' ? res.proposalId : null,
+        kind: typeof res.kind === 'string' ? res.kind : form.resultKind,
+        data: res.data,
+        proposal: res.proposal as InlineDraftTestOutcome['proposal'],
+        integrity: (res.integrity as InlineDraftTestOutcome['integrity']) ?? null,
+        savedFirst,
+        input: parsedInput,
+      }
+      setTestState({ phase: 'done', result: outcome })
+    } catch (err) {
+      if (controller.signal.aborted) return
+      setTestState({
+        phase: 'error',
+        message: err instanceof Error ? err.message : t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'),
+      })
+    } finally {
+      if (testAbortRef.current === controller) {
+        testAbortRef.current = null
+      }
+    }
   }
 
   const handleConfirmAction = async (opts: { includeDraft: boolean }) => {
-    if (busy || loading || loadError || notFound || orgScopeRequired || !confirmKind || !agentId) return
+    if (busy || loading || loadError || notFound || orgScopeRequired || !confirmKind || !effectiveAgentId) return
     if (confirmKind === 'publish' && hasUnsavedChanges) {
       setConfirmKind(null)
       showError(
@@ -359,7 +531,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         await runMutation({
           operation: () =>
             withScopedApiRequestHeaders(buildOptimisticLockHeader(detail.draft!.updatedAt), () =>
-              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}/publish`, { method: 'POST' }),
+              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(effectiveAgentId)}/publish`, { method: 'POST' }),
             ),
           context: { retryLastMutation },
         })
@@ -371,7 +543,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         await runMutation({
           operation: () =>
             withScopedApiRequestHeaders(buildOptimisticLockHeader(detail.published!.updatedAt), () =>
-              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}/archive`, {
+              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(effectiveAgentId)}/archive`, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ includeDraft: opts.includeDraft }),
@@ -388,7 +560,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         await runMutation({
           operation: () =>
             withScopedApiRequestHeaders(buildOptimisticLockHeader(lockTarget?.updatedAt), () =>
-              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(agentId)}`, { method: 'DELETE' }),
+              apiCallOrThrow(`/api/agent_orchestrator/agent-definitions/${encodeURIComponent(effectiveAgentId)}`, { method: 'DELETE' }),
             ),
           context: { retryLastMutation },
         })
@@ -416,6 +588,8 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   }
 
   return {
+    effectiveMode,
+    effectiveAgentId,
     loading,
     loadError,
     notFound,
@@ -431,12 +605,17 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     setConfirmKind: requestConfirmKind,
     errorBannerRef,
     inheritedTools,
+    visualFieldsValid,
+    testState,
     updateField,
     updateOutcomeSchema,
     setVisualFieldsValid,
     handleResultKindChange,
     handleAllowedActionsChange,
     handleSave,
+    handleSaveAndTest,
+    handleCancelTest,
+    dismissTestResult: () => setTestState({ phase: 'idle' }),
     handleConfirmAction,
   }
 }

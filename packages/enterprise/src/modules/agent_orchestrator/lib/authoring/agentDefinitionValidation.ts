@@ -25,9 +25,10 @@ import {
 import { OPTIMISTIC_LOCK_ENV_VAR } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { AiAgentHttpCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
+import type { AiAgentAcceptedMediaType } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import type { AgentDefinition, AgentDefinitionLifecycle, AgentDefinitionResultKind } from '../../data/entities'
 import type { AgentType } from '../../data/validators'
-import type { AgentFact } from '../sdk/defineAgent'
+import type { AgentAttachmentLimits, AgentFact } from '../sdk/defineAgent'
 import type { JsonSchemaNode } from '../sdk/outcomeSchema'
 import {
   AgentDefinitionCompileError,
@@ -66,6 +67,8 @@ export interface AgentDefinitionRecord {
   maxSteps: number | null
   sampleInput: unknown | null
   requiredFeatures: string[]
+  acceptedMediaTypes: AiAgentAcceptedMediaType[] | null
+  attachmentLimits: AgentAttachmentLimits | null
   publishedAt: string | null
   createdAt: string
   updatedAt: string
@@ -181,6 +184,14 @@ export function serializeAgentDefinitionRecord(row: AgentDefinition): AgentDefin
     maxSteps: row.maxSteps ?? null,
     sampleInput: normalizeStoredSampleInput(row.sampleInput),
     requiredFeatures: Array.isArray(row.requiredFeatures) ? [...row.requiredFeatures] : [],
+    acceptedMediaTypes:
+      Array.isArray(row.acceptedMediaTypes) && row.acceptedMediaTypes.length > 0
+        ? ([...row.acceptedMediaTypes] as AiAgentAcceptedMediaType[])
+        : null,
+    attachmentLimits:
+      row.attachmentLimits && typeof row.attachmentLimits === 'object' && Object.keys(row.attachmentLimits).length > 0
+        ? ({ ...row.attachmentLimits } as AgentAttachmentLimits)
+        : null,
     publishedAt: toIsoOrNull(row.publishedAt),
     createdAt: toIso(row.createdAt),
     updatedAt: toIso(row.updatedAt),

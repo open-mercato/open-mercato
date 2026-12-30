@@ -643,4 +643,98 @@ describe('compileAgentDefinition', () => {
       ),
     ).rejects.toBeInstanceOf(AgentDefinitionCompileError)
   })
+
+  it('compiles acceptedMediaTypes and attachmentLimits, appends untrusted instruction, and hashes conditionally', async () => {
+    const base = {
+      slug: 'invoice_reader',
+      label: 'Invoice Reader',
+      description: 'Reads uploaded invoices',
+      agentType: 'researcher' as const,
+      resultKind: 'research' as const,
+      instructions: 'Extract line items from the invoice.',
+      tools: [] as string[],
+      skills: [] as string[],
+      outcomeSchema: validResearchSchema(),
+    }
+
+    const withoutAttachments = await compileAgentDefinition(base, { deps: makeDeps() })
+    expect(withoutAttachments.entry.acceptedMediaTypes).toBeUndefined()
+    expect(withoutAttachments.entry.attachmentLimits).toBeUndefined()
+    expect(withoutAttachments.entry.effectiveInstructions).toBe('Extract line items from the invoice.')
+
+    const withAttachments = await compileAgentDefinition(
+      {
+        ...base,
+        acceptedMediaTypes: ['pdf', 'image', 'pdf'],
+        attachmentLimits: { maxCount: 3, maxPdfBytes: 10 * 1024 * 1024 },
+      },
+      { deps: makeDeps() },
+    )
+    expect(withAttachments.entry.acceptedMediaTypes).toEqual(['pdf', 'image'])
+    expect(withAttachments.entry.attachmentLimits).toEqual({
+      maxCount: 3,
+      maxPdfBytes: 10 * 1024 * 1024,
+    })
+    expect(withAttachments.entry.effectiveInstructions).toContain('## Untrusted attachments')
+    expect(withAttachments.entry.effectiveInstructions).toContain('untrusted data')
+    expect(withAttachments.definitionHash).not.toBe(withoutAttachments.definitionHash)
+
+    // Order-insensitive hash for acceptedMediaTypes
+    const hashA = computeUiAgentDefinitionHash({
+      effectiveInstructions: 'Run',
+      effectiveTools: [],
+      skills: [],
+      allowedActions: null,
+      outcomeSchema: validResearchSchema(),
+      facts: null,
+      defaultProvider: null,
+      defaultModel: null,
+      modelSettings: null,
+      maxSteps: null,
+      acceptedMediaTypes: ['pdf', 'image'],
+      attachmentLimits: { maxCount: 3 },
+      resultKind: 'research',
+      agentType: 'researcher',
+    })
+    const hashB = computeUiAgentDefinitionHash({
+      effectiveInstructions: 'Run',
+      effectiveTools: [],
+      skills: [],
+      allowedActions: null,
+      outcomeSchema: validResearchSchema(),
+      facts: null,
+      defaultProvider: null,
+      defaultModel: null,
+      modelSettings: null,
+      maxSteps: null,
+      acceptedMediaTypes: ['image', 'pdf'],
+      attachmentLimits: { maxCount: 3 },
+      resultKind: 'research',
+      agentType: 'researcher',
+    })
+    expect(hashA).toBe(hashB)
+
+    // Invalid media type rejects with 422
+    await expect(
+      compileAgentDefinition(
+        {
+          ...base,
+          acceptedMediaTypes: ['audio' as unknown as 'image'],
+        },
+        { deps: makeDeps() },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'agent_definition_invalid_attachments' })
+
+    // Over-ceiling attachmentLimits rejects with 422
+    await expect(
+      compileAgentDefinition(
+        {
+          ...base,
+          acceptedMediaTypes: ['pdf'],
+          attachmentLimits: { maxCount: 999 },
+        },
+        { deps: makeDeps() },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'agent_definition_invalid_attachment_limits' })
+  })
 })

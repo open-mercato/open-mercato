@@ -1,6 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { countTokens } from '@open-mercato/shared/lib/ai/token-count'
+import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { loadAllModuleTools } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-loader'
 import { getToolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
@@ -15,11 +17,15 @@ import {
 import type {
   AuthoringCatalogDto,
   CatalogAllowedActionItem,
+  CatalogFeatureItem,
+  CatalogModelItem,
+  CatalogModelPricingDto,
   CatalogProviderItem,
   CatalogSkillItem,
   CatalogToolItem,
   ResolvedModelDefaultDto,
 } from '../../components/authoring/types'
+import { features as aoFeatures } from '../../acl'
 import {
   resolveEffectiveModelAllowlist,
   type CallerAclSnapshot,
@@ -27,6 +33,11 @@ import {
 import { INTERNAL_AO_TOOL_IDS } from '../sdk/compileAgentDefinition'
 import { ensureSkillsLoaded, listSkillEntries } from '../sdk/defineSkill'
 import { loadActionVocabulary, resolveServerActionRisk } from '../runtime/actionVocabulary'
+import {
+  NATIVE_ATTACHMENT_LIMIT_CEILINGS,
+  resolveEffectiveAttachmentLimits,
+} from '../runtime/nativeAttachmentResolver'
+import { resolveStaticPriceSchedule } from '../pricing/priceResolver'
 
 export interface LoadAuthoringCatalogParams {
   container: AwilixContainer
@@ -112,6 +123,69 @@ async function buildAllowedActionsCatalog(
 
 const defaultTranslate = (key: string, fallback?: string): string => fallback ?? key
 
+function estimateToolDefinitionTokens(tool: AiToolDefinition): number {
+  let text = `${tool.name}\n${tool.description ?? ''}`
+  try {
+    const schema = (tool as { inputSchema?: { shape?: Record<string, unknown> } }).inputSchema
+    if (schema && typeof schema === 'object') {
+      const shape = schema.shape
+      if (shape && typeof shape === 'object') {
+        text += `\n${Object.keys(shape).join(' ')}`
+      }
+    }
+  } catch {
+    // Ignore non-introspectable Zod schemas; name + description still gives a stable estimate.
+  }
+  return Math.max(20, countTokens(text) + 28)
+}
+
+function resolveModelPricing(providerId: string, modelId: string): CatalogModelPricingDto | null {
+  try {
+    const schedule = resolveStaticPriceSchedule({ provider: providerId, model: modelId })
+    if (!schedule) return null
+    const inputRule = schedule.rules.find((r) => r.meter === 'input' && !r.when)
+      ?? schedule.rules.find((r) => r.meter === 'input')
+    const outputRule = schedule.rules.find((r) => r.meter === 'output' && !r.when)
+      ?? schedule.rules.find((r) => r.meter === 'output')
+    if (!inputRule || !outputRule) return null
+    const inputPerMillionUsd = Number(inputRule.usdPerMillion)
+    const outputPerMillionUsd = Number(outputRule.usdPerMillion)
+    if (!Number.isFinite(inputPerMillionUsd) || !Number.isFinite(outputPerMillionUsd)) return null
+    return { inputPerMillionUsd, outputPerMillionUsd }
+  } catch {
+    return null
+  }
+}
+
+function listCallerPermittedFeatures(callerAcl: CallerAclSnapshot): CatalogFeatureItem[] {
+  const byId = new Map<string, CatalogFeatureItem>()
+  for (const f of aoFeatures) {
+    if (!f?.id) continue
+    byId.set(f.id, { id: f.id, title: f.title ?? f.id, module: f.module ?? 'agent_orchestrator' })
+  }
+  try {
+    const modules = getModules()
+    for (const mod of modules || []) {
+      const modId = String((mod as { id?: string }).id ?? '')
+      const features = (mod as { features?: Array<{ id?: string; title?: string; module?: string }> }).features || []
+      for (const feat of features) {
+        if (typeof feat?.id !== 'string' || !feat.id.trim() || byId.has(feat.id)) continue
+        byId.set(feat.id, {
+          id: feat.id,
+          title: typeof feat.title === 'string' && feat.title ? feat.title : feat.id,
+          module: typeof feat.module === 'string' && feat.module ? feat.module : modId,
+        })
+      }
+    }
+  } catch {
+    // Module registry may not be hydrated in unit tests; AO features still populate.
+  }
+  const subject = { grantedFeatures: callerAcl.features, unrestricted: callerAcl.isSuperAdmin }
+  return Array.from(byId.values())
+    .filter((f) => authorizeFeatures([f.id], subject))
+    .sort((a, b) => a.module.localeCompare(b.module) || a.id.localeCompare(b.id))
+}
+
 /**
  * Shared server-side loader for the ACL-filtered authoring catalog:
  * caller-permitted read-only tools, skills whose contributed tools are all
@@ -146,6 +220,7 @@ export async function loadAuthoringCatalog(
       label: typed.label ?? typed.name,
       description: typed.description ?? '',
       requiredFeatures: Array.isArray(typed.requiredFeatures) ? [...typed.requiredFeatures] : [],
+      estimatedTokens: estimateToolDefinitionTokens(typed),
     })
   }
   tools.sort((a, b) => a.moduleId.localeCompare(b.moduleId) || a.id.localeCompare(b.id))
@@ -162,6 +237,7 @@ export async function loadAuthoringCatalog(
       label: skill.label,
       description: skill.description,
       tools: [...skill.tools],
+      estimatedTokens: countTokens(`## Skill: ${skill.label}\n${skill.instructions}`),
     }))
     .sort((a, b) => a.id.localeCompare(b.id))
 
@@ -179,16 +255,35 @@ export async function loadAuthoringCatalog(
       const allowlistModels =
         allowlistState.effective.modelsByProvider[provider.id] ??
         allowlistState.effective.modelsByProvider[normalizeProviderId(provider.id)]
-      const baseModelsById = new Map<string, { id: string; label: string }>()
+      const baseModelsById = new Map<string, CatalogModelItem>()
       for (const model of configuredModels) {
-        baseModelsById.set(model.id, { id: model.id, label: model.name || model.id })
+        const pricing = resolveModelPricing(provider.id, model.id)
+        baseModelsById.set(model.id, {
+          id: model.id,
+          label: model.name || model.id,
+          ...(Array.isArray(model.tags) && model.tags.length > 0 ? { tags: [...model.tags] } : {}),
+          ...(Array.isArray(model.inputModalities) && model.inputModalities.length > 0
+            ? { inputModalities: [...model.inputModalities] }
+            : {}),
+          ...(pricing ? { pricing } : {}),
+        })
       }
       if (baseModelsById.size === 0 && !allowlistModels && provider.defaultModel) {
-        baseModelsById.set(provider.defaultModel, { id: provider.defaultModel, label: provider.defaultModel })
+        const pricing = resolveModelPricing(provider.id, provider.defaultModel)
+        baseModelsById.set(provider.defaultModel, {
+          id: provider.defaultModel,
+          label: provider.defaultModel,
+          ...(pricing ? { pricing } : {}),
+        })
       }
       for (const allowedId of allowlistModels ?? []) {
         if (!baseModelsById.has(allowedId)) {
-          baseModelsById.set(allowedId, { id: allowedId, label: allowedId })
+          const pricing = resolveModelPricing(provider.id, allowedId)
+          baseModelsById.set(allowedId, {
+            id: allowedId,
+            label: allowedId,
+            ...(pricing ? { pricing } : {}),
+          })
         }
       }
       const baseModels = Array.from(baseModelsById.values())
@@ -238,11 +333,19 @@ export async function loadAuthoringCatalog(
     resolvedDefault = null
   }
 
+  const availableFeatures = listCallerPermittedFeatures(params.callerAcl)
+  const attachmentLimits = {
+    defaults: resolveEffectiveAttachmentLimits(null),
+    ceilings: { ...NATIVE_ATTACHMENT_LIMIT_CEILINGS },
+  }
+
   return {
     tools,
     skills,
     allowedActions,
     providers,
     resolvedDefault,
+    availableFeatures,
+    attachmentLimits,
   }
 }

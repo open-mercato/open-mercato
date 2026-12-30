@@ -36,7 +36,7 @@ export function OutcomeSchemaEditor({
   disabled = false,
 }: OutcomeSchemaEditorProps) {
   const t = useT()
-  const [tab, setTab] = React.useState<'visual' | 'json'>('visual')
+  const [tab, setTab] = React.useState<'visual' | 'json' | 'full'>('visual')
   const [jsonParseError, setJsonParseError] = React.useState<string | null>(null)
   const [visualFields, setVisualFields] = React.useState<VisualFieldRow[] | null>(() =>
     outcomeSchemaToVisualFields(value, resultKind, allowedActions),
@@ -115,13 +115,19 @@ export function OutcomeSchemaEditor({
         </Alert>
       ) : null}
 
-      <Tabs value={tab} onValueChange={(next) => setTab(next === 'json' ? 'json' : 'visual')}>
+      <Tabs
+        value={tab}
+        onValueChange={(next) => setTab(next === 'json' ? 'json' : next === 'full' ? 'full' : 'visual')}
+      >
         <TabsList>
           <TabsTrigger value="visual" data-testid="outcome-tab-visual">
             {t('agent_orchestrator.authoring.outcome.visualTab', 'Visual Builder')}
           </TabsTrigger>
           <TabsTrigger value="json" data-testid="outcome-tab-json">
             {t('agent_orchestrator.authoring.outcome.jsonTab', 'JSON Schema')}
+          </TabsTrigger>
+          <TabsTrigger value="full" data-testid="outcome-tab-full">
+            {t('agent_orchestrator.authoring.outcome.fullTab', 'Full contract')}
           </TabsTrigger>
         </TabsList>
 
@@ -151,6 +157,18 @@ export function OutcomeSchemaEditor({
             data-testid="outcome-json-textarea"
             aria-label={t('agent_orchestrator.authoring.outcome.jsonTab', 'JSON Schema')}
           />
+        </TabsContent>
+
+        <TabsContent value="full" className="space-y-2 pt-3">
+          <p className="text-xs text-muted-foreground">
+            {t('agent_orchestrator.authoring.outcome.fullDescription', 'What the model is asked to return. Read-only.')}
+          </p>
+          <pre
+            className="max-h-96 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs text-foreground"
+            data-testid="outcome-full-contract"
+          >
+            {JSON.stringify(value, null, 2)}
+          </pre>
         </TabsContent>
       </Tabs>
 

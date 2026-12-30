@@ -83,14 +83,16 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
       await newBtn.click()
       await expect(page).toHaveURL(/\/backend\/agents\/new/)
 
-      // 2. Fill identity & behavior fields
+      // 2. Fill identity & behavior fields (clicking slot tiles in the 10-slot orb stage)
       await expect(page.getByTestId('agent-definition-editor')).toBeVisible({ timeout: 15_000 })
       await page.locator('#agent-def-label').fill('E2E UI Agent')
       await page.locator('#agent-def-slug').fill(slug)
       await page.locator('#agent-def-description').fill('Created via Playwright UI test')
+      await page.getByTestId('agent-slot-instructions').click()
       await page.locator('#agent-def-instructions').fill('Analyze input and return structured summary.')
 
       // 3. Visual Field Builder -> add field and verify JSON Schema tab reflects it
+      await page.getByTestId('agent-slot-output').click()
       await page.getByTestId('visual-field-add').click()
       const fieldName = page.getByRole('textbox', { name: 'Field name', exact: true }).last()
       await fieldName.fill('')
@@ -121,6 +123,7 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
       await page.getByTestId('outcome-tab-visual').click()
 
       // 4. Open ToolPickerDrawer, open nested module filter select, verify first Escape only closes select and second closes drawer
+      await page.getByTestId('agent-slot-tools').click()
       await page.getByTestId('browse-tools-button').click()
       const toolDrawer = page.getByTestId('tool-picker-drawer')
       await expect(toolDrawer).toBeVisible()
@@ -306,10 +309,12 @@ test('TC-AGENT-UIDEF-002: keeps constrained schemas JSON-only and preserves hidd
     await login(page, 'admin')
     await page.goto(`/backend/agents/${encodeURIComponent(agentId)}/edit`, { waitUntil: 'domcontentloaded' })
     await expect(page.locator('#agent-def-label')).toHaveValue('Lossless schema fixture')
+    await page.getByTestId('agent-slot-output').click()
     await expect(page.getByText('Advanced schema (JSON-only mode)', { exact: true })).toBeVisible()
     await expect(page.getByRole('textbox', { name: 'Field name', exact: true })).toHaveCount(0)
     await page.getByTestId('outcome-tab-json').click()
     expect(JSON.parse(await page.getByTestId('outcome-json-textarea').inputValue())).toEqual(outcomeSchema)
+    await page.getByTestId('agent-slot-identity').click()
     await page.locator('#agent-def-label').fill('Only the label changed')
     const [saved] = await Promise.all([
       page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === `${BASE_PATH}/${encodeURIComponent(agentId)}`),
@@ -360,7 +365,9 @@ for (const failingDependency of ['detail', 'catalog'] as const) {
       await page.reload({ waitUntil: 'domcontentloaded' })
       await expect(page.locator('#agent-def-label')).toHaveValue('Load failure fixture')
       await expect(page.getByText('Failed to load the agent definition.', { exact: true })).toBeHidden()
+      await page.getByTestId('agent-slot-model').click()
       await expect(page.locator('#agent-def-temp')).toHaveValue('0.25')
+      await page.getByTestId('agent-slot-identity').click()
       await page.locator('#agent-def-label').fill('Recovered load fixture')
       const [saved] = await Promise.all([
         page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === `${BASE_PATH}/${encodeURIComponent(agentId)}`),

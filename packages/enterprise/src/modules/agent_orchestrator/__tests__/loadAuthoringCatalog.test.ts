@@ -13,13 +13,19 @@ const mockSkills: Array<{
   id: string
   label: string
   description: string
+  instructions?: string
   tools: string[]
 }> = []
 const mockProviders: Array<{
   id: string
   name: string
   defaultModel?: string
-  defaultModels?: Array<{ id: string; name: string }>
+  defaultModels?: Array<{
+    id: string
+    name: string
+    tags?: string[]
+    inputModalities?: Array<'text' | 'image' | 'pdf'>
+  }>
   isConfigured: () => boolean
 }> = []
 let mockAllowlistState = {
@@ -171,6 +177,7 @@ describe('loadAuthoringCatalog', () => {
         id: 'deals.stage_playbook',
         label: 'Deal Stage Playbook',
         description: 'Stage assessment rules',
+        instructions: 'Evaluate deal stage against recent activities and email threads.',
         tools: ['customers.get_deal'],
       },
       {
@@ -193,8 +200,8 @@ describe('loadAuthoringCatalog', () => {
         name: 'OpenAI',
         defaultModel: 'gpt-5-mini',
         defaultModels: [
-          { id: 'gpt-5-mini', name: 'GPT-5 Mini' },
-          { id: 'gpt-5', name: 'GPT-5' },
+          { id: 'gpt-5-mini', name: 'GPT-5 Mini', tags: ['fast'], inputModalities: ['text', 'image', 'pdf'] },
+          { id: 'gpt-5', name: 'GPT-5', tags: ['reasoning'], inputModalities: ['text', 'image', 'pdf'] },
         ],
         isConfigured: () => true,
       },
@@ -250,9 +257,25 @@ describe('loadAuthoringCatalog', () => {
         id: 'openai',
         label: 'OpenAI',
         defaultModel: 'gpt-5-mini',
-        models: [{ id: 'gpt-5-mini', label: 'GPT-5 Mini' }],
+        models: [
+          expect.objectContaining({
+            id: 'gpt-5-mini',
+            label: 'GPT-5 Mini',
+            tags: ['fast'],
+            inputModalities: ['text', 'image', 'pdf'],
+          }),
+        ],
       },
     ])
+    expect(catalog.tools[0]?.estimatedTokens).toBeGreaterThan(0)
+    expect(catalog.skills[0]?.estimatedTokens).toBeGreaterThan(0)
+    expect(catalog.attachmentLimits).toEqual(
+      expect.objectContaining({
+        defaults: expect.objectContaining({ maxCount: expect.any(Number) }),
+        ceilings: expect.objectContaining({ maxCount: expect.any(Number) }),
+      }),
+    )
+    expect(Array.isArray(catalog.availableFeatures)).toBe(true)
     expect(catalog.resolvedDefault).toEqual({
       providerId: 'openai',
       modelId: 'gpt-5-mini',
