@@ -1,5 +1,14 @@
+<<<<<<< HEAD
+=======
+jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
+  assertActorCanManageUserTarget: jest.fn().mockResolvedValue(undefined),
+  assertActorCanModifySuperAdminUserTarget: jest.fn().mockResolvedValue(undefined),
+}))
+
+>>>>>>> 6a7689bd4b (fix(security): prevent lower-privileged roles from resetting MFA of stronger users (#14607))
 import { NextResponse } from 'next/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { assertActorCanManageUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { POST } from '../[id]/mfa/reset/route'
 import { requireSudo, SudoRequiredError } from '../../../lib/sudo-middleware'
 import { assertActorCanAccessSecurityUserTarget, resolveSecurityUsersContext } from '../_shared'
@@ -33,6 +42,7 @@ jest.mock('../../../lib/sudo-middleware', () => ({
 const mockedRequireSudo = requireSudo as jest.MockedFunction<typeof requireSudo>
 const mockedResolveSecurityUsersContext = resolveSecurityUsersContext as jest.MockedFunction<typeof resolveSecurityUsersContext>
 const mockedAssertActorCanAccessSecurityUserTarget = assertActorCanAccessSecurityUserTarget as jest.MockedFunction<typeof assertActorCanAccessSecurityUserTarget>
+const mockedAssertActorCanManageUserTarget = assertActorCanManageUserTarget as jest.MockedFunction<typeof assertActorCanManageUserTarget>
 
 describe('security user mfa reset route', () => {
   const userId = '11111111-1111-4111-8111-111111111111'
@@ -40,6 +50,7 @@ describe('security user mfa reset route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockedAssertActorCanAccessSecurityUserTarget.mockResolvedValue(undefined)
+    mockedAssertActorCanManageUserTarget.mockResolvedValue(undefined)
   })
 
   test('requires sudo before executing the reset command', async () => {
@@ -155,6 +166,39 @@ describe('security user mfa reset route', () => {
     })
 
     expect(response.status).toBe(404)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  test('returns 403 before sudo when target holds privileges the actor lacks', async () => {
+    const execute = jest.fn(async () => ({ result: { ok: true } }))
+    mockedResolveSecurityUsersContext.mockResolvedValue({
+      auth: { sub: 'admin-1', tenantId: 'tenant-1', orgId: 'org-1' },
+      container: {
+        resolve: (name: string) => {
+          if (name === 'commandBus') return { execute }
+          if (name === 'em' || name === 'rbacService') return {}
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+      commandContext: {} as never,
+      mfaAdminService: {} as never,
+    } as never)
+    mockedAssertActorCanManageUserTarget.mockRejectedValueOnce(
+      new CrudHttpError(403, { error: 'Cannot grant feature wildcard auth.*.' }),
+    )
+
+    const req = new Request(`https://example.test/api/security/users/${userId}/mfa/reset`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'helpdesk reset attempt' }),
+    })
+
+    const response = await POST(req, {
+      params: Promise.resolve({ id: userId }),
+    })
+
+    expect(response.status).toBe(403)
+    expect(mockedRequireSudo).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
   })
 })

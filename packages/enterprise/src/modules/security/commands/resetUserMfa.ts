@@ -1,3 +1,14 @@
+<<<<<<< HEAD
+=======
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import {
+  assertActorCanManageUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+>>>>>>> 6a7689bd4b (fix(security): prevent lower-privileged roles from resetting MFA of stronger users (#14607))
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -38,11 +49,68 @@ registerCommand({
 
     const mfaAdminService = ctx.container.resolve<MfaAdminService>('mfaAdminService')
     const isSuperAdmin = await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })
+<<<<<<< HEAD
     const scope: MfaAdminAuthScope = {
       tenantId: (ctx.auth.tenantId as string | null | undefined) ?? null,
       organizationId: (ctx.auth.orgId as string | null | undefined) ?? null,
       isSuperAdmin,
     }
+=======
+    const tenantId = (ctx.auth.tenantId as string | null | undefined) ?? null
+    const organizationId = (ctx.auth.orgId as string | null | undefined) ?? null
+    const em = ctx.container.resolve<EntityManager>('em')
+    const rbacService = ctx.container.resolve<RbacService>('rbacService')
+    let allowedOrganizationIds: string[] | null | undefined = undefined
+    if (!isSuperAdmin) {
+      const target = tenantId
+        ? await findOneWithDecryption(
+            em,
+            User,
+            { id: parsed.data.userId, tenantId, deletedAt: null },
+            undefined,
+            { tenantId, organizationId },
+          )
+        : null
+      if (!target) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(404, { error: translate('auth.users.form.errors.notFound', 'User not found') })
+      }
+      const allowed = await canAccessFeatureOrganization(
+        ctx.container,
+        ctx.auth.sub,
+        tenantId,
+        target.organizationId ?? null,
+        SECURITY_ADMIN_FEATURE_SETS,
+      )
+      if (!allowed) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(404, { error: translate('auth.users.form.errors.notFound', 'User not found') })
+      }
+      allowedOrganizationIds = target.organizationId ? [target.organizationId] : null
+    }
+    const scope: MfaAdminAuthScope = isSuperAdmin
+      ? { tenantId, organizationId, isSuperAdmin: true }
+      : { tenantId, organizationId: null, isSuperAdmin: false, allowedOrganizationIds }
+    await assertActorCanModifySuperAdminUserTarget({
+      em,
+      rbacService,
+      requireBoundRbac: true,
+      actorUserId: ctx.auth.sub,
+      tenantId: ctx.auth.tenantId ?? null,
+      organizationId: ctx.auth.orgId ?? null,
+      targetUserId: parsed.data.userId,
+    })
+    await assertActorCanManageUserTarget({
+      em,
+      rbacService,
+      requireBoundRbac: true,
+      actorUserId: ctx.auth.sub,
+      targetUserId: parsed.data.userId,
+      targetWhere: !isSuperAdmin && tenantId
+        ? { id: parsed.data.userId, tenantId, deletedAt: null }
+        : undefined,
+    })
+>>>>>>> 6a7689bd4b (fix(security): prevent lower-privileged roles from resetting MFA of stronger users (#14607))
     try {
       await mfaAdminService.resetUserMfa(
         ctx.auth.sub,
