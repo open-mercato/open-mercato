@@ -2158,3 +2158,10 @@ None identified.
 - Registered the operational slug-reservation table in Checkout privacy coverage without expanding the historical coverage baseline.
 - Registered nullable slug ownership in the generated tenant-boundary inventory and added a regression for restricted runtime catalog and ORM validation.
 - Added a wrong-organization integration control with a PII-authorized caller for transaction search and relation lookup.
+
+## Migration & Backward Compatibility for Browser SSE Event Projection (#14954)
+
+- **Contract surface**: `checkout.transaction.{completed,failed}` and `checkout.link.{published,locked,usageLimitReached}` browser SSE payloads over `/api/events/stream` (`BACKWARD_COMPATIBILITY.md` §5, FROZEN).
+- **Why no deprecation bridge is safe**: `/api/events/stream` scopes delivery by tenant and organization rather than RBAC feature permissions, so keeping unprojected checkout payloads (`amount`, `amountExact`, `currency`, `paymentStatus`, `gatewayProvider`, `gatewayTransactionId`, `slug`, `templateId`, `status`, `occurredAt`) on the browser stream during a bridge release leaves cross-permission payment and pay-link disclosure directly exploitable by staff without `checkout.view`.
+- **Change**: `checkout.transaction.{completed,failed}` declare `clientPayloadFields: ['transactionId', 'linkId', 'organizationId', 'tenantId']` and `checkout.link.{published,locked,usageLimitReached}` declare `clientPayloadFields: ['id', 'organizationId', 'tenantId']`. Server-side subscribers and notifications retain the full server payload unchanged.
+- **Migration**: No built-in UI page listens to `checkout.*` browser SSE events. Custom browser `useAppEvent` listeners that previously read omitted fields from SSE frames must treat them as refresh signals and fetch full details through authorized `/api/checkout/transactions` or `/api/checkout/links` endpoints. See `upgrade-notes/unreleased/2026-12-30-warranty-claims-and-checkout-browser-event-scoping.md` and `upgrade-notes/security-exceptions/2026-12-30-warranty-claims-and-checkout-browser-event-scoping.md`.
