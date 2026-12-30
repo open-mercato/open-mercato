@@ -168,6 +168,28 @@ describe('devices mutation-guard payload redaction', () => {
     expect(redacted).toMatchObject({ platform: 'ios', pushProvider: 'apns' })
   })
 
+  it('preserves null organizationIds under unrestricted __all__ scope instead of falling back to raw auth.orgId', async () => {
+    const { executeUpdate } = await import('../api/deviceOps')
+    const device = makeDevice({ organizationId: null })
+    const execute = jest.fn().mockResolvedValue({ result: { id: device.id } })
+    const container = createContainer().register({ commandBus: asValue({ execute }) })
+
+    const response = await executeUpdate({
+      container,
+      auth: { tenantId: TENANT, orgId: ORG, sub: device.userId },
+      actorUserId: device.userId,
+      organizationId: null,
+      scope: { selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT },
+      request: new Request('http://localhost/api/devices', { method: 'PUT' }),
+    }, device, { locale: 'en' })
+
+    expect(response.status).toBe(200)
+    expect(execute).toHaveBeenCalledTimes(1)
+    const [[, { ctx }]] = execute.mock.calls
+    expect(ctx.organizationIds).toBeNull()
+    expect(ctx.selectedOrganizationId).toBeNull()
+  })
+
   it('returns payloads without a push_token untouched', () => {
     const { redactMutationPayload } = require('../api/deviceOps') as {
       redactMutationPayload: (

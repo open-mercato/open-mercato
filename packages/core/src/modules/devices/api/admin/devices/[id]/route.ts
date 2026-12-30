@@ -3,7 +3,6 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -13,7 +12,11 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { UserDevice } from '../../../../data/entities'
 import { updateDeviceSchema } from '../../../../data/validators'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
-import { assertDeviceAdminCanTargetUser, resolveDeviceActorUserId } from '../../../auth'
+import {
+  assertDeviceAdminCanTargetUser,
+  resolveDeviceActorUserId,
+  resolveDeviceAdminOrganizationScope,
+} from '../../../auth'
 import { executeUpdate, executeDeactivate, type DeviceMutationContext } from '../../../deviceOps'
 import { serializeDeviceDetail, deviceDetailItemSchema } from '../../../deviceSerialization'
 import { DEPRECATED_SNAKE_CASE_NOTICE } from '../../../openapi'
@@ -53,18 +56,21 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     if (!parsedParams.success) {
       return NextResponse.json({ error: translate('devices.errors.invalid_id', 'Invalid device id') }, { status: 400 })
     }
-    const device = await loadDevice(container, parsedParams.data.id, auth.tenantId)
+    const { scope, tenantId } = await resolveDeviceAdminOrganizationScope({ container, auth, request: req })
+    const device = await loadDevice(container, parsedParams.data.id, tenantId)
     if (!device) {
       return NextResponse.json({ error: translate('devices.errors.not_found', 'Device not found') }, { status: 404 })
     }
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: device.organizationId ?? null })) {
       return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
     }
     return NextResponse.json({ item: serializeDeviceDetail(device) })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(
+        err.body,
+        { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+      )
     }
     logger.error('devices.admin.GET failed', { err })
     return NextResponse.json({ error: translate('devices.errors.load_failed', 'Failed to load device') }, { status: 500 })
@@ -85,17 +91,28 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       return NextResponse.json({ error: translate('devices.errors.invalid_id', 'Invalid device id') }, { status: 400 })
     }
 
+    const { scope, organizationId: scopeOrganizationId, tenantId } = await resolveDeviceAdminOrganizationScope({
+      container,
+      auth,
+      request: req,
+    })
     const body = updateDeviceSchema.parse(await readJsonSafe(req, {}))
-    const device = await loadDevice(container, parsedParams.data.id, auth.tenantId)
+    const device = await loadDevice(container, parsedParams.data.id, tenantId)
     if (!device) {
       return NextResponse.json({ error: translate('devices.errors.not_found', 'Device not found') }, { status: 404 })
     }
 
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: device.organizationId ?? null })) {
       return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
     }
-    await assertDeviceAdminCanTargetUser({ container, auth, actorUserId, targetUserId: device.userId })
+    await assertDeviceAdminCanTargetUser({
+      container,
+      auth,
+      actorUserId,
+      targetUserId: device.userId,
+      tenantId,
+      organizationId: scopeOrganizationId ?? device.organizationId ?? null,
+    })
     const mctx: DeviceMutationContext = {
       container,
       auth,
@@ -113,7 +130,10 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       )
     }
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(
+        err.body,
+        { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+      )
     }
     logger.error('devices.admin.PUT failed', { err })
     return NextResponse.json({ error: translate('devices.errors.update_failed', 'Failed to update device') }, { status: 500 })
@@ -134,16 +154,27 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
       return NextResponse.json({ error: translate('devices.errors.invalid_id', 'Invalid device id') }, { status: 400 })
     }
 
-    const device = await loadDevice(container, parsedParams.data.id, auth.tenantId)
+    const { scope, organizationId: scopeOrganizationId, tenantId } = await resolveDeviceAdminOrganizationScope({
+      container,
+      auth,
+      request: req,
+    })
+    const device = await loadDevice(container, parsedParams.data.id, tenantId)
     if (!device) {
       return NextResponse.json({ error: translate('devices.errors.not_found', 'Device not found') }, { status: 404 })
     }
 
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: device.organizationId ?? null })) {
       return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
     }
-    await assertDeviceAdminCanTargetUser({ container, auth, actorUserId, targetUserId: device.userId })
+    await assertDeviceAdminCanTargetUser({
+      container,
+      auth,
+      actorUserId,
+      targetUserId: device.userId,
+      tenantId,
+      organizationId: scopeOrganizationId ?? device.organizationId ?? null,
+    })
     const mctx: DeviceMutationContext = {
       container,
       auth,
@@ -155,7 +186,10 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     return await executeDeactivate(mctx, device)
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(
+        err.body,
+        { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+      )
     }
     logger.error('devices.admin.DELETE failed', { err })
     return NextResponse.json({ error: translate('devices.errors.delete_failed', 'Failed to delete device') }, { status: 500 })
@@ -163,7 +197,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 }
 
 const okResponseSchema = z.object({ ok: z.literal(true), id: z.string().uuid().optional() })
-const errorResponseSchema = z.object({ error: z.string() })
+const errorResponseSchema = z.object({ error: z.string(), code: z.string().optional() })
 const detailResponseSchema = z.object({ item: deviceDetailItemSchema })
 
 export const openApi: OpenApiRouteDoc = {
@@ -177,8 +211,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid id', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 403, description: 'Missing devices.admin', schema: errorResponseSchema },
+        { status: 403, description: 'Missing devices.admin, empty organization scope, or device outside organization scope', schema: errorResponseSchema },
         { status: 404, description: 'Device not found', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorResponseSchema },
       ],
     },
     PUT: {
@@ -191,10 +226,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         {
           status: 403,
-          description: 'Missing devices.admin, device outside the organization scope, or a super administrator device edited by a non-super-admin',
+          description: 'Missing devices.admin, empty organization scope, device outside the organization scope, or a super administrator device edited by a non-super-admin',
           schema: errorResponseSchema,
         },
         { status: 404, description: 'Device not found', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorResponseSchema },
       ],
     },
     DELETE: {
@@ -206,10 +242,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         {
           status: 403,
-          description: 'Missing devices.admin, device outside the organization scope, or a super administrator device deactivated by a non-super-admin',
+          description: 'Missing devices.admin, empty organization scope, device outside the organization scope, or a super administrator device deactivated by a non-super-admin',
           schema: errorResponseSchema,
         },
         { status: 404, description: 'Device not found', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorResponseSchema },
       ],
     },
   },

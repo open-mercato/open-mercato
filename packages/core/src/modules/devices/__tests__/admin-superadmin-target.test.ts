@@ -80,10 +80,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     allowedIds: null,
     tenantId: TENANT,
   })),
-}))
-
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScopeFilter', () => ({
-  resolveSingleOrganizationIdOrDeny: jest.fn(() => ORG),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScopeGuard', () => ({

@@ -29,7 +29,6 @@
   "packages/core/src/modules/customers/api/activities/route.ts": "Legacy customers activities route outside #13899 scope.",
   "packages/core/src/modules/dashboards/api/roles/widgets/route.ts": "Tenant-wide role dashboard widgets endpoint outside #13899 scope.",
   "packages/core/src/modules/dashboards/api/widgets/catalog.ts": "Dashboard widget catalog endpoint outside #13899 scope.",
-  "packages/core/src/modules/devices/api/auth.ts": "Legacy devices auth helper outside #13899 scope.",
   "packages/core/src/modules/directory/api/legal-entity/route.ts": "Legacy directory legal-entity route outside #13899 scope.",
   "packages/core/src/modules/directory/api/organization-switcher/route.ts": "Organization switcher itself legitimately inspects auth.orgId as the user's home organization.",
   "packages/core/src/modules/entities/api/definitions.mutation-guard.ts": "Legacy entity definitions mutation guard helper outside #13899 scope.",

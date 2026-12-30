@@ -156,3 +156,17 @@ test('API keys cannot replay user-owned device mutations', async () => {
   await expect(authorize('update', params)).rejects.toMatchObject({ status: 403 })
   expect(mockFindDevice).not.toHaveBeenCalled()
 })
+
+test('replay uses verified device organizationId instead of raw auth.orgId when selectedOrganizationId is null', async () => {
+  const params = args('undo')
+  params.ctx.selectedOrganizationId = null
+  params.ctx.organizationScope = { tenantId: TENANT, selectedId: null, filterIds: null, allowedIds: null }
+  params.ctx.auth = { sub: ACTOR, tenantId: TENANT, orgId: OTHER_ORG }
+  mockFindDevice.mockResolvedValue({ id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: OWNER })
+
+  await expect(authorize('update', params)).resolves.toBeUndefined()
+  expect(mockTargetGuard).toHaveBeenCalledWith(expect.objectContaining({
+    targetUserId: OWNER,
+    organizationId: ORG,
+  }))
+})

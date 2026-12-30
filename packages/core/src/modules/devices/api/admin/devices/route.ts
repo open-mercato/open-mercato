@@ -5,8 +5,6 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { toHeaderLabel } from '@open-mercato/shared/lib/crud/exporters'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -21,7 +19,11 @@ import {
   registerDeviceCommandSchema,
   type RegisterDeviceCommandInput,
 } from '../../../data/validators'
-import { assertDeviceAdminCanTargetUser, resolveDeviceActorUserId } from '../../auth'
+import {
+  assertDeviceAdminCanTargetUser,
+  resolveDeviceActorUserId,
+  resolveDeviceAdminOrganizationScope,
+} from '../../auth'
 import { createDevicesCrudOpenApi, createPagedListResponseSchema } from '../../openapi'
 import {
   deviceListSchema,
@@ -92,9 +94,15 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: translate('devices.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
 
+    const { scope, organizationId, tenantId } = await resolveDeviceAdminOrganizationScope({
+      container,
+      auth,
+      request: req,
+    })
+    if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId })) {
+      return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
+    }
     const body = registerDeviceAdminSchema.parse(await readJsonSafe(req, {}))
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
 
     // Validate the on-behalf-of target before registering. `body.userId` is caller-supplied, and the
     // fan-out delivers by `(tenant, org, user)` — so without this an admin could register their OWN push
@@ -105,7 +113,7 @@ export async function POST(req: Request) {
     const em = container.resolve('em') as EntityManager
     const targetUser = await em.findOne(
       User,
-      { id: body.userId, tenantId: auth.tenantId, deletedAt: null },
+      { id: body.userId, tenantId, deletedAt: null },
       { fields: ['id', 'organizationId'] },
     )
     if (!targetUser) {
@@ -117,14 +125,21 @@ export async function POST(req: Request) {
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: targetUser.organizationId ?? null })) {
       return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
     }
-    await assertDeviceAdminCanTargetUser({ container, auth, actorUserId, targetUserId: body.userId })
+    await assertDeviceAdminCanTargetUser({
+      container,
+      auth,
+      actorUserId,
+      targetUserId: body.userId,
+      tenantId,
+      organizationId,
+    })
 
     // Register is an idempotent upsert keyed per (tenant, org, user, device). organizationId is the
     // admin's own resolved scope, so the upsert can only ever touch a row inside an org the admin can
     // access — no cross-org guard is needed here.
     const commandInput = registerDeviceCommandSchema.parse({
       ...body,
-      tenantId: auth.tenantId,
+      tenantId,
       organizationId,
       userId: body.userId,
     } satisfies RegisterDeviceCommandInput)
@@ -146,7 +161,10 @@ export async function POST(req: Request) {
       )
     }
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(
+        err.body,
+        { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+      )
     }
     logger.error('devices.admin.POST failed', { err })
     return NextResponse.json(

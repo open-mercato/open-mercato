@@ -193,6 +193,11 @@ export async function authorizeDeviceReplay(
     targetUserIds.add(device.userId)
   }
   if (commandKind === 'register' && replayInput) targetUserIds.add(replayInput.userId)
+  const authorizedOrganizationId =
+    ctx.selectedOrganizationId
+    ?? device?.organizationId
+    ?? replayInput?.organizationId
+    ?? null
   for (const targetUserId of targetUserIds) {
     if (targetUserId === auth.sub) continue
     await assertActorCanModifySuperAdminUserTarget({
@@ -200,7 +205,7 @@ export async function authorizeDeviceReplay(
       rbacService: ctx.container.resolve('rbacService') as RbacService,
       actorUserId: auth.sub,
       tenantId: auth.tenantId,
-      organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
+      organizationId: authorizedOrganizationId,
       targetUserId,
     })
   }
