@@ -223,6 +223,7 @@ interface ToolHandlerChannelContext {
   mutationMode?: McpMutationMode
   apiKeyId: string | null
   correlationId: string | null
+  sessionId?: string
 }
 
 function buildToolHandlerContext(
@@ -247,6 +248,7 @@ function buildToolHandlerContext(
           ...(channelContext.mutationMode ? { mutationMode: channelContext.mutationMode } : {}),
           apiKeyId: channelContext.apiKeyId,
           correlationId: channelContext.correlationId,
+          ...(channelContext.sessionId ? { sessionId: channelContext.sessionId } : {}),
         }
       : {}),
   }
@@ -646,6 +648,10 @@ export async function resolveAiAgentTools(
       // tool name sent to the model; the original dotted name stays on
       // the `tool` object for logging and prepareMutation hashing.
       const modelSafeToolName = sanitizeToolNameForModel(toolName)
+      const sessionId =
+        typeof input.conversationId === 'string' && input.conversationId.length > 0
+          ? input.conversationId
+          : undefined
       tools[modelSafeToolName] = adaptToolToAiSdk(
         record,
         input.authContext,
@@ -658,6 +664,7 @@ export async function resolveAiAgentTools(
           mutationMode: input.mutationMode,
           apiKeyId: input.apiKeyId ?? null,
           correlationId: input.correlationId ?? null,
+          sessionId,
         },
         citationState,
       )
@@ -676,6 +683,10 @@ export async function resolveAiAgentTools(
     isCitationToolActive(CITE_SOURCES_TOOL_NAME)
   if (citationsEnabled && deferredCiteTool) {
     citationState.ledger = createCitationLedger()
+    const sessionId =
+      typeof input.conversationId === 'string' && input.conversationId.length > 0
+        ? input.conversationId
+        : undefined
     tools[sanitizeToolNameForModel(CITE_SOURCES_TOOL_NAME)] = adaptToolToAiSdk(
       deferredCiteTool,
       input.authContext,
@@ -688,6 +699,7 @@ export async function resolveAiAgentTools(
         mutationMode: input.mutationMode,
         apiKeyId: input.apiKeyId ?? null,
         correlationId: input.correlationId ?? null,
+        sessionId,
       },
       citationState,
     )
