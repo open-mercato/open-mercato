@@ -2,6 +2,7 @@
 import { asValue, createContainer } from 'awilix'
 import { NextResponse } from 'next/server'
 import { RoleAcl, User, UserAcl } from '@open-mercato/core/modules/auth/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { UserDevice } from '../data/entities'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
@@ -23,6 +24,8 @@ const mockExecuteDeactivate = jest.fn()
 const mockLoadAcl = jest.fn()
 
 let mockDevice: Record<string, unknown> | null = null
+let mockExistingDevices: Array<Record<string, unknown>> = []
+let mockActiveOrganizations = new Map<string, Set<string>>()
 let mockSuperAdminUserIds = new Set<string>()
 let mockUsers = new Map<string, Record<string, unknown>>()
 
@@ -34,12 +37,27 @@ function mockUserIdOf(where: Record<string, unknown>): string | null {
 }
 
 const mockEm = {
+  find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+    if (entity === UserDevice) {
+      return mockExistingDevices.filter((row) =>
+        (!where.tenantId || row.tenantId === where.tenantId)
+        && (!where.userId || row.userId === where.userId)
+        && (!where.deviceId || row.deviceId === where.deviceId),
+      )
+    }
+    throw new Error(`unexpected find entity ${String((entity as { name?: string })?.name)}`)
+  }),
   findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     if (entity === User) {
       const candidate = mockUsers.get(String(where.id)) ?? null
       if (!candidate) return null
       if (where.tenantId && candidate.tenantId !== where.tenantId) return null
       return candidate
+    }
+    if (entity === Organization) {
+      const tenantOrgs = mockActiveOrganizations.get(String(where.tenant))
+      const id = String(where.id)
+      return tenantOrgs?.has(id) ? { id } : null
     }
     if (entity === UserAcl) {
       const userId = mockUserIdOf(where)
@@ -103,7 +121,7 @@ jest.mock('../api/deviceOps', () => {
   }
 })
 
-import { POST } from '../api/admin/devices/route'
+import { POST, openApi as adminDevicesOpenApi } from '../api/admin/devices/route'
 import { DELETE, GET, PUT } from '../api/admin/devices/[id]/route'
 import { assertDeviceAdminCanTargetUser } from '../api/auth'
 
@@ -124,7 +142,7 @@ function signIn(overrides: Record<string, unknown> = {}, aclOverrides: Record<st
   })
 }
 
-function postRequest(userId: string) {
+function postRequest(userId: string, overrides: Record<string, unknown> = {}) {
   return new Request('http://localhost/api/devices/admin/devices', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -134,6 +152,7 @@ function postRequest(userId: string) {
       platform: 'ios',
       pushToken: 'secret-token-value',
       pushProvider: 'apns',
+      ...overrides,
     }),
   })
 }
@@ -177,6 +196,11 @@ function makeDevice(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   jest.clearAllMocks()
   mockSuperAdminUserIds = new Set([SUPER_ADMIN_USER])
+  mockExistingDevices = []
+  mockActiveOrganizations = new Map([
+    [TENANT_A, new Set([ORG_HOME, ORG_SELECTED, ORG_OTHER])],
+    [TENANT_B, new Set([ORG_OTHER])],
+  ])
   mockUsers = new Map<string, Record<string, unknown>>([
     [ACTOR, { id: ACTOR, tenantId: TENANT_A, organizationId: ORG_HOME, deletedAt: null }],
     [EMPLOYEE, { id: EMPLOYEE, tenantId: TENANT_A, organizationId: ORG_SELECTED, deletedAt: null }],
@@ -320,7 +344,7 @@ describe('devices admin routes — authorized selected organization scope', () =
     })
   })
 
-  it('handles unrestricted __all__ scope without falling back to raw auth.orgId', async () => {
+  it('derives and verifies targetUser organizationId on fresh __all__ registration instead of leaking raw auth.orgId or null', async () => {
     signIn({ orgId: ORG_HOME })
     mockResolveScope.mockResolvedValue({
       selectedId: null,
@@ -337,9 +361,201 @@ describe('devices admin routes — authorized selected organization scope', () =
     })
     expect(mockExecuteRegister.mock.calls[0][1]).toMatchObject({
       tenantId: TENANT_A,
+      organizationId: ORG_SELECTED,
+      userId: EMPLOYEE,
+    })
+    expect(mockExecuteRegister.mock.calls[0][0]).toMatchObject({
+      organizationId: ORG_SELECTED,
+    })
+  })
+
+  it('uses null organizationId on fresh __all__ registration only when targetUser has no home organization (never raw auth.orgId)', async () => {
+    signIn({ orgId: ORG_HOME })
+    mockUsers.set(EMPLOYEE, { id: EMPLOYEE, tenantId: TENANT_A, organizationId: null, deletedAt: null })
+    mockResolveScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_A,
+    })
+
+    const postRes = await POST(postRequest(EMPLOYEE))
+    expect(postRes.status).toBe(201)
+    expect(mockExecuteRegister.mock.calls[0][1]).toMatchObject({
+      tenantId: TENANT_A,
       organizationId: null,
       userId: EMPLOYEE,
     })
+  })
+
+  it('preserves existing organization key and updates token in place when re-registering an org-scoped device from All organizations', async () => {
+    signIn({ orgId: ORG_HOME })
+    mockResolveScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_A,
+    })
+    // Existing row belongs to ORG_OTHER (different from both admin home ORG_HOME and target user ORG_SELECTED)
+    const storedDevices: Array<Record<string, unknown>> = [
+      makeDevice({
+        id: DEVICE_ROW_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_OTHER,
+        userId: EMPLOYEE,
+        deviceId: 'admin-scope-device',
+        pushToken: 'old-org-token',
+        pushProvider: 'apns',
+        deletedAt: null,
+      }),
+    ]
+    mockExistingDevices = storedDevices
+
+    // Simulate registerDeviceCommand upsert behavior matching exact (tenantId, organizationId, userId, deviceId)
+    mockExecuteRegister.mockImplementationOnce(async (_mctx: unknown, input: Record<string, unknown>) => {
+      const existing = storedDevices.find(
+        (row) =>
+          row.tenantId === input.tenantId
+          && (row.organizationId ?? null) === (input.organizationId ?? null)
+          && row.userId === input.userId
+          && row.deviceId === input.deviceId
+          && row.deletedAt == null,
+      )
+      if (existing) {
+        existing.pushToken = input.pushToken
+        return NextResponse.json({ id: existing.id, deviceId: existing.deviceId, revived: false }, { status: 201 })
+      }
+      const created = { id: '77777777-7777-4777-8777-777777777777', ...input, deletedAt: null }
+      storedDevices.push(created)
+      return NextResponse.json({ id: created.id, deviceId: created.deviceId, revived: false }, { status: 201 })
+    })
+
+    const postRes = await POST(postRequest(EMPLOYEE, { pushToken: 'rotated-org-token' }))
+    expect(postRes.status).toBe(201)
+    expect(await postRes.json()).toEqual({
+      id: DEVICE_ROW_ID,
+      deviceId: 'admin-scope-device',
+      revived: false,
+    })
+    expect(mockExecuteRegister.mock.calls[0][1]).toMatchObject({
+      tenantId: TENANT_A,
+      organizationId: ORG_OTHER,
+      userId: EMPLOYEE,
+      pushToken: 'rotated-org-token',
+    })
+    expect(storedDevices).toHaveLength(1)
+    expect(storedDevices[0]).toMatchObject({
+      id: DEVICE_ROW_ID,
+      organizationId: ORG_OTHER,
+      pushToken: 'rotated-org-token',
+    })
+  })
+
+  it('preserves organization key when reviving a soft-deleted org-scoped device from All organizations', async () => {
+    signIn({ orgId: ORG_HOME })
+    mockResolveScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_A,
+    })
+    mockExistingDevices = [
+      makeDevice({
+        organizationId: ORG_HOME,
+        userId: EMPLOYEE,
+        deviceId: 'admin-scope-device',
+        deletedAt: new Date('2026-08-21T00:00:00.000Z'),
+      }),
+    ]
+
+    const postRes = await POST(postRequest(EMPLOYEE, { pushToken: 'revived-token' }))
+    expect(postRes.status).toBe(201)
+    expect(mockExecuteRegister.mock.calls[0][1]).toMatchObject({
+      organizationId: ORG_HOME,
+      pushToken: 'revived-token',
+    })
+  })
+
+  it('requires a concrete organization (400 organization_scope_required) when re-registering an ambiguous multi-org device from All organizations', async () => {
+    signIn({ orgId: ORG_HOME })
+    mockResolveScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_A,
+    })
+    mockExistingDevices = [
+      makeDevice({
+        id: '66666666-6666-4666-8666-666666666661',
+        organizationId: ORG_HOME,
+        userId: EMPLOYEE,
+        deviceId: 'admin-scope-device',
+        deletedAt: null,
+      }),
+      makeDevice({
+        id: '66666666-6666-4666-8666-666666666662',
+        organizationId: ORG_SELECTED,
+        userId: EMPLOYEE,
+        deviceId: 'admin-scope-device',
+        deletedAt: null,
+      }),
+    ]
+
+    const postRes = await POST(postRequest(EMPLOYEE, { pushToken: 'ambiguous-token' }))
+    expect(postRes.status).toBe(400)
+    expect(await postRes.json()).toMatchObject({ code: 'organization_scope_required' })
+    expect(mockExecuteRegister).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 400 organization_scope_required in All organizations when derived target organization is deleted or missing', async () => {
+    signIn({ orgId: ORG_HOME })
+    mockActiveOrganizations.set(TENANT_A, new Set([ORG_HOME]))
+    mockResolveScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_A,
+    })
+
+    const postRes = await POST(postRequest(EMPLOYEE))
+    expect(postRes.status).toBe(400)
+    expect(await postRes.json()).toMatchObject({ code: 'organization_scope_required' })
+    expect(mockExecuteRegister).not.toHaveBeenCalled()
+  })
+
+  it('rejects non-superadmin targeting a superadmin in All organizations with 403 before probing existing device rows', async () => {
+    signIn({ orgId: ORG_HOME })
+    mockResolveScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_A,
+    })
+    mockExistingDevices = [
+      makeDevice({ id: '66666666-6666-4666-8666-666666666661', organizationId: ORG_HOME, userId: SUPER_ADMIN_USER, deviceId: 'admin-scope-device' }),
+      makeDevice({ id: '66666666-6666-4666-8666-666666666662', organizationId: ORG_SELECTED, userId: SUPER_ADMIN_USER, deviceId: 'admin-scope-device' }),
+    ]
+
+    const postRes = await POST(postRequest(SUPER_ADMIN_USER))
+    expect(postRes.status).toBe(403)
+    expect(await postRes.json()).toEqual({ error: 'devices.errors.superadmin_target_forbidden' })
+    expect(mockEm.find).not.toHaveBeenCalled()
+    expect(mockExecuteRegister).not.toHaveBeenCalled()
+  })
+
+  it('documents 400, 401, 403, 409, and 422 responses with optional code in POST OpenAPI spec', () => {
+    const errors = adminDevicesOpenApi.methods?.POST?.errors ?? []
+    const byStatus = new Map(errors.map((entry) => [entry.status, entry]))
+
+    expect(byStatus.has(400)).toBe(true)
+    expect(byStatus.has(401)).toBe(true)
+    expect(byStatus.has(403)).toBe(true)
+    expect(byStatus.has(409)).toBe(true)
+    expect(byStatus.has(422)).toBe(true)
+
+    expect(byStatus.get(422)?.schema?.safeParse({ error: 'invalid', code: 'organization_selection_invalid' }).success).toBe(true)
+    expect(byStatus.get(400)?.schema?.safeParse({ error: 'select org', code: 'organization_scope_required' }).success).toBe(true)
+    expect(byStatus.get(403)?.schema?.safeParse({ error: 'denied' }).success).toBe(true)
   })
 
   it('returns 422 organization_selection_invalid on selectionRejected — clearing cookie on GET only and preserving on writes', async () => {

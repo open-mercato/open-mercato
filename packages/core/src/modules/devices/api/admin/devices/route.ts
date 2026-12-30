@@ -21,6 +21,7 @@ import {
 } from '../../../data/validators'
 import {
   assertDeviceAdminCanTargetUser,
+  resolveAdminDeviceRegistrationOrganizationId,
   resolveDeviceActorUserId,
   resolveDeviceAdminOrganizationScope,
 } from '../../auth'
@@ -94,12 +95,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: translate('devices.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
 
-    const { scope, organizationId, tenantId } = await resolveDeviceAdminOrganizationScope({
+    const { scope, organizationId: scopeOrganizationId, tenantId } = await resolveDeviceAdminOrganizationScope({
       container,
       auth,
       request: req,
     })
-    if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId })) {
+    if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: scopeOrganizationId })) {
       return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
     }
     const body = registerDeviceAdminSchema.parse(await readJsonSafe(req, {}))
@@ -131,12 +132,23 @@ export async function POST(req: Request) {
       actorUserId,
       targetUserId: body.userId,
       tenantId,
-      organizationId,
+      organizationId: scopeOrganizationId,
+    })
+
+    const organizationId = await resolveAdminDeviceRegistrationOrganizationId({
+      em,
+      scope,
+      auth,
+      tenantId,
+      scopeOrganizationId,
+      targetUserId: body.userId,
+      targetUserOrganizationId: targetUser.organizationId ?? null,
+      deviceId: body.deviceId,
     })
 
     // Register is an idempotent upsert keyed per (tenant, org, user, device). organizationId is the
-    // admin's own resolved scope, so the upsert can only ever touch a row inside an org the admin can
-    // access — no cross-org guard is needed here.
+    // verified registration organization (concrete selected scope, existing device's unique org key
+    // when re-registering from All organizations, or the target user's verified organization).
     const commandInput = registerDeviceCommandSchema.parse({
       ...body,
       tenantId,
@@ -180,7 +192,19 @@ const registerResponseSchema = z.object({
   revived: z.boolean(),
 })
 
-export const openApi: OpenApiRouteDoc = createDevicesCrudOpenApi({
+const registerErrorResponseSchema = z.object({
+  error: z.string(),
+  code: z.string().optional(),
+})
+
+const registerBadRequestResponseSchema = z.object({
+  error: z.string(),
+  code: z.string().optional(),
+  fields: z.array(z.string()).optional(),
+  details: z.unknown().optional(),
+})
+
+const baseOpenApi: OpenApiRouteDoc = createDevicesCrudOpenApi({
   resourceName: 'Device (admin)',
   pluralName: 'Devices (admin)',
   querySchema: deviceListSchema,
@@ -189,5 +213,41 @@ export const openApi: OpenApiRouteDoc = createDevicesCrudOpenApi({
     schema: registerDeviceAdminSchema,
     responseSchema: registerResponseSchema,
     description: 'Admin: register (idempotently upsert) a device on behalf of any user in the tenant.',
+    errors: [
+      { status: 401, description: 'Unauthorized', schema: registerErrorResponseSchema },
+      {
+        status: 403,
+        description:
+          'Missing devices.admin, empty or ambiguous restricted organization scope, target user outside organization scope, or a super administrator targeted by a non-super-admin',
+        schema: registerErrorResponseSchema,
+      },
+      { status: 409, description: 'Concurrent registration conflict', schema: registerErrorResponseSchema },
+      {
+        status: 422,
+        description: 'Selected organization is no longer available',
+        schema: registerErrorResponseSchema,
+      },
+    ],
   },
 })
+
+export const openApi: OpenApiRouteDoc = {
+  ...baseOpenApi,
+  methods: {
+    ...baseOpenApi.methods,
+    POST: baseOpenApi.methods?.POST
+      ? {
+          ...baseOpenApi.methods.POST,
+          errors: [
+            ...(baseOpenApi.methods.POST.errors ?? []).filter((entry) => entry.status !== 400),
+            {
+              status: 400,
+              description:
+                'Invalid payload, write-guard violation, target user not found in this tenant, or ambiguous registration requiring a concrete organization selection',
+              schema: registerBadRequestResponseSchema,
+            },
+          ],
+        }
+      : undefined,
+  },
+}

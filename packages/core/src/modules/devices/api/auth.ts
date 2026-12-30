@@ -1,17 +1,23 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  isExplicitlyEmptyOrganizationScope,
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+} from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import {
   isSelectionRejectedByFeatureScope,
   resolveOrganizationScopeForRequest,
   type OrganizationScope,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
+import { UserDevice } from '../data/entities'
 
 const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 
@@ -121,6 +127,105 @@ export async function resolveDeviceAdminOrganizationScope(input: {
     organizationId,
     tenantId: effectiveTenantId,
   }
+}
+
+async function createOrganizationScopeRequiredError(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(400, {
+    error: translate('api.errors.organizationRequired', 'Organization context is required'),
+    code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  })
+}
+
+async function assertVerifiedRegistrationOrganization(input: {
+  em: EntityManager
+  scope: OrganizationScope
+  auth: NonNullable<AuthContext>
+  tenantId: string
+  organizationId: string
+}): Promise<void> {
+  if (!isOrganizationReadAccessAllowed({ scope: input.scope, auth: input.auth, organizationId: input.organizationId })) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
+  }
+  const existingOrganization = await input.em.findOne(
+    Organization,
+    { id: input.organizationId, tenant: input.tenantId, deletedAt: null },
+    { fields: ['id'] },
+  )
+  if (!existingOrganization) {
+    throw await createOrganizationScopeRequiredError()
+  }
+}
+
+/**
+ * Resolves the concrete organization key for admin device registration.
+ * - When the request scope already names a concrete organization, preserves it as-is.
+ * - When an unrestricted admin registers from "All organizations" (`scopeOrganizationId === null`):
+ *   1. If the `(tenantId, userId, deviceId)` tuple already exists under a single organization key
+ *      (preferring active rows over soft-deleted ones), preserves that verified organization key so
+ *      re-registration updates the existing row and push token instead of inserting a duplicate
+ *      null-org row.
+ *   2. If the same device exists under multiple distinct organization keys, fails closed with 400
+ *      `organization_scope_required` so the caller must pick a concrete organization.
+ *   3. For a fresh device, derives and verifies `targetUserOrganizationId` (falling back to `null`
+ *      only for tenant-level users with no home organization).
+ */
+export async function resolveAdminDeviceRegistrationOrganizationId(input: {
+  em: EntityManager
+  scope: OrganizationScope
+  auth: NonNullable<AuthContext>
+  tenantId: string
+  scopeOrganizationId: string | null
+  targetUserId: string
+  targetUserOrganizationId: string | null
+  deviceId: string
+}): Promise<string | null> {
+  if (input.scopeOrganizationId !== null) {
+    return input.scopeOrganizationId
+  }
+
+  // Only non-encrypted identity/scope columns are selected, so no decryption is needed.
+  const existingRows = await input.em.find(
+    UserDevice,
+    { tenantId: input.tenantId, userId: input.targetUserId, deviceId: input.deviceId },
+    { fields: ['id', 'organizationId', 'deletedAt'] },
+  )
+  const activeRows = existingRows.filter((row) => row.deletedAt == null)
+  const matchingRows = activeRows.length > 0 ? activeRows : existingRows
+  if (matchingRows.length > 0) {
+    const distinctOrgIds = Array.from(
+      new Set(matchingRows.map((row) => normalizeOptionalId(row.organizationId))),
+    )
+    if (distinctOrgIds.length > 1) {
+      throw await createOrganizationScopeRequiredError()
+    }
+    const existingOrgId = distinctOrgIds[0] ?? null
+    if (existingOrgId !== null) {
+      await assertVerifiedRegistrationOrganization({
+        em: input.em,
+        scope: input.scope,
+        auth: input.auth,
+        tenantId: input.tenantId,
+        organizationId: existingOrgId,
+      })
+    }
+    return existingOrgId
+  }
+
+  const targetUserOrgId = normalizeOptionalId(input.targetUserOrganizationId)
+  if (targetUserOrgId !== null) {
+    await assertVerifiedRegistrationOrganization({
+      em: input.em,
+      scope: input.scope,
+      auth: input.auth,
+      tenantId: input.tenantId,
+      organizationId: targetUserOrgId,
+    })
+    return targetUserOrgId
+  }
+
+  return null
 }
 
 type DeviceAdminTargetInput = {

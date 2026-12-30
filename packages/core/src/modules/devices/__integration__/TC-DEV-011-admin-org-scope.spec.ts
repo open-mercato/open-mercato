@@ -39,8 +39,11 @@ function hasExpiredSelectedOrgCookie(response: APIResponse): boolean {
 type DeviceRow = {
   id: string
   user_id: string
+  device_id: string
   organization_id: string | null
   client_app_version: string | null
+  push_token: string | null
+  push_token_updated_at: string | null
   deleted_at: string | null
 }
 
@@ -48,7 +51,7 @@ async function readDevicesForUsers(userIds: string[]): Promise<DeviceRow[]> {
   if (!userIds.length) return []
   return withClient(async (client) => {
     const result = await client.query<DeviceRow>(
-      `select id::text, user_id::text, organization_id::text, client_app_version, deleted_at::text
+      `select id::text, user_id::text, device_id, organization_id::text, client_app_version, push_token, push_token_updated_at::text, deleted_at::text
          from user_devices
         where user_id = any($1::uuid[])
         order by id`,
@@ -72,7 +75,10 @@ function devicePayload(userId: string, label: string) {
  * TC-DEV-011: Verify authorized organization scope enforcement across admin device routes:
  * - Authorized multi-org admin operating in a non-home selected org succeeds on POST/GET/PUT/DELETE
  *   and stores the device under the selected org (not home org), while still refusing superadmin targets.
- * - Unrestricted admin with `om_selected_org=__all__` succeeds without leaking raw home org.
+ * - Unrestricted admin with `om_selected_org=__all__` preserves the existing organization key and updates
+ *   the push token in place when re-registering an existing org-scoped device, derives the target user's
+ *   verified organization on fresh registration (never leaking raw home org), and returns 400
+ *   `organization_scope_required` when re-registering an ambiguous multi-org device.
  * - Stale/nonexistent or out-of-scope `om_selected_org` returns 422 `organization_selection_invalid`
  *   (expiring `om_selected_org` on GET only, preserving cookie on POST/PUT/DELETE without mutating state).
  * - Explicitly empty organization scope (`organizations: []`) returns 403 on GET/POST/PUT/DELETE
@@ -173,16 +179,20 @@ test.describe('TC-DEV-011: devices admin authorized organization scope', () => {
       const superTargetOrgB = await createUserOnly('super-orgB', orgB, [superRoleId])
 
       // 1. Authorized non-home selected org (orgB while home org is orgA): POST/GET/PUT/DELETE succeed
+      const orgBDevicePayload = devicePayload(targetUserOrgB.id, 'orgB')
       const createOrgBRes = await apiRequestWithSelectedOrg(request, 'POST', ADMIN_PATH, {
         token: multiOrgAdmin.token,
         selectedOrgId: orgB,
-        data: devicePayload(targetUserOrgB.id, 'orgB'),
+        data: orgBDevicePayload,
       })
       expect(createOrgBRes.status(), 'POST in authorized non-home orgB should return 201').toBe(201)
       const createdOrgBId = expectId((await readJsonSafe<{ id?: string }>(createOrgBRes))?.id, 'device id')
 
       const rowsAfterCreate = await readDevicesForUsers([targetUserOrgB.id])
-      expect(rowsAfterCreate.find((row) => row.id === createdOrgBId)?.organization_id).toBe(orgB)
+      const createdOrgBRow = rowsAfterCreate.find((row) => row.id === createdOrgBId)
+      expect(createdOrgBRow?.organization_id).toBe(orgB)
+      const initialOrgBPushToken = createdOrgBRow?.push_token ?? null
+      expect(initialOrgBPushToken).toBeTruthy()
 
       const getOrgBRes = await apiRequestWithSelectedOrg(request, 'GET', `${ADMIN_PATH}/${createdOrgBId}`, {
         token: multiOrgAdmin.token,
@@ -334,7 +344,32 @@ test.describe('TC-DEV-011: devices admin authorized organization scope', () => {
       }
       expect(await readDevicesForUsers([targetUserOrgB.id])).toEqual(orgBBeforeFeatureDenied)
 
-      // 6. Unrestricted admin with __all__ succeeds and writes null organizationId (never home orgA)
+      // 6. Unrestricted admin with __all__:
+      //    a) Re-registering an existing orgB device preserves its orgB key and updates the single row & token in place
+      const rotatedToken = `tc-dev-011-rotated-token-${randomUUID()}`
+      const reRegisterAllOrgs = await apiRequestWithSelectedOrg(request, 'POST', ADMIN_PATH, {
+        token: unrestrictedAdmin.token,
+        selectedOrgId: '__all__',
+        data: {
+          ...orgBDevicePayload,
+          pushToken: rotatedToken,
+        },
+      })
+      expect(reRegisterAllOrgs.status(), 're-registering existing orgB device from __all__ should return 201').toBe(201)
+      const reRegisterBody = await readJsonSafe<{ id?: string; revived?: boolean }>(reRegisterAllOrgs)
+      expect(reRegisterBody?.id).toBe(createdOrgBId)
+      expect(reRegisterBody?.revived).toBe(false)
+
+      const rowsAfterReRegister = (await readDevicesForUsers([targetUserOrgB.id])).filter(
+        (row) => row.device_id === orgBDevicePayload.deviceId,
+      )
+      expect(rowsAfterReRegister).toHaveLength(1)
+      expect(rowsAfterReRegister[0]?.id).toBe(createdOrgBId)
+      expect(rowsAfterReRegister[0]?.organization_id).toBe(orgB)
+      expect(rowsAfterReRegister[0]?.push_token).toBeTruthy()
+      expect(rowsAfterReRegister[0]?.push_token).not.toBe(initialOrgBPushToken)
+
+      //    b) Fresh registration from __all__ derives targetUserOrgB's verified organization (orgB, never admin home orgA or null)
       const allOrgsCreate = await apiRequestWithSelectedOrg(request, 'POST', ADMIN_PATH, {
         token: unrestrictedAdmin.token,
         selectedOrgId: '__all__',
@@ -343,7 +378,7 @@ test.describe('TC-DEV-011: devices admin authorized organization scope', () => {
       expect(allOrgsCreate.status(), 'unrestricted admin POST with __all__ should return 201').toBe(201)
       const allOrgsDeviceId = expectId((await readJsonSafe<{ id?: string }>(allOrgsCreate))?.id, '__all__ device id')
       const allOrgsRows = await readDevicesForUsers([targetUserOrgB.id])
-      expect(allOrgsRows.find((row) => row.id === allOrgsDeviceId)?.organization_id).toBeNull()
+      expect(allOrgsRows.find((row) => row.id === allOrgsDeviceId)?.organization_id).toBe(orgB)
 
       const allOrgsGet = await apiRequestWithSelectedOrg(request, 'GET', `${ADMIN_PATH}/${allOrgsDeviceId}`, {
         token: unrestrictedAdmin.token,
@@ -363,6 +398,37 @@ test.describe('TC-DEV-011: devices admin authorized organization scope', () => {
         selectedOrgId: '__all__',
       })
       expect(allOrgsDelete.status()).toBe(200)
+
+      //    c) Ambiguous re-registration from __all__ (same deviceId registered in both orgA and orgB) -> 400 organization_scope_required
+      const ambiguousDevicePayload = devicePayload(targetUserOrgB.id, 'ambiguous')
+      const ambigOrgARes = await apiRequestWithSelectedOrg(request, 'POST', ADMIN_PATH, {
+        token: unrestrictedAdmin.token,
+        selectedOrgId: orgA,
+        data: ambiguousDevicePayload,
+      })
+      expect(ambigOrgARes.status()).toBe(201)
+      const ambigOrgBRes = await apiRequestWithSelectedOrg(request, 'POST', ADMIN_PATH, {
+        token: unrestrictedAdmin.token,
+        selectedOrgId: orgB,
+        data: ambiguousDevicePayload,
+      })
+      expect(ambigOrgBRes.status()).toBe(201)
+      const ambigBefore = (await readDevicesForUsers([targetUserOrgB.id])).filter(
+        (row) => row.device_id === ambiguousDevicePayload.deviceId,
+      )
+      expect(ambigBefore).toHaveLength(2)
+
+      const ambigAllRes = await apiRequestWithSelectedOrg(request, 'POST', ADMIN_PATH, {
+        token: unrestrictedAdmin.token,
+        selectedOrgId: '__all__',
+        data: { ...ambiguousDevicePayload, pushToken: `tc-dev-011-ambig-rejected-${randomUUID()}` },
+      })
+      expect(ambigAllRes.status(), 'ambiguous __all__ re-registration must require a concrete org').toBe(400)
+      expect((await readJsonSafe<{ code?: string }>(ambigAllRes))?.code).toBe('organization_scope_required')
+      const ambigAfter = (await readDevicesForUsers([targetUserOrgB.id])).filter(
+        (row) => row.device_id === ambiguousDevicePayload.deviceId,
+      )
+      expect(ambigAfter).toEqual(ambigBefore)
 
       // Clean delete in authorized non-home orgB
       const delOrgBRes = await apiRequestWithSelectedOrg(request, 'DELETE', `${ADMIN_PATH}/${createdOrgBId}`, {
