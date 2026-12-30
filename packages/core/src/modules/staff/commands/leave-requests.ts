@@ -9,6 +9,8 @@ import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveFeatureScopedOrganizationIds } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -97,18 +99,103 @@ function resolveAuthUserId(ctx: { auth?: { sub?: string | null; isApiKey?: boole
   return parseUuidCandidate(ctx.auth.sub ?? null)
 }
 
-async function requireLeaveDecisionPermission(ctx: CommandRuntimeContext): Promise<void> {
+type LeaveDecisionScope = {
+  permittedOrganizationIds: readonly string[] | null
+}
+
+function resolveLeaveDecisionTargetScope(ctx: CommandRuntimeContext): {
+  tenantId: string | null
+  singleOrganizationId: string | null
+  visibleOrganizationIds: readonly string[] | null
+  isExplicitlyEmpty: boolean
+} {
+  const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
+  if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
+    return { tenantId, singleOrganizationId: null, visibleOrganizationIds: [], isExplicitlyEmpty: true }
+  }
+  const visibleOrganizationIds = Array.isArray(ctx.organizationScope?.filterIds)
+    ? ctx.organizationScope.filterIds
+    : Array.isArray(ctx.organizationIds)
+      ? ctx.organizationIds
+      : null
+  if (visibleOrganizationIds && visibleOrganizationIds.length > 1) {
+    return { tenantId, singleOrganizationId: null, visibleOrganizationIds, isExplicitlyEmpty: false }
+  }
+  const singleOrganizationId =
+    ctx.selectedOrganizationId
+    ?? ctx.organizationScope?.selectedId
+    ?? (visibleOrganizationIds?.length === 1 ? visibleOrganizationIds[0] : null)
+    ?? (!ctx.organizationScope && !ctx.organizationIds ? ctx.auth?.orgId ?? null : null)
+  return {
+    tenantId,
+    singleOrganizationId,
+    visibleOrganizationIds: singleOrganizationId ? [singleOrganizationId] : visibleOrganizationIds,
+    isExplicitlyEmpty: false,
+  }
+}
+
+async function requireLeaveDecisionPermission(
+  ctx: CommandRuntimeContext,
+): Promise<LeaveDecisionScope> {
   const auth = ctx.auth
-  const tenantId = auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? auth?.orgId ?? null
-  if (auth?.sub && tenantId && organizationId) {
+  const { tenantId, singleOrganizationId, visibleOrganizationIds, isExplicitlyEmpty } =
+    resolveLeaveDecisionTargetScope(ctx)
+  if (!isExplicitlyEmpty && auth?.sub && tenantId) {
     const rbac = ctx.container.resolve<RbacService | null>('rbacService')
-    if (rbac && await rbac.userHasAllFeatures(auth.sub, ['staff.leave_requests.manage'], { tenantId, organizationId })) {
-      return
+    if (rbac) {
+      if (singleOrganizationId) {
+        if (await rbac.userHasAllFeatures(auth.sub, ['staff.leave_requests.manage'], { tenantId, organizationId: singleOrganizationId })) {
+          return { permittedOrganizationIds: [singleOrganizationId] }
+        }
+      } else if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+        const em = ctx.container.resolve<EntityManager | null>('em')
+        if (em) {
+          const featureOrganizationIds = await resolveFeatureScopedOrganizationIds({
+            em: em.fork(),
+            rbac,
+            subject: auth.sub,
+            tenantId,
+            organizationIds: visibleOrganizationIds ? [...visibleOrganizationIds] : null,
+            requiredFeatures: ['staff.leave_requests.manage'],
+          })
+          if (featureOrganizationIds === null) {
+            return { permittedOrganizationIds: visibleOrganizationIds }
+          }
+          if (featureOrganizationIds.length > 0) {
+            return { permittedOrganizationIds: featureOrganizationIds }
+          }
+        }
+      }
     }
   }
   const { translate } = await resolveTranslations()
   throw forbidden(translate('staff.leaveRequests.errors.forbidden', 'Forbidden'))
+}
+
+async function verifyLeaveDecisionPermissionForOrganization(
+  ctx: CommandRuntimeContext,
+  organizationId: string,
+  decisionScope: LeaveDecisionScope,
+): Promise<void> {
+  if (
+    decisionScope.permittedOrganizationIds !== null
+    && !decisionScope.permittedOrganizationIds.includes(organizationId)
+  ) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('staff.leaveRequests.errors.forbidden', 'Forbidden'))
+  }
+  const auth = ctx.auth
+  const tenantId = ctx.organizationScope?.tenantId ?? auth?.tenantId ?? null
+  const rbac = ctx.container.resolve<RbacService | null>('rbacService')
+  if (
+    !auth?.sub
+    || !tenantId
+    || !rbac
+    || !(await rbac.userHasAllFeatures(auth.sub, ['staff.leave_requests.manage'], { tenantId, organizationId }))
+  ) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('staff.leaveRequests.errors.forbidden', 'Forbidden'))
+  }
 }
 
 function formatDateKey(value: Date): string {
@@ -224,8 +311,8 @@ async function requireLeaveRequest(
   multiOrgFilterIds: readonly string[] | null = null,
 ): Promise<StaffLeaveRequest> {
   const where = applyScopeToWhere<StaffLeaveRequest>({ id, deletedAt: null }, scope) as Record<string, unknown>
-  if (scope.requireOrganization && scope.organizationId === null && multiOrgFilterIds && multiOrgFilterIds.length > 1) {
-    where.organizationId = { $in: [...multiOrgFilterIds] }
+  if (scope.organizationId === null && multiOrgFilterIds && multiOrgFilterIds.length > 0) {
+    where.organizationId = multiOrgFilterIds.length === 1 ? multiOrgFilterIds[0] : { $in: [...multiOrgFilterIds] }
   }
   const request = await findOneWithDecryption(
     em,
@@ -723,12 +810,18 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
 const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, { requestId: string; ruleIds: string[] }> = {
   id: 'staff.leave-requests.accept',
   async execute(rawInput, ctx) {
-    await requireLeaveDecisionPermission(ctx)
+    const decisionScope = await requireLeaveDecisionPermission(ctx)
     const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx), resolveMultiOrgLeaveRequestFilterIds(ctx))
+    const request = await requireLeaveRequest(
+      em,
+      parsed.id,
+      commandActorScope(ctx),
+      decisionScope.permittedOrganizationIds ?? resolveMultiOrgLeaveRequestFilterIds(ctx),
+    )
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
+    await verifyLeaveDecisionPermissionForOrganization(ctx, request.organizationId, decisionScope)
     await ensurePendingStatus(request)
     await ensureDateRangeWithinMaximum(request)
 
@@ -939,12 +1032,18 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
 const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, { requestId: string }> = {
   id: 'staff.leave-requests.reject',
   async execute(rawInput, ctx) {
-    await requireLeaveDecisionPermission(ctx)
+    const decisionScope = await requireLeaveDecisionPermission(ctx)
     const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx), resolveMultiOrgLeaveRequestFilterIds(ctx))
+    const request = await requireLeaveRequest(
+      em,
+      parsed.id,
+      commandActorScope(ctx),
+      decisionScope.permittedOrganizationIds ?? resolveMultiOrgLeaveRequestFilterIds(ctx),
+    )
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
+    await verifyLeaveDecisionPermissionForOrganization(ctx, request.organizationId, decisionScope)
     await ensurePendingStatus(request)
 
     request.status = 'rejected'

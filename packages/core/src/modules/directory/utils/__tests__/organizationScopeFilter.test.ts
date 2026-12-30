@@ -151,4 +151,15 @@ describe('resolveOrganizationScopeFilter', () => {
     expect(legacyFilter.rbacOrganizationId).toBe('org-a')
     expect(legacyFilter.rbacOrganizationIds).toBeUndefined()
   })
+
+  it('returns null deprecated rbacOrganizationId when scope is explicitly empty even with stale selectedId', () => {
+    const result = resolveOrganizationScopeFilter(
+      { selectedId: 'org-a', filterIds: [], allowedIds: [], tenantId: 't1' },
+      { orgId: 'org-auth' },
+    )
+    expect(result.organizationIds).toEqual([])
+    expect(result.where).toEqual({ organizationId: { $in: [] } })
+    expect(result.rbacOrganizationId).toBeNull()
+    expect(result.rbacOrganizationIds).toEqual([])
+  })
 })

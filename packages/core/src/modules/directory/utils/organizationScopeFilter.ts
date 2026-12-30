@@ -43,7 +43,7 @@ export function resolveOrganizationScopeFilter(
   return {
     organizationIds,
     where: organizationIds ? { organizationId: { $in: organizationIds } } : {},
-    rbacOrganizationId: scope?.selectedId ?? (isExplicitlyEmpty ? null : auth?.orgId ?? null),
+    rbacOrganizationId: isExplicitlyEmpty ? null : (scope?.selectedId ?? auth?.orgId ?? null),
     rbacOrganizationIds: organizationIds ?? null,
   }
 }

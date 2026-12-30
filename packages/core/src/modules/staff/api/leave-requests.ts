@@ -6,7 +6,7 @@ import {
   resolveFeatureScopedOrganizationIds,
   type FeatureOrganizationHierarchyCandidate,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -93,6 +93,8 @@ type MultiOrgLeaveRequestAccess = {
 }
 
 const multiOrgAccessByRequest = new WeakMap<Request, Promise<MultiOrgLeaveRequestAccess>>()
+const singleOrgAccessByRequest = new WeakMap<Request, Map<string, Promise<LeaveRequestAccess>>>()
+const ownMembersByRequest = new WeakMap<Request, Map<string, Promise<Array<{ id: string; organizationId: string }>>>>()
 
 const uuidRegex = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/
 
@@ -108,18 +110,29 @@ function resolveLeaveRequestTenantId(ctx: CrudCtx): string | null {
 }
 
 function resolveSingleLeaveRequestOrganizationId(ctx: CrudCtx): string | null {
-  const organizationId = ctx.selectedOrganizationId ?? resolveSingleOrganizationIdOrDeny(ctx.organizationScope, ctx.auth)
-  if (organizationId) return organizationId
-  if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1) {
-    return ctx.organizationIds[0]
+  if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) return null
+  const scopeFilterIds = Array.isArray(ctx.organizationIds)
+    ? ctx.organizationIds
+    : Array.isArray(ctx.organizationScope?.filterIds)
+      ? ctx.organizationScope.filterIds
+      : null
+  if (scopeFilterIds && scopeFilterIds.length > 1) return null
+  const selected = ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? null
+  if (selected) return selected
+  if (scopeFilterIds && scopeFilterIds.length === 1) return scopeFilterIds[0]
+  if (!ctx.organizationScope && !ctx.organizationIds) {
+    return ctx.auth?.orgId ?? null
   }
   return null
 }
 
 function resolveVisibleLeaveRequestOrganizationIds(ctx: CrudCtx): string[] | null {
-  if (ctx.selectedOrganizationId) return [ctx.selectedOrganizationId]
+  if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) return []
   if (Array.isArray(ctx.organizationIds)) return ctx.organizationIds
   if (Array.isArray(ctx.organizationScope?.filterIds)) return ctx.organizationScope.filterIds
+  if (ctx.selectedOrganizationId) return [ctx.selectedOrganizationId]
+  if (ctx.organizationScope?.selectedId) return [ctx.organizationScope.selectedId]
+  if (!ctx.organizationScope && !ctx.organizationIds && ctx.auth?.orgId) return [ctx.auth.orgId]
   return null
 }
 
@@ -240,17 +253,134 @@ function resolveMultiOrgLeaveRequestAccess(ctx: CrudCtx): Promise<MultiOrgLeaveR
   return pending
 }
 
+function resolveMemoizedSingleOrgLeaveRequestAccess(
+  ctx: CrudCtx,
+  tenantId: string | null,
+  organizationId: string | null,
+): Promise<LeaveRequestAccess> {
+  if (!ctx.request || !tenantId || !organizationId) {
+    return resolveLeaveRequestAccessForOrganization(ctx, tenantId, organizationId)
+  }
+  let perOrg = singleOrgAccessByRequest.get(ctx.request)
+  if (!perOrg) {
+    perOrg = new Map<string, Promise<LeaveRequestAccess>>()
+    singleOrgAccessByRequest.set(ctx.request, perOrg)
+  }
+  const cacheKey = `${tenantId}:${organizationId}`
+  const cached = perOrg.get(cacheKey)
+  if (cached) return cached
+  const pending = resolveLeaveRequestAccessForOrganization(ctx, tenantId, organizationId)
+  perOrg.set(cacheKey, pending)
+  return pending
+}
+
 async function resolveLeaveRequestAccess(ctx: CrudCtx): Promise<LeaveRequestAccess> {
   const tenantId = resolveLeaveRequestTenantId(ctx)
   const singleOrgId = resolveSingleLeaveRequestOrganizationId(ctx)
   if (singleOrgId) {
-    return resolveLeaveRequestAccessForOrganization(ctx, tenantId, singleOrgId)
+    return resolveMemoizedSingleOrgLeaveRequestAccess(ctx, tenantId, singleOrgId)
   }
   const multiAccess = await resolveMultiOrgLeaveRequestAccess(ctx)
   const canManage = multiAccess.manageOrgIds === null || multiAccess.manageOrgIds.length > 0
   const canSend = multiAccess.sendOrgIds === null || multiAccess.sendOrgIds.length > 0
   const canView = multiAccess.viewOrgIds === null || multiAccess.viewOrgIds.length > 0
   return { canManage, canSend, canView, memberId: null }
+}
+
+async function resolveOwnLeaveRequestMembers(
+  ctx: CrudCtx,
+  tenantId: string,
+  orgScope: string[] | null,
+): Promise<Array<{ id: string; organizationId: string }>> {
+  const userId = ctx.auth?.sub ?? null
+  if (!userId || ctx.auth?.isApiKey) return []
+  const key = orgScope ? [...orgScope].sort((left, right) => left.localeCompare(right)).join(',') : '*'
+  const load = async () => {
+    const em = ctx.container.resolve('em') as EntityManager
+    const rows = await findWithDecryption(
+      em,
+      StaffTeamMember,
+      {
+        userId,
+        tenantId,
+        deletedAt: null,
+        ...(orgScope ? { organizationId: { $in: orgScope } } : {}),
+      },
+      { fields: ['id', 'organizationId'] },
+      { tenantId, organizationId: null },
+    )
+    return rows
+      .filter((member): member is StaffTeamMember & { organizationId: string } => typeof member.organizationId === 'string')
+      .map((member) => ({ id: member.id, organizationId: member.organizationId }))
+  }
+  if (!ctx.request) return load()
+  let perScope = ownMembersByRequest.get(ctx.request)
+  if (!perScope) {
+    perScope = new Map()
+    ownMembersByRequest.set(ctx.request, perScope)
+  }
+  const cached = perScope.get(key)
+  if (cached) return cached
+  const pending = load()
+  perScope.set(key, pending)
+  return pending
+}
+
+function serializeOrgScopeForCache(orgIds: string[] | null): string {
+  if (orgIds === null) return 'all'
+  if (orgIds.length === 0) return 'none'
+  return [...orgIds].sort((left, right) => left.localeCompare(right)).join(',')
+}
+
+async function resolveLeaveRequestListCacheScope(
+  query: z.infer<typeof listSchema>,
+  ctx: CrudCtx,
+): Promise<string> {
+  const tenantId = resolveLeaveRequestTenantId(ctx)
+  const singleOrgId = resolveSingleLeaveRequestOrganizationId(ctx)
+  if (singleOrgId) {
+    const access = await resolveMemoizedSingleOrgLeaveRequestAccess(ctx, tenantId, singleOrgId)
+    return `single:${singleOrgId}|m:${Number(access.canManage)}|s:${Number(access.canSend)}|v:${Number(access.canView)}|mem:${access.memberId ?? 'none'}`
+  }
+  const multiAccess = await resolveMultiOrgLeaveRequestAccess(ctx)
+  const mineOnly = parseBooleanToken(query.mine) === true
+  const visibleOrgIds = resolveVisibleLeaveRequestOrganizationIds(ctx)
+  let ownKey = 'skip'
+  if (tenantId && ctx.auth?.sub && !ctx.auth.isApiKey) {
+    if (mineOnly) {
+      const targetOrgs = multiAccess.viewOrgIds ?? visibleOrgIds
+      if (targetOrgs === null || targetOrgs.length > 0) {
+        const members = await resolveOwnLeaveRequestMembers(ctx, tenantId, targetOrgs)
+        ownKey = members
+          .map((member) => `${member.organizationId}:${member.id}`)
+          .sort((left, right) => left.localeCompare(right))
+          .join(',') || 'none'
+      } else {
+        ownKey = 'none'
+      }
+    } else if (multiAccess.manageOrgIds !== null) {
+      const manageSet = new Set(multiAccess.manageOrgIds)
+      const selfOnlyOrgIds = multiAccess.viewOrgIds === null
+        ? null
+        : multiAccess.viewOrgIds.filter((id) => !manageSet.has(id))
+      if (selfOnlyOrgIds === null || selfOnlyOrgIds.length > 0) {
+        const members = await resolveOwnLeaveRequestMembers(ctx, tenantId, selfOnlyOrgIds ?? visibleOrgIds)
+        ownKey = members
+          .filter((member) => !manageSet.has(member.organizationId))
+          .map((member) => `${member.organizationId}:${member.id}`)
+          .sort((left, right) => left.localeCompare(right))
+          .join(',') || 'none'
+      } else {
+        ownKey = 'none'
+      }
+    }
+  }
+  return [
+    `manage:${serializeOrgScopeForCache(multiAccess.manageOrgIds)}`,
+    `send:${serializeOrgScopeForCache(multiAccess.sendOrgIds)}`,
+    `view:${serializeOrgScopeForCache(multiAccess.viewOrgIds)}`,
+    `own:${ownKey}`,
+  ].join('|')
 }
 
 async function assertOwnLeaveRequest(
@@ -359,7 +489,7 @@ export async function buildLeaveRequestFilters(
   const mine = parseBooleanToken(query.mine) === true
 
   if (singleOrgId) {
-    const access = await resolveLeaveRequestAccessForOrganization(ctx, tenantId, singleOrgId)
+    const access = await resolveMemoizedSingleOrgLeaveRequestAccess(ctx, tenantId, singleOrgId)
     if (mine || !access.canManage) {
       if (!access.canView || !access.memberId) {
         filters[F.id] = NIL_UUID
@@ -388,19 +518,7 @@ export async function buildLeaveRequestFilters(
       filters[F.id] = NIL_UUID
       return filters
     }
-    const em = ctx.container.resolve('em') as EntityManager
-    const ownMembers = await findWithDecryption(
-      em,
-      StaffTeamMember,
-      {
-        userId: auth.sub,
-        tenantId,
-        deletedAt: null,
-        ...(multiAccess.viewOrgIds ? { organizationId: { $in: multiAccess.viewOrgIds } } : {}),
-      },
-      { fields: ['id', 'organizationId'] },
-      { tenantId, organizationId: null },
-    )
+    const ownMembers = await resolveOwnLeaveRequestMembers(ctx, tenantId, multiAccess.viewOrgIds ?? visibleOrgIds)
     let matchedMemberIds = ownMembers.map((member) => member.id)
     if (query.memberId) {
       const requestedMemberId = query.memberId.toLowerCase()
@@ -432,27 +550,8 @@ export async function buildLeaveRequestFilters(
 
   let ownMembersOutsideManage: Array<{ id: string; organizationId: string }> = []
   if (selfOnlyOrgIds === null || selfOnlyOrgIds.length > 0) {
-    const em = ctx.container.resolve('em') as EntityManager
-    const ownMembers = await findWithDecryption(
-      em,
-      StaffTeamMember,
-      {
-        userId: auth.sub,
-        tenantId,
-        deletedAt: null,
-        ...(selfOnlyOrgIds
-          ? { organizationId: { $in: selfOnlyOrgIds } }
-          : visibleOrgIds
-            ? { organizationId: { $in: visibleOrgIds } }
-            : {}),
-      },
-      { fields: ['id', 'organizationId'] },
-      { tenantId, organizationId: null },
-    )
-    ownMembersOutsideManage = ownMembers.filter(
-      (member): member is StaffTeamMember & { organizationId: string } =>
-        typeof member.organizationId === 'string' && !manageSet.has(member.organizationId),
-    )
+    const ownMembers = await resolveOwnLeaveRequestMembers(ctx, tenantId, selfOnlyOrgIds ?? visibleOrgIds)
+    ownMembersOutsideManage = ownMembers.filter((member) => !manageSet.has(member.organizationId))
   }
 
   if (multiAccess.manageOrgIds.length === 0 && ownMembersOutsideManage.length === 0) {
@@ -537,6 +636,7 @@ const crud = makeCrudRoute({
       status: F.status,
       reason: F.unavailability_reason_value,
     },
+    cacheScope: resolveLeaveRequestListCacheScope,
     buildFilters: buildLeaveRequestFilters,
   },
   hooks: {

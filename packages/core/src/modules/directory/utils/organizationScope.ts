@@ -914,13 +914,22 @@ export async function resolveFeatureScopedOrganizationIds({
       if (access.unrestricted) return null
       restrictedAccess.push(access)
     }
+    if (organizationIds !== null && organizationIds.length === 0) {
+      return []
+    }
     const candidates = loadOrganizations
       ? await loadOrganizations()
       : await loadFeatureOrganizationHierarchyCandidates(em, tenantId, organizationIds)
-    const normalizedCandidates = candidates.map((organization) => ({
-      id: String(organization.id),
-      ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
-    }))
+    const allowedCandidateIds = organizationIds !== null ? new Set(organizationIds) : null
+    const normalizedCandidates = candidates
+      .map((organization) => ({
+        id: String(organization.id),
+        ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
+      }))
+      .filter((organization) => allowedCandidateIds === null || allowedCandidateIds.has(organization.id))
+    if (normalizedCandidates.length === 0) {
+      return []
+    }
     const candidateIds = new Set(normalizedCandidates.map(({ id }) => id))
     const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(normalizedCandidates))
     return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))

@@ -50,6 +50,7 @@ jest.mock('@open-mercato/core/modules/audit_logs/api/audit-logs/display', () => 
 }))
 
 import { loadAuditLogActorNames } from '@open-mercato/core/modules/audit_logs/api/audit-logs/display'
+import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -455,6 +456,106 @@ describe('sales document-history route authorization', () => {
       expect(response.status).toBe(403)
       expect(findOneWithDecryption).not.toHaveBeenCalled()
       expect(mockActionLogService.list).not.toHaveBeenCalled()
+    })
+
+    it('uses per-organization feature resolution when selectedId expands to descendant organizations (org-pinned API key)', async () => {
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'api_key:key-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-parent',
+        isApiKey: true,
+      })
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+        selectedId: 'org-parent',
+        allowedIds: ['org-parent', 'org-child'],
+        filterIds: ['org-parent', 'org-child'],
+        tenantId: 'tenant-1',
+      })
+      mockRbac.resolveFeatureOrganizationAccess = jest.fn(async () => ({
+        unrestricted: false,
+        filterOrganizationIds: () => ['org-parent'],
+      }))
+      mockEm.find.mockResolvedValueOnce([
+        { id: 'org-parent', ancestorIds: [] },
+        { id: 'org-child', ancestorIds: ['org-parent'] },
+      ])
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(null)
+
+      const response = await GET(requestFor('order'))
+
+      expect(response.status).toBe(404)
+      expect(mockRbac.resolveFeatureOrganizationAccess).toHaveBeenCalled()
+      const [, , documentWhere] = (findOneWithDecryption as jest.Mock).mock.calls[0]
+      expect(documentWhere).toEqual({
+        id: DOCUMENT_ID,
+        tenantId: 'tenant-1',
+        organizationId: { $in: ['org-parent'] },
+        deletedAt: null,
+      })
+    })
+
+    it('returns org-B history under All organizations and passes requiredFeature and document.organizationId to recordAccess even when dispatcher pre-binds empty RouteFeatureContext', async () => {
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-a',
+      })
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+        selectedId: null,
+        allowedIds: null,
+        filterIds: null,
+        tenantId: 'tenant-1',
+      })
+      mockRbac.resolveFeatureOrganizationAccess = jest.fn(async () => ({
+        unrestricted: false,
+        filterOrganizationIds: () => ['org-b'],
+      }))
+      mockEm.find.mockResolvedValueOnce([
+        { id: 'org-a', ancestorIds: [] },
+        { id: 'org-b', ancestorIds: [] },
+      ])
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({ id: DOCUMENT_ID, organizationId: 'org-b' })
+      mockActionLogService.list.mockResolvedValueOnce({ items: [] })
+
+      const capturedSubjects: Array<{ requiredFeatures: readonly string[]; effectiveOrganizationId: string | null }> = []
+      const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+      ;(createRequestContainer as jest.Mock).mockResolvedValueOnce({
+        hasRegistration: (token: string) => token === 'accessScopeQueryHook',
+        resolve: (token: string) => {
+          if (token === 'rbacService') return mockRbac
+          if (token === 'actionLogService') return mockActionLogService
+          if (token === 'em') return mockEm
+          if (token === 'accessScopeQueryHook') {
+            return {
+              governs: () => true,
+              decide: async (
+                _entityId: string,
+                subject: { requiredFeatures: readonly string[]; effectiveOrganizationId: string | null },
+              ) => {
+                capturedSubjects.push(subject)
+                return { kind: 'unrestricted' }
+              },
+            }
+          }
+          return null
+        },
+      })
+
+      const req = requestFor('order')
+      bindRouteFeatureContext(req, { requireFeatures: [], effectiveOrganizationId: null })
+      const response = await GET(req)
+
+      expect(response.status).toBe(200)
+      expect(capturedSubjects).toEqual([
+        expect.objectContaining({
+          requiredFeatures: ['sales.orders.view'],
+          effectiveOrganizationId: 'org-b',
+        }),
+      ])
+      expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-b',
+      }))
     })
   })
 })

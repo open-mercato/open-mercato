@@ -272,3 +272,113 @@ describe('staff.leave-requests.update cross-organization member scoping (#13913)
     )
   })
 })
+
+describe('staff.leave-requests decision commands under All organizations (#13913)', () => {
+  const orgA = '22222222-2222-4222-8222-222222222221'
+  const orgB = '22222222-2222-4222-8222-222222222222'
+
+  for (const decision of ['accept', 'reject'] as const) {
+    it(`${decision} allows org B and denies org A when manage is granted only in org B under All organizations`, async () => {
+      const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+      await import('../leave-requests')
+      const command = commandRegistry.get(`staff.leave-requests.${decision}`)
+      if (!command) throw new Error('Command not registered')
+
+      const rbac = {
+        userHasAllFeatures: jest.fn(async (_sub: string, _required: string[], scope: { organizationId: string | null }) =>
+          scope.organizationId === orgB,
+        ),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({
+          unrestricted: false,
+          filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id).filter((id) => id === orgB),
+        })),
+      }
+      const multiEm = {
+        ...em,
+        fork: jest.fn().mockReturnThis(),
+        find: jest.fn(async () => [
+          { id: orgA, ancestorIds: [] },
+          { id: orgB, ancestorIds: [] },
+        ]),
+      }
+      mockResolve.mockImplementation((token: string) => {
+        if (token === 'rbacService') return rbac
+        if (token === 'em') return multiEm
+        return null
+      })
+
+      const allOrgsCtx: CommandRuntimeContext = {
+        auth: { sub: actorId, tenantId, orgId: null },
+        container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+        organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+        selectedOrganizationId: null,
+        organizationIds: null,
+      }
+
+      // Org A lookup is scoped to orgB and fails with 404 (not mutated)
+      mockFindOne.mockResolvedValueOnce(null)
+      await expect(command.execute({ id: requestId }, allOrgsCtx)).rejects.toMatchObject({ status: 404 })
+      expect(mockFindOne).toHaveBeenLastCalledWith(
+        multiEm,
+        expect.anything(),
+        { id: requestId, tenantId, organizationId: orgB, deletedAt: null },
+        undefined,
+        { tenantId, organizationId: null },
+      )
+
+      // Org B row succeeds
+      const orgBRequest = {
+        id: requestId,
+        tenantId,
+        organizationId: orgB,
+        member: actorId,
+        status: 'pending',
+        startDate: new Date('2026-01-10T00:00:00Z'),
+        endDate: new Date('2026-01-10T00:00:00Z'),
+        timezone: 'UTC',
+      }
+      mockFindOne.mockResolvedValueOnce(orgBRequest)
+      await expect(command.execute({ id: requestId }, allOrgsCtx)).resolves.toMatchObject({ requestId })
+      expect(orgBRequest.status).toBe(decision === 'accept' ? 'approved' : 'rejected')
+    })
+
+    it(`${decision} denies before DB lookup under All organizations when no organization grants manage`, async () => {
+      const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+      await import('../leave-requests')
+      const command = commandRegistry.get(`staff.leave-requests.${decision}`)
+      if (!command) throw new Error('Command not registered')
+
+      const rbac = {
+        userHasAllFeatures: jest.fn(async () => false),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({
+          unrestricted: false,
+          filterOrganizationIds: () => [],
+        })),
+      }
+      const multiEm = {
+        ...em,
+        fork: jest.fn().mockReturnThis(),
+        find: jest.fn(async () => [
+          { id: orgA, ancestorIds: [] },
+          { id: orgB, ancestorIds: [] },
+        ]),
+      }
+      mockResolve.mockImplementation((token: string) => {
+        if (token === 'rbacService') return rbac
+        if (token === 'em') return multiEm
+        return null
+      })
+
+      const allOrgsCtx: CommandRuntimeContext = {
+        auth: { sub: actorId, tenantId, orgId: null },
+        container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+        organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+        selectedOrganizationId: null,
+        organizationIds: null,
+      }
+
+      await expect(command.execute({ id: requestId }, allOrgsCtx)).rejects.toMatchObject({ status: 403 })
+      expect(mockFindOne).not.toHaveBeenCalled()
+    })
+  }
+})

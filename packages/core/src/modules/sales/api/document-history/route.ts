@@ -89,8 +89,9 @@ export async function GET(req: Request) {
     let authorizedOrganizationIds: string[] | undefined = visibleOrganizationIds
     let checkedPerOrgFeatureScope = false
     const singleRbacOrganizationId =
-      scope?.selectedId
-      ?? (visibleOrganizationIds?.length === 1 ? visibleOrganizationIds[0] : null)
+      visibleOrganizationIds?.length === 1
+        ? visibleOrganizationIds[0]
+        : null
 
     if (singleRbacOrganizationId) {
       const hasAccess = await rbac.userHasAllFeatures(auth.sub, [requiredFeature], {
@@ -160,7 +161,6 @@ export async function GET(req: Request) {
     const recordAccess = resolveRouteRecordReadGuard(
       container,
       {
-        request: req,
         auth,
         requiredFeatures: [requiredFeature],
         effectiveOrganizationId: document.organizationId,

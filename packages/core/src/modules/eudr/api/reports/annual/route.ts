@@ -124,10 +124,10 @@ async function resolveRequestContext(request: Request): Promise<RequestContext> 
   }
   const organizationIds = Array.isArray(organizationScope.filterIds)
     ? organizationScope.filterIds
-    : null
-  const singleOrganizationId =
-    organizationScope.selectedId
-    ?? (organizationIds?.length === 1 ? organizationIds[0] : null)
+    : organizationScope.selectedId
+      ? [organizationScope.selectedId]
+      : null
+  const singleOrganizationId = organizationIds?.length === 1 ? organizationIds[0] : null
   const tenantId = auth.tenantId
   const userId = auth.sub ?? null
   const em = container.resolve('em') as EntityManager

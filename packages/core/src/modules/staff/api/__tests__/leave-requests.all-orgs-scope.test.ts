@@ -15,6 +15,7 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 
 type CapturedCrudConfig = {
   list: {
+    cacheScope: (query: Record<string, unknown>, ctx: CrudCtx) => Promise<string | null | undefined>
     buildFilters: (query: Record<string, unknown>, ctx: CrudCtx) => Promise<Record<string, unknown>>
   }
   actions: {
@@ -346,5 +347,65 @@ describe('leave-requests all-organizations permission scoping (#13913)', () => {
       ctx: limitedOrgBCtx,
     })
     expect(result).toMatchObject({ id: REQUEST_B, note: 'Updated by single-org user under __all__' })
+  })
+
+  it('does not fall back to auth.orgId under All organizations for GET, PUT, or DELETE when auth.orgId is home org B', async () => {
+    const ctx = makeAllOrgsCtx({
+      [ORG_A]: [],
+      [ORG_B]: ['staff.leave_requests.manage'],
+    })
+    const homeOrgBCtx = {
+      ...ctx,
+      selectedOrganizationId: null,
+      organizationIds: null,
+      organizationScope: {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      },
+      auth: { ...ctx.auth, orgId: ORG_B },
+    }
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === StaffLeaveRequest) {
+        return { id: REQUEST_A, organizationId: ORG_A, member: MEMBER_A }
+      }
+      return null
+    })
+
+    const filters = await buildLeaveRequestFilters({ page: 1, pageSize: 50 }, homeOrgBCtx)
+    expect(filters).toEqual({ organization_id: { $in: [ORG_B] } })
+
+    await expect(
+      capturedConfig!.actions.update.mapInput({
+        raw: { id: REQUEST_A, note: 'Cross-org edit attempt' },
+        ctx: homeOrgBCtx,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      capturedConfig!.actions.delete.mapInput({
+        parsed: { id: REQUEST_A },
+        ctx: homeOrgBCtx,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('partitions list cacheScope by resolved per-organization feature access under All organizations', async () => {
+    const ctxWithManage = makeAllOrgsCtx({
+      [ORG_A]: [],
+      [ORG_B]: ['staff.leave_requests.manage'],
+    })
+    const ctxAfterRevoke = makeAllOrgsCtx({
+      [ORG_A]: [],
+      [ORG_B]: [],
+    })
+
+    const keyWithManage = await capturedConfig!.list.cacheScope({ page: 1, pageSize: 50 }, ctxWithManage)
+    const keyAfterRevoke = await capturedConfig!.list.cacheScope({ page: 1, pageSize: 50 }, ctxAfterRevoke)
+
+    expect(keyWithManage).toBeTruthy()
+    expect(keyAfterRevoke).toBeTruthy()
+    expect(keyWithManage).not.toEqual(keyAfterRevoke)
   })
 })

@@ -174,4 +174,46 @@ describe('eudr annual report per-block feature gating', () => {
     const response = await fetchAnnual()
     expect(response.status).toBe(403)
   })
+
+  it('evaluates per-organization features when selectedId has descendant filterIds (#13913)', async () => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValueOnce({
+      selectedId: 'org-parent',
+      filterIds: ['org-parent', 'org-child'],
+      allowedIds: ['org-parent', 'org-child'],
+      tenantId: 'tenant-1',
+    })
+    mockOrganizations = [
+      { id: 'org-parent', ancestorIds: [] },
+      { id: 'org-child', ancestorIds: ['org-parent'] },
+    ]
+    mockResolveFeatureOrganizationAccess = async (_subject, features) => {
+      if (features.includes('eudr.submissions.view')) {
+        return { unrestricted: false, filterOrganizationIds: () => ['org-parent'] }
+      }
+      if (features.includes('eudr.risk.view')) {
+        return { unrestricted: false, filterOrganizationIds: () => ['org-child'] }
+      }
+      return { unrestricted: false, filterOrganizationIds: () => [] }
+    }
+
+    const response = await fetchAnnual()
+
+    expect(response.status).toBe(200)
+    const payload = await response.json() as Record<string, unknown>
+    expect(payload).toHaveProperty('countries')
+    expect(payload).toHaveProperty('risk')
+    expect(payload).toHaveProperty('mitigation')
+
+    const submissionOrgWheres = recordedWhereCalls.filter(
+      (call) => call.table === 'eudr_evidence_submissions' && call.args[0] === 'organization_id',
+    )
+    expect(submissionOrgWheres).toEqual([
+      { table: 'eudr_evidence_submissions', args: ['organization_id', 'in', ['org-parent']] },
+    ])
+    const riskOrgWheres = recordedWhereCalls.filter(
+      (call) => call.table === 'eudr_risk_assessments' && call.args[0] === 'organization_id',
+    )
+    expect(riskOrgWheres.length).toBeGreaterThan(0)
+    expect(riskOrgWheres.every((call) => JSON.stringify(call.args) === JSON.stringify(['organization_id', 'in', ['org-child']]))).toBe(true)
+  })
 })
