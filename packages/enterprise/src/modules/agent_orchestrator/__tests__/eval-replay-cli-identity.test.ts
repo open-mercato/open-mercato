@@ -152,14 +152,18 @@ describe('eval replay identity for the CLI gate', () => {
     expect(ctx.runAs).toEqual({ agentPrincipalId: 'principal-1', agentUserId: PRINCIPAL_USER, onBehalfOfUserId: OPERATOR })
   })
 
-  it('an API-key operator keeps its own identity and never borrows the principal as caller', async () => {
+  it('an API-key operator keeps its own identity as api_key invoker with onBehalfOfUserId: null', async () => {
     const { ctx } = await replayOnce(API_KEY_OPERATOR)
     expect(ctx.userId).toBe(API_KEY_OPERATOR)
-    expect(ctx.invoker).toEqual({ kind: 'user', userId: API_KEY_OPERATOR })
+    expect(ctx.invoker).toEqual({
+      kind: 'api_key',
+      apiKeyId: API_KEY_OPERATOR.slice('api_key:'.length),
+      ownerUserId: null,
+    })
     expect(ctx.runAs).toEqual({
       agentPrincipalId: 'principal-1',
       agentUserId: PRINCIPAL_USER,
-      onBehalfOfUserId: API_KEY_OPERATOR,
+      onBehalfOfUserId: null,
     })
   })
 

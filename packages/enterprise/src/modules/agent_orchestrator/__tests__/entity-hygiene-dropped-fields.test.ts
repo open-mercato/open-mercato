@@ -4,7 +4,6 @@ import { join, relative } from 'node:path'
 const moduleRoot = join(__dirname, '..')
 
 const DROPPED_FIELD_PATTERNS: RegExp[] = [
-  /\boutcome_schema\b/,
   /\bui_metadata\b/,
   /\buiMetadata\b/,
   /\bassignee_user_id\b/,
@@ -19,6 +18,8 @@ const DROPPED_FIELD_PATTERNS: RegExp[] = [
   /\bdispositionBy\b/,
   /\bDEBOUNCE_SCAN_LIMIT\b/,
 ]
+
+const AGENT_DEFINITION_ONLY_OUTCOME_SCHEMA_FILES = new Set(['data/entities.ts', 'data-exit.ts'])
 
 function listSourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -48,15 +49,21 @@ describe('agent_orchestrator entity hygiene', () => {
     expect(files.length).toBeGreaterThan(100)
     const offenders = files.flatMap((file) => {
       const source = readFileSync(file, 'utf8')
-      return DROPPED_FIELD_PATTERNS.filter((pattern) => pattern.test(source)).map(
-        (pattern) => `${relative(moduleRoot, file)}: ${pattern.source}`,
+      const rel = relative(moduleRoot, file)
+      const hits = DROPPED_FIELD_PATTERNS.filter((pattern) => pattern.test(source)).map(
+        (pattern) => `${rel}: ${pattern.source}`,
       )
+      if (!AGENT_DEFINITION_ONLY_OUTCOME_SCHEMA_FILES.has(rel) && /\boutcome_schema\b/.test(source)) {
+        hits.push(`${rel}: \\boutcome_schema\\b`)
+      }
+      return hits
     })
     expect(offenders).toEqual([])
   })
 
   it.each([
     ['process_definitions', ['workflow_mode'], ['outcome_schema', 'ui_metadata']],
+    ['agent_definitions', ['outcome_schema', 'allowed_actions', 'definition_hash'], []],
     ['process_instances', ['docs_requested', 'question_open', 'triggered_by_kind', 'triggered_by_ref'], ['assignee_user_id', 'team_id']],
     ['agent_runs', [], ['context_routing', 'human_confirmed_at']],
     ['agent_eval_cases', ['external_key', 'source_id', 'input_key'], []],

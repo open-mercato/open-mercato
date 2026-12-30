@@ -841,7 +841,7 @@
   "ai_assistant.settings.connecting": "연결 중...",
   "ai_assistant.settings.connectionsTitle": "연결",
   "ai_assistant.settings.currentOverride": "현재 재정의:",
-  "ai_assistant.settings.defaultOverrideDescription": "테넌트 전체 기본 제공업체와 모델을 설정하세요. 에이전트별 재정의나 특정 defaultModel이 있는 에이전트가 우선합니다.",
+  "ai_assistant.settings.defaultOverrideDescription": "이 범위(현재 조직 또는 테넌트)의 기본 제공업체와 모델을 설정하세요. 에이전트별 재정의나 명시적 기본 제공업체/모델이 있는 에이전트가 우선합니다.",
   "ai_assistant.settings.defaultOverrideTitle": "기본 모델 재정의",
   "ai_assistant.settings.developerToolsTitle": "개발자 도구",
   "ai_assistant.settings.disconnected": "연결 끊김",

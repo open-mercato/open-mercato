@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CustomerUser } from '../data/entities'
 jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({
   signJwt: jest.fn(() => 'mock-jwt'),
   signAudienceJwt: jest.fn(() => 'mock-jwt'),
@@ -30,17 +31,17 @@ describe('CustomerSessionService.revokeAllUserSessions', () => {
 
     expect(nativeUpdateMock).toHaveBeenCalledTimes(2)
 
-    // First call: soft-delete sessions
-    const [sessionEntity, sessionFilter, sessionUpdate] = nativeUpdateMock.mock.calls[0]
-    expect(sessionEntity).toBe(CustomerUserSession)
-    expect(sessionFilter).toEqual({ user: userId, deletedAt: null })
-    expect(sessionUpdate.deletedAt).toBeInstanceOf(Date)
-
-    // Second call: stamp sessionsRevokedAt on user
-    const [userEntity, userFilter, userUpdate] = nativeUpdateMock.mock.calls[1]
+    // First call: stamp sessionsRevokedAt on user (canonical customer_users -> customer_user_sessions lock order)
+    const [userEntity, userFilter, userUpdate] = nativeUpdateMock.mock.calls[0]
     expect(userEntity).toBe(CustomerUser)
     expect(userFilter).toEqual({ id: userId })
     expect(userUpdate.sessionsRevokedAt).toBeInstanceOf(Date)
+
+    // Second call: soft-delete sessions
+    const [sessionEntity, sessionFilter, sessionUpdate] = nativeUpdateMock.mock.calls[1]
+    expect(sessionEntity).toBe(CustomerUserSession)
+    expect(sessionFilter).toEqual({ user: userId, deletedAt: null })
+    expect(sessionUpdate.deletedAt).toBeInstanceOf(Date)
 
     // Both timestamps should use the same instant
     expect(sessionUpdate.deletedAt.getTime()).toBe(userUpdate.sessionsRevokedAt.getTime())
@@ -305,6 +306,213 @@ describe('CustomerSessionService.createSession — concurrent session cap', () =
     expect(lockAttempts).toHaveLength(2)
     expect(lockAttempts.every((attempt) => attempt.locked)).toBe(true)
     expect(liveRows()).toHaveLength(2)
+  })
+})
+
+describe('CustomerSessionService.createSession — password session proof (#14644)', () => {
+  const userId = '77777777-7777-4777-8777-777777777777'
+  const user = {
+    id: userId,
+    tenantId: 'tenant-1',
+    organizationId: 'org-1',
+    email: 'u@example.com',
+    emailHash: 'email-hash-1',
+    displayName: 'U',
+    customerEntityId: null,
+    personEntityId: null,
+    passwordHash: '$2a$10$original-hash',
+    sessionsRevokedAt: null,
+  } as unknown as CustomerUser
+
+  function buildProofEm(
+    lockedRow: Record<string, unknown> | undefined,
+    options: { tenantActive?: boolean } = {},
+  ) {
+    const calls: string[] = []
+    const lockQuery = {
+      select: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      forUpdate: jest.fn().mockReturnThis(),
+      executeTakeFirst: jest.fn(async () => {
+        calls.push('lockUserRow')
+        return lockedRow
+      }),
+    }
+    const getKysely = jest.fn(() => ({
+      selectFrom: jest.fn(() => lockQuery),
+    }))
+    const findOneMock = jest.fn(async () => {
+      calls.push('checkTenant')
+      return options.tenantActive === false ? null : { id: 'tenant-1', isActive: true, deletedAt: null }
+    })
+    const findMock = jest.fn(async () => {
+      calls.push('enforceSessionCap')
+      return []
+    })
+    const flushMock = jest.fn(async () => {
+      calls.push('flushSession')
+    })
+    const persistMock = jest.fn().mockReturnValue({ flush: flushMock })
+    const createMock = jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: 'new-session', ...data }))
+    const executeMock = jest.fn(async () => {
+      calls.push('advisoryLock')
+      return [{ locked: true }]
+    })
+    const getReferenceMock = jest.fn((_entity: unknown, id: string) => ({ id }))
+    const txEm: Record<string, unknown> = {
+      getKysely,
+      findOne: findOneMock,
+      find: findMock,
+      nativeUpdate: nativeUpdateMock,
+      persist: persistMock,
+      flush: flushMock,
+      create: createMock,
+      execute: executeMock,
+      getReference: getReferenceMock,
+      transactional: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(txEm)),
+      fork: jest.fn(() => txEm),
+    }
+    return {
+      em: txEm as unknown as EntityManager,
+      calls,
+      lockQuery,
+      getKysely,
+      findOneMock,
+      findMock,
+      persistMock,
+      flushMock,
+    }
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('locks the scoped customer_users row FOR UPDATE before enforcing session cap and creating the session', async () => {
+    const { CustomerSessionService } = await import('../services/customerSessionService')
+    const { captureCustomerPasswordSessionProof } = await import('../lib/sessionEligibility')
+    const { em, calls, lockQuery, persistMock } = buildProofEm({
+      email_hash: 'email-hash-1',
+      is_active: true,
+      deleted_at: null,
+      email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
+      locked_until: null,
+      password_hash: '$2a$10$original-hash',
+      sessions_revoked_at: null,
+    })
+
+    const service = new CustomerSessionService(em)
+    const result = await service.createSession(
+      user,
+      ['portal.view'],
+      '127.0.0.1',
+      'agent',
+      captureCustomerPasswordSessionProof(user),
+    )
+
+    expect(result.session.id).toBe('new-session')
+    expect(calls).toEqual(['advisoryLock', 'lockUserRow', 'checkTenant', 'enforceSessionCap', 'flushSession'])
+    expect(lockQuery.where).toHaveBeenCalledWith('id', '=', userId)
+    expect(lockQuery.where).toHaveBeenCalledWith('tenant_id', '=', 'tenant-1')
+    expect(lockQuery.where).toHaveBeenCalledWith('organization_id', '=', 'org-1')
+    expect(lockQuery.where).toHaveBeenCalledWith('deleted_at', 'is', null)
+    expect(lockQuery.forUpdate).toHaveBeenCalledTimes(1)
+    expect(persistMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['password hash changed', {
+      email_hash: 'email-hash-1',
+      is_active: true,
+      deleted_at: null,
+      email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
+      locked_until: null,
+      password_hash: '$2a$10$changed-hash',
+      sessions_revoked_at: null,
+    }],
+    ['sessionsRevokedAt changed', {
+      email_hash: 'email-hash-1',
+      is_active: true,
+      deleted_at: null,
+      email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
+      locked_until: null,
+      password_hash: '$2a$10$original-hash',
+      sessions_revoked_at: new Date('2026-05-01T00:00:00.000Z'),
+    }],
+    ['email hash changed', {
+      email_hash: 'email-hash-2',
+      is_active: true,
+      deleted_at: null,
+      email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
+      locked_until: null,
+      password_hash: '$2a$10$original-hash',
+      sessions_revoked_at: null,
+    }],
+    ['account deactivated', {
+      email_hash: 'email-hash-1',
+      is_active: false,
+      deleted_at: null,
+      email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
+      locked_until: null,
+      password_hash: '$2a$10$original-hash',
+      sessions_revoked_at: null,
+    }],
+    ['user row missing or deleted', undefined],
+  ])('throws CustomerSessionRejectedError without touching session cap or inserting when %s', async (_label, row) => {
+    const { CustomerSessionService } = await import('../services/customerSessionService')
+    const {
+      captureCustomerPasswordSessionProof,
+      CustomerSessionRejectedError,
+    } = await import('../lib/sessionEligibility')
+    const { em, findMock, persistMock, flushMock } = buildProofEm(row)
+
+    const service = new CustomerSessionService(em)
+
+    await expect(
+      service.createSession(user, ['portal.view'], null, null, captureCustomerPasswordSessionProof(user)),
+    ).rejects.toBeInstanceOf(CustomerSessionRejectedError)
+
+    expect(findMock).not.toHaveBeenCalled()
+    expect(persistMock).not.toHaveBeenCalled()
+    expect(flushMock).not.toHaveBeenCalled()
+  })
+
+  it('throws CustomerSessionRejectedError when the tenant became inactive before session creation', async () => {
+    const { CustomerSessionService } = await import('../services/customerSessionService')
+    const {
+      captureCustomerPasswordSessionProof,
+      CustomerSessionRejectedError,
+    } = await import('../lib/sessionEligibility')
+    const { em, findMock, persistMock, flushMock } = buildProofEm({
+      email_hash: 'email-hash-1',
+      is_active: true,
+      deleted_at: null,
+      email_verified_at: new Date('2026-01-01T00:00:00.000Z'),
+      locked_until: null,
+      password_hash: '$2a$10$original-hash',
+      sessions_revoked_at: null,
+    }, { tenantActive: false })
+
+    const service = new CustomerSessionService(em)
+
+    await expect(
+      service.createSession(user, ['portal.view'], null, null, captureCustomerPasswordSessionProof(user)),
+    ).rejects.toBeInstanceOf(CustomerSessionRejectedError)
+
+    expect(findMock).not.toHaveBeenCalled()
+    expect(persistMock).not.toHaveBeenCalled()
+    expect(flushMock).not.toHaveBeenCalled()
+  })
+
+  it('skips the user row proof check when no proof is provided (magic link / invitation flows)', async () => {
+    const { CustomerSessionService } = await import('../services/customerSessionService')
+    const { em, getKysely, persistMock } = buildProofEm(undefined)
+
+    const service = new CustomerSessionService(em)
+    await service.createSession(user, ['portal.view'])
+
+    expect(getKysely).not.toHaveBeenCalled()
+    expect(persistMock).toHaveBeenCalledTimes(1)
   })
 })
 
